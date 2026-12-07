@@ -90,6 +90,23 @@ export const chatViewStyles = `
     .bubble { max-width: min(92%, 560px); padding: 8px 12px; overflow-wrap: anywhere; color: var(--fg); background: var(--bubble); border: 1px solid var(--vscode-chat-requestBorder, var(--hc)); border-radius: 12px 12px 4px 12px; }
 
     .item.assistant .markdown { color: var(--fg); }
+    /* Claude Code's extension marks each agent message with a dot in the left gutter, in line with the step icons. */
+    .item.assistant { position: relative; padding-left: 23px; }
+    .item.assistant::before { content: ''; position: absolute; top: 8px; left: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .7; }
+    details.thought > summary, div.thought { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; font-size: 12.5px; user-select: none; }
+    details.thought > summary { cursor: pointer; list-style: none; }
+    details.thought > summary::-webkit-details-marker { display: none; }
+    details.thought > summary:hover { color: var(--fg); background: var(--hover); }
+    .thought .dot { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
+    .thought .dot::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .7; }
+    .thought.running .dot::before { animation: breathe 1.4s ease-in-out infinite; }
+    .thought-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    details.thought > summary .chev { opacity: 0; }
+    details.thought > summary:hover .chev, details.thought > summary:focus-visible .chev, details.thought[open] > summary .chev { opacity: 1; }
+    details.thought[open] > summary .chev { transform: rotate(90deg); }
+    .thought-body { max-height: 320px; overflow-y: auto; margin: 2px 0 4px 23px; color: var(--muted); font-size: 12.5px; }
+    /* A thought joins the reply it led to with a thin line, as in Claude Code. */
+    .item.thought-item:not(:has(details[open])) + .item.assistant::after { content: ''; position: absolute; top: -26px; left: 7.5px; width: 1px; height: 31px; background: var(--line); }
 
     .item.system { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 11.5px; }
     .item.system::before, .item.system::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }

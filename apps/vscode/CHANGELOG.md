@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.4.17
+
+- Fixed Claude's reply showing twice when it thought before answering.
+- Thinking looks like Claude Code's extension: a dotted "Thought for 2s" line that opens to the thought, joined to the reply it led to. Agent messages get a dot in the left gutter, in line with the step icons. While the agent thinks, the line shows what it's thinking about.
+- No more empty "Workspace changes" card when a turn changed nothing.
+
 ## 0.4.16
 
 - **Room features in the message box.** Press **/** (or type `/` in an empty message) for a menu of the room's features: usage, prompt limits, opening a pull request, reviewing or undoing changes, stopping the agent, copying the invite, and logs. A usage chip next to the model shows your prompts against the room's limit, or for the host what the room has cost so far; click it to see everyone's prompts, tokens, and cost.

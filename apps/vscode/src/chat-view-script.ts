@@ -741,7 +741,9 @@ export function chatViewScript(squareLogoUri: string): string {
       const current = running ? [...steps].reverse().find(item => item.status === 'running') : undefined;
       const fragment = [];
 
-      if (steps.length) {
+      // Thinking on its own reads like Claude Code's extension: a dotted "Thought for 2s" line that opens to the thought.
+      if (steps.length && steps.every(item => item.kind === 'reasoning')) for (const item of steps) fragment.push(renderThought(item));
+      else if (steps.length) {
         const details = node('details', 'activity' + (running ? ' running' : '') + (failed ? ' failed' : ''));
         if ((running && !collapsedActivities.has(activityId)) || (!running && expandedActivities.has(activityId))) details.setAttribute('open', '');
         let label;
@@ -783,6 +785,28 @@ export function chatViewScript(squareLogoUri: string): string {
       if (diff?.changes?.files?.length) fragment.push(renderChanges(diff, diff.id === latestChanges));
       else if (diff && diff.text && diff.text !== 'No tracked workspace changes.') fragment.push(renderPlainDiff(diff));
       return fragment;
+    }
+
+    function renderThought(item) {
+      const running = item.status === 'running';
+      const label = running ? (item.headline ? item.headline + '…' : 'Thinking…') : 'Thought for ' + clock(item.durationMs || 0);
+      const text = (item.text || '').trim();
+      const dot = node('span', 'dot');
+      // Some models keep their thinking private; then there's nothing to open.
+      if (!text) {
+        const row = node('div', 'thought' + (running ? ' running' : ''));
+        row.append(dot, node('span', 'thought-label', label));
+        return row;
+      }
+      const details = node('details', 'thought' + (running ? ' running' : ''));
+      if (expandedSteps.has(item.id)) details.setAttribute('open', '');
+      const summary = node('summary');
+      summary.append(dot, node('span', 'thought-label', label), chevron());
+      summary.addEventListener('click', event => {
+        if (toggleDetailsInPlace(event, details, summary)) expandedSteps.add(item.id); else expandedSteps.delete(item.id);
+      });
+      details.append(summary, markdownNode('thought-body markdown', item.markdownHtml));
+      return details;
     }
 
     function decisionShell(item, iconName, title, pending) {
@@ -1006,7 +1030,7 @@ export function chatViewScript(squareLogoUri: string): string {
           const turnId = activity.find(item => item.turnId)?.turnId;
           const running = activity.some(item => item.status === 'running') || Boolean(turnId && active.has(turnId) && index === lastGroupIndex);
           const activityId = 'activity:' + activity[0].id;
-          const wrap = node('article', 'item activity');
+          const wrap = node('article', 'item activity' + (activity.every(item => item.kind === 'reasoning') ? ' thought-item' : ''));
           wrap.dataset.timelineKey = activityId;
           renderSignatures.set(wrap, renderSignature([activity, running, activity.some(item => item.id === latestChanges) ? latestChanges : '', activity.some(item => item.kind === 'diff') ? [state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : '']));
           enterOnce(wrap, seenTimelineItems, activityId);
@@ -1015,7 +1039,7 @@ export function chatViewScript(squareLogoUri: string): string {
         });
         const lastChild = desiredChildren[desiredChildren.length - 1];
         const pendingDecision = timeline.some(item => (item.kind === 'approval' || item.kind === 'input') && item.status === 'pending');
-        const lastIsRunningActivity = lastChild?.querySelector?.(':scope > details.activity.running');
+        const lastIsRunningActivity = lastChild?.querySelector?.(':scope > details.activity.running, :scope > .thought.running');
         if (active.size && !pendingDecision && !lastIsRunningActivity) {
           const turnTimes = timeline.filter(item => item.turnId && active.has(item.turnId)).map(item => Date.parse(item.startedAt || item.timestamp)).filter(Number.isFinite);
           const lastTimeline = timeline[timeline.length - 1];

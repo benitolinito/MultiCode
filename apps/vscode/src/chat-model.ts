@@ -400,6 +400,8 @@ export class ChatModel {
     const files = diff.files?.map((file) => ({ ...file })) ?? [];
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
+    // A report that nothing changed isn't worth an empty "Workspace changes" card.
+    if (!existed && !files.length && !diff.text?.trim()) return;
     this.upsert(
       id,
       "diff",

@@ -51,6 +51,21 @@ describe("normalizeClaudeMessage", () => {
     ]);
   });
 
+  it("keeps a reply after thinking as one message when Claude Code sends each block as its own frame", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    const stream = (event: object) => normalizeClaudeMessage({ type: "stream_event", event }, state);
+    stream({ type: "message_start", message: { id: "message-1" } });
+    stream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
+    expect(stream({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Plan" } })).toMatchObject([{ itemId: "message-1:0" }]);
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [{ type: "thinking", thinking: "Plan" }] } }, state)).toMatchObject([{ type: "agent.reasoning.completed", itemId: "message-1:0" }]);
+    stream({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } });
+    expect(stream({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Hi" } })).toMatchObject([{ itemId: "message-1:1" }]);
+    // The finished reply arrives alone, as block 0, but must replace the text streamed as block 1.
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [{ type: "text", text: "Hi!" }] } }, state)).toEqual([
+      { type: "agent.message.completed", threadId: "session-1", turnId: "turn-1", itemId: "message-1:1", text: "Hi!" },
+    ]);
+  });
+
   it("normalizes thinking, Bash, generic tools, and tool results", () => {
     const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
     expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [

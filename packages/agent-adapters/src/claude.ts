@@ -153,6 +153,8 @@ export interface ClaudeNormalizationState {
   threadId: string;
   turnId: string | undefined;
   streamMessageId: string | undefined;
+  /** The streamed message's content blocks, so finished blocks reuse the ids their deltas streamed under. */
+  streamBlocks?: Array<{ index: number; type: string; claimed?: boolean }>;
   tools: Map<string, ToolState>;
   /** The session's running total_cost_usd, so each turn reports only its own share. */
   costUsd?: number;
@@ -179,7 +181,12 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
   if (type === "stream_event") {
     const event = object(frame.event);
     if (!event) return [];
-    if (event.type === "message_start") state.streamMessageId = text(object(event.message)?.id);
+    if (event.type === "message_start") { state.streamMessageId = text(object(event.message)?.id); state.streamBlocks = []; }
+    if (event.type === "content_block_start") {
+      const block = object(event.content_block);
+      const index = number(event.index);
+      if (block && index !== undefined) (state.streamBlocks ??= []).push({ index, type: text(block.type) ?? "" });
+    }
     if (event.type !== "content_block_delta") return [];
     const delta = object(event.delta);
     const index = number(event.index) ?? 0;
@@ -195,9 +202,21 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
     const messageId = text(assistant?.id) ?? text(frame.uuid) ?? "claude";
     const content = Array.isArray(assistant?.content) ? assistant.content : [];
     const events: AgentEvent[] = [];
-    content.forEach((rawBlock, index) => {
+    // Claude Code sends each content block of a message as its own assistant frame, so a block's
+    // position here can differ from the index it streamed under (a reply after thinking streams as
+    // block 1 but arrives alone as block 0). Match it to the streamed block of the same type instead,
+    // or the reply would show twice.
+    const streamed = messageId === state.streamMessageId ? state.streamBlocks : undefined;
+    const streamIndex = (type: string, fallback: number): number => {
+      const match = streamed?.find((candidate) => !candidate.claimed && candidate.type === type);
+      if (!match) return fallback;
+      match.claimed = true;
+      return match.index;
+    };
+    content.forEach((rawBlock, position) => {
       const block = object(rawBlock);
       if (!block) return;
+      const index = streamIndex(text(block.type) ?? "", position);
       // Subagent text only arrives with forwardSubagentText; never mix it
       // into the main reply if a future SDK starts forwarding it by default.
       if (subagent && (block.type === "text" || block.type === "thinking")) return;
