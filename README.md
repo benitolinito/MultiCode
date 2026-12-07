@@ -73,7 +73,7 @@ From the sidebar you can also:
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
 
-Claude is currently an external-binary MVP. Install the Claude CLI, enable `multicode.experimentalClaude`, and optionally set `multicode.claudeExecutable`. MultiCode finds an Anthropic API key without asking when it can, in this order:
+Claude is currently an external-binary MVP. Install the Claude CLI, choose Claude when you host a room, and optionally set `multicode.claudeExecutable`. MultiCode finds an Anthropic API key without asking when it can, in this order:
 
 1. A key saved with **MultiCode: Configure Claude API Key** (kept in VS Code SecretStorage).
 2. `ANTHROPIC_API_KEY` in the environment VS Code or the CLI was started with.
