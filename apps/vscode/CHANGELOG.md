@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.4.15
+
+- Hosting no longer gets stuck on "Checkout is already leased" after a room ends unexpectedly, such as when its terminal is closed. Closing the terminal now releases the checkout, and a new room takes over a checkout whose previous room is no longer running.
+
 ## 0.4.14
 
 - **Open a pull request from the room.** The host's new **Pull request** button (or **MultiCode: Open Pull Request**) commits the room's changes to a new branch without touching your checkout, pushes it, and opens a draft pull request. The description lists every prompt and who wrote it, and everyone who prompted is credited as a co-author. Turn off sharing your git identity for this with `multicode.creditInPullRequests`.
