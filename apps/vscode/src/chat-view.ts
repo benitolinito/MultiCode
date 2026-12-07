@@ -13,8 +13,9 @@ const icons = {
   invite: '<path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8"/>',
   logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
-  chevronDown: '<path d="m4 6 4 4 4-4"/>',
   send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
+  slash: '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.75"/><path d="M9.6 5.2 6.4 10.8"/>',
+  gauge: '<path d="M2.6 11.5a5.6 5.6 0 1 1 10.8 0"/><path d="m8 9.5 2.4-3"/>',
   mention: '<circle cx="8" cy="8" r="2.6"/><path d="M10.6 8v1a1.9 1.9 0 0 0 3.8 0V8a6.4 6.4 0 1 0-2.5 5.1"/>',
 } as const;
 
@@ -44,6 +45,7 @@ export interface ChatActions {
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
   openPullRequest(): void | Promise<void>;
+  setPromptLimit(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
   openWorkspaceFile(reference: string): void | Promise<void>;
 }
@@ -71,6 +73,7 @@ type WebviewMessage =
   | { type: "openOutput" }
   | { type: "reviewChanges" }
   | { type: "openPullRequest" }
+  | { type: "setPromptLimit" }
   | { type: "openChangedFile"; file?: string }
   | { type: "openLink"; href?: string };
 
@@ -150,6 +153,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
       case "openPullRequest": await this.actions.openPullRequest(); break;
+      case "setPromptLimit": await this.actions.setPromptLimit(); break;
       case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
       case "openLink": {
         const href = message.href?.trim();
@@ -271,13 +275,19 @@ ${chatViewStyles}
       <div id="queue" aria-label="Up next"></div>
       <div id="composer" class="composer">
         <div id="mentions" class="mentions" role="listbox" aria-label="Files to mention" hidden></div>
+        <div id="commands" class="mentions commands" role="listbox" aria-label="Room commands" hidden></div>
+        <div id="usagePanel" class="mentions usage-panel" role="dialog" aria-label="Usage in this room" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions" aria-expanded="false"></textarea>
         <div class="composerbar">
           <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${icon("mention")}</button>
-          <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select>${icon("chevronDown")}</label>
-          <label class="picker" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select>${icon("chevronDown")}</label>
-          <label class="picker" id="modePicker"><select id="agentMode" aria-label="Approval mode"></select>${icon("chevronDown")}</label>
+          <button id="commandsButton" class="icon mention-button" type="button" title="Room commands (/)" aria-label="Room commands" aria-haspopup="listbox">${icon("slash")}</button>
+          <span class="model-group" id="modelGroup">
+            <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select></label>
+            <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select></label>
+          </span>
+          <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${icon("gauge")}<span id="usageText"></span></button>
           <span class="spacer"></span>
+          <label class="picker mode" id="modePicker"><span id="modeIcon" class="picker-icon"></span><select id="agentMode" aria-label="Approval mode"></select></label>
           <button id="send" class="send" title="Send (Enter)" aria-label="Send prompt">${icon("send")}</button>
         </div>
       </div>

@@ -292,16 +292,52 @@ export const chatViewStyles = `
     .composer.disabled { opacity: .6; }
     .composer textarea { display: block; width: 100%; min-height: 44px; max-height: 200px; margin: 0; padding: 9px 11px 2px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
     .composer textarea:focus-visible { outline: none; }
-    .composerbar { display: flex; align-items: center; gap: 2px; padding: 4px 5px 5px 6px; }
-    .picker { position: relative; display: inline-flex; align-items: center; min-width: 0; border-radius: 5px; color: var(--muted); }
+    .composerbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 4px 5px 5px 6px; }
+    /* Like Claude Code: model and effort share one pill on the left, the approval mode sits by Send. The controls stay visible, like Codex's, because they apply to the whole room. */
+    .model-group { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 24px; margin-left: 2px; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); }
+    .model-group.hidden { display: none; }
+    .picker { --tint: var(--muted); position: relative; display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 24px; border-radius: 12px; color: var(--muted); transition: background-color var(--fast) ease, color var(--fast) ease; }
     .picker:hover { color: var(--fg); background: var(--hover); }
-    .picker select { min-width: 0; max-width: 140px; height: 24px; padding: 0 18px 0 6px; color: inherit; background: transparent; border: 0; border-radius: 5px; outline: none; cursor: pointer; font-size: 11.5px; text-overflow: ellipsis; appearance: none; -webkit-appearance: none; }
+    .picker select { field-sizing: content; min-width: 0; max-width: 150px; height: 24px; padding: 0 9px; color: inherit; background: transparent; border: 0; border-radius: 12px; outline: none; cursor: pointer; font-size: 11.5px; text-overflow: ellipsis; appearance: none; -webkit-appearance: none; }
     .picker select:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
     .picker select:disabled { cursor: default; }
     .picker:has(select:disabled) { opacity: .55; }
     .picker:has(select:disabled):hover { background: transparent; color: var(--muted); }
-    .picker svg.i { position: absolute; right: 4px; width: 11px; height: 11px; pointer-events: none; }
+    .model-group .picker:first-child { color: var(--fg); }
+    .model-group .picker:first-child select { padding-right: 3px; }
+    .model-group .picker.effort select { padding-left: 3px; }
+    .model-group .picker:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+    .model-group .picker.hidden + .picker.effort select, .model-group .picker:first-child:has(+ .picker.hidden) select { padding: 0 9px; }
+    .picker-icon { display: inline-flex; flex: none; margin-left: 8px; pointer-events: none; }
+    .picker-icon + select { padding-left: 5px; }
+    .picker-icon svg.i { width: 12px; height: 12px; }
+    .picker.mode { margin-right: 4px; }
+    .picker.mode[data-mode="auto-edit"] { --tint: var(--vscode-charts-orange); }
+    .picker.mode[data-mode="plan"] { --tint: var(--vscode-charts-blue); }
+    .picker.mode:is([data-mode="auto-edit"], [data-mode="plan"]) { color: color-mix(in srgb, var(--tint) 62%, var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
+    .picker.mode:is([data-mode="auto-edit"], [data-mode="plan"]):hover { background: color-mix(in srgb, var(--tint) 22%, transparent); }
+    .picker.readonly, .picker.readonly:has(select:disabled) { opacity: 1; }
+    .picker.readonly:hover { color: var(--muted); background: transparent; }
+    .picker.mode.readonly:is([data-mode="auto-edit"], [data-mode="plan"]):hover { color: color-mix(in srgb, var(--tint) 62%, var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
     .picker.hidden { display: none; }
+    button.usage-chip { flex: none; gap: 4px; min-height: 24px; height: 24px; margin-left: 2px; padding: 0 8px 0 6px; color: var(--muted); background: transparent; border-color: transparent; border-radius: 12px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    button.usage-chip:hover:not(:disabled), button.usage-chip[aria-expanded="true"] { color: var(--fg); background: var(--hover); }
+    button.usage-chip svg.i { width: 13px; height: 13px; }
+    button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+    button.usage-chip[hidden] { display: none; }
+    .command-option .mention-name { max-width: none; }
+    .command-option .mention-dir { margin-left: auto; padding-left: 8px; text-align: right; }
+    .usage-panel { padding: 10px 12px; font-size: 12.5px; }
+    .usage-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+    .usage-limit { color: var(--muted); font-size: 11.5px; }
+    .usage-rows { display: grid; gap: 1px; }
+    .usage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 24px; }
+    .usage-row.total { margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--line); font-weight: 600; }
+    .usage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .usage-value { flex: none; color: var(--muted); font-size: 11.5px; }
+    .usage-row.total .usage-value { color: var(--fg); }
+    .usage-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .usage-foot button { flex: none; min-height: 22px; padding: 1px 8px; font-size: 11.5px; }
     .picker select option { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); }
     .composerbar .spacer { flex: 1; }
     .composerbar button.mention-button { width: 24px; min-height: 24px; color: var(--muted); }
@@ -315,7 +351,7 @@ export const chatViewStyles = `
     .mention-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mention-dir { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
     .mention-empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
-    button.send { width: 26px; min-height: 26px; padding: 0; border-radius: 50%; }
+    button.send { flex: none; width: 26px; min-height: 26px; padding: 0; border-color: transparent; border-radius: 50%; }
     button.send svg.i { width: 15px; height: 15px; stroke-width: 1.8; }
     button.send.stopping { color: var(--bg); background: var(--fg); }
     button.send.stopping:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 82%, var(--bg)); }
@@ -327,6 +363,18 @@ export const chatViewStyles = `
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes breathe { 50% { opacity: .4; } }
     @keyframes flash { 0%, 100% { box-shadow: 0 0 0 1px var(--focus); } 40% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 35%, transparent); } }
+    /* In a narrow sidebar the mode shows only its icon (still tinted); the menu still opens from it. */
+    @container (max-width: 360px) {
+      .picker.mode { justify-content: center; width: 26px; }
+      .picker.mode .picker-icon { margin: 0; }
+      .picker.mode select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
+      button.usage-chip svg.i { display: none; }
+      button.usage-chip { padding: 0 6px; }
+      /* Typing @ still mentions a file, and the / menu offers it too. */
+      .composerbar button.mention-button#mention { display: none; }
+      .model-group .picker:first-child select { padding-left: 8px; }
+      .model-group .picker.effort select { padding-right: 8px; }
+    }
     @container (max-width: 340px) {
       .agent-name { display: none; }
       .room { min-width: 10ch; }

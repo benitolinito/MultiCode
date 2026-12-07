@@ -4,6 +4,8 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## 0.4.16
 
+- **Room features in the message box.** Press **/** (or type `/` in an empty message) for a menu of the room's features: usage, prompt limits, opening a pull request, reviewing or undoing changes, stopping the agent, copying the invite, and logs. A usage chip next to the model shows your prompts against the room's limit, or for the host what the room has cost so far; click it to see everyone's prompts, tokens, and cost.
+- **A tidier message box.** Model and reasoning level share one compact pill, and the approval mode sits by Send with its own icon; Auto-edit and Plan are tinted so everyone notices them. Participants see the host's mode as a label rather than a menu they can't open. In a narrow sidebar the mode shrinks to its icon.
 - Thinking now says what the agent is thinking about. While it thinks, the step reads like "Planning the fix…"; afterwards it folds to "Thought · Planning the fix" with the time spent thinking. Click it to read the whole thought. The terminal UI matches: "✻ Thought for 12s · Planning the fix", with `/thinking` to print the latest thought in full.
 
 ## 0.4.15

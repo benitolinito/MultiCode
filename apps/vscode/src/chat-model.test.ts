@@ -28,6 +28,24 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Prompt limit removed" });
   });
 
+  it("puts your prompts against the limit, or the room's cost, in the composer's usage chip", () => {
+    const participantModel = new ChatModel();
+    participantModel.start("join");
+    participantModel.handle(roomWithGrace({ promptLimit: 5 }));
+    expect(participantModel.snapshot().usageBadge).toEqual({ text: "0/5", title: "You've used 0 of your 5 prompts in this room; 5 left." });
+    participantModel.handle({ type: "room.usage", usage: [{ name: grace.name, prompts: 4, tokens: 2_000, costUsd: 0.02 }], promptLimit: 5 });
+    expect(participantModel.snapshot().usageBadge).toMatchObject({ text: "4/5", warn: true });
+    expect(participantModel.snapshot().participants.find((person) => person.self)?.name).toBe("Grace");
+
+    // The host isn't limited, so the chip shows what the room has cost; nothing until a prompt has run.
+    const hostModel = new ChatModel();
+    hostModel.start("host");
+    hostModel.handle({ ...roomWithGrace({ promptLimit: 5 }), selfId: "host" } as RoomServerMessage);
+    expect(hostModel.snapshot().usageBadge).toBeUndefined();
+    hostModel.handle({ type: "room.usage", usage: [{ name: host.name, prompts: 2, tokens: 9_000, costUsd: 0.12 }, { name: grace.name, prompts: 1, tokens: 1_000 }], promptLimit: 5 });
+    expect(hostModel.snapshot().usageBadge).toEqual({ text: "≈$0.12", title: "This room so far: 3 prompts · 10k tokens · ≈$0.12" });
+  });
+
   it("alerts this person about their own finished prompt and mentions, not everyone's", () => {
     const model = new ChatModel();
     model.start("join");
@@ -79,7 +97,7 @@ describe("ChatModel", () => {
     model.handle({ type: "participant.joined", participant: liveConnection });
 
     expect(model.snapshot().participants).toEqual([
-      { name: "Ada", host: true, synced: true },
+      { name: "Ada", host: true, synced: true, self: true },
       { name: "benlin", host: false, synced: true },
     ]);
     expect(model.snapshot().timeline.filter((item) => /benlin (joined|left)/.test(item.text))).toEqual([

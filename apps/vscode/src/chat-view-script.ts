@@ -6,7 +6,7 @@
 export function chatViewScript(squareLogoUri: string): string {
   return `
     const vscode = acquireVsCodeApi();
-    const ids = ['progress','announcer','dot','back','room','agentName','people','queue','pending','conversation','composer','prompt','model','effort','agentMode','modelPicker','effortPicker','modePicker','send','copy','stop','output','mention','mentions'];
+    const ids = ['progress','announcer','dot','back','room','agentName','people','queue','pending','conversation','composer','prompt','model','effort','agentMode','modelPicker','effortPicker','modePicker','modeIcon','send','copy','stop','output','mention','mentions','commands','commandsButton','usagePanel','usageChip','usageText','modelGroup'];
     const elements = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
     let state = { connection: 'idle', participants: [], queue: [], activeTurnIds: [], timeline: [] };
     const savedComposer = vscode.getState() || {};
@@ -50,6 +50,12 @@ export function chatViewScript(squareLogoUri: string): string {
       edit: '<path d="m2.75 11.25-.5 2.5 2.5-.5 7.9-7.9-2-2zM9.6 4.4l2 2"/>',
       agent: '<circle cx="8" cy="5.5" r="2.5"/><path d="M3.5 13.5c.6-2.3 2.4-3.6 4.5-3.6s3.9 1.3 4.5 3.6"/>',
       tool: '<path d="M10.2 2.4a3.2 3.2 0 0 0-3.9 4.1L2.6 10.2a1.3 1.3 0 0 0 1.8 1.8l3.7-3.7a3.2 3.2 0 0 0 4.1-3.9l-1.9 1.9-1.6-.4-.4-1.6z"/>',
+      autoEdit: '<path d="m3 4 4 4-4 4M8.5 4l4 4-4 4"/>',
+      gauge: '<path d="M2.6 11.5a5.6 5.6 0 1 1 10.8 0"/><path d="m8 9.5 2.4-3"/>',
+      limit: '<circle cx="8" cy="8" r="6.25"/><path d="M3.6 12.4l8.8-8.8"/>',
+      pullRequest: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V6.5A2 2 0 0 0 9.5 4.5H7M8.5 3 7 4.5 8.5 6"/>',
+      link: '<path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8"/>',
+      logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
       plan: '<path d="M5.5 4h7.5M5.5 8h7.5M5.5 12h7.5"/><circle cx="2.75" cy="4" r=".6"/><circle cx="2.75" cy="8" r=".6"/><circle cx="2.75" cy="12" r=".6"/>',
       shield: '<path d="M8 1.75 13.25 4v3.6c0 3-2 5-5.25 6.65C4.75 12.6 2.75 10.6 2.75 7.6V4z"/><path d="m5.75 8 1.6 1.6 3-3.2"/>',
       question: '<circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.7.6c0 1.3-1.9 1.6-1.9 2.8M8 11.6v.1"/>',
@@ -402,6 +408,7 @@ export function chatViewScript(squareLogoUri: string): string {
       elements.effort.value = selectedEffort;
       elements.effort.title = 'Reasoning: ' + (efforts.find(option => option.reasoningEffort === selectedEffort)?.description || effortLabel(selectedEffort));
       elements.effortPicker.classList.toggle('hidden', config?.capabilities?.effortSelection === false || !config);
+      elements.modelGroup.classList.toggle('hidden', elements.modelPicker.classList.contains('hidden') && elements.effortPicker.classList.contains('hidden'));
       elements.model.disabled = !enabled;
       elements.effort.disabled = !enabled || !efforts.length;
 
@@ -413,6 +420,12 @@ export function chatViewScript(squareLogoUri: string): string {
       elements.agentMode.value = config?.permissionMode || 'ask';
       elements.agentMode.title = (modeTitles[config?.permissionMode] || 'Approval mode') + (isHost ? '' : ' (the host sets this)');
       elements.agentMode.disabled = !enabled || !isHost;
+      // The mode applies to everyone, so it leads the row with its own icon, and the riskier modes are tinted.
+      const mode = config?.permissionMode || 'ask';
+      elements.modePicker.dataset.mode = mode;
+      elements.modeIcon.replaceChildren(icon({ ask: 'shield', 'auto-edit': 'autoEdit', plan: 'plan' }[mode] || 'shield'));
+      // Participants see the host's mode as a plain label rather than a menu they can't open.
+      elements.modePicker.classList.toggle('readonly', enabled && !isHost);
       rememberComposer();
     }
 
@@ -1070,6 +1083,10 @@ export function chatViewScript(squareLogoUri: string): string {
         : state.canManageQueue === false && state.mode !== 'host'
           ? 'You can watch this room; prompting is off for you'
           : busy ? 'Queue a prompt for ' + agentName() + '…' : 'Ask ' + agentName() + ' or describe a change…';
+      elements.commandsButton.disabled = !enabled;
+      if (!enabled) { closeCommands(); closeUsage(); }
+      renderUsageChip();
+      if (!elements.usagePanel.hidden) renderUsagePanel();
       updateSendButton();
     }
 
@@ -1204,14 +1221,154 @@ export function chatViewScript(squareLogoUri: string): string {
       elements.prompt.focus();
       insertPromptText(start, elements.prompt.selectionEnd, (before && !/\\s$/.test(before) ? ' ' : '') + '@');
     });
-    elements.prompt.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== elements.prompt) closeMentions(); }, 0));
+    elements.prompt.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== elements.prompt) { closeMentions(); closeCommands(); } }, 0));
     elements.prompt.addEventListener('click', updateMentions);
+
+    // The / menu: the room's features (usage, limits, pull requests…) without leaving the composer, as in Claude Code.
+    const commandMenu = { open: false, typed: false, query: '', items: [], active: 0 };
+    function roomCommands() {
+      const host = state.mode === 'host';
+      return [
+        { id: 'usage', label: 'Usage', detail: 'Prompts, tokens, and cost per person', icon: 'gauge', run: () => openUsage() },
+        host && { id: 'limit', label: 'Limit prompts', detail: state.promptLimit ? 'Now ' + state.promptLimit + ' per participant' : 'Cap prompts per participant', icon: 'limit', run: () => post('setPromptLimit') },
+        host && { id: 'pr', label: 'Open pull request', detail: 'A draft with the room’s changes', icon: 'pullRequest', run: () => post('openPullRequest') },
+        { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
+        host && state.undoableTurnId && { id: 'undo', label: 'Undo last turn', detail: 'Put back the files it changed', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
+        canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
+        { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
+        host && { id: 'invite', label: 'Copy invite', detail: 'Share the room', icon: 'link', run: () => post('copyInvite') },
+        { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
+      ].filter(Boolean);
+    }
+    function closeCommands() {
+      if (!commandMenu.open && elements.commands.hidden) return;
+      commandMenu.open = false;
+      elements.commands.hidden = true;
+      elements.commands.replaceChildren();
+      elements.commandsButton.setAttribute('aria-expanded', 'false');
+      elements.prompt.setAttribute('aria-expanded', 'false');
+      elements.prompt.removeAttribute('aria-activedescendant');
+    }
+    function renderCommands() {
+      const query = commandMenu.query.toLowerCase();
+      // Commands whose name starts with what was typed come first, so /pr is the pull request, not "Limit prompts".
+      commandMenu.items = roomCommands()
+        .filter(item => !query || item.id.startsWith(query) || item.label.toLowerCase().split(' ').some(word => word.startsWith(query)))
+        .sort((a, b) => Number(Boolean(query) && b.id.startsWith(query)) - Number(Boolean(query) && a.id.startsWith(query)));
+      // A prompt that merely starts with "/" (a path, say) isn't swallowed by the menu.
+      if (commandMenu.typed && !commandMenu.items.length) { closeCommands(); return; }
+      commandMenu.active = Math.min(commandMenu.active, Math.max(0, commandMenu.items.length - 1));
+      elements.commands.replaceChildren();
+      commandMenu.items.forEach((item, index) => {
+        const option = node('div', 'mention-option command-option');
+        option.id = 'command-' + index;
+        option.setAttribute('role', 'option');
+        option.append(icon(item.icon), node('span', 'mention-name', item.label), node('span', 'mention-dir', item.detail));
+        option.addEventListener('mousedown', event => { event.preventDefault(); runCommand(item); });
+        option.addEventListener('mousemove', () => { if (commandMenu.active !== index) { commandMenu.active = index; highlightCommand(); } });
+        elements.commands.append(option);
+      });
+      commandMenu.open = true;
+      elements.commands.hidden = false;
+      elements.commandsButton.setAttribute('aria-expanded', 'true');
+      elements.prompt.setAttribute('aria-expanded', 'true');
+      highlightCommand();
+    }
+    function highlightCommand() {
+      for (const option of elements.commands.querySelectorAll('.command-option')) option.setAttribute('aria-selected', String(option.id === 'command-' + commandMenu.active));
+      const active = document.getElementById('command-' + commandMenu.active);
+      if (active) { elements.prompt.setAttribute('aria-activedescendant', active.id); active.scrollIntoView({ block: 'nearest' }); }
+    }
+    function openCommands(typed) {
+      if (state.connection !== 'connected') return;
+      closeMentions(); closeUsage();
+      commandMenu.typed = typed; commandMenu.active = 0;
+      commandMenu.query = typed ? elements.prompt.value.slice(1) : '';
+      renderCommands();
+    }
+    function runCommand(item) {
+      if (commandMenu.typed) { elements.prompt.value = ''; elements.prompt.style.height = ''; updateSendButton(); }
+      closeCommands();
+      elements.prompt.focus();
+      item.run();
+    }
+    function updateTypedCommand() {
+      const value = elements.prompt.value;
+      if (/^\\/[a-z-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
+      else if (commandMenu.typed) closeCommands();
+    }
+    function commandKeydown(event) {
+      if (!commandMenu.open || event.isComposing) return false;
+      const count = commandMenu.items.length;
+      if (event.key === 'ArrowDown' && count) { commandMenu.active = (commandMenu.active + 1) % count; highlightCommand(); }
+      else if (event.key === 'ArrowUp' && count) { commandMenu.active = (commandMenu.active - 1 + count) % count; highlightCommand(); }
+      else if ((event.key === 'Enter' || event.key === 'Tab') && count && !event.shiftKey) runCommand(commandMenu.items[commandMenu.active]);
+      else if (event.key === 'Escape') closeCommands();
+      else return false;
+      event.preventDefault();
+      return true;
+    }
+    elements.commandsButton.addEventListener('mousedown', event => event.preventDefault());
+    elements.commandsButton.addEventListener('click', () => { if (commandMenu.open) closeCommands(); else { elements.prompt.focus(); openCommands(false); } });
+
+    // Usage: everyone can see what each person has used; the chip in the composer opens it.
+    function renderUsageChip() {
+      const badge = state.connection === 'connected' ? state.usageBadge : undefined;
+      elements.usageChip.hidden = !badge;
+      if (!badge) return;
+      elements.usageText.textContent = badge.text;
+      elements.usageChip.title = badge.title + ' Click for details.';
+      elements.usageChip.setAttribute('aria-label', badge.title);
+      elements.usageChip.classList.toggle('warn', Boolean(badge.warn));
+    }
+    function renderUsagePanel() {
+      const people = (state.participants || []).filter(person => person.usage);
+      const head = node('div', 'usage-head');
+      head.append(node('strong', '', 'Usage'), node('span', 'usage-limit', state.promptLimit ? state.promptLimit + ' prompts per participant' : 'No prompt limit'));
+      const rows = node('div', 'usage-rows');
+      if (!people.length) rows.append(node('div', 'mention-empty', 'No prompts have run in this room yet.'));
+      for (const person of people) {
+        const row = node('div', 'usage-row');
+        row.append(node('span', 'usage-name', person.name + (person.self ? ' (you)' : '')), node('span', 'usage-value num', person.usage));
+        rows.append(row);
+      }
+      if (state.usageSummary && people.length > 1) {
+        const total = node('div', 'usage-row total');
+        total.append(node('span', 'usage-name', 'Room'), node('span', 'usage-value num', state.usageSummary));
+        rows.append(total);
+      }
+      const foot = node('div', 'usage-foot');
+      foot.append(node('span', '', 'Cost is an estimate; on a plan it’s the API price.'));
+      if (state.mode === 'host') {
+        const limit = node('button', 'ghost', state.promptLimit ? 'Change limit' : 'Set a limit');
+        limit.addEventListener('click', () => { closeUsage(); post('setPromptLimit'); });
+        foot.append(limit);
+      }
+      elements.usagePanel.replaceChildren(head, rows, foot);
+    }
+    function openUsage() {
+      closeCommands(); closeMentions();
+      renderUsagePanel();
+      elements.usagePanel.hidden = false;
+      elements.usageChip.setAttribute('aria-expanded', 'true');
+    }
+    function closeUsage() {
+      if (elements.usagePanel.hidden) return;
+      elements.usagePanel.hidden = true;
+      elements.usageChip.setAttribute('aria-expanded', 'false');
+    }
+    elements.usageChip.addEventListener('click', () => { if (elements.usagePanel.hidden) openUsage(); else closeUsage(); });
+    document.addEventListener('mousedown', event => {
+      if (!elements.usagePanel.hidden && !elements.usagePanel.contains(event.target) && !elements.usageChip.contains(event.target)) closeUsage();
+    });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && !elements.usagePanel.hidden) { closeUsage(); elements.prompt.focus(); } });
+
 
     function submitPrompt() {
       const text = elements.prompt.value.trim();
       if (!text || state.connection !== 'connected') return;
       post('submit', { text, model: selectedModel || undefined, effort: selectedEffort || undefined });
-      closeMentions();
+      closeMentions(); closeCommands();
       elements.prompt.value = ''; elements.prompt.style.height = ''; updateSendButton();
     }
 
@@ -1220,9 +1377,10 @@ export function chatViewScript(squareLogoUri: string): string {
       elements.prompt.style.height = Math.min(elements.prompt.scrollHeight, 200) + 'px';
       updateSendButton();
       updateMentions();
+      updateTypedCommand();
     });
     elements.prompt.addEventListener('keydown', event => {
-      if (mentionKeydown(event)) return;
+      if (mentionKeydown(event) || commandKeydown(event)) return;
       // Enter while an input method is composing confirms the composition, not the prompt.
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submitPrompt(); }
       else if (event.key === 'Escape' && !elements.prompt.value && canInterrupt()) { event.preventDefault(); post('interrupt'); }

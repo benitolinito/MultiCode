@@ -68,6 +68,7 @@ class MultiCodeController implements vscode.Disposable {
       join: (token) => this.join(token),
       stop: () => this.stop(),
       openPullRequest: () => this.openPullRequest(),
+      setPromptLimit: () => this.setPromptLimit(),
       submit: (text, settings) => this.submitPrompt(text, settings),
       updateAgentSettings: (model, effort) => this.updateAgentSettings(model, effort),
       updateQueuedPrompt: (promptId, text, settings) => this.updateQueuedPrompt(promptId, text, settings),

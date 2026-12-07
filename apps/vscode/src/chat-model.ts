@@ -1,4 +1,4 @@
-import { describeUsage, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
@@ -44,6 +44,8 @@ export interface ParticipantView {
   name: string;
   host: boolean;
   synced: boolean;
+  /** This is you. */
+  self?: boolean;
   /** "4 prompts · 120k tokens · ≈$0.31" */
   usage?: string;
 }
@@ -57,6 +59,8 @@ export interface ChatSnapshot {
   /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
   usageSummary?: string;
   promptLimit?: number;
+  /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
+  usageBadge?: { text: string; title: string; warn?: boolean };
   queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
   activePrompt?: { id: string; name: string; text: string };
   agentConfig?: AgentConfig;
@@ -304,8 +308,21 @@ export class ChatModel {
     }, now);
   }
 
+  private usageBadge(selfName: string | undefined, totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
+    const self = selfName ? [...this.participants.values()].find((participant) => participant.name.toLocaleLowerCase() === selfName) : undefined;
+    const limited = this.promptLimit && this.mode !== "host" && !self?.capabilities.includes("reviewer");
+    if (limited && this.promptLimit) {
+      const used = this.usage.find((entry) => entry.name.toLocaleLowerCase() === selfName)?.prompts ?? 0;
+      const left = Math.max(0, this.promptLimit - used);
+      return { text: `${used}/${this.promptLimit}`, title: `You've used ${used} of your ${promptCount(this.promptLimit)} in this room; ${left} left.`, ...(left <= Math.max(1, Math.floor(this.promptLimit / 5)) ? { warn: true } : {}) };
+    }
+    if (!totals.prompts) return undefined;
+    return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
+  }
+
   snapshot(): ChatSnapshot {
     const byName = new Map<string, ParticipantView>();
+    const selfName = this.selfId ? this.participants.get(this.selfId)?.name.toLocaleLowerCase() : undefined;
     const usageByName = new Map(this.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
     for (const participant of this.participants.values()) {
       const key = participant.name.toLocaleLowerCase();
@@ -316,10 +333,12 @@ export class ChatModel {
         name: participant.name,
         host,
         synced: Boolean(current?.synced || participant.synced),
+        ...(key === selfName ? { self: true } : {}),
         ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
       });
     }
     const totals = usageTotals(this.usage);
+    const usageBadge = this.usageBadge(selfName, totals);
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
@@ -328,6 +347,7 @@ export class ChatModel {
       participants: [...byName.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name)),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
       ...(this.promptLimit ? { promptLimit: this.promptLimit } : {}),
+      ...(usageBadge ? { usageBadge } : {}),
       queue: this.queue.map((prompt) => promptView(prompt, this.selfId)),
       ...(this.activePrompt ? { activePrompt: promptView(this.activePrompt, this.selfId) } : {}),
       ...(this.agentConfig ? { agentConfig: this.cloneAgentConfig(this.agentConfig) } : {}),
