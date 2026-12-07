@@ -6,6 +6,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 - Rooms use a new protocol (v3). The host now runs the room (queue, roles, approvals, and settings) and the relay only forwards encrypted frames, so it no longer sees participant names, queue activity, or turn boundaries. Every frame is encrypted and checked against replay, and joining requires proving you hold the invitation secret. Rooms hosted directly on your local network are now encrypted too. Hosts and participants must update together; older versions are told to update.
 - A wrong invitation secret now says so clearly instead of failing silently.
+- The public relay moved to `wss://multicode-relay.blin97198.workers.dev` (Cloudflare). If you set `multicode.relayUrl` to the old `wss://multicode.luisagd.com`, clear the setting.
 - Redesigned the sidebar in the style of familiar agent sidebars. Each prompt is a bubble showing who asked and when, with a color per person. Agent replies are plain text. Each burst of agent work collapses into one line (for example "Read 2 files, edited 1 file · 1m 4s") that opens to show every step with its duration. Changed files appear as a compact row with per-file diffs, and queued prompts sit in an "Up next" tray above the composer. Everything follows your VS Code theme, including light and high-contrast themes.
 - Approvals and agent questions are highlighted while pending, and a "decisions waiting" button jumps to any that have scrolled out of view.
 - Plan approvals now show the plan itself.

@@ -12,7 +12,7 @@
 
 export const pipeProtocolVersion = 3 as const;
 /** The public relay. The VS Code `multicode.relayUrl` setting's default in apps/vscode/package.json must match. */
-export const publicRelayUrl = "wss://multicode.luisagd.com";
+export const publicRelayUrl = "wss://multicode-relay.blin97198.workers.dev";
 /** Largest WebSocket message the relay accepts, in bytes. */
 export const maxPipeFrameBytes = 256 * 1024;
 /** Five bytes of opcode and connection number precede host ↔ relay data. */

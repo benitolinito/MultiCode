@@ -211,8 +211,12 @@ export class Room extends DurableObject<Env> {
     else if (attachment.role === "participant") this.fromParticipant(socket, attachment.conn, message);
   }
 
-  override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
-    try { socket.close(); } catch { /* already closed */ }
+  override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
+    // Complete the close handshake, repeating the client's code and reason where the runtime allows it.
+    try {
+      if (code === 1000 || (code >= 3000 && code <= 4999)) socket.close(code, reason);
+      else socket.close();
+    } catch { /* already closed */ }
     await this.disconnected(socket, code);
   }
 

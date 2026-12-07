@@ -281,7 +281,7 @@
         },
         "multicode.relayUrl": {
           "type": "string",
-          "default": "wss://multicode.luisagd.com",
+          "default": "wss://multicode-relay.blin97198.workers.dev",
           "description": "WebSocket relay used when hosting or joining rooms."
         }
       }

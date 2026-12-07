@@ -4,14 +4,14 @@
 
 MultiCode lets a team co-prompt one Codex or Claude session running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
 
-The public relay defaults to `wss://multicode.luisagd.com`, so the normal workflow uses short room codes instead of network configuration or accounts.
+The public relay defaults to `wss://multicode-relay.blin97198.workers.dev`, so the normal workflow uses short room codes instead of network configuration or accounts.
 
 Only the host needs the repository, Git, and the selected coding-agent CLI. Participants can join from VS Code or the MultiCode CLI without cloning the project.
 
 ## How it works
 
 ```text
-Host + Agent ── outbound WSS ──▶ multicode.luisagd.com ◀── outbound WSS ── Collaborator
+Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀── outbound WSS ── Collaborator
 ```
 
 - The host runs the room: the prompt queue, roles, approvals, and the single authoritative checkout and its workspace commits.
