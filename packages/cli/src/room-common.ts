@@ -13,6 +13,7 @@ import {
 } from "@multicode/workspace";
 import { type AgentLaunchOptions } from "./agent.js";
 import { out } from "./output.js";
+import { decodeUiInput, uiEventsEnabled } from "./ui-events.js";
 
 export const execFileAsync = promisify(execFile);
 export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? publicRelayUrl;
@@ -33,7 +34,7 @@ export async function prepareRoom(dryRun = false, includeSensitive = false): Pro
   const tracked = (await execFileAsync("git", ["-C", repository.root, "ls-files", "-z"], { encoding: "utf8" })).stdout.split("\0").filter(Boolean);
   const sensitive = tracked.filter(isSensitiveWorkspacePath);
   if (sensitive.length && !includeSensitive) throw new Error(`Tracked sensitive files require explicit confirmation: ${sensitive.slice(0, 5).join(", ")}. Re-run with --include-sensitive only if every participant may receive them.`);
-  console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
   if (repository.dirty) throw new Error("Commit or stash all tracked and untracked changes before starting a room");
   if (repository.operationInProgress) throw new Error("Finish the current Git operation before creating a room");
   if (dryRun) {
@@ -43,15 +44,15 @@ export async function prepareRoom(dryRun = false, includeSensitive = false): Pro
   }
 
   const roomId = randomUUID().split("-")[0] as string;
-  console.log(out.success(`${out.label("Workspace")} ${out.value(repository.root)}`));
-  console.log(out.success(`${out.label("Branch")} ${out.value(repository.branch ?? "detached HEAD")}`));
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label("Workspace")} ${out.value(repository.root)}`));
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label("Branch")} ${out.value(repository.branch ?? "detached HEAD")}`));
   return { roomId, workspacePath: repository.root, baseCommit: repository.head };
 }
 
 export async function prepareHostedWorkspace(roomId: string): Promise<DirectHostedWorkspace> {
   const room = await prepareDirectHostedWorkspace({ cwd: process.cwd(), roomId });
-  console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
-  console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
   return room;
 }
 
@@ -91,8 +92,9 @@ export function remoteUrl(base: string, path: string): URL {
 
 export function promptInput(onLine: (line: string) => void): Interface {
   const input = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+  const structured = uiEventsEnabled();
   input.on("line", (line) => {
-    const text = line.trim();
+    const text = (structured ? decodeUiInput(line) : line).trim();
     if (text) onLine(text);
   });
   return input;

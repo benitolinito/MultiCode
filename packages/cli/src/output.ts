@@ -1,6 +1,7 @@
 import chalk, { chalkStderr } from "chalk";
 import { canonicalRoomCode, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
+import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 
 export let activeAgentDisplayName = "Agent";
 export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = name; }
@@ -36,6 +37,8 @@ export function finishAssistantMessage(itemId: string, completedText?: string): 
 }
 
 export function printAgentEvent(event: AgentEvent): void {
+  // The interactive UI receives agent events as room messages instead.
+  if (uiEventsEnabled()) return;
   switch (event.type) {
     case "agent.reasoning.delta":
       if (!streamingReasoningItems.has(event.itemId)) {
@@ -110,6 +113,7 @@ export function printAgentEvent(event: AgentEvent): void {
 }
 
 export function printRoomMessage(message: RoomServerMessage, includeAgent = true): void {
+  if (uiEventsEnabled()) { emitUiEvent({ kind: "room", message }); return; }
   switch (message.type) {
     case "room.welcome":
       console.log(out.success(`${out.label("Joined room")} ${out.value(canonicalRoomCode(message.roomId) ?? message.roomId)}`));

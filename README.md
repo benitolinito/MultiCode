@@ -117,8 +117,14 @@ ANTHROPIC_API_KEY=... multicode doctor --agent claude
 ```
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
-launcher to host with Codex or Claude, or paste a room token to join. The existing
-subcommands remain available for scripts and direct invocation.
+launcher to host with Codex or Claude, or paste a room token to join. Inside a room,
+everyone's prompts are labelled with who sent them, the agent's replies render as
+Markdown, and each command or tool call collapses to a short result. Approvals and
+agent questions appear as prompts you answer with a key, queued prompts wait in an
+"Up next" tray, and a status line shows the agent, model, room code, and who is
+connected. Type `/` for commands, press Esc to stop the agent, and press Ctrl+C
+twice to leave. The existing subcommands remain available for scripts and direct
+invocation.
 
 ```bash
 multicode

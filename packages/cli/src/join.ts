@@ -15,6 +15,7 @@ import WebSocket from "ws";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
+import { uiEventsEnabled } from "./ui-events.js";
 
 async function openRoomSocket(url: URL): Promise<WebSocket> {
   let announced = false;
@@ -44,6 +45,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   const socket = await openRoomSocket(invite.joinUrl);
   keepAlive(socket);
   let joined = false;
+  let lastNotice = "";
   let input: Interface | undefined;
   const send = (message: RoomClientMessage): void => {
     if (socket.readyState !== WebSocket.OPEN || !session.accepted) { console.error(err.warning("Not connected; that was not sent.")); return; }
@@ -55,7 +57,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
     input = promptInput((text) => {
       const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
       if (approval) { send({ type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision: approval[2] as "accept" | "decline" | "cancel" }); return; }
-      if (text === "/stop") { send({ type: "agent.interrupt.request" }); return; }
+      if (text === "/stop" || text === "/interrupt") { send({ type: "agent.interrupt.request" }); return; }
       if (text.startsWith("/answer ")) {
         try {
           const answer = structuredAnswerCommand(text);
@@ -75,7 +77,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
         let notice: ParticipantControl;
         try { notice = JSON.parse(data.toString()) as ParticipantControl; } catch { return; }
         if (notice.t === "host") console.error(notice.status === "away" ? err.warning("The host's connection dropped; waiting for it to resume…") : err.success("The host is back."));
-        else console.error(err.error(notice.message));
+        else { lastNotice = notice.message; console.error(err.error(notice.message)); }
         return;
       }
       let result: ReturnType<ParticipantSession["receive"]>;
@@ -96,7 +98,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
         if (message.type === "room.welcome" && !joined) {
           joined = true;
           if (options.bootstrapOnly) { socket.close(1000, "Room connection handed off"); return; }
-          console.log(out.muted(options.viewer ? "Following the shared agent session." : "Type a prompt and press Enter to add it to the shared queue. /stop stops the current turn."));
+          if (!uiEventsEnabled()) console.log(out.muted(options.viewer ? "Following the shared agent session." : "Type a prompt and press Enter to add it to the shared queue. /stop stops the current turn."));
           startPromptInput();
         }
         if (message.type === "room.error" && message.fatal) socket.close(1000, "Room ended");
@@ -104,7 +106,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
     });
     socket.once("close", (code, reason) => {
       input?.close();
-      if (!(options.bootstrapOnly && joined)) console.error(`\n${err.warning(`Disconnected from room${reason.length ? `: ${reason.toString()}` : ` (code ${code})`}`)}`);
+      if (!(options.bootstrapOnly && joined) && reason.toString() !== lastNotice) console.error(`\n${err.warning(`Disconnected from room${reason.length ? `: ${reason.toString()}` : ` (code ${code})`}`)}`);
       resolve();
     });
   });

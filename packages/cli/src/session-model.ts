@@ -1,0 +1,369 @@
+import {
+  canonicalRoomCode,
+  type AgentConfig,
+  type AgentEvent,
+  type AgentQuestion,
+  type QueuedPrompt,
+  type RoomParticipant,
+  type WorkspaceDiffFile,
+} from "@multicode/protocol";
+import { workspaceActionSummary } from "./output.js";
+import type { UiEvent } from "./ui-events.js";
+
+type Distribute<T> = T extends unknown ? T & { id: number } : never;
+
+/** One finished entry in the scrollback. Entries are only ever appended. */
+export type TranscriptItem = Distribute<
+  | { kind: "banner"; title: string; cwd?: string }
+  | { kind: "log"; level: LogLevel; text: string }
+  | { kind: "invite"; token: string; command: string; localOnly?: boolean }
+  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
+  | { kind: "message"; text: string }
+  | { kind: "thinking"; text: string }
+  | { kind: "tool"; name: string; detail: string; status: ToolStatus; output: string; durationMs?: number }
+  | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped"; text: string }
+  | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
+  | { kind: "turn"; durationMs?: number; status?: string }
+  | { kind: "event"; tone: "muted" | "warning" | "error"; text: string }
+  | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
+  | { kind: "help"; commands: SlashCommand[] }
+>;
+
+export type LogLevel = "info" | "success" | "warning" | "error";
+export type ToolStatus = "completed" | "failed" | "interrupted";
+export type Connection = "starting" | "connected" | "reconnecting" | "ended";
+
+export interface RunningTool { itemId: string; name: string; detail: string; startedAt: number; output: string }
+export interface PendingApproval { requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean }
+export interface PendingQuestion { requestId: string; questions: AgentQuestion[] }
+
+export interface SessionState {
+  transcript: TranscriptItem[];
+  nextId: number;
+  role?: "host" | "participant";
+  selfId?: string;
+  roomCode?: string;
+  participants: RoomParticipant[];
+  agent?: AgentConfig;
+  queue: QueuedPrompt[];
+  activePrompt: QueuedPrompt | null;
+  turnStartedAt?: number;
+  streaming: Array<{ itemId: string; turnId: string; text: string }>;
+  thinking?: { itemId: string; text: string };
+  tools: RunningTool[];
+  approvals: PendingApproval[];
+  questions: PendingQuestion[];
+  connection: Connection;
+  invite?: { token: string; command: string; localOnly?: boolean };
+}
+
+export interface SlashCommand { name: string; args?: string; description: string; hostOnly?: boolean }
+
+export const slashCommands: SlashCommand[] = [
+  { name: "/help", description: "Show the commands you can use" },
+  { name: "/stop", description: "Stop the agent's current turn" },
+  { name: "/undo", description: "Undo the files the agent changed in its last turn", hostOnly: true },
+  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
+  { name: "/participants", description: "List who is in the room and what they can do" },
+  { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", hostOnly: true },
+  { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", hostOnly: true },
+  { name: "/invite", description: "Show the invite again", hostOnly: true },
+  { name: "/quit", description: "Leave the room" },
+];
+
+export function availableCommands(state: Pick<SessionState, "role" | "agent">): SlashCommand[] {
+  return slashCommands.filter((command) => {
+    if (command.hostOnly && state.role !== "host") return false;
+    if (command.name === "/mode" && !state.agent?.permissionMode) return false;
+    return true;
+  });
+}
+
+export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
+  const state: SessionState = { transcript: [], nextId: 1, participants: [], queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
+  return banner ? append(state, { kind: "banner", ...banner }) : state;
+}
+
+type NewItem = TranscriptItem extends infer T ? T extends unknown ? Omit<T, "id"> : never : never;
+
+export function append(state: SessionState, ...items: NewItem[]): SessionState {
+  if (!items.length) return state;
+  let nextId = state.nextId;
+  const added = items.map((item) => ({ ...item, id: nextId++ }) as TranscriptItem);
+  return { ...state, transcript: [...state.transcript, ...added], nextId };
+}
+
+export function self(state: SessionState): RoomParticipant | undefined {
+  return state.participants.find((participant) => participant.id === state.selfId);
+}
+
+export function can(state: SessionState, capability: "prompter" | "reviewer"): boolean {
+  if (state.role === "host") return true;
+  const capabilities = self(state)?.capabilities ?? [];
+  return capabilities.includes(capability) || capabilities.includes("host");
+}
+
+const maxToolOutput = 8_000;
+const tail = (value: string): string => value.length > maxToolOutput ? value.slice(-maxToolOutput) : value;
+
+/** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. */
+export function applyLogLine(state: SessionState, raw: string): SessionState {
+  const line = raw.replace(/\s+$/, "");
+  if (!line.trim()) return state;
+  const symbol = line.trimStart()[0];
+  const level: LogLevel = symbol === "✓" ? "success" : symbol === "!" ? "warning" : symbol === "✗" ? "error" : "info";
+  const text = level === "info" && symbol !== "■" ? line.trim() : line.trimStart().slice(1).trim();
+  let connection = state.connection;
+  if (/interrupted; resuming|unavailable; waiting|connection dropped|waiting for it to resume/i.test(text)) connection = "reconnecting";
+  else if (/^room resumed|host is back/i.test(text)) connection = "connected";
+  return append({ ...state, connection }, { kind: "log", level, text });
+}
+
+export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now()): SessionState {
+  switch (event.kind) {
+    case "hosting":
+      return append({
+        ...state,
+        role: "host",
+        selfId: event.self.id,
+        roomCode: event.roomCode,
+        participants: [event.self, ...state.participants.filter((participant) => participant.id !== event.self.id)],
+        ...(event.agentConfig ? { agent: event.agentConfig } : {}),
+        connection: "connected",
+      }, { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` });
+    case "invite": {
+      const invite = { token: event.token, command: event.command, ...(event.localOnly ? { localOnly: true } : {}) };
+      return append({ ...state, invite }, { kind: "invite", ...invite });
+    }
+    case "room":
+      return applyRoomMessage(state, event.message, now);
+  }
+}
+
+function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
+  switch (message.type) {
+    case "room.welcome": {
+      const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
+      const others = message.participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name);
+      const next: SessionState = {
+        ...state,
+        role: "participant",
+        selfId: message.selfId,
+        roomCode,
+        participants: message.participants,
+        queue: message.queue,
+        activePrompt: message.activePrompt,
+        ...(message.activePrompt ? { turnStartedAt: now } : {}),
+        ...(message.agentConfig ? { agent: message.agentConfig } : {}),
+        connection: "connected",
+      };
+      const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
+      if (message.activePrompt) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
+      return append(next, ...items);
+    }
+    case "participant.joined": {
+      const participants = [...state.participants.filter((participant) => participant.id !== message.participant.id), message.participant];
+      return append({ ...state, participants }, { kind: "event", tone: "muted", text: `${message.participant.name} joined${roleSuffix(message.participant)}` });
+    }
+    case "participant.left":
+      return append({ ...state, participants: state.participants.filter((participant) => participant.id !== message.participantId) }, { kind: "event", tone: "muted", text: `${message.name} left` });
+    case "participant.capabilities": {
+      const participants = state.participants.map((participant) => participant.id === message.participantId ? { ...participant, capabilities: message.capabilities } : participant);
+      const changed = participants.find((participant) => participant.id === message.participantId);
+      return changed ? append({ ...state, participants }, { kind: "event", tone: "muted", text: `${changed.id === state.selfId ? "You are" : `${changed.name} is`} now ${roleName(changed)}` }) : { ...state, participants };
+    }
+    case "prompt.queued":
+      if (state.activePrompt?.promptId === message.prompt.promptId || state.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) return state;
+      return { ...state, queue: [...state.queue, message.prompt] };
+    case "prompt.updated":
+      return { ...state, queue: state.queue.map((prompt) => prompt.promptId === message.prompt.promptId ? message.prompt : prompt) };
+    case "prompt.removed":
+      return { ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.promptId) };
+    case "prompt.steered":
+      return append(
+        { ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) },
+        { kind: "prompt", author: message.prompt.participantName, self: message.prompt.participantId === state.selfId, text: message.prompt.text, steered: true },
+      );
+    case "prompt.started":
+      return append(
+        { ...state, activePrompt: message.prompt, turnStartedAt: now, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) },
+        { kind: "prompt", author: message.prompt.participantName, self: message.prompt.participantId === state.selfId, text: message.prompt.text },
+      );
+    case "agent.config": {
+      const previous = state.agent?.permissionMode;
+      const next = { ...state, agent: message.config };
+      return previous && message.config.permissionMode && previous !== message.config.permissionMode
+        ? append(next, { kind: "event", tone: "muted", text: `Approval mode is now ${message.config.permissionMode}` })
+        : next;
+    }
+    case "agent.interrupt.requested":
+      return append(state, { kind: "event", tone: "warning", text: `${message.participantId === state.selfId ? "You" : message.name} stopped the turn` });
+    case "agent.event":
+      return applyAgentEvent(state, message.event, now);
+    case "workspace.diff":
+      return appendDiff(state, message.diff.files, message.diff.text, message.diff.additions, message.diff.deletions);
+    case "room.error":
+      return append(state, { kind: "log", level: "error", text: message.message });
+    default:
+      return state;
+  }
+}
+
+function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): SessionState {
+  switch (event.type) {
+    case "turn.started":
+      return state.turnStartedAt ? state : { ...state, turnStartedAt: now };
+    case "agent.message.delta": {
+      const current = state.streaming.find((item) => item.itemId === event.itemId);
+      const streaming = current
+        ? state.streaming.map((item) => item.itemId === event.itemId ? { ...item, text: item.text + event.text } : item)
+        : [...state.streaming, { itemId: event.itemId, turnId: event.turnId, text: event.text }];
+      return { ...state, streaming };
+    }
+    case "agent.message.completed": {
+      const buffered = state.streaming.find((item) => item.itemId === event.itemId)?.text ?? "";
+      const text = (event.text || buffered).trim();
+      const next = { ...state, streaming: state.streaming.filter((item) => item.itemId !== event.itemId) };
+      return text ? append(next, { kind: "message", text }) : next;
+    }
+    case "agent.reasoning.delta":
+      return { ...state, thinking: { itemId: event.itemId, text: (state.thinking?.itemId === event.itemId ? state.thinking.text : "") + event.text } };
+    case "agent.reasoning.completed": {
+      const text = (event.text || (state.thinking?.itemId === event.itemId ? state.thinking.text : "")).trim();
+      const { thinking: _done, ...next } = state;
+      return text ? append(next, { kind: "thinking", text }) : next;
+    }
+    case "command.started":
+      return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
+    case "command.output":
+    case "tool.output":
+      return { ...state, tools: state.tools.map((tool) => tool.itemId === event.itemId ? { ...tool, output: tail(tool.output + event.text) } : tool) };
+    case "command.exited":
+      return finishTool(state, event.itemId, { status: event.exitCode === 0 || event.exitCode === null ? "completed" : "failed", ...(event.output ? { output: event.output } : {}) }, now);
+    case "tool.started":
+      return startTool(state, event.itemId, event.displayName, event.summary, now);
+    case "tool.completed":
+      return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
+    case "approval.requested": {
+      const approval = approvalFrom(event, state.agent?.displayName ?? "The agent");
+      return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
+    }
+    case "approval.resolved": {
+      const approval = state.approvals.find((item) => item.requestId === event.requestId);
+      const subject = approval?.command ?? approval?.summary ?? approval?.title ?? "Request";
+      const outcome = event.decision === "accept" ? "approved" : event.decision === "cancel" ? "stopped" : "denied";
+      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text: approval?.isPlan ? "Plan" : subject });
+    }
+    case "input.requested":
+      return { ...state, questions: [...state.questions.filter((item) => item.requestId !== event.requestId), { requestId: event.requestId, questions: event.questions }] };
+    case "input.answered": {
+      const pending = state.questions.find((item) => item.requestId === event.requestId);
+      const text = pending?.questions.map((question) => {
+        const answer = event.answers[question.id];
+        return `${question.header || question.question}: ${Array.isArray(answer) ? answer.join(", ") : answer ?? "—"}`;
+      }).join(" · ") || "Question answered";
+      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "answered", text });
+    }
+    case "input.cancelled":
+      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "skipped", text: event.reason ?? "Question skipped" });
+    case "agent.error":
+      return append(state, { kind: "log", level: "error", text: event.message });
+    case "agent.exited":
+      if (event.exitCode === 0 || state.connection === "ended") return append(state, { kind: "event", tone: "muted", text: `${state.agent?.displayName ?? "The agent"} stopped` });
+      return append(state, { kind: "log", level: "error", text: `${state.agent?.displayName ?? "The agent"} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
+    case "workspace.action.applied":
+      return append(state, { kind: "event", tone: "muted", text: `${event.actorName} ${workspaceActionSummary(event)}` });
+    case "turn.completed": {
+      let next: SessionState = state;
+      for (const item of state.streaming.filter((candidate) => candidate.turnId === event.turnId)) {
+        next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
+      }
+      for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: event.status === "interrupted" ? "interrupted" : "completed" }, now);
+      const { thinking: _thinking, turnStartedAt, ...rest } = next;
+      const status = event.status && event.status !== "completed" ? event.status : undefined;
+      return append({ ...rest, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
+    }
+    default:
+      return state;
+  }
+}
+
+function startTool(state: SessionState, itemId: string, name: string, detail: string, now: number): SessionState {
+  if (state.tools.some((tool) => tool.itemId === itemId)) return state;
+  return { ...state, tools: [...state.tools, { itemId, name, detail: oneLine(detail), startedAt: now, output: "" }] };
+}
+
+function finishTool(state: SessionState, itemId: string, result: { status: ToolStatus; name?: string; output?: string; durationMs?: number }, now: number): SessionState {
+  const running = state.tools.find((tool) => tool.itemId === itemId);
+  const durationMs = result.durationMs ?? (running ? now - running.startedAt : undefined);
+  return append(
+    { ...state, tools: state.tools.filter((tool) => tool.itemId !== itemId) },
+    { kind: "tool", name: running?.name ?? result.name ?? "Tool", detail: running?.detail ?? "", status: result.status, output: tail(result.output ?? running?.output ?? ""), ...(durationMs !== undefined ? { durationMs } : {}) },
+  );
+}
+
+function appendDiff(state: SessionState, files: WorkspaceDiffFile[] | undefined, text: string, additions?: number, deletions?: number): SessionState {
+  const counted = files?.length ? files : filesFromPatch(text);
+  if (!counted.length) return state;
+  return append(state, {
+    kind: "diff",
+    files: counted,
+    additions: additions ?? counted.reduce((sum, file) => sum + file.additions, 0),
+    deletions: deletions ?? counted.reduce((sum, file) => sum + file.deletions, 0),
+  });
+}
+
+/** Count changed lines per file from a unified diff, for rooms that do not send per-file totals. */
+export function filesFromPatch(text: string): WorkspaceDiffFile[] {
+  const files: WorkspaceDiffFile[] = [];
+  let current: WorkspaceDiffFile | undefined;
+  for (const line of text.split("\n")) {
+    const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (header) { current = { path: header[2] as string, additions: 0, deletions: 0 }; files.push(current); continue; }
+    if (!current || line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("Binary files")) current.binary = true;
+    else if (line.startsWith("+")) current.additions += 1;
+    else if (line.startsWith("-")) current.deletions += 1;
+  }
+  return files;
+}
+
+function approvalFrom(event: Extract<AgentEvent, { type: "approval.requested" }>, agentName: string): PendingApproval {
+  const details = event.details;
+  const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
+  const toolName = text(details.toolName);
+  const rawCommand = Array.isArray(details.command) ? details.command.filter((part) => typeof part === "string").join(" ") : details.command;
+  const command = text(rawCommand) ?? (toolName === "Bash" ? text(input?.command) : undefined);
+  const isPlan = toolName === "ExitPlanMode";
+  const plan = isPlan ? text(input?.plan) : undefined;
+  const title = isPlan ? "Approve this plan?" : command ? "Run this command?" : text(details.title) ?? `${agentName} wants to continue`;
+  const summary = command ? undefined : text(details.summary);
+  const cwd = text(details.cwd);
+  const reason = text(details.reason) ?? text(details.description);
+  return { requestId: event.requestId, title, isPlan, ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(summary && summary !== title ? { summary } : {}), ...(reason ? { reason } : {}), ...(plan ? { plan } : {}) };
+}
+
+/** Codex runs commands through a login shell; show the command itself. */
+export function shellCommand(command: string): string {
+  const wrapped = /^(?:\S*\/)?(?:zsh|bash|sh)\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
+  if (!wrapped) return command;
+  const inner = (wrapped[1] as string).trim();
+  const quoted = /^'([\s\S]*)'$/.exec(inner) ?? /^"([\s\S]*)"$/.exec(inner);
+  return quoted ? (quoted[1] as string).replace(/'\\''/g, "'") : inner;
+}
+
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+export function roleName(participant: RoomParticipant): string {
+  if (participant.host || participant.capabilities.includes("host")) return "the host";
+  if (participant.capabilities.includes("reviewer")) return "a reviewer";
+  if (participant.capabilities.includes("prompter")) return "a prompter";
+  return "a viewer";
+}
+
+function roleSuffix(participant: RoomParticipant): string {
+  return ` as ${roleName(participant).replace(/^(the|a) /, "")}`;
+}

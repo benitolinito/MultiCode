@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, shellCommand, type SessionState } from "./session-model.js";
+
+const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
+const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
+const room = (state: SessionState, message: RoomServerMessage, now = 0) => applyUiEvent(state, { kind: "room", message }, now);
+const agent = (state: SessionState, event: AgentEvent, now = 0) => room(state, { type: "agent.event", event }, now);
+const base = { threadId: "t", turnId: "turn" };
+
+function hosting(): SessionState {
+  return applyUiEvent(initialSession({ title: "Hosting with Codex" }), { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ" });
+}
+
+describe("session model", () => {
+  it("turns a prompt, streamed reply, tool call, and turn end into transcript entries", () => {
+    let state = hosting();
+    state = room(state, { type: "prompt.queued", prompt: prompt("Fix the tests"), position: 1 });
+    state = room(state, { type: "prompt.started", prompt: prompt("Fix the tests") }, 1_000);
+    expect(state.queue).toEqual([]);
+    state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Looking " });
+    state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "now." });
+    expect(state.streaming[0]?.text).toBe("Looking now.");
+    state = agent(state, { type: "agent.message.completed", ...base, itemId: "m1", text: "" });
+    state = agent(state, { type: "command.started", ...base, itemId: "c1", command: "npm   test" }, 2_000);
+    state = agent(state, { type: "command.output", ...base, itemId: "c1", text: "18 passed\n" });
+    expect(state.tools).toHaveLength(1);
+    state = agent(state, { type: "command.exited", ...base, itemId: "c1", exitCode: 0 }, 3_500);
+    state = agent(state, { type: "turn.completed", ...base, status: "completed" }, 6_000);
+
+    const kinds = state.transcript.map((item) => item.kind);
+    expect(kinds).toEqual(["banner", "log", "prompt", "message", "tool", "turn"]);
+    expect(state.transcript[2]).toMatchObject({ author: "Ada", self: true, text: "Fix the tests" });
+    expect(state.transcript[3]).toMatchObject({ text: "Looking now." });
+    expect(state.transcript[4]).toMatchObject({ name: "Shell", detail: "npm test", status: "completed", output: "18 passed\n", durationMs: 1_500 });
+    expect(state.transcript[5]).toMatchObject({ durationMs: 5_000 });
+    expect(state.activePrompt).toBeNull();
+    expect(state.tools).toEqual([]);
+  });
+
+  it("tracks pending approvals and records how they were resolved", () => {
+    let state = hosting();
+    state = agent(state, { type: "approval.requested", requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm run build" }, reason: "Check the build" } });
+    expect(state.approvals[0]).toMatchObject({ requestId: 7, title: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false });
+    state = agent(state, { type: "approval.resolved", requestId: 7, decision: "decline" });
+    expect(state.approvals).toEqual([]);
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
+  });
+
+  it("follows the queue, participants, and roles for a joining participant", () => {
+    const viewer: RoomParticipant = { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer"] };
+    let state = room(initialSession(), {
+      type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, viewer], activePrompt: null,
+      queue: [prompt("Later")], latestDiff: null, latestCheckpoint: null, collabHistory: [],
+    });
+    expect(state.role).toBe("participant");
+    expect(state.roomCode).toBe("ABCDE-FGHJK");
+    expect(state.queue).toHaveLength(1);
+    expect(can(state, "prompter")).toBe(false);
+    state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
+    expect(can(state, "prompter")).toBe(true);
+    expect(can(state, "reviewer")).toBe(false);
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "You are now a prompter" });
+    state = room(state, { type: "prompt.removed", promptId: "Later" });
+    expect(state.queue).toEqual([]);
+    expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
+  it("shows the command a login shell wraps", () => {
+    expect(shellCommand("/bin/zsh -lc ls")).toBe("ls");
+    expect(shellCommand("/bin/zsh -lc 'cat math.js'")).toBe("cat math.js");
+    expect(shellCommand("bash -lc 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
+    expect(shellCommand("npm test")).toBe("npm test");
+  });
+
+  it("reads per-file totals from a patch when the room does not send them", () => {
+    expect(filesFromPatch("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n")).toEqual([{ path: "src/a.ts", additions: 2, deletions: 1 }]);
+  });
+
+  it("classifies printed lines and follows the connection state", () => {
+    let state = applyLogLine(initialSession(), "! Relay connection interrupted; resuming the room…");
+    expect(state.connection).toBe("reconnecting");
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "warning", text: "Relay connection interrupted; resuming the room…" });
+    state = applyLogLine(state, "! Room resumed.");
+    expect(state.connection).toBe("connected");
+    expect(applyLogLine(state, "   ")).toBe(state);
+  });
+});

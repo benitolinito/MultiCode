@@ -23,6 +23,7 @@ import { DirectTransport, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, transportKey } from "./checkpoint-transfer.js";
+import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 
 /** Run an agent in the current workspace without a shared room. */
 export async function createRoom(options: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
@@ -227,32 +228,51 @@ export async function hostRoom(options: HostRoomOptions): Promise<void> {
     publishedAgentModes.set(adapter, adapter.configuration().permissionMode);
     setActiveAgentDisplayName(adapter.configuration().displayName);
     publishConfig();
-    console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(threadId)}`));
+    if (!uiEventsEnabled()) console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(threadId)}`));
     previewWatcher.start();
     await publishCheckpoint(true);
     workspaceWatcher.start();
 
     const token = `${code}.${secret}`;
-    console.log(`\n${out.label("Invite someone with")}`);
+    if (uiEventsEnabled()) {
+      emitUiEvent({
+        kind: "hosting",
+        self: { id: "host", name: options.name, joinedAt: new Date().toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] },
+        roomCode: canonicalRoomCode(code) ?? code,
+        agentConfig: adapter.configuration(),
+      });
+    }
     if (relay) {
-      console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
-      console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
       const relayArgument = relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`;
-      console.log(`  ${out.command(`multicode join ${token}${relayArgument} --name 'Their name'`)}`);
+      const command = `multicode join ${token}${relayArgument}`;
+      if (uiEventsEnabled()) emitUiEvent({ kind: "invite", token, command, relayUrl });
+      else {
+        console.log(`\n${out.label("Invite someone with")}`);
+        console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
+        console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
+        console.log(`  ${out.command(`${command} --name 'Their name'`)}`);
+      }
     } else {
       const bound = await (direct as DirectTransport).listen({ host: options.listen, port: parsePort(options.port) });
       const invite = inviteUrl({ ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}), listenHost: options.listen, port: bound.port, code, token });
-      console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${options.listen}:${bound.port}`)}`));
-      console.log(`  ${out.command(`multicode join '${invite}' --name 'Their name'`)}`);
-      if (!options.publicUrl && options.listen === "127.0.0.1") {
-        console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
+      const localOnly = !options.publicUrl && options.listen === "127.0.0.1";
+      if (uiEventsEnabled()) emitUiEvent({ kind: "invite", token, command: `multicode join '${invite}'`, localOnly });
+      else {
+        console.log(`\n${out.label("Invite someone with")}`);
+        console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${options.listen}:${bound.port}`)}`));
+        console.log(`  ${out.command(`multicode join '${invite}' --name 'Their name'`)}`);
+        if (localOnly) {
+          console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
+        }
       }
     }
-    console.log(`  ${out.muted("VS Code:")} ${out.value(marketplaceExtensionUrl)}`);
-    console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
+    if (!uiEventsEnabled()) {
+      console.log(`  ${out.muted("VS Code:")} ${out.value(marketplaceExtensionUrl)}`);
+      console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
+    }
 
     input = promptInput((text) => {
-      if (text === "/interrupt") { void adapter.interrupt().catch(reportError); return; }
+      if (text === "/interrupt" || text === "/stop") { void adapter.interrupt().catch(reportError); return; }
       if (text === "/undo") { void Promise.resolve().then(() => applyWorkspaceAction(withLastTurn({ action: "undo-turn" }, turns.lastTurnId), options.name)).catch(reportError); return; }
       const modeCommand = /^\/mode\s+(\S+)$/.exec(text);
       if (modeCommand) { void changeAgentMode(adapter, modeCommand[1], publishConfig).catch(reportError); return; }
