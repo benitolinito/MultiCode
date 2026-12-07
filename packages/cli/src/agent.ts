@@ -7,13 +7,17 @@ import {
   type ApprovalDecision,
   type RoomParticipant,
 } from "@multicode/protocol";
+import { createInterface } from "node:readline/promises";
+import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthMode,
   claudeEnvironment,
   claudeSubscriptionNotice,
+  explicitClaudeAuthMode,
   preflightClaudeAuthentication,
   type ClaudeAuthMode,
 } from "./claude-auth.js";
+import { uiEventsEnabled } from "./ui-events.js";
 import { readLastClaudeSession, recordClaudeSession } from "./claude-session.js";
 import { err, out } from "./output.js";
 
@@ -98,14 +102,75 @@ export function claudeAuthDetail(source: string, detail?: string): string {
   return "credential source could not be verified";
 }
 
-export async function preflightAgentAuthentication(provider: AgentProvider, executablePath: string | undefined, authModeValue: string | undefined): Promise<ClaudeAuthMode | undefined> {
-  if (provider !== "claude") return undefined;
-  const mode = claudeAuthMode(authModeValue);
+/** Asks a yes/no question on the terminal; undefined when there is no one to ask. */
+export type ConsentPrompt = (question: { title: string; detail: string }) => Promise<boolean | undefined>;
+
+export const terminalConsent: ConsentPrompt = async ({ title, detail }) => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || uiEventsEnabled()) return undefined;
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log(`\n${err.warning(title)}\n${out.muted(detail)}`);
+    const answer = await terminal.question(`${out.label("Host with it?")} ${out.muted("[y/N]")} `);
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    terminal.close();
+  }
+};
+
+/**
+ * Works out how the agent is billed before a room starts. Without an explicit
+ * --claude-auth, MultiCode asks the agent CLI how it is signed in: API keys,
+ * cloud providers, and company gateways start right away; a Claude.ai or
+ * ChatGPT plan needs the host's consent once, because teammates' prompts will
+ * count against it. Returns the Claude auth mode the room should use.
+ */
+export async function preflightAgentAuthentication(
+  provider: AgentProvider,
+  executablePath: string | undefined,
+  authModeValue: string | undefined,
+  consent: ConsentPrompt = terminalConsent,
+  dataDirectory?: string,
+): Promise<ClaudeAuthMode | undefined> {
   const executable = agentExecutable(provider, executablePath);
-  const status = await preflightClaudeAuthentication(executable, mode, process.env);
-  if (status) console.log(out.success(`${out.label("Claude authentication")} ${out.muted(claudeAuthDetail(status.source, status.source === "api-key" ? status.authMethod : status.subscriptionType))}`));
-  if (mode === "subscription") console.error(err.warning(claudeSubscriptionNotice));
-  return mode;
+  const explicit = provider === "claude" ? explicitClaudeAuthMode(authModeValue) : undefined;
+  if (explicit) {
+    const status = await preflightClaudeAuthentication(executable, explicit, process.env);
+    if (status) console.log(out.success(`${out.label("Claude sign-in")} ${out.muted(claudeAuthDetail(status.source, status.source === "api-key" ? status.authMethod : status.subscriptionType))}`));
+    if (explicit === "subscription" && !await hasPlanConsent("claude", dataDirectory)) console.error(err.warning(claudeSubscriptionNotice));
+    return explicit;
+  }
+
+  const name = provider === "claude" ? "Claude" : "Codex";
+  let login: AgentLogin;
+  try {
+    login = await detectAgentLogin(provider, executable);
+  } catch (error) {
+    // Codex may use a custom model provider that `codex login status` knows nothing about.
+    if (provider === "codex") { console.error(err.warning(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`)); return undefined; }
+    throw error;
+  }
+
+  if (login.kind === "signed-out") {
+    if (provider === "claude") throw new Error("Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
+    console.error(err.warning("Codex isn't signed in (run `codex login`). Continuing in case Codex uses another model provider."));
+    return undefined;
+  }
+
+  if (login.kind === "plan" && !await hasPlanConsent(provider, dataDirectory)) {
+    const text = planConsentText(login);
+    const accepted = await consent(text);
+    if (accepted === undefined) {
+      if (provider === "claude") throw new Error(`Claude is signed in with your ${login.label}. ${text.detail} To host with the plan anyway, pass --claude-auth subscription.`);
+      console.error(err.warning(`Hosting on your ${login.label}. ${text.detail}`));
+    } else if (!accepted) {
+      throw new Error(provider === "claude" ? "Hosting cancelled. Set ANTHROPIC_API_KEY to host with an Anthropic API key instead." : "Hosting cancelled. Run `codex login --with-api-key` to host with an OpenAI API key instead.");
+    } else {
+      await rememberPlanConsent(provider, dataDirectory);
+    }
+  }
+
+  console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
+  return login.claudeAuth;
 }
 
 export function isApprovalDecision(value: unknown): value is ApprovalDecision {

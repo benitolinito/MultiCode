@@ -26,9 +26,10 @@ import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, tr
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 
 /** Run an agent in the current workspace without a shared room. */
-export async function createRoom(options: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
-  const provider = agentProvider(options.agent);
-  if (!options.dryRun) await preflightAgentAuthentication(provider, options.agentExecutable, options.claudeAuth);
+export async function createRoom(requested: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
+  const provider = agentProvider(requested.agent);
+  const claudeAuth = requested.dryRun ? undefined : await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
+  const options = { ...requested, ...(claudeAuth ? { claudeAuth } : {}) };
   const room = await prepareRoom(options.dryRun, options.includeSensitive);
   if (options.dryRun || !room.workspacePath) return;
   const hosted = await prepareHostedWorkspace(room.roomId);
@@ -68,10 +69,11 @@ const reportError = (error: unknown) => console.error(err.error(error instanceof
  * here; participants reach it through the relay, or directly with `--local`.
  * Either way they talk to this process over an end-to-end encrypted session.
  */
-export async function hostRoom(options: HostRoomOptions): Promise<void> {
-  if (options.local && options.relay) throw new Error("Use either --local or --relay, not both");
-  const provider = agentProvider(options.agent);
-  await preflightAgentAuthentication(provider, options.agentExecutable, options.claudeAuth);
+export async function hostRoom(requested: HostRoomOptions): Promise<void> {
+  if (requested.local && requested.relay) throw new Error("Use either --local or --relay, not both");
+  const provider = agentProvider(requested.agent);
+  const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
+  const options: HostRoomOptions = { ...requested, ...(claudeAuth ? { claudeAuth } : {}) };
   const prepared = await prepareRoom(false, options.includeSensitive);
   if (!prepared.workspacePath || !prepared.baseCommit) return;
 

@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.4.13
+
+- MultiCode now checks how Claude and Codex are signed in before hosting. API keys, Amazon Bedrock, Google Vertex AI, Microsoft Foundry, and company gateways start right away. A Claude.ai or ChatGPT plan asks you once first, because teammates' prompts count against it. **Select Claude Authentication** still lets you pick a fixed choice.
+- Claude rooms on Bedrock, Vertex, Foundry, or a gateway now keep their environment (such as `ANTHROPIC_AUTH_TOKEN`) instead of having it removed.
+
 ## 0.4.12
 
 - Claude is always offered when you host a room; the `multicode.experimentalClaude` setting is gone.

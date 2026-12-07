@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import { inspectRepository } from "@multicode/workspace";
-import { claudeAuthMode, claudeEnvironment, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
+import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentProvider, claudeAuthDetail } from "./agent.js";
 import { out } from "./output.js";
 import { execFileAsync } from "./room-common.js";
@@ -23,33 +24,36 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   ]);
 
   const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split(".").map(Number);
-  let claudeCheck: { name: string; ok: boolean; detail: string } | undefined;
-  if (provider === "claude") {
-    try {
-      const mode = claudeAuthMode(options.claudeAuth);
-      const environment = claudeEnvironment(mode, process.env);
-      if (mode === "api-key") {
-        const keySource = await resolveClaudeApiKeySource(executable, process.env);
-        claudeCheck = { name: "Claude authentication", ok: true, detail: keySource === "environment" ? "Anthropic API key (ANTHROPIC_API_KEY)" : "Anthropic API key from the Claude CLI login" };
-      } else {
-        const status = await readClaudeAuthStatus(executable, environment);
-        const wrongSource = mode === "subscription" && status.source === "api-key";
-        claudeCheck = {
-          name: "Claude authentication",
-          ok: status.loggedIn && !wrongSource,
-          detail: wrongSource ? "API key detected; subscription mode requires `claude auth login`" : claudeAuthDetail(status.source, status.subscriptionType),
-        };
-      }
-    } catch (error) {
-      claudeCheck = { name: "Claude authentication", ok: false, detail: error instanceof Error ? error.message : String(error) };
+  let loginCheck: { name: string; ok: boolean; detail: string } | undefined;
+  const loginName = `${provider === "claude" ? "Claude" : "Codex"} sign-in`;
+  const mode = provider === "claude" ? explicitClaudeAuthMode(options.claudeAuth) : undefined;
+  try {
+    if (mode === "api-key") {
+      const keySource = await resolveClaudeApiKeySource(executable, process.env);
+      loginCheck = { name: loginName, ok: true, detail: keySource === "environment" ? "Anthropic API key (ANTHROPIC_API_KEY)" : "Anthropic API key from the Claude CLI login" };
+    } else if (mode) {
+      const status = await readClaudeAuthStatus(executable, claudeEnvironment(mode, process.env));
+      const wrongSource = mode === "subscription" && status.source === "api-key";
+      loginCheck = {
+        name: loginName,
+        ok: status.loggedIn && !wrongSource,
+        detail: wrongSource ? "API key detected; subscription mode requires `claude auth login`" : claudeAuthDetail(status.source, status.subscriptionType),
+      };
+    } else if (agentVersion) {
+      const login = await detectAgentLogin(provider, executable);
+      const note = login.kind === "plan" ? (await hasPlanConsent(provider) ? " · you agreed to share it" : " · MultiCode asks before hosting with it")
+        : login.kind === "signed-out" ? ` · run \`${provider === "claude" ? "claude auth login" : "codex login"}\`` : "";
+      loginCheck = { name: loginName, ok: login.kind !== "signed-out" || provider === "codex", detail: `${login.label}${note}` };
     }
+  } catch (error) {
+    loginCheck = { name: loginName, ok: false, detail: error instanceof Error ? error.message : String(error) };
   }
 
   const checks = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
     { name: "Git", ok: Boolean(gitVersion), detail: gitVersion ?? "not found" },
     { name: `${provider === "claude" ? "Claude" : "Codex"} CLI`, ok: Boolean(agentVersion), detail: agentVersion ?? `not found (${executable})` },
-    ...(claudeCheck ? [claudeCheck] : []),
+    ...(loginCheck ? [loginCheck] : []),
   ];
 
   for (const check of checks) {
@@ -66,4 +70,13 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   }
 
   if (checks.some((check) => !check.ok)) process.exitCode = 1;
+}
+
+/** Hidden command for the VS Code extension: prints the detected sign-in as JSON. */
+export async function agentLoginCommand(options: { agent?: string; agentExecutable?: string; acceptPlan?: boolean }): Promise<void> {
+  const provider = agentProvider(options.agent ?? "codex");
+  if (options.acceptPlan) await rememberPlanConsent(provider);
+  const login = await detectAgentLogin(provider, agentExecutable(provider, options.agentExecutable));
+  const consent = login.kind === "plan" ? { consent: planConsentText(login) } : {};
+  process.stdout.write(`${JSON.stringify({ ...login, consented: await hasPlanConsent(provider), ...consent })}\n`);
 }

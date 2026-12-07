@@ -17,7 +17,16 @@ import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDec
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
-type ClaudeAuthentication = "subscription" | "apiKey";
+type ClaudeAuthentication = "auto" | "subscription" | "apiKey";
+
+/** `multicode agent-login` output: how the agent CLI is signed in. */
+interface AgentLoginReport {
+  kind: "api-key" | "cloud" | "gateway" | "plan" | "signed-out" | "unknown";
+  label: string;
+  claudeAuth?: "api-key" | "subscription" | "auto";
+  consented: boolean;
+  consent?: { title: string; detail: string };
+}
 
 interface CliCommand {
   executable: string;
@@ -28,7 +37,7 @@ const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
 const claudeApiKeySecret = "multicode.claude-api-key";
 const claudeAuthenticationMigrationKey = "multicode.claude-authentication-migrated.v1";
 const claudeConversationKey = (workspace: string) => `multicode.claude-conversation.${workspaceHandoffId(workspace)}`;
-const claudeSubscriptionWarning = "Claude subscription mode is for personal use. Anthropic does not allow third-party products to offer Claude.ai login or subscription limits without approval, and prompts from other room participants count against your subscription.";
+const claudeSubscriptionWarning = "Teammates' prompts will run on your Claude account and count against its usage limits. Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval, so check this is allowed for your account. An Anthropic API key avoids both.";
 
 class MultiCodeController implements vscode.Disposable {
   private readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -42,6 +51,8 @@ class MultiCodeController implements vscode.Disposable {
   private agentProvider: AgentProvider = "codex";
   private claudeApiKey: string | undefined;
   private claudeAuthentication: ClaudeAuthentication | undefined;
+  /** Hand the host the Claude environment unchanged: cloud providers and gateways need their own variables. */
+  private claudePassThrough = false;
   private reviewerGrantPending = false;
   private recentOutput = "";
   readonly chat: MultiCodeChatView;
@@ -130,21 +141,22 @@ class MultiCodeController implements vscode.Disposable {
     const selection = await vscode.window.showQuickPick(providers, { placeHolder: "Choose the coding agent for this room", ignoreFocusOut: true });
     if (!selection) return;
     this.agentProvider = selection.provider;
+    this.claudePassThrough = false;
     if (selection.provider !== "claude") this.claudeAuthentication = undefined;
     const providerExecutable = config.get<string>(selection.provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
+    let claudeAuth: "api-key" | "subscription" | "auto" | undefined;
     if (selection.provider === "claude") {
-      this.claudeAuthentication = config.get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
-      if (this.claudeAuthentication === "apiKey") {
-        if (!await this.prepareClaudeApiKey(providerExecutable || "claude")) return;
-      } else if (!await this.prepareClaudeSubscription(providerExecutable || "claude")) {
-        return;
-      }
+      this.claudeAuthentication = config.get<ClaudeAuthentication>("claudeAuthentication", "auto");
+      claudeAuth = await this.prepareClaude(providerExecutable);
+      if (!claudeAuth) return;
+    } else if (!await this.prepareCodex(providerExecutable)) {
+      return;
     }
     const name = config.get<string>("displayName")?.trim() || this.defaultName();
     const relay = config.get<string>("relayUrl")?.trim();
     const args = ["host", "--agent", selection.provider, "--name", name];
     if (selection.provider === "claude") {
-      args.push("--claude-auth", this.claudeAuthentication === "apiKey" ? "api-key" : "subscription");
+      args.push("--claude-auth", claudeAuth ?? "api-key");
       const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
       if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
@@ -388,22 +400,27 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   async selectClaudeAuthentication(): Promise<void> {
-    const current = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
+    const current = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "auto");
     const options = [
-      { label: "Anthropic API key", description: "Recommended. Uses ANTHROPIC_API_KEY, the Claude CLI's Console login, or a key stored in VS Code", value: "apiKey" as const },
-      { label: "Claude subscription (personal use)", description: "Use the account signed in through the local Claude CLI", value: "subscription" as const },
+      { label: "Detect automatically", description: "Recommended. Use however the Claude CLI is signed in; ask before using a Claude.ai plan", value: "auto" as const },
+      { label: "Anthropic API key", description: "ANTHROPIC_API_KEY, the Claude CLI's Console login, or a key stored in VS Code", value: "apiKey" as const },
+      { label: "Claude.ai plan", description: "The Pro, Max, Team, or Enterprise plan signed in through the Claude CLI", value: "subscription" as const },
     ];
     options.sort((left, right) => Number(right.value === current) - Number(left.value === current));
     const selected = await vscode.window.showQuickPick(options, { placeHolder: "Choose how MultiCode authenticates Claude", ignoreFocusOut: true });
     if (!selected) return;
     if (selected.value === "subscription") {
-      const proceed = await vscode.window.showWarningMessage(claudeSubscriptionWarning, { modal: true }, "Use Subscription");
-      if (proceed !== "Use Subscription") return;
+      const proceed = await vscode.window.showWarningMessage("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: claudeSubscriptionWarning }, "Use My Plan");
+      if (proceed !== "Use My Plan") return;
     }
 
     await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", selected.value, vscode.ConfigurationTarget.Global);
     this.claudeAuthentication = selected.value;
-    void vscode.window.showInformationMessage(selected.value === "subscription" ? "MultiCode will use your local Claude subscription login." : "MultiCode will use an Anthropic API key: one stored in VS Code, ANTHROPIC_API_KEY, or the Claude CLI's Console login.");
+    void vscode.window.showInformationMessage(
+      selected.value === "auto" ? "MultiCode will use however the Claude CLI is signed in, and ask before using a Claude.ai plan."
+        : selected.value === "subscription" ? "MultiCode will use the Claude.ai plan signed in through the Claude CLI."
+        : "MultiCode will use an Anthropic API key: one stored in VS Code, ANTHROPIC_API_KEY, or the Claude CLI's Console login.",
+    );
   }
 
   async forgetClaudeApiKey(): Promise<void> {
@@ -490,15 +507,22 @@ class MultiCodeController implements vscode.Disposable {
     this.output.show(true);
     const provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
     this.agentProvider = provider;
+    this.claudePassThrough = false;
     if (provider === "claude") {
-      this.claudeAuthentication = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
+      this.claudeAuthentication = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "auto");
       if (this.claudeAuthentication === "apiKey") this.claudeApiKey = await this.existingClaudeApiKey();
+      if (this.claudeAuthentication === "auto") {
+        // A key stored in VS Code wins; otherwise detection should see the environment Claude would run with.
+        this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
+        this.claudePassThrough = !this.claudeApiKey;
+      }
     }
     this.output.appendLine(`$ multicode doctor --agent ${provider}\n`);
     const command = this.cliCommand();
     const configuredExecutable = vscode.workspace.getConfiguration("multicode").get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
-    const child = spawn(command.executable, [...command.prefixArgs, "doctor", "--agent", provider, ...(provider === "claude" ? ["--claude-auth", this.claudeAuthentication === "apiKey" ? "api-key" : "subscription"] : []), ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : [])], { cwd, env: this.sessionEnvironment(true) });
+    const child = spawn(command.executable, [...command.prefixArgs, "doctor", "--agent", provider, ...(provider === "claude" && (this.claudeAuthentication !== "auto" || this.claudeApiKey) ? ["--claude-auth", this.claudeAuthentication === "subscription" ? "subscription" : "api-key"] : []), ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : [])], { cwd, env: this.sessionEnvironment(true) });
     this.claudeApiKey = undefined;
+    this.claudePassThrough = false;
     child.stdout.on("data", (data: Buffer) => this.output.append(data.toString()));
     child.stderr.on("data", (data: Buffer) => this.output.append(data.toString()));
     child.once("error", (error) => this.reportLaunchError(error));
@@ -554,6 +578,7 @@ class MultiCodeController implements vscode.Disposable {
 
     const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.sessionEnvironment(mode === "host") });
     this.claudeApiKey = undefined;
+    this.claudePassThrough = false;
     this.process = child;
     child.stdout.on("data", (data: Buffer) => this.handleOutput(data.toString()));
     child.stderr.on("data", (data: Buffer) => this.handleOutput(data.toString()));
@@ -747,11 +772,13 @@ class MultiCodeController implements vscode.Disposable {
     });
   }
 
-  private sessionEnvironment(includeClaudeKey = false): NodeJS.ProcessEnv {
+  private sessionEnvironment(includeClaudeKey = false, passThrough = this.claudePassThrough): NodeJS.ProcessEnv {
     const env = { ...process.env };
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (!passThrough) {
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+      delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    }
     if (includeClaudeKey && this.agentProvider === "claude" && this.claudeApiKey) env.ANTHROPIC_API_KEY = this.claudeApiKey;
     const configured = vscode.workspace.getConfiguration("multicode").get<string>("codexExecutable")?.trim();
     let codexDirectory = configured && path.isAbsolute(configured) && existsSync(configured)
@@ -778,6 +805,123 @@ class MultiCodeController implements vscode.Disposable {
       env[pathKey] = [codexDirectory, env[pathKey]].filter(Boolean).join(path.delimiter);
     }
     return env;
+  }
+
+  /** Asks the MultiCode CLI how the agent CLI is signed in; with acceptPlan, also records the host's consent. */
+  private agentLogin(provider: AgentProvider, executable: string | undefined, acceptPlan = false): Promise<AgentLoginReport> {
+    const command = this.cliCommand();
+    const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(acceptPlan ? ["--accept-plan"] : [])];
+    return new Promise((resolve, reject) => {
+      const child = spawn(command.executable, args, { cwd: this.workspaceDirectory(false), env: this.sessionEnvironment(false, true) });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => child.kill("SIGTERM"), 20_000);
+      child.stdout.on("data", (data: Buffer) => { if (stdout.length < 64 * 1024) stdout += data.toString(); });
+      child.stderr.on("data", (data: Buffer) => { if (stderr.length < 8 * 1024) stderr += data.toString(); });
+      child.once("error", (error) => { clearTimeout(timer); reject(error); });
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        const line = stdout.trim().split("\n").at(-1) ?? "";
+        try {
+          const report = JSON.parse(line) as AgentLoginReport;
+          if (code === 0 && typeof report.kind === "string" && typeof report.label === "string") { resolve(report); return; }
+        } catch { /* Report the CLI's error below. */ }
+        reject(new Error(stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim() || `MultiCode exited with code ${code ?? "unknown"}`));
+      });
+    });
+  }
+
+  /**
+   * Chooses how the Claude host is billed. Detect mode follows the Claude CLI's
+   * own sign-in: an API key, cloud provider, or gateway starts right away, and a
+   * Claude.ai plan needs the host's one-time agreement. Returns the
+   * --claude-auth value, or undefined when hosting should not start.
+   */
+  private async prepareClaude(configuredExecutable: string | undefined): Promise<"api-key" | "subscription" | "auto" | undefined> {
+    const executable = configuredExecutable || "claude";
+    if (this.claudeAuthentication === "apiKey") return await this.prepareClaudeApiKey(executable) ? "api-key" : undefined;
+    if (this.claudeAuthentication === "subscription") return await this.prepareClaudeSubscription(executable) ? "subscription" : undefined;
+
+    const storedKey = await this.context.secrets.get(claudeApiKeySecret);
+    if (storedKey) { this.claudeApiKey = storedKey; return "api-key"; }
+
+    let login: AgentLoginReport;
+    try {
+      login = await this.agentLogin("claude", configuredExecutable);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Could not check how Claude is signed in: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+    this.output.appendLine(`Claude sign-in: ${login.label}`);
+
+    if (login.kind === "signed-out") {
+      const choice = await vscode.window.showWarningMessage(
+        "Claude isn't signed in on this machine.",
+        { modal: true, detail: "Sign the Claude CLI in, start VS Code with ANTHROPIC_API_KEY set, or enter a key for MultiCode to keep in VS Code SecretStorage." },
+        "Sign In to Claude CLI",
+        "Enter API Key",
+      );
+      if (choice === "Sign In to Claude CLI") this.openClaudeSignInTerminal(executable);
+      if (choice !== "Enter API Key" || !await this.configureClaudeApiKey()) return undefined;
+      this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
+      return this.claudeApiKey ? "api-key" : undefined;
+    }
+
+    if (login.kind === "plan" && !login.consented) {
+      const choice = await vscode.window.showWarningMessage(
+        login.consent?.title ?? `Host with your ${login.label}?`,
+        { modal: true, detail: `${login.consent?.detail ?? claudeSubscriptionWarning}\n\nMultiCode remembers your answer.` },
+        "Host with My Plan",
+        "Use an API Key",
+      );
+      if (choice === "Use an API Key") {
+        if (!await this.configureClaudeApiKey()) return undefined;
+        this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
+        return this.claudeApiKey ? "api-key" : undefined;
+      }
+      if (choice !== "Host with My Plan") return undefined;
+      await this.agentLogin("claude", configuredExecutable, true).catch(() => undefined);
+    }
+
+    const mode = login.claudeAuth ?? "auto";
+    if (mode === "api-key") this.claudeApiKey = await this.existingClaudeApiKey();
+    if (mode === "auto") this.claudePassThrough = true;
+    return mode;
+  }
+
+  /** Codex is never blocked: a signed-out CLI may still use a custom model provider. */
+  private async prepareCodex(configuredExecutable: string | undefined): Promise<boolean> {
+    let login: AgentLoginReport;
+    try {
+      login = await this.agentLogin("codex", configuredExecutable);
+    } catch (error) {
+      this.output.appendLine(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`);
+      return true;
+    }
+    this.output.appendLine(`Codex sign-in: ${login.label}`);
+    if (login.kind === "signed-out") {
+      const choice = await vscode.window.showWarningMessage(
+        "Codex isn't signed in on this machine.",
+        { modal: true, detail: "Sign in with `codex login`, or host anyway if Codex is set up with another model provider." },
+        "Sign In to Codex",
+        "Host Anyway",
+      );
+      if (choice === "Sign In to Codex") {
+        const terminal = vscode.window.createTerminal({ name: "Codex Sign In", shellPath: configuredExecutable || "codex", shellArgs: ["login"], env: this.sessionEnvironment() });
+        terminal.show();
+      }
+      return choice === "Host Anyway";
+    }
+    if (login.kind === "plan" && !login.consented) {
+      const choice = await vscode.window.showWarningMessage(
+        login.consent?.title ?? `Host with your ${login.label}?`,
+        { modal: true, detail: `${login.consent?.detail ?? "Teammates' prompts will count against your plan's usage limits."}\n\nMultiCode remembers your answer.` },
+        "Host with My Plan",
+      );
+      if (choice !== "Host with My Plan") return false;
+      await this.agentLogin("codex", configuredExecutable, true).catch(() => undefined);
+    }
+    return true;
   }
 
   /** A key stored in SecretStorage, or ANTHROPIC_API_KEY from the environment VS Code started with. */

@@ -48,7 +48,7 @@ build and install it from this checkout:
 npm install
 npm run build
 npm run package -w multicode-vscode
-code --install-extension apps/vscode/multicode-vscode-0.4.12.vsix
+code --install-extension apps/vscode/multicode-vscode-0.4.13.vsix
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -58,7 +58,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Open Chat** — open the shared agent conversation sidebar.
 - **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
 - **MultiCode: Check Setup** — check Node.js, Git, the configured agent, authentication, and the current repository.
-- **MultiCode: Select Claude Authentication** — choose API-key authentication (the default) or, for personal use, the host's local Claude subscription.
+- **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan.
 - **MultiCode: Select Claude Approval Mode** — choose Ask before changes, Auto-edit, or Plan only. During a room the host can also switch modes from the chat composer.
 - **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
@@ -73,15 +73,19 @@ From the sidebar you can also:
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
 
-Claude is currently an external-binary MVP. Install the Claude CLI, choose Claude when you host a room, and optionally set `multicode.claudeExecutable`. MultiCode finds an Anthropic API key without asking when it can, in this order:
+Claude is currently an external-binary MVP. Install the Claude CLI, choose Claude when you host a room, and optionally set `multicode.claudeExecutable`.
 
-1. A key saved with **MultiCode: Configure Claude API Key** (kept in VS Code SecretStorage).
-2. `ANTHROPIC_API_KEY` in the environment VS Code or the CLI was started with.
-3. The Claude CLI's own login, when it is signed in with an Anthropic Console account (API billing).
+Before a room starts, MultiCode checks how the agent CLI is signed in, because that decides who pays for every teammate's prompt:
 
-Only when none exist does MultiCode ask for a key. Keys are passed only to the local host subprocess and never stored in settings, handoff state, or relay messages.
+| Signed in with | What happens |
+|---|---|
+| An Anthropic or OpenAI API key | Hosting starts right away. |
+| Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or a company gateway (`ANTHROPIC_BASE_URL`) | Hosting starts right away, with the Claude environment passed through unchanged. Settings in `~/.claude/settings.json` count too. |
+| A Claude.ai plan (Pro, Max, Team, Enterprise) | MultiCode asks once before hosting. Teammates' prompts count against your plan, and Anthropic [doesn't allow third-party tools to use Claude.ai sign-in](https://code.claude.com/docs/en/agent-sdk/overview) without its approval. |
+| A ChatGPT plan (Codex) | MultiCode asks once before hosting, because teammates' prompts count against your plan's Codex limits. |
+| Nothing | Claude asks you to sign in or enter a key. Codex can still host, in case it uses another model provider. |
 
-A local Claude subscription login is available as an explicit personal-use option. Anthropic [does not allow third-party products to offer Claude.ai login or subscription rate limits](https://code.claude.com/docs/en/agent-sdk/overview) without prior approval, and in a shared room every participant's prompts count against the host's subscription, so API keys are the default.
+Your answer is remembered per agent in `~/.multicode/plan-consent.json`. **MultiCode: Select Claude Authentication** (or `multicode.claudeAuthentication`) overrides detection with a fixed choice. A key saved with **MultiCode: Configure Claude API Key** is kept in VS Code SecretStorage and always wins. Keys are passed only to the local host subprocess and never stored in settings, handoff state, or relay messages.
 
 Claude rooms:
 
@@ -145,7 +149,7 @@ multicode host --agent claude --claude-mode plan     # start read-only until a p
 multicode host --agent claude --resume-claude        # continue this workspace's previous Claude conversation
 ```
 
-Claude rooms use API billing by default (`--claude-auth api-key`): `ANTHROPIC_API_KEY` when it is set, otherwise the Claude CLI's Console login. `--claude-auth subscription` uses the local `claude auth login` for personal use only; see the note above. `--claude-auth auto` passes the environment through unchanged. While a room runs, the host can type `/mode ask|auto-edit|plan` or run `multicode mode <mode>` from another terminal.
+Without `--claude-auth`, MultiCode detects how Claude is signed in, as described above; in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` or run `multicode mode <mode>` from another terminal.
 
 MultiCode leases the clean checkout, starts the selected agent there, connects outbound to the untrusted relay, and prints one complete invite token:
 
@@ -313,7 +317,7 @@ the same version only produce temporary Actions artifacts.
 ## Current limitations
 
 - Claude requires an external Claude CLI. Platform-specific Claude binaries are not bundled in the VSIX yet.
-- Claude subscription login is a personal-use option only; shared or distributed use needs API keys unless Anthropic has approved otherwise.
+- Hosting on a Claude.ai plan needs Anthropic's approval for third-party tools; MultiCode asks before using one, and API keys, cloud providers, or a company gateway avoid the question.
 - Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.
 - Only one agent turn runs at a time; other prompts wait in the queue.
 - The host device must remain online. A transient host relay connection can resume, but rooms do not survive the host device being offline.

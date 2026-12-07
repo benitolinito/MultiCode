@@ -4,7 +4,7 @@ import { Command } from "commander";
 import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type Capability } from "@multicode/protocol";
 import { runInteractiveCli } from "./ui.js";
-import { doctor } from "./doctor.js";
+import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, hostRoom } from "./host.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -27,8 +27,14 @@ const program = new Command()
 program.command("doctor").description("Check local prerequisites")
   .option("--agent <agent>", "agent provider: codex or claude", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude authentication: api-key, subscription (personal use), or auto", "api-key")
+  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .action(doctor);
+
+program.command("agent-login", { hidden: true }).description("Report how the agent CLI is signed in, as JSON")
+  .option("--agent <agent>", "agent provider: codex or claude", "codex")
+  .option("--agent-executable <path>", "override the selected agent executable")
+  .option("--accept-plan", "remember that the host agreed to share their Claude.ai or ChatGPT plan")
+  .action(agentLoginCommand);
 
 const room = program.command("room", { hidden: true }).description("Internal room commands");
 room
@@ -36,7 +42,7 @@ room
   .description("Create a local agent room in the current workspace")
   .option("--agent <agent>", "agent adapter", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude authentication: api-key, subscription (personal use), or auto", "api-key")
+  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume-claude", "continue the previous Claude conversation hosted from this workspace")
@@ -52,7 +58,7 @@ room
   .description("Host an interactive room that other people can join")
   .option("--agent <agent>", "agent adapter", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude authentication: api-key, subscription (personal use), or auto", "api-key")
+  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume-claude", "continue the previous Claude conversation hosted from this workspace")
@@ -83,7 +89,7 @@ program
   .description(`Start a shared agent room through ${defaultRelayUrl}`)
   .option("--agent <agent>", "agent adapter", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude authentication: api-key, subscription (personal use), or auto", "api-key")
+  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume-claude", "continue the previous Claude conversation hosted from this workspace")

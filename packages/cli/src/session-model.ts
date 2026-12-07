@@ -55,6 +55,8 @@ export interface SessionState {
   questions: PendingQuestion[];
   connection: Connection;
   invite?: { token: string; command: string; localOnly?: boolean };
+  /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
+  billing?: string;
 }
 
 export interface SlashCommand { name: string; args?: string; description: string; hostOnly?: boolean }

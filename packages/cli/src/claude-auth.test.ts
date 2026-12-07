@@ -55,7 +55,7 @@ describe("Claude authentication", () => {
   it.skipIf(process.platform === "win32")("finds an API key in the environment or the Claude CLI's Console login", async () => {
     await expect(resolveClaudeApiKeySource("/nonexistent/claude", { ANTHROPIC_API_KEY: "sk-ant-x" })).resolves.toBe("environment");
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "api_key" }), { PATH: "/bin" })).resolves.toBe("claude-cli");
-    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }), { PATH: "/bin" })).rejects.toThrow(/signed in with a Claude subscription/);
+    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }), { PATH: "/bin" })).rejects.toThrow(/signed in with a Claude.ai plan/);
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: false, authMethod: "none" }), { PATH: "/bin" })).rejects.toThrow(/No Anthropic API key found/);
   });
 });

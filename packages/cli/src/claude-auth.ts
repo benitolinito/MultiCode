@@ -13,11 +13,18 @@ export interface ClaudeAuthStatus {
 
 /**
  * Anthropic does not allow third-party products to offer Claude.ai login or
- * subscription rate limits without prior approval, so API keys are the
- * default and subscription mode is an explicit, personal-use opt-in.
+ * subscription rate limits without prior approval, so MultiCode never picks a
+ * Claude.ai plan silently: detection asks the host first, and an explicit
+ * `--claude-auth subscription` counts as that consent.
  * https://code.claude.com/docs/en/agent-sdk/overview
  */
-export const claudeSubscriptionNotice = "Claude subscription mode is for personal use. Anthropic does not allow third-party products to offer Claude.ai login or subscription limits without approval, and prompts from other room participants count against your subscription. Use --claude-auth api-key for shared rooms.";
+export const claudeSubscriptionNotice = "Hosting on your Claude.ai plan: teammates' prompts count against its usage limits, and Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval. Set ANTHROPIC_API_KEY to bill an API key instead.";
+
+/** Reads an explicit mode; undefined means MultiCode detects how Claude is signed in. */
+export function explicitClaudeAuthMode(value: string | undefined, source: NodeJS.ProcessEnv = process.env): ClaudeAuthMode | undefined {
+  const chosen = value?.trim() || source.MULTICODE_CLAUDE_AUTH?.trim();
+  return chosen ? claudeAuthMode(chosen) : undefined;
+}
 
 export function claudeAuthMode(value: string | undefined): ClaudeAuthMode {
   if (value === undefined) return "api-key";
@@ -55,7 +62,7 @@ export async function resolveClaudeApiKeySource(executable: string, source: Node
     throw new Error(`${claudeApiKeyMissingMessage} (Could not check the Claude CLI: ${error instanceof Error ? error.message : String(error)})`);
   }
   if (status.loggedIn && status.source === "api-key") return "claude-cli";
-  if (status.loggedIn && status.source === "subscription") throw new Error(`${claudeApiKeyMissingMessage} The Claude CLI is signed in with a Claude subscription; use --claude-auth subscription only for personal use.`);
+  if (status.loggedIn && status.source === "subscription") throw new Error(`${claudeApiKeyMissingMessage} The Claude CLI is signed in with a Claude.ai plan; pass --claude-auth subscription to host with it.`);
   throw new Error(claudeApiKeyMissingMessage);
 }
 

@@ -2,7 +2,7 @@
   "name": "multicode-vscode",
   "displayName": "MultiCode — Shared Codex & Claude Sessions",
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "private": true,
   "publisher": "benitolinito1",
   "license": "MIT",
@@ -224,15 +224,17 @@
         "multicode.claudeAuthentication": {
           "type": "string",
           "enum": [
+            "auto",
             "apiKey",
             "subscription"
           ],
           "enumDescriptions": [
-            "Recommended. Uses ANTHROPIC_API_KEY, the Claude CLI signed in with an Anthropic Console account, or a key stored with MultiCode: Configure Claude API Key.",
-            "Personal use only: use the account signed in through the local Claude CLI. Anthropic does not allow third-party products to offer Claude.ai login without approval, and other participants' prompts count against your subscription."
+            "Recommended. Use however the Claude CLI is signed in: an API key, Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or a company gateway starts right away; a Claude.ai plan asks you once first.",
+            "Always bill an Anthropic API key: one stored with MultiCode: Configure Claude API Key, ANTHROPIC_API_KEY, or the Claude CLI signed in with an Anthropic Console account.",
+            "Always use the Claude.ai plan (Pro, Max, Team, or Enterprise) signed in through the Claude CLI. Teammates' prompts count against its usage limits, and Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval."
           ],
-          "default": "apiKey",
-          "description": "Authentication used by the local Claude host process. Neither mode sends credentials to the relay or other participants."
+          "default": "auto",
+          "description": "How the local Claude host is billed. Credentials never leave this machine: they are not sent to the relay or to other participants."
         },
         "multicode.claudeMode": {
           "type": "string",

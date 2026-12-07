@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import React from "react";
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentLogin } from "./agent-login.js";
 import type { UiEvent } from "./ui-events.js";
 import { InteractiveCli, colorFor, formatDuration, maskRoomToken, outputPreview, sanitizeTerminalOutput } from "./ui.js";
 
@@ -20,14 +21,23 @@ class FakeSessionProcess extends EventEmitter {
 const host = { id: "host", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] as Array<"viewer" | "prompter" | "reviewer" | "host"> };
 const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], model: "opus", permissionMode: "ask" as const, capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
 
-async function startHost() {
+const apiKey: AgentLogin = { provider: "claude", kind: "api-key", label: "Anthropic API key", claudeAuth: "api-key" };
+const maxPlan: AgentLogin = { provider: "claude", kind: "plan", label: "Claude Max plan", claudeAuth: "subscription" };
+
+function launch(login: AgentLogin, consented = false) {
   const child = new FakeSessionProcess();
+  const spawnSession = vi.fn(() => child);
+  const acceptPlan = vi.fn(async () => undefined);
+  const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan }));
+  return { child, spawnSession, acceptPlan, instance };
+}
+
+async function startHost() {
+  const { child, spawnSession, instance } = launch(apiKey);
   const lines: string[] = [];
   child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
-  const spawnSession = vi.fn(() => child);
-  const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession }));
   instance.stdin.write("2");
-  await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--name", "Ben"]));
+  await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
   child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
   await vi.waitFor(() => expect(instance.lastFrame()).toContain("connected"));
@@ -49,7 +59,7 @@ describe("InteractiveCli", () => {
     const { child, instance, lines } = await startHost();
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("multicode join TEST1-ROOM2.secret");
-    expect(frame).toContain("Claude · opus · ask mode");
+    expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
     expect(frame).toContain("TEST1-ROOM2");
 
     instance.stdin.write("Fix the tests");
@@ -80,6 +90,43 @@ describe("InteractiveCli", () => {
     await vi.waitFor(() => expect(instance.lastFrame()).toContain("List who is in the room"));
     instance.stdin.write("\r");
     await vi.waitFor(() => expect(instance.lastFrame()).toContain("1 in the room"));
+    instance.cleanup();
+  });
+
+  it("asks once before hosting on a Claude.ai plan, then hosts with it", async () => {
+    const { spawnSession, acceptPlan, instance } = launch(maxPlan);
+    instance.stdin.write("2");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Host with your Claude Max plan?"));
+    expect(instance.lastFrame()).toContain("count against its usage limits");
+    expect(instance.lastFrame()).toContain("❯ 2. No, go back");
+    expect(spawnSession).not.toHaveBeenCalled();
+    instance.stdin.write("y");
+    await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
+    expect(acceptPlan).toHaveBeenCalledWith("claude");
+    instance.cleanup();
+  });
+
+  it("goes back to the launcher when the host declines, and skips the question once agreed", async () => {
+    const declined = launch(maxPlan);
+    declined.instance.stdin.write("2");
+    await vi.waitFor(() => expect(declined.instance.lastFrame()).toContain("Host with your Claude Max plan?"));
+    declined.instance.stdin.write("\r");
+    await vi.waitFor(() => expect(declined.instance.lastFrame()).toContain("What would you like to do?"));
+    expect(declined.spawnSession).not.toHaveBeenCalled();
+    expect(declined.acceptPlan).not.toHaveBeenCalled();
+    declined.instance.cleanup();
+
+    const agreed = launch(maxPlan, true);
+    agreed.instance.stdin.write("2");
+    await vi.waitFor(() => expect(agreed.spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
+    agreed.instance.cleanup();
+  });
+
+  it("explains how to sign in when Claude is signed out", async () => {
+    const { spawnSession, instance } = launch({ provider: "claude", kind: "signed-out", label: "not signed in" });
+    instance.stdin.write("2");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Claude isn't signed in"));
+    expect(spawnSession).not.toHaveBeenCalled();
     instance.cleanup();
   });
 

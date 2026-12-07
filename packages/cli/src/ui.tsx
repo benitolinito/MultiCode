@@ -3,7 +3,9 @@ import type { Readable, Writable } from "node:stream";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
-import type { AgentQuestion, RoomParticipant } from "@multicode/protocol";
+import type { AgentProvider, AgentQuestion, RoomParticipant } from "@multicode/protocol";
+import { agentExecutable } from "./agent.js";
+import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
 import {
   append,
@@ -21,7 +23,7 @@ import {
 } from "./session-model.js";
 import { encodeUiInput, uiEventsFdEnv, type UiEvent } from "./ui-events.js";
 
-type Screen = "launcher" | "join" | "session";
+type Screen = "launcher" | "join" | "checking" | "consent" | "session";
 
 export type SessionChoice = "host-codex" | "host-claude" | "join";
 
@@ -45,6 +47,16 @@ export interface SessionProcess {
 }
 
 type SpawnSession = (args: string[]) => SessionProcess;
+
+/** How the host's agent is signed in, and whether they already agreed to share a plan. */
+export type CheckLogin = (provider: AgentProvider) => Promise<{ login: AgentLogin; consented: boolean }>;
+export type AcceptPlan = (provider: AgentProvider) => Promise<void>;
+
+const defaultCheckLogin: CheckLogin = async (provider) => ({
+  login: await detectAgentLogin(provider, agentExecutable(provider)),
+  consented: await hasPlanConsent(provider),
+});
+const defaultAcceptPlan: AcceptPlan = (provider) => rememberPlanConsent(provider);
 
 const choices: Array<{ value: SessionChoice; title: string; description: string }> = [
   { value: "host-codex", title: "Host with Codex", description: "Share a Codex session from this repository" },
@@ -129,7 +141,7 @@ function Welcome({ cwd }: { cwd?: string | undefined }): React.JSX.Element {
   );
 }
 
-function Launcher({ selected, cwd }: { selected: number; cwd?: string | undefined }): React.JSX.Element {
+function Launcher({ selected, cwd, notice }: { selected: number; cwd?: string | undefined; notice?: string | undefined }): React.JSX.Element {
   return (
     <Box flexDirection="column">
       <Welcome cwd={cwd} />
@@ -146,7 +158,38 @@ function Launcher({ selected, cwd }: { selected: number; cwd?: string | undefine
           );
         })}
       </Box>
+      {notice ? <Box marginTop={1}><Text color="red"> {notice}</Text></Box> : null}
       <Box marginTop={1}><Text dimColor> ↑↓ to select · enter to confirm · esc to quit</Text></Box>
+    </Box>
+  );
+}
+
+function CheckingLogin({ provider, cwd }: { provider: AgentProvider; cwd?: string | undefined }): React.JSX.Element {
+  return (
+    <Box flexDirection="column">
+      <Welcome cwd={cwd} />
+      <Text> <Spinner /> Checking how {provider === "claude" ? "Claude" : "Codex"} is signed in…</Text>
+    </Box>
+  );
+}
+
+const consentOptions = ["Yes, host with my plan", "No, go back"];
+
+function PlanConsent({ login, selected, cwd }: { login: AgentLogin; selected: number; cwd?: string | undefined }): React.JSX.Element {
+  const text = planConsentText(login);
+  return (
+    <Box flexDirection="column">
+      <Welcome cwd={cwd} />
+      <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column">
+        <Text bold color="yellow">{text.title}</Text>
+        <Text>{text.detail}</Text>
+        <Box flexDirection="column" marginTop={1}>
+          {consentOptions.map((label, index) => (
+            <Text key={label} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {label}</Text>
+          ))}
+        </Box>
+        <Text dimColor>MultiCode remembers your answer for {login.provider === "claude" ? "Claude" : "Codex"}. ↑↓ or 1–2 to choose · enter to confirm · esc to go back</Text>
+      </Box>
     </Box>
   );
 }
@@ -455,7 +498,7 @@ function Suggestions({ commands, selected }: { commands: SlashCommand[]; selecte
 
 function StatusLine({ state, notice, width }: { state: SessionState; notice?: string | undefined; width: number }): React.JSX.Element {
   const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], ended: ["gray", "ended"] }[state.connection] as [string, string];
-  const agent = state.agent ? [state.agent.displayName, state.agent.model, state.agent.effort ? `${state.agent.effort} effort` : undefined, state.agent.permissionMode ? `${state.agent.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
+  const agent = state.agent ? [state.agent.displayName, state.billing, state.agent.model, state.agent.effort ? `${state.agent.effort} effort` : undefined, state.agent.permissionMode ? `${state.agent.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
   const people = state.participants.length ? `${state.participants.length} in room` : "";
   const right = [people, state.roomCode].filter(Boolean).join(" · ");
   return (
@@ -477,10 +520,14 @@ const freshProgress: QuestionProgress = { index: 0, selected: 0, picked: [], ans
 export function InteractiveCli({
   options,
   spawnSession = defaultSpawn(options),
+  checkLogin = defaultCheckLogin,
+  acceptPlan = defaultAcceptPlan,
   onExit,
 }: {
   options: InteractiveCliOptions;
   spawnSession?: SpawnSession;
+  checkLogin?: CheckLogin;
+  acceptPlan?: AcceptPlan;
   onExit?: (code: number) => void;
 }): React.JSX.Element {
   const { exit } = useApp();
@@ -488,6 +535,9 @@ export function InteractiveCli({
   const [screen, setScreen] = useState<Screen>("launcher");
   const [selected, setSelected] = useState(0);
   const [token, setToken] = useState("");
+  const [pendingHost, setPendingHost] = useState<{ provider: AgentProvider; login?: AgentLogin } | undefined>(undefined);
+  const [consentChoice, setConsentChoice] = useState(1);
+  const [launcherNotice, setLauncherNotice] = useState<string | undefined>(undefined);
   const [session, setSession] = useState<SessionState>(() => initialSession());
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [history, setHistory] = useState<string[]>([]);
@@ -526,7 +576,40 @@ export function InteractiveCli({
   const send = (text: string): void => { child.current?.stdin.write(encodeUiInput(text)); };
   const local = (item: Parameters<typeof append>[1]): void => setSession((current) => append(current, item));
 
-  const startSession = (choice: SessionChoice, roomToken?: string): void => {
+  /** Checks how the agent is signed in, asks before sharing a plan, then hosts. */
+  const prepareHost = (provider: AgentProvider): void => {
+    const name = provider === "claude" ? "Claude" : "Codex";
+    setLauncherNotice(undefined);
+    setPendingHost({ provider });
+    setScreen("checking");
+    checkLogin(provider).then(({ login, consented }) => {
+      if (login.kind === "signed-out" && provider === "claude") {
+        setLauncherNotice("Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
+        setScreen("launcher");
+      } else if (login.kind === "plan" && !consented) {
+        setPendingHost({ provider, login });
+        setConsentChoice(1);
+        setScreen("consent");
+      } else {
+        startSession(provider === "claude" ? "host-claude" : "host-codex", undefined, login);
+      }
+    }, (error: unknown) => {
+      // Codex can run on a custom model provider that its login status does not know about.
+      if (provider === "codex") { startSession("host-codex"); return; }
+      setLauncherNotice(`Could not check how ${name} is signed in: ${error instanceof Error ? error.message : String(error)}`);
+      setScreen("launcher");
+    });
+  };
+
+  const answerConsent = (accepted: boolean): void => {
+    const pending = pendingHost;
+    if (!pending?.login) return;
+    if (!accepted) { setPendingHost(undefined); setScreen("launcher"); return; }
+    const login = pending.login;
+    acceptPlan(pending.provider).catch(() => undefined).finally(() => startSession(pending.provider === "claude" ? "host-claude" : "host-codex", undefined, login));
+  };
+
+  const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin): void => {
     let args: string[];
     let title: string;
     if (choice === "join") {
@@ -534,10 +617,11 @@ export function InteractiveCli({
       title = "Joining a room";
     } else {
       const provider = choice === "host-claude" ? "claude" : "codex";
-      args = ["host", "--agent", provider, ...(options.name ? ["--name", options.name] : [])];
+      args = ["host", "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
       title = `Hosting with ${provider === "claude" ? "Claude" : "Codex"}`;
     }
-    setSession(initialSession({ title, ...(options.cwd ? { cwd: options.cwd } : {}) }));
+    setPendingHost(undefined);
+    setSession({ ...initialSession({ title, ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) });
     setDraft(emptyDraft);
     setScreen("session");
     const running = spawnSession(args);
@@ -647,8 +731,22 @@ export function InteractiveCli({
         const index = key.return ? selected : Number(input) - 1;
         const choice = choices[index]?.value ?? "host-codex";
         setSelected(index);
-        if (choice === "join") setScreen("join"); else startSession(choice);
+        if (choice === "join") { setLauncherNotice(undefined); setScreen("join"); } else prepareHost(choice === "host-claude" ? "claude" : "codex");
       }
+      return;
+    }
+
+    if (screen === "checking") {
+      if (key.ctrl && input === "c") exit();
+      return;
+    }
+
+    if (screen === "consent") {
+      if (key.ctrl && input === "c") { exit(); return; }
+      if (key.escape || input === "n" || input === "2") { answerConsent(false); return; }
+      if (input === "y" || input === "1") { answerConsent(true); return; }
+      if (key.upArrow || key.downArrow) { setConsentChoice((current) => 1 - current); return; }
+      if (key.return) answerConsent(consentChoice === 0);
       return;
     }
 
@@ -755,7 +853,9 @@ export function InteractiveCli({
     editDraft(input, key);
   });
 
-  if (screen === "launcher") return <Launcher selected={selected} cwd={options.cwd} />;
+  if (screen === "launcher") return <Launcher selected={selected} cwd={options.cwd} notice={launcherNotice} />;
+  if (screen === "checking") return <CheckingLogin provider={pendingHost?.provider ?? "codex"} cwd={options.cwd} />;
+  if (screen === "consent" && pendingHost?.login) return <PlanConsent login={pendingHost.login} selected={consentChoice} cwd={options.cwd} />;
   if (screen === "join") return <JoinPrompt token={token} cwd={options.cwd} />;
 
   const width = Math.max(40, columns);
