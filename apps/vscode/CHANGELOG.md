@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.4.12
 
 - Claude is always offered when you host a room; the `multicode.experimentalClaude` setting is gone.
 - Rooms use a new protocol (v3). The host now runs the room (queue, roles, approvals, and settings) and the relay only forwards encrypted frames, so it no longer sees participant names, queue activity, or turn boundaries. Every frame is encrypted and checked against replay, and joining requires proving you hold the invitation secret. Rooms hosted directly on your local network are now encrypted too. Hosts and participants must update together; older versions are told to update.
