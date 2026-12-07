@@ -98,12 +98,26 @@ const showWorkflowStep = (index) => {
     const active = tabIndex === index;
     tab.classList.toggle("active", active);
     tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
   });
-  workflowPanels.forEach((panel, panelIndex) => panel.classList.toggle("active", panelIndex === index));
+  workflowPanels.forEach((panel, panelIndex) => {
+    panel.classList.toggle("active", panelIndex === index);
+    panel.hidden = panelIndex !== index;
+  });
   terminalScenes.forEach((scene, sceneIndex) => scene.classList.toggle("active", sceneIndex === index));
 };
 
-workflowTabs.forEach((tab, index) => tab.addEventListener("click", () => showWorkflowStep(index)));
+workflowTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => showWorkflowStep(index));
+  tab.addEventListener("keydown", (event) => {
+    const last = workflowTabs.length - 1;
+    const next = { ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showWorkflowStep(next);
+    workflowTabs[next].focus();
+  });
+});
 
 const copyText = async (text, button) => {
   try {
