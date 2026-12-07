@@ -4,10 +4,9 @@ The marketing site is plain HTML, CSS, and JavaScript.
 
 ## Production deployment
 
-The website is served from the same hostname as the relay, by either deployment in the main README:
+The site is published to GitHub Pages at <https://benitolinito.github.io/MultiCode/> by `.github/workflows/website.yml` whenever `website/` changes on `main`. Only `index.html`, `multicode.css`, `multicode.js`, and `assets/` are published.
 
-- **Cloudflare:** the relay Worker in `apps/relay-worker` serves this directory as static assets. `_headers` sets the response headers and `.assetsignore` keeps the deployment files private.
-- **Docker:** nginx serves the site and forwards the relay's `/v3/*`, `/health`, and legacy `/host` and `/rooms/*` routes (`nginx.conf`).
+The self-hosted Docker deployment in the main README also serves the site: nginx serves it and forwards the relay's `/v3/*`, `/health`, and legacy `/host` and `/rooms/*` routes (`nginx.conf`).
 
 ## Run without Docker
 

@@ -1,6 +1,6 @@
 # MultiCode relay on Cloudflare
 
-The MultiCode relay as a Cloudflare Worker. Each room is one Durable Object that forwards end-to-end encrypted frames between the host and its participants; it cannot read them. The Worker also serves the website in `../../website`.
+The MultiCode relay as a Cloudflare Worker. Each room is one Durable Object that forwards end-to-end encrypted frames between the host and its participants; it cannot read them. Opening the relay's address in a browser redirects to the website, which is published separately on GitHub Pages.
 
 It behaves exactly like the Node relay in `packages/relay`: both run the shared tests in `packages/relay/src/conformance.ts` (here through `wrangler dev`, in `test/worker.test.ts`).
 

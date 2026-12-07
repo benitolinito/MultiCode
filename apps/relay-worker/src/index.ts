@@ -19,7 +19,8 @@ import {
  * tests: it creates rooms, connects participants to the host, and forwards
  * end-to-end encrypted frames it cannot read. Each room is one Durable
  * Object, so rooms are isolated from each other and cost nothing while
- * their connections are quiet (the WebSocket Hibernation API).
+ * their connections are quiet (the WebSocket Hibernation API). The website
+ * is published separately, on GitHub Pages.
  */
 
 export interface Env {
@@ -28,6 +29,7 @@ export interface Env {
   MAX_ROOMS_PER_IP?: string;
   MAX_PARTICIPANTS_PER_ROOM?: string;
   HOST_RESUME_WINDOW_MS?: string;
+  WEBSITE_URL?: string;
 }
 
 const outdatedClientMessage = "This MultiCode version is too old for the relay. Update the MultiCode extension or CLI, then try again.";
@@ -106,6 +108,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") return Response.json({ ok: true, protocol: pipeProtocolVersion });
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+    if (!isUpgrade && request.method === "GET" && url.pathname === "/" && env.WEBSITE_URL) return Response.redirect(env.WEBSITE_URL, 302);
     const participantCode = roomCodeFromPath(url.pathname);
     const legacy = url.pathname === "/host" || /^\/rooms\/[^/]+$/.test(url.pathname);
     if (!isUpgrade || (url.pathname !== "/v3/host" && !participantCode && !legacy)) return Response.json({ error: "Not found" }, { status: 404 });

@@ -3,11 +3,6 @@
   "name": "multicode-relay",
   "main": "src/index.ts",
   "compatibility_date": "2025-10-01",
-  // The website is served from the same hostname as the relay. Relay routes always reach the Worker.
-  "assets": {
-    "directory": "../../website",
-    "run_worker_first": ["/v3/*", "/health", "/host", "/rooms/*"]
-  },
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "Room" },
@@ -19,7 +14,9 @@
   "vars": {
     "MAX_ROOMS_PER_IP": "5",
     "MAX_PARTICIPANTS_PER_ROOM": "32",
-    "HOST_RESUME_WINDOW_MS": "30000"
+    "HOST_RESUME_WINDOW_MS": "30000",
+    // People who open the relay's address in a browser are sent to the website.
+    "WEBSITE_URL": "https://benitolinito.github.io/MultiCode/"
   },
   "observability": { "enabled": true }
 }

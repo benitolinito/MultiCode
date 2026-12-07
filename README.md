@@ -2,6 +2,8 @@
 
 MultiCode lets a team co-prompt one Codex or Claude session running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
 
+Website: <https://benitolinito.github.io/MultiCode/>
+
 The public relay defaults to `wss://multicode-relay.blin97198.workers.dev`, so the normal workflow uses short room codes instead of network configuration or accounts.
 
 Only the host needs the repository, Git, and the selected coding-agent CLI. Participants can join from VS Code or the MultiCode CLI without cloning the project.
@@ -190,7 +192,7 @@ The relay only forwards encrypted frames, so it is small and cheap to run. There
 
 ### On Cloudflare (free)
 
-[`apps/relay-worker`](apps/relay-worker) runs the relay on Cloudflare Workers with one Durable Object per room, and serves the website from the same hostname. It fits in Cloudflare's free plan: no server, no database, nothing to patch.
+[`apps/relay-worker`](apps/relay-worker) runs the relay on Cloudflare Workers with one Durable Object per room. It fits in Cloudflare's free plan: no server, no database, nothing to patch.
 
 ```bash
 npx wrangler login          # once; a free Cloudflare account, no card needed
@@ -299,7 +301,7 @@ the same version only produce temporary Actions artifacts.
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
-| `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects, plus the website                           |
+| `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
 | `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
 
 ## Current limitations
