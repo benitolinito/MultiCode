@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import React from "react";
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
+import type { RoomAlert } from "@multicode/protocol";
 import type { AgentLogin } from "./agent-login.js";
 import type { UiEvent } from "./ui-events.js";
 import { InteractiveCli, colorFor, formatDuration, maskRoomToken, outputPreview, sanitizeTerminalOutput } from "./ui.js";
@@ -28,12 +29,13 @@ function launch(login: AgentLogin, consented = false) {
   const child = new FakeSessionProcess();
   const spawnSession = vi.fn(() => child);
   const acceptPlan = vi.fn(async () => undefined);
-  const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan }));
-  return { child, spawnSession, acceptPlan, instance };
+  const alerts: RoomAlert[] = [];
+  const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert) }));
+  return { child, spawnSession, acceptPlan, alerts, instance };
 }
 
 async function startHost() {
-  const { child, spawnSession, instance } = launch(apiKey);
+  const { child, spawnSession, alerts, instance } = launch(apiKey);
   const lines: string[] = [];
   child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
   instance.stdin.write("2");
@@ -41,7 +43,7 @@ async function startHost() {
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
   child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
   await vi.waitFor(() => expect(instance.lastFrame()).toContain("connected"));
-  return { child, instance, lines };
+  return { child, instance, lines, alerts };
 }
 
 describe("InteractiveCli", () => {
@@ -81,6 +83,28 @@ describe("InteractiveCli", () => {
     expect(instance.lastFrame()).toContain("rm -rf dist");
     instance.stdin.write("y");
     await vi.waitFor(() => expect(lines).toContain("/approve 42 accept"));
+    instance.cleanup();
+  });
+
+  it("rings for an approval and shows what the room has used", async () => {
+    const { child, instance, alerts, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } } });
+    await vi.waitFor(() => expect(alerts).toEqual([{ kind: "approval", text: "Approval needed to run: npm test" }]));
+    instance.stdin.write("y");
+    await vi.waitFor(() => expect(lines).toContain("/approve 9 accept"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 9, decision: "accept" } } });
+
+    child.emitUi({ kind: "room", message: { type: "room.usage", usage: [{ name: "Ben", prompts: 2, tokens: 48_000, costUsd: 0.42 }, { name: "Grace", prompts: 1, tokens: 9_000, costUsd: 0.08 }], promptLimit: 5 } });
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("≈$0.50"));
+    instance.stdin.write("/usage");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("/usage"));
+    instance.stdin.write("\r");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Usage in this room"));
+    expect(instance.lastFrame()).toContain("1/5 prompts · 9k tokens · ≈$0.08");
+    instance.stdin.write("/pr");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Open a draft pull request"));
+    instance.stdin.write("\r");
+    await vi.waitFor(() => expect(lines).toContain("/pr"));
     instance.cleanup();
   });
 

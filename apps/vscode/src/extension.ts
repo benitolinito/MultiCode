@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
@@ -12,8 +12,8 @@ import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-worksp
 import { roomSessionFromOutput, roomTokenFromOutput, roomWorkspaceFromOutput } from "./output-parser.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
-import { parseInvite, publicRelayUrl } from "@multicode/protocol";
-import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, WorkspaceAction } from "@multicode/protocol";
+import { describeUsage, parseInvite, promptCount, publicRelayUrl, usageTotals } from "@multicode/protocol";
+import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, ParticipantUsage, RoomAlert, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
@@ -67,6 +67,7 @@ class MultiCodeController implements vscode.Disposable {
       host: () => this.host(),
       join: (token) => this.join(token),
       stop: () => this.stop(),
+      openPullRequest: () => this.openPullRequest(),
       submit: (text, settings) => this.submitPrompt(text, settings),
       updateAgentSettings: (model, effort) => this.updateAgentSettings(model, effort),
       updateQueuedPrompt: (promptId, text, settings) => this.updateQueuedPrompt(promptId, text, settings),
@@ -95,7 +96,9 @@ class MultiCodeController implements vscode.Disposable {
         const self = message.participants.find((participant) => participant.id === message.selfId);
         if (self && !self.capabilities.includes("reviewer")) void this.grantHostReviewer(self.id);
       }
+      const alert = this.chat.alertFor(message);
       this.chat.handle(message);
+      if (alert) this.notify(alert);
       if (message.type === "agent.event" && message.event.type === "turn.completed") {
         void vscode.commands.executeCommand("git.refresh");
       }
@@ -115,6 +118,7 @@ class MultiCodeController implements vscode.Disposable {
 
   async host(): Promise<void> {
     if (!this.ensureIdle()) return;
+    await this.refreshAuthor();
     await this.migrateClaudeAuthentication();
     const workspaceDirectory = this.workspaceDirectory();
     if (!workspaceDirectory) return;
@@ -172,6 +176,8 @@ class MultiCodeController implements vscode.Disposable {
     }
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (relay) args.push("--relay", relay);
+    const promptLimit = config.get<number>("promptLimit", 0);
+    if (Number.isInteger(promptLimit) && promptLimit > 0) args.push("--prompt-limit", String(promptLimit));
     this.startSession("host", args, cwd);
   }
 
@@ -205,6 +211,7 @@ class MultiCodeController implements vscode.Disposable {
 
   async join(providedToken?: string): Promise<void> {
     if (!this.ensureIdle()) return;
+    await this.refreshAuthor();
     const cwd = this.workspaceDirectory(false);
     const code = providedToken ?? await vscode.window.showInputBox({
         title: "Join a MultiCode room",
@@ -317,6 +324,90 @@ class MultiCodeController implements vscode.Disposable {
       return;
     }
     if (!this.collaboration.sendWorkspaceAction(action)) void vscode.window.showWarningMessage("MultiCode is reconnecting; the request was not sent.");
+  }
+
+  /** Shows a notification for something that needs this person, unless they are already looking at the room. */
+  private notify(alert: RoomAlert): void {
+    if (!vscode.workspace.getConfiguration("multicode").get<boolean>("notifications", true)) return;
+    if (vscode.window.state.focused && this.chat.visible) return;
+    const show = alert.kind === "approval" || alert.kind === "question" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+    void show(alert.text, "Open MultiCode").then((choice) => { if (choice) this.openChat(); });
+  }
+
+  /** The git identity sent to the host for co-author credit, unless the person turned it off. */
+  private async refreshAuthor(): Promise<void> {
+    if (!vscode.workspace.getConfiguration("multicode").get<boolean>("creditInPullRequests", true)) { this.collaboration.setAuthor(undefined); return; }
+    const cwd = this.workspaceDirectory(false);
+    const read = (key: string) => new Promise<string>((resolve) => execFile("git", ["config", key], { cwd, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim())));
+    const [name, email] = await Promise.all([read("user.name"), read("user.email")]);
+    this.collaboration.setAuthor(name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined);
+  }
+
+  private hostSession(): { workspace: string; session: string } | undefined {
+    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
+      void vscode.window.showWarningMessage("Only the host can do that, while their room is running.");
+      return undefined;
+    }
+    return { workspace: this.roomWorkspace, session: this.roomSessionId };
+  }
+
+  async openPullRequest(): Promise<void> {
+    const host = this.hostSession();
+    if (!host) return;
+    const title = await vscode.window.showInputBox({
+      title: "Open a pull request",
+      prompt: "Commits the room's changes to a new branch, pushes it, and opens a draft pull request that lists the room's prompts and credits everyone who prompted. Your working tree is left as it is.",
+      placeHolder: "Title (leave empty to use the first prompt)",
+      ignoreFocusOut: true,
+    });
+    if (title === undefined) return;
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Opening a pull request…" }, async () => {
+      try {
+        const output = await this.runCliCommand(["pr", "--json", ...(title.trim() ? ["--title", title.trim()] : []), "--session", host.session], host.workspace);
+        const result = JSON.parse(output.trim().split("\n").at(-1) ?? "{}") as { url?: string; compareUrl?: string; note?: string; branch?: string };
+        if (result.url) {
+          const choice = await vscode.window.showInformationMessage("Opened a draft pull request.", "Open Pull Request");
+          if (choice) await vscode.env.openExternal(vscode.Uri.parse(result.url));
+        } else {
+          const choice = await vscode.window.showWarningMessage(`Pushed ${result.branch ?? "the branch"}. ${result.note ?? ""}`.trim(), ...(result.compareUrl ? ["Open on GitHub"] : []));
+          if (choice && result.compareUrl) await vscode.env.openExternal(vscode.Uri.parse(result.compareUrl));
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Could not open a pull request: ${error instanceof Error ? error.message.replace(/^\s*✗\s*Error\s*/, "") : String(error)}`);
+      }
+    });
+  }
+
+  async setPromptLimit(): Promise<void> {
+    const host = this.hostSession();
+    if (!host) return;
+    const value = await vscode.window.showInputBox({
+      title: "Limit prompts per participant",
+      prompt: "How many prompts each participant may run in this room. You and reviewers are exempt. Enter off to remove the limit.",
+      placeHolder: "10, or off",
+      ignoreFocusOut: true,
+      validateInput: (text) => /^(\d{1,6}|off|none)$/i.test(text.trim()) ? undefined : "Enter a whole number, or off",
+    });
+    if (value === undefined) return;
+    try { await this.runCliCommand(["limit", value.trim(), "--session", host.session], host.workspace); }
+    catch (error) { void vscode.window.showErrorMessage(`Could not change the prompt limit: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
+  async showUsage(): Promise<void> {
+    const host = this.hostSession();
+    if (!host) return;
+    try {
+      const output = await this.runCliCommand(["usage", "--json", "--session", host.session], host.workspace);
+      const report = JSON.parse(output.trim().split("\n").at(-1) ?? "{}") as { usage?: ParticipantUsage[]; promptLimit?: number | null };
+      const usage = report.usage ?? [];
+      if (!usage.length) { void vscode.window.showInformationMessage("No prompts have run in this room yet."); return; }
+      await vscode.window.showQuickPick([
+        ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, report.promptLimit ?? null) })),
+        { label: "Total", description: describeUsage(usageTotals(usage)) },
+      ], { title: report.promptLimit ? `Usage in this room · limit ${promptCount(report.promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Could not read room usage: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private fileIndex: { root: string; files: string[]; at: number } | undefined;
@@ -760,7 +851,7 @@ class MultiCodeController implements vscode.Disposable {
     return { executable: configured, prefixArgs: [] };
   }
 
-  private runCliCommand(args: string[], cwd: string): Promise<void> {
+  private runCliCommand(args: string[], cwd: string): Promise<string> {
     const command = this.cliCommand();
     return new Promise((resolve, reject) => {
       const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.sessionEnvironment() });
@@ -768,7 +859,7 @@ class MultiCodeController implements vscode.Disposable {
       child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; this.output.append(text); });
       child.stderr.on("data", (data: Buffer) => { const text = data.toString(); stderr += text; this.output.append(text); });
       child.once("error", reject);
-      child.once("close", (code) => code === 0 ? resolve() : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim())));
+      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim())));
     });
   }
 
@@ -1143,6 +1234,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("multicode.forgetClaudeApiKey", () => controller.forgetClaudeApiKey()),
     vscode.commands.registerCommand("multicode.selectClaudeMode", () => controller.selectClaudeMode()),
     vscode.commands.registerCommand("multicode.stop", () => controller.stop()),
+    vscode.commands.registerCommand("multicode.openPullRequest", () => controller.openPullRequest()),
+    vscode.commands.registerCommand("multicode.setPromptLimit", () => controller.setPromptLimit()),
+    vscode.commands.registerCommand("multicode.showUsage", () => controller.showUsage()),
     vscode.commands.registerCommand("multicode.openPreview", () => controller.openPreview()),
   );
 }

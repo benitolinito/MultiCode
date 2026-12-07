@@ -66,6 +66,23 @@ function string(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/**
+ * Codex reports a running token total per thread. The first report for a
+ * thread (including a resumed one) counts only its latest request, so earlier
+ * history is not charged to whoever prompted first.
+ */
+export function codexTokenUsage(params: Record<string, unknown> | undefined, totals: Map<string, number>): Extract<AgentEvent, { type: "turn.usage" }> | undefined {
+  const threadId = string(params?.threadId);
+  const usage = object(params?.tokenUsage);
+  const total = numberOrNull(object(usage?.total)?.totalTokens);
+  const last = numberOrNull(object(usage?.last)?.totalTokens) ?? 0;
+  if (!threadId || total === null) return undefined;
+  const previous = totals.get(threadId) ?? total - last;
+  totals.set(threadId, total);
+  const tokens = Math.max(0, total - previous);
+  return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(params?.turnId) ?? "", tokens } : undefined;
+}
+
 function numberOrNull(value: unknown): number | null {
   return typeof value === "number" ? value : null;
 }
@@ -238,6 +255,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** Each thread's running token total, so usage events carry only what is new. */
+  private readonly tokenTotals = new Map<string, number>();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
@@ -419,6 +438,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     if (message.method === "turn/completed") this.activeTurnId = undefined;
+    if (message.method === "thread/tokenUsage/updated") {
+      const usage = codexTokenUsage(object(message.params), this.tokenTotals);
+      if (usage) this.eventQueue.push(usage);
+      return;
+    }
     const event = normalizeCodexMessage(message);
     if (event) {
       if (event.type === "approval.requested") this.pendingApprovals.add(event.requestId);

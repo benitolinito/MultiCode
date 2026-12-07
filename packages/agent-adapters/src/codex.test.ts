@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, codexModels, normalizeCodexMessage } from "./codex.js";
+import { CodexAppServerAdapter, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
 
 describe("normalizeCodexMessage", () => {
   it("reads the cached Codex model catalog shape used when refresh fails", () => {
@@ -160,5 +160,17 @@ describe("normalizeCodexMessage", () => {
     });
     internals.handleLine(JSON.stringify({ id: request.id, result: { turnId: "turn_1" } }));
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+  });
+});
+
+describe("codexTokenUsage", () => {
+  it("turns running thread totals into per-update usage, without charging resumed history", () => {
+    const totals = new Map<string, number>();
+    const update = (total: number, last: number, turnId = "u1") => codexTokenUsage({ threadId: "t", turnId, tokenUsage: { total: { totalTokens: total }, last: { totalTokens: last } } }, totals);
+    expect(update(50_000, 1_200)).toEqual({ type: "turn.usage", threadId: "t", turnId: "u1", tokens: 1_200 });
+    expect(update(52_000, 2_000)).toEqual({ type: "turn.usage", threadId: "t", turnId: "u1", tokens: 2_000 });
+    expect(update(52_000, 2_000)).toBeUndefined();
+    expect(update(53_000, 1_000, "u2")).toMatchObject({ turnId: "u2", tokens: 1_000 });
+    expect(codexTokenUsage({ threadId: "t" }, totals)).toBeUndefined();
   });
 });

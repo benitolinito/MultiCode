@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
-import type { ApprovalDecision } from "@multicode/protocol";
+import type { ApprovalDecision, RoomAlert } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewScript } from "./chat-view-script.js";
 import { chatViewStyles } from "./chat-view-styles.js";
@@ -43,6 +43,7 @@ export interface ChatActions {
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
+  openPullRequest(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
   openWorkspaceFile(reference: string): void | Promise<void>;
 }
@@ -69,6 +70,7 @@ type WebviewMessage =
   | { type: "copyInvite" }
   | { type: "openOutput" }
   | { type: "reviewChanges" }
+  | { type: "openPullRequest" }
   | { type: "openChangedFile"; file?: string }
   | { type: "openLink"; href?: string };
 
@@ -107,6 +109,12 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   submitted(name: string, text: string): void { this.model.submitted(name, text); this.publish(); }
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void { this.model.previewWorkspaceDiff(turnId, revision, diff); this.publish(); }
   handle(message: RoomServerMessage): void { this.model.handle(message); this.publish(); }
+
+  /** Whether a room message needs the person using this window. Call before `handle`. */
+  alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
+
+  /** True while the MultiCode sidebar is on screen. */
+  get visible(): boolean { return Boolean(this.view?.visible); }
   /** Insert an @mention into the composer, holding it briefly in case the sidebar is still loading. */
   insertMention(file: string): void {
     this.pendingMention = file;
@@ -141,6 +149,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "copyInvite": await this.actions.copyInvite(); break;
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
+      case "openPullRequest": await this.actions.openPullRequest(); break;
       case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
       case "openLink": {
         const href = message.href?.trim();

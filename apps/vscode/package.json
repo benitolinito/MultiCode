@@ -2,7 +2,7 @@
   "name": "multicode-vscode",
   "displayName": "MultiCode — Shared Codex & Claude Sessions",
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
-  "version": "0.4.13",
+  "version": "0.4.14",
   "private": true,
   "publisher": "benitolinito1",
   "license": "MIT",
@@ -80,7 +80,10 @@
     "onCommand:multicode.selectClaudeMode",
     "onCommand:multicode.stop",
     "onCommand:multicode.openPreview",
-    "onView:multicode.chatView"
+    "onView:multicode.chatView",
+    "onCommand:multicode.openPullRequest",
+    "onCommand:multicode.setPromptLimit",
+    "onCommand:multicode.showUsage"
   ],
   "contributes": {
     "viewsContainers": {
@@ -141,6 +144,18 @@
       {
         "command": "multicode.selectClaudeMode",
         "title": "MultiCode: Select Claude Approval Mode"
+      },
+      {
+        "command": "multicode.openPullRequest",
+        "title": "MultiCode: Open Pull Request"
+      },
+      {
+        "command": "multicode.setPromptLimit",
+        "title": "MultiCode: Limit Prompts per Participant"
+      },
+      {
+        "command": "multicode.showUsage",
+        "title": "MultiCode: Show Room Usage"
       },
       {
         "command": "multicode.stop",
@@ -270,6 +285,22 @@
           "type": "string",
           "default": "wss://multicode-relay.blin97198.workers.dev",
           "description": "WebSocket relay used when hosting or joining rooms."
+        },
+        "multicode.promptLimit": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "Prompts each participant may run in rooms you host. 0 means no limit. You and reviewers are exempt; change it during a room with MultiCode: Limit Prompts per Participant."
+        },
+        "multicode.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Notify you when an approval or question is waiting, your queued prompt starts or finishes, or someone mentions you with @name, while VS Code or the MultiCode sidebar is not in view."
+        },
+        "multicode.creditInPullRequests": {
+          "type": "boolean",
+          "default": true,
+          "description": "When you join a room, send your git name and email to the host (only) so pull requests opened from the room credit you as a co-author."
         }
       }
     }

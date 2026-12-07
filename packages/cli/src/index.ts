@@ -5,7 +5,9 @@ import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type Capability } from "@multicode/protocol";
 import { runInteractiveCli } from "./ui.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
-import { createRoom, hostRoom } from "./host.js";
+import { createRoom, hostRoom, pullRequestLines, usageLines } from "./host.js";
+import type { PullRequestResult } from "./pull-request.js";
+import type { RoomHost } from "./room/room-host.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
@@ -66,6 +68,7 @@ room
   .option("--model <model>", "override the configured agent model")
   .option("--effort <effort>", "override the configured reasoning effort")
   .option("--name <name>", "host display name", defaultName)
+  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
   .option("--listen <address>", "address to listen on", "127.0.0.1")
   .option("--port <port>", "port to listen on; use 0 for any free port", "7337")
   .option("--public-url <url>", "public ws:// or wss:// base URL for invitations")
@@ -82,6 +85,7 @@ room
   .option("--relay <url>", "central relay URL (or set MULTICODE_RELAY_URL)")
   .option("--viewer", "follow the agent without prompt permissions")
   .option("--bootstrap-only", "validate the room and hand the connection to another client")
+  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
   .action(joinRoom);
 
 program
@@ -97,6 +101,7 @@ program
   .option("--model <model>", "override the configured agent model")
   .option("--effort <effort>", "override the configured reasoning effort")
   .option("--name <name>", "host display name", defaultName)
+  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "join without edit or prompt permissions")
   .option("--bootstrap-only", "prepare the room workspace and let another client own the live connection")
@@ -111,6 +116,7 @@ program
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "follow the agent without prompt permissions")
   .option("--bootstrap-only", "validate the room and hand the connection to another client")
+  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
   .action(joinRoom);
 
 program
@@ -123,6 +129,20 @@ program
 program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(showSessionStatus);
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await liveSessionRequest(options.session, { type: "prompt", text }); console.log(out.success("Prompt queued")); });
 program.command("mode").description("Change the host agent's approval mode (Claude rooms)").argument("<mode>", "ask, auto-edit, or plan").option("--session <room-id>").action(async (mode: string, options: { session?: string }) => { const result = await liveSessionRequest<{ mode: string }>(options.session, { type: "mode", mode: claudePermissionMode(mode) }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
+  const report = await liveSessionRequest<ReturnType<RoomHost["usageReport"]>>(options.session, { type: "usage" });
+  if (options.json) { console.log(JSON.stringify(report)); return; }
+  for (const line of usageLines(report)) console.log(line);
+});
+program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
+  const report = await liveSessionRequest<ReturnType<RoomHost["usageReport"]>>(options.session, { type: "limit", limit: count });
+  console.log(out.success(report.promptLimit ? `${out.label("Prompt limit")} ${out.value(String(report.promptLimit))} ${out.muted("per participant")}` : out.label("Prompt limit removed")));
+});
+program.command("pr").description("Open a draft pull request with the room's changes, crediting everyone who prompted").option("--title <title>", "pull request title (defaults to the first prompt)").option("--ready", "open it ready for review instead of as a draft").option("--json", "print JSON").option("--session <room-id>").action(async (options: { title?: string; ready?: boolean; json?: boolean; session?: string }) => {
+  const result = await liveSessionRequest<PullRequestResult>(options.session, { type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready }, 120_000);
+  if (options.json) { console.log(JSON.stringify(result)); return; }
+  for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
+});
 program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await liveSessionRequest(options.session, { type: "interrupt" }); console.log(out.success("Interrupt requested")); });
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => applyLiveWorkspaceAction(options.session, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
 program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "revert-file", path: file }));

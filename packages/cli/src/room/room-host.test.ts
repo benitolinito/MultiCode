@@ -24,8 +24,8 @@ class Client {
   closed: Promise<{ code: number; reason: string }>;
   private readonly session: ParticipantSession;
 
-  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer") {
-    this.session = new ParticipantSession(key, { name, ...(role ? { requestedRole: role } : {}) });
+  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }) {
+    this.session = new ParticipantSession(key, { name, ...(role ? { requestedRole: role } : {}), ...(author ? { author } : {}) });
     socket.on("message", (data, isBinary) => {
       if (!isBinary) { this.notices.push(JSON.parse(data.toString()) as unknown); return; }
       const { reply, messages } = this.session.receive(new Uint8Array(data as Buffer));
@@ -35,9 +35,9 @@ class Client {
     this.closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
   }
 
-  static async join(url: URL, key: Buffer, name: string, role?: "viewer"): Promise<Client> {
+  static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }): Promise<Client> {
     const socket = new WebSocket(url);
-    const client = new Client(socket, key, name, role);
+    const client = new Client(socket, key, name, role, author);
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
     await client.next("room.welcome");
     return client;
@@ -94,14 +94,50 @@ describe("RoomHost over the relay", () => {
     const { calls, options, finishTurn } = callbacks();
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options });
     room.publishAgentConfig(agentConfig);
-    const join = async (name: string, role?: "viewer") => {
-      const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role);
+    const join = async (name: string, role?: "viewer", author?: { name: string; email: string }) => {
+      const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author);
       cleanups.push(() => client.socket.terminate());
       return client;
     };
     cleanups.push(() => relay.close(), () => transport.close());
     return { relay, relayUrl, code, key, transport, room, calls, finishTurn, join };
   }
+
+  it("charges each turn's usage to whoever prompted it and enforces the prompt limit", async () => {
+    const { room, finishTurn, join } = await setUp();
+    const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" });
+    room.setPromptLimit(2);
+    expect((await grace.next("room.usage", (message) => message.promptLimit === 2)).usage).toEqual([]);
+
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Fix the parser" });
+    await grace.next("prompt.started");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 1_200, costUsd: 0.25 });
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 300 });
+    expect((await grace.next("room.usage", (message) => message.usage[0]?.tokens === 1_500)).usage).toEqual([{ name: "Grace", prompts: 1, tokens: 1_500, costUsd: 0.25 }]);
+    expect(grace.messages.some((message) => message.type === "agent.event" && message.event.type === "turn.usage")).toBe(false);
+
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Then the docs" });
+    await grace.next("prompt.queued");
+    grace.send({ type: "prompt.submit", promptId: "g3", text: "One too many" });
+    expect((await grace.next("room.error")).message).toMatch(/limit of 2 prompts per participant/);
+    room.submitHostPrompt("The host is never limited");
+    await grace.next("prompt.queued", (message) => message.prompt.participantName === "Ada");
+
+    // Usage that arrives after the turn ends still belongs to that turn's author.
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    finishTurn();
+    await grace.next("prompt.started", (message) => message.prompt.text === "Then the docs");
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 100 });
+    await vi.waitFor(() => expect(room.usageReport().usage.find((entry) => entry.name === "Grace")).toMatchObject({ prompts: 2, tokens: 1_600 }));
+
+    room.setPromptLimit(null);
+    expect(room.usageReport().promptLimit).toBeNull();
+    expect(room.promptHistory()).toEqual([
+      { name: "Grace", text: "Fix the parser", author: { name: "Grace Hopper", email: "grace@example.com" } },
+      { name: "Grace", text: "Then the docs", author: { name: "Grace Hopper", email: "grace@example.com" } },
+    ]);
+  });
 
   it("runs the room on the host: queue, roles, stop, workspace actions, and settings", async () => {
     const { room, calls, finishTurn, join } = await setUp();

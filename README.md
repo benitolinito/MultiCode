@@ -48,7 +48,7 @@ build and install it from this checkout:
 npm install
 npm run build
 npm run package -w multicode-vscode
-code --install-extension apps/vscode/multicode-vscode-0.4.13.vsix
+code --install-extension apps/vscode/multicode-vscode-0.4.14.vsix
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -62,6 +62,8 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Select Claude Approval Mode** — choose Ask before changes, Auto-edit, or Plan only. During a room the host can also switch modes from the chat composer.
 - **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
+- **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
+- **MultiCode: Limit Prompts per Participant** and **MultiCode: Show Room Usage** — cap and review what each person's prompts use (host only).
 - **MultiCode: Stop or Leave Room** — end the current host or participant session.
 
 Room activity appears in the MultiCode sidebar as a shared conversation with participants, queue state, synchronized model and reasoning-level controls, streaming reasoning and responses, commands, generic tools, structured questions, and workspace diffs. A change to either agent setting is reflected for the host and every connected participant, including users who join later. The **MultiCode** output channel keeps the raw process logs, and the status bar shows the current connection. The packaged VSIX includes the MultiCode CLI; hosts still need Git and the selected agent CLI installed locally.
@@ -72,6 +74,13 @@ From the sidebar you can also:
 - **Undo the last turn** — puts back the files the agent changed in its most recent turn, leaving any file someone edited since then untouched. Host and reviewers only.
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
+- **See who used what** — hover a person in the header for their prompts, tokens, and estimated cost, or the header itself for the room's total.
+- **Open a pull request** — the host's **Pull request** button on the latest changes card commits the room's changes to a new `multicode/…` branch, pushes it, and opens a draft pull request with the GitHub CLI. The description lists every prompt and who wrote it, and everyone who prompted is credited with a `Co-authored-by` trailer. The commit is built off to the side, so the host's working tree, index, and current branch are not touched, and sensitive files such as `.env` are left out. Without the GitHub CLI the branch is still pushed and MultiCode links to GitHub's compare page.
+- **Get notified** — when VS Code or the sidebar is out of view, MultiCode notifies you if an approval or question is waiting for you, your queued prompt starts or a long one finishes, or someone mentions you with `@name` in a prompt. Turn this off with `multicode.notifications`.
+
+**Usage and limits.** Every room tracks each person's prompts and the tokens their turns used, plus the cost when the agent reports it (Claude does; on a Claude.ai plan it is the API-equivalent price). The host can cap how many prompts each participant may run with `multicode.promptLimit`, `--prompt-limit`, `/limit <count|off>`, or **MultiCode: Limit Prompts per Participant**; the host and reviewers are exempt, and participants see how many they have left.
+
+**Co-author credit.** When you join, your git name and email are sent to the host (and only the host, inside the encrypted session) so pull requests can credit you. Turn this off with `multicode.creditInPullRequests` or `multicode join --no-credit`.
 
 Claude is currently an external-binary MVP. Install the Claude CLI, choose Claude when you host a room, and optionally set `multicode.claudeExecutable`.
 
@@ -179,7 +188,9 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, and `/approve <request> accept|decline|cancel`.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`.
+
+In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
 The same controls are available as authenticated thin-client commands:
 
@@ -192,6 +203,9 @@ multicode revert <path> --session <room-id>    # discard one file's uncommitted 
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
+multicode usage --session <room-id>            # prompts, tokens, and cost per person
+multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
+multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
 multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>
 ```

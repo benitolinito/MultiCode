@@ -1,0 +1,90 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { coAuthors, compareUrl, openPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
+
+const run = promisify(execFile);
+const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
+
+const directories: string[] = [];
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+async function repository(): Promise<{ work: string; remote: string }> {
+  const root = await mkdtemp(path.join(tmpdir(), "multicode-pr-test-"));
+  directories.push(root);
+  const remote = path.join(root, "remote.git");
+  const work = path.join(root, "work");
+  await run("git", ["init", "--bare", "-b", "main", remote]);
+  await run("git", ["init", "-b", "main", work]);
+  await git(work, "config", "user.name", "Ada Lovelace");
+  await git(work, "config", "user.email", "ada@example.com");
+  await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a - b;\n");
+  await git(work, "add", ".");
+  await git(work, "commit", "-m", "Initial");
+  await git(work, "remote", "add", "origin", remote);
+  await git(work, "push", "-u", "origin", "main");
+  return { work, remote };
+}
+
+const prompts = [
+  { name: "Ada", text: "Fix the add function\nIt subtracts." },
+  { name: "Grace", text: "Also add a *test*", author: { name: "Grace Hopper", email: "grace@example.com" } },
+  { name: "Grace", text: "And a README", author: { name: "Grace Hopper", email: "grace@example.com" } },
+  { name: "Lin", text: "Use the host's email", author: { name: "Ada again", email: "ADA@example.com" } },
+];
+
+describe("pull requests from a room", () => {
+  it("titles, credits, and describes the room's work", () => {
+    expect(pullRequestTitle(prompts)).toBe("Fix the add function");
+    expect(pullRequestTitle(prompts, "  Custom  ")).toBe("Custom");
+    expect(pullRequestTitle([])).toBe("Changes from a MultiCode room");
+    expect(slugify("Fix the add() function!")).toBe("fix-the-add-function");
+    expect(coAuthors(prompts, { name: "Ada", email: "ada@example.com" })).toEqual([{ name: "Grace Hopper", email: "grace@example.com" }]);
+    const body = pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 });
+    expect(body).toContain("room with Ada, Grace and Lin.");
+    expect(body).toContain("2. **Grace:** Also add a \\*test\\*");
+    expect(body).toContain("1 file changed, +2 −1");
+    expect(compareUrl("git@github.com:acme/app.git", "main", "multicode/x")).toBe("https://github.com/acme/app/compare/main...multicode%2Fx?expand=1");
+    expect(compareUrl("https://gitlab.com/acme/app.git", "main", "b")).toBeUndefined();
+  });
+
+  it("pushes a branch with the room's changes and leaves the host's checkout untouched", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a + b;\n");
+    await writeFile(path.join(work, "README.md"), "# Math\n");
+    await writeFile(path.join(work, ".env"), "SECRET=1\n");
+    await git(work, "add", "README.md");
+    const statusBefore = await git(work, "status", "--porcelain");
+    // No GitHub CLI on PATH: the branch is still pushed and the result says how to open the pull request.
+    vi.stubEnv("PATH", path.dirname(await git(work, "--exec-path")) + path.delimiter + "/usr/bin" + path.delimiter + "/bin");
+
+    const result = await openPullRequest({ cwd: work, prompts });
+    expect(result).toMatchObject({ base: "main", files: 2, additions: 2, deletions: 1 });
+    expect(result.url).toBeUndefined();
+    expect(result.branch).toMatch(/^multicode\/fix-the-add-function-[0-9a-f]{6}$/);
+
+    expect(await git(work, "status", "--porcelain")).toBe(statusBefore);
+    expect(await git(work, "branch", "--show-current")).toBe("main");
+    const files = (await git(remote, "ls-tree", "-r", "--name-only", result.branch)).split("\n");
+    expect(files.sort()).toEqual(["README.md", "math.js"]);
+    expect(await git(remote, "show", `${result.branch}:math.js`)).toContain("a + b");
+    const message = await git(remote, "log", "-1", "--format=%B", result.branch);
+    expect(message).toContain("Fix the add function");
+    expect(message).toContain("Co-authored-by: Grace Hopper <grace@example.com>");
+    expect(message).not.toContain("ADA@example.com");
+    expect(await git(remote, "log", "-1", "--format=%an <%ae>", result.branch)).toBe("Ada Lovelace <ada@example.com>");
+    expect(await readFile(path.join(work, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+
+  it("refuses when there is nothing to propose", async () => {
+    const { work } = await repository();
+    await writeFile(path.join(work, ".env"), "SECRET=1\n");
+    await expect(openPullRequest({ cwd: work, prompts })).rejects.toThrow(/no changes/);
+  });
+});

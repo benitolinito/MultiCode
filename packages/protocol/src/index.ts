@@ -92,6 +92,8 @@ export type AgentEvent =
   | { type: "agent.started"; threadId: string }
   | { type: "turn.started"; threadId: string; turnId: string }
   | { type: "turn.completed"; threadId: string; turnId: string; status?: string }
+  /** Tokens (and, when the agent reports it, cost) used since the previous usage event of this thread. */
+  | { type: "turn.usage"; threadId: string; turnId: string; tokens: number; costUsd?: number }
   | { type: "agent.message.delta"; threadId: string; turnId: string; itemId: string; text: string }
   | { type: "agent.message.completed"; threadId: string; turnId: string; itemId: string; text: string }
   | { type: "agent.reasoning.delta"; threadId: string; turnId: string; itemId: string; text: string }
@@ -255,6 +257,15 @@ export interface RoomParticipant {
 
 export type Capability = "viewer" | "prompter" | "reviewer" | "host";
 
+/** What one person's prompts have used in this room, keyed by display name. */
+export interface ParticipantUsage {
+  name: string;
+  prompts: number;
+  tokens: number;
+  /** Present when the agent reports cost (Claude). For a Claude.ai plan this is the API-equivalent cost. */
+  costUsd?: number;
+}
+
 export interface QueuedPrompt {
   promptId: string;
   participantId: string;
@@ -335,7 +346,11 @@ export type RoomServerMessage =
       /** The latest agent preview, so late joiners see it. */
       collabHistory: CollaborationEvent[];
       agentConfig?: AgentConfig;
+      usage?: ParticipantUsage[];
+      /** Prompts each person may run; the host and reviewers are exempt. */
+      promptLimit?: number | null;
     }
+  | { type: "room.usage"; usage: ParticipantUsage[]; promptLimit: number | null }
   | { type: "participant.joined"; participant: RoomParticipant }
   | { type: "participant.left"; participantId: string; name: string }
   | { type: "participant.capabilities"; participantId: string; capabilities: Capability[] }
@@ -357,5 +372,7 @@ export type RoomServerMessage =
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
   | { type: "room.error"; message: string; fatal?: boolean };
 
+export * from "./alerts.js";
 export * from "./pipe.js";
 export * from "./session.js";
+export * from "./usage.js";

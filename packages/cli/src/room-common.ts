@@ -126,4 +126,6 @@ export interface HostRoomOptions extends AgentLaunchOptions {
   relay?: string;
   local?: boolean;
   includeSensitive?: boolean;
+  /** Prompts each participant may run; the host and reviewers are exempt. */
+  promptLimit?: string;
 }

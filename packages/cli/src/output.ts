@@ -112,6 +112,8 @@ export function printAgentEvent(event: AgentEvent): void {
   }
 }
 
+let announcedPromptLimit: number | null = null;
+
 export function printRoomMessage(message: RoomServerMessage, includeAgent = true): void {
   if (uiEventsEnabled()) { emitUiEvent({ kind: "room", message }); return; }
   switch (message.type) {
@@ -121,6 +123,14 @@ export function printRoomMessage(message: RoomServerMessage, includeAgent = true
       if (message.activePrompt) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
       if (message.latestDiff) printWorkspaceDiff(message.latestDiff);
+      announcedPromptLimit = message.promptLimit ?? null;
+      if (announcedPromptLimit) console.log(`  ${out.muted("Prompt limit")} ${announcedPromptLimit === 1 ? "1 prompt" : `${announcedPromptLimit} prompts`} ${out.muted("per participant")}`);
+      break;
+    case "room.usage":
+      // Usage is shown on request (/usage); only a change to the limit is announced.
+      if (message.promptLimit === announcedPromptLimit) break;
+      announcedPromptLimit = message.promptLimit;
+      console.error(`\n${err.info("◆", message.promptLimit ? `Prompt limit: ${message.promptLimit === 1 ? "1 prompt" : `${message.promptLimit} prompts`} per participant` : "Prompt limit removed")}`);
       break;
     case "participant.joined":
       console.error(`\n${err.info("+", `${err.label(message.participant.name)} joined the room`)}`);

@@ -30,7 +30,7 @@ const actions: ChatActions = {
   openOutput: () => undefined,
   reviewChanges: () => undefined,
   openChangedFile: () => undefined,
-  openWorkspaceFile: () => undefined,
+  openWorkspaceFile: () => undefined, openPullRequest: () => undefined,
 };
 
 describe("MultiCodeChatView", () => {

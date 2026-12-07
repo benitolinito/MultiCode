@@ -81,6 +81,19 @@ describe("normalizeClaudeMessage", () => {
     ] } }, state)).toMatchObject([{ type: "tool.started", itemId: "grep-1", summary: "Subagent · Search files: TODO" }]);
   });
 
+  it("reports each turn's tokens and its share of the session's running cost", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    const usage = (output: number) => ({ input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 100, cache_read_input_tokens: 1_000 });
+    expect(normalizeClaudeMessage({ type: "result", subtype: "success", usage: usage(3), total_cost_usd: 0.003 }, state)).toEqual([
+      { type: "turn.usage", threadId: "session-1", turnId: "turn-1", tokens: 1_105, costUsd: 0.003 },
+      { type: "turn.completed", threadId: "session-1", turnId: "turn-1", status: "completed" },
+    ]);
+    state.turnId = "turn-2";
+    const [second] = normalizeClaudeMessage({ type: "result", subtype: "success", usage: usage(111), total_cost_usd: 0.0048 }, state);
+    expect(second).toMatchObject({ type: "turn.usage", turnId: "turn-2", tokens: 1_213 });
+    expect((second as { costUsd: number }).costUsd).toBeCloseTo(0.0018);
+  });
+
   it("handles failures, budget limits, and unknown future frames", () => {
     const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
     expect(normalizeClaudeMessage({ type: "future_frame", payload: true }, state)).toEqual([]);

@@ -10,7 +10,37 @@ function welcome(): RoomServerMessage {
   return { type: "room.welcome", roomId: "ABCDE-23456", selfId: "participant", participants: [host, participant], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] };
 }
 
+const grace: RoomParticipant = { ...participant, name: "Grace" };
+const roomWithGrace = (extra: object = {}): RoomServerMessage => ({ ...welcome(), participants: [host, grace], ...extra } as RoomServerMessage);
+
 describe("ChatModel", () => {
+  it("shows each person's usage and the room's total, and announces the prompt limit", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(roomWithGrace({ usage: [{ name: host.name, prompts: 3, tokens: 50_000, costUsd: 0.4 }], promptLimit: 4 }));
+    model.handle({ type: "room.usage", usage: [{ name: host.name, prompts: 3, tokens: 50_000, costUsd: 0.4 }, { name: grace.name, prompts: 1, tokens: 2_000, costUsd: 0.02 }], promptLimit: 4 });
+    const snapshot = model.snapshot();
+    expect(snapshot.participants.find((person) => person.host)?.usage).toBe("3 prompts · 50k tokens · ≈$0.40");
+    expect(snapshot.participants.find((person) => !person.host)?.usage).toBe("1/4 prompts · 2k tokens · ≈$0.02");
+    expect(snapshot.usageSummary).toBe("4 prompts · 52k tokens · ≈$0.42");
+    expect(snapshot.timeline.some((item) => item.text === "Each participant can run 4 prompts in this room")).toBe(true);
+    model.handle({ type: "room.usage", usage: [], promptLimit: null });
+    expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Prompt limit removed" });
+  });
+
+  it("alerts this person about their own finished prompt and mentions, not everyone's", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(roomWithGrace());
+    const mine = { promptId: "p1", participantId: "participant", participantName: grace.name, text: "Fix the tests", submittedAt: new Date().toISOString() };
+    model.handle({ type: "prompt.started", prompt: mine });
+    const done: RoomServerMessage = { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "u", status: "completed" } };
+    expect(model.alertFor(done, Date.now() + 60_000)).toEqual({ kind: "prompt-finished", text: "Done: Fix the tests" });
+    expect(model.alertFor(done, Date.now())).toBeUndefined();
+    expect(model.alertFor({ type: "prompt.queued", prompt: { ...mine, promptId: "p2", participantId: "host", participantName: host.name, text: `@${grace.name} take a look` }, position: 1 })).toMatchObject({ kind: "mention" });
+    expect(model.alertFor({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "x", details: {} } })).toBeUndefined();
+  });
+
   it("preserves an ended transcript until Back resets the start screen", () => {
     const model = new ChatModel();
     model.start("host");

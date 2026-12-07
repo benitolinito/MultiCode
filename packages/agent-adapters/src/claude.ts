@@ -154,6 +154,8 @@ export interface ClaudeNormalizationState {
   turnId: string | undefined;
   streamMessageId: string | undefined;
   tools: Map<string, ToolState>;
+  /** The session's running total_cost_usd, so each turn reports only its own share. */
+  costUsd?: number;
 }
 
 export function createClaudeNormalizationState(): ClaudeNormalizationState {
@@ -254,6 +256,16 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
       const result = text(frame.result);
       events.push({ type: "agent.error", message: errors.join("\n") || result || `Claude turn failed: ${status}` });
     }
+    // `usage` covers this turn only; `total_cost_usd` is a running total for the session.
+    const usage = object(frame.usage);
+    const tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((sum, key) => sum + (number(usage?.[key]) ?? 0), 0);
+    const totalCost = number(frame.total_cost_usd);
+    let costUsd: number | undefined;
+    if (totalCost !== undefined) {
+      costUsd = Math.max(0, totalCost - (state.costUsd ?? 0));
+      state.costUsd = totalCost;
+    }
+    if (tokens > 0 || costUsd) events.push({ type: "turn.usage", threadId, turnId, tokens, ...(costUsd !== undefined ? { costUsd } : {}) });
     events.push({ type: "turn.completed", threadId, turnId, status });
     return events;
   }

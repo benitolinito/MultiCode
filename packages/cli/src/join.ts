@@ -16,6 +16,7 @@ import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { uiEventsEnabled } from "./ui-events.js";
+import { readGitAuthor } from "./pull-request.js";
 
 async function openRoomSocket(url: URL): Promise<WebSocket> {
   let announced = false;
@@ -33,12 +34,15 @@ async function openRoomSocket(url: URL): Promise<WebSocket> {
 }
 
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
-export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean }): Promise<void> {
+export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
   // Room content is end-to-end encrypted either way; TLS still hides the room code and traffic from the network.
   if (!/^wss?:\/\//i.test(inviteOrCode)) remoteUrl(invite.baseUrl, "");
+  // Only the host sees the git identity; it credits this participant as a co-author in pull requests.
+  const author = options.credit === false ? undefined : await readGitAuthor(process.cwd());
   const session = new ParticipantSession(sessionKey(invite.secret, invite.code), {
     name: options.name,
+    ...(author ? { author } : {}),
     ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
     protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
   });

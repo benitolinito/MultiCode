@@ -1,8 +1,10 @@
 import {
   canonicalRoomCode,
+  promptCount,
   type AgentConfig,
   type AgentEvent,
   type AgentQuestion,
+  type ParticipantUsage,
   type QueuedPrompt,
   type RoomParticipant,
   type WorkspaceDiffFile,
@@ -27,6 +29,7 @@ export type TranscriptItem = Distribute<
   | { kind: "event"; tone: "muted" | "warning" | "error"; text: string }
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
+  | { kind: "usage"; usage: ParticipantUsage[]; promptLimit: number | null }
 >;
 
 export type LogLevel = "info" | "success" | "warning" | "error";
@@ -57,6 +60,8 @@ export interface SessionState {
   invite?: { token: string; command: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
+  usage: ParticipantUsage[];
+  promptLimit: number | null;
 }
 
 export interface SlashCommand { name: string; args?: string; description: string; hostOnly?: boolean }
@@ -67,6 +72,9 @@ export const slashCommands: SlashCommand[] = [
   { name: "/undo", description: "Undo the files the agent changed in its last turn", hostOnly: true },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
+  { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
+  { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", hostOnly: true },
+  { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", hostOnly: true },
   { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", hostOnly: true },
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", hostOnly: true },
   { name: "/invite", description: "Show the invite again", hostOnly: true },
@@ -82,7 +90,7 @@ export function availableCommands(state: Pick<SessionState, "role" | "agent">): 
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, participants: [], queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
+  const state: SessionState = { transcript: [], nextId: 1, participants: [], queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting", usage: [], promptLimit: null };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -157,9 +165,12 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
         activePrompt: message.activePrompt,
         ...(message.activePrompt ? { turnStartedAt: now } : {}),
         ...(message.agentConfig ? { agent: message.agentConfig } : {}),
+        usage: message.usage ?? [],
+        promptLimit: message.promptLimit ?? null,
         connection: "connected",
       };
       const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
+      if (message.promptLimit) items.push({ kind: "event", tone: "muted", text: `Each participant can run ${promptCount(message.promptLimit)} in this room` });
       if (message.activePrompt) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
       return append(next, ...items);
     }
@@ -206,6 +217,11 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
       return appendDiff(state, message.diff.files, message.diff.text, message.diff.additions, message.diff.deletions);
     case "room.error":
       return append(state, { kind: "log", level: "error", text: message.message });
+    case "room.usage": {
+      const next = { ...state, usage: message.usage, promptLimit: message.promptLimit };
+      if (message.promptLimit === state.promptLimit) return next;
+      return append(next, { kind: "event", tone: "muted", text: message.promptLimit ? `Prompt limit: ${promptCount(message.promptLimit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed" });
+    }
     default:
       return state;
   }
@@ -368,4 +384,10 @@ export function roleName(participant: RoomParticipant): string {
 
 function roleSuffix(participant: RoomParticipant): string {
   return ` as ${roleName(participant).replace(/^(the|a) /, "")}`;
+}
+
+/** This person's usage, for the status line. */
+export function ownUsage(state: Pick<SessionState, "usage" | "participants" | "selfId">): ParticipantUsage | undefined {
+  const name = state.participants.find((participant) => participant.id === state.selfId)?.name;
+  return name ? state.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()) : undefined;
 }

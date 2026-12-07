@@ -56,6 +56,8 @@ export class CollaborationBridge implements vscode.Disposable {
   private inviteToken = "";
   private displayName = "";
   private requestedRole: "viewer" | "participant" = "participant";
+  /** Sent to the host only, so it can credit this person as a co-author in pull requests. */
+  private author: { name: string; email: string } | undefined;
   private joinUrl: URL | undefined;
   private roomCode = "";
   private roomSessionKey: Buffer | undefined;
@@ -128,6 +130,10 @@ export class CollaborationBridge implements vscode.Disposable {
     this.joinUrl = invite.joinUrl;
     this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, workspaceDiskOwner });
     this.openConnection("connecting");
+  }
+
+  setAuthor(author: { name: string; email: string } | undefined): void {
+    this.author = author;
   }
 
   /** The host checkout remains external; participant mirrors are managed separately. */
@@ -252,6 +258,7 @@ export class CollaborationBridge implements vscode.Disposable {
     const generation = ++this.connectionGeneration;
     const session = new ParticipantSession(this.roomSessionKey, {
       name: this.displayName,
+      ...(this.author ? { author: this.author } : {}),
       requestedRole: this.requestedRole,
       protocolCapabilities: this.protocolCapabilities(),
     });

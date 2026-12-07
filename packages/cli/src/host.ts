@@ -5,7 +5,11 @@ import chalk from "chalk";
 import { LocalIpcServer, roomSecret, writeSessionToken } from "@multicode/session-core";
 import {
   canonicalRoomCode,
+  describeUsage,
   parseApprovalRequestId,
+  parsePromptLimit,
+  promptCount,
+  usageTotals,
   sessionKey,
   workspaceActionSchema,
   type AgentInputAnswers,
@@ -24,6 +28,27 @@ import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspace
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, transportKey } from "./checkpoint-transfer.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
+import { openPullRequest, type PullRequestResult } from "./pull-request.js";
+
+/** Prints a usage table: one line per person, then the room total. */
+export function usageLines(report: ReturnType<RoomHost["usageReport"]>): string[] {
+  if (!report.usage.length) return ["No prompts have run yet."];
+  const width = Math.max(...report.usage.map((entry) => entry.name.length));
+  const lines = report.usage.map((entry) => `${entry.name.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
+  lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
+  if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
+  return lines;
+}
+
+export function pullRequestLines(result: PullRequestResult): string[] {
+  const size = `${result.files} ${result.files === 1 ? "file" : "files"}, +${result.additions} −${result.deletions}`;
+  if (result.url) return [`Opened a draft pull request (${size}): ${result.url}`];
+  return [
+    `Pushed ${result.branch} (${size}) for a pull request into ${result.base}.`,
+    ...(result.note ? [result.note] : []),
+    ...(result.compareUrl ? [`Open it here: ${result.compareUrl}`] : []),
+  ];
+}
 
 /** Run an agent in the current workspace without a shared room. */
 export async function createRoom(requested: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
@@ -128,6 +153,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       hostName: options.name,
       key: sessionKey(secret, code),
       transport,
+      promptLimit: parsePromptLimit(options.promptLimit),
       onPrompt: async (prompt) => {
         await publishCheckpoint();
         const text = await expandFileMentions(workspacePath, prompt.text);
@@ -170,6 +196,12 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       if (request.type === "approval.resolve" && request.requestId !== undefined && isApprovalDecision(request.decision)) { await adapter.resolveApproval(request.requestId, request.decision); return { resolved: true }; }
       if (request.type === "input.resolve" && typeof request.requestId === "string") { await adapter.resolveInput(request.requestId, request.answers ?? null); return { resolved: true }; }
       if (request.type === "capabilities" && request.participantId && request.capabilities) { room.setParticipantCapabilities(request.participantId, request.capabilities); return { updated: true }; }
+      if (request.type === "usage") return room.usageReport();
+      if (request.type === "limit") { room.setPromptLimit(parsePromptLimit((payload as { limit?: string | number | null }).limit)); return room.usageReport(); }
+      if (request.type === "pr") {
+        const { title, draft } = payload as { title?: unknown; draft?: unknown };
+        return openPullRequest({ cwd: workspacePath, prompts: room.promptHistory(), ...(typeof title === "string" ? { title } : {}), draft: draft !== false });
+      }
       throw new Error("Unsupported session command");
     });
     await ipc.listen(process.platform === "win32" ? `\\\\.\\pipe\\multicode-${roomId}` : path.join(hosted.sessionDirectory, "daemon.sock"));
@@ -282,6 +314,22 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       if (approvalCommand) { void adapter.resolveApproval(parseApprovalRequestId(approvalCommand[1] as string), approvalCommand[2] as ApprovalDecision).catch(reportError); return; }
       if (text.startsWith("/answer ")) {
         try { const answer = structuredAnswerCommand(text); if (answer) void adapter.resolveInput(answer.requestId, answer.answers).catch(reportError); } catch (error) { reportError(error); }
+        return;
+      }
+      if (text === "/usage") { for (const line of usageLines(room.usageReport())) console.error(line); return; }
+      const limitCommand = /^\/limit(?:\s+(\S+))?$/.exec(text);
+      if (limitCommand) {
+        if (!limitCommand[1]) { console.error(room.usageReport().promptLimit ? `Limit: ${promptCount(room.usageReport().promptLimit ?? 0)} per participant` : "No prompt limit. Set one with /limit <number>."); return; }
+        // The room announces the change, which prints it here too.
+        try { room.setPromptLimit(parsePromptLimit(limitCommand[1])); } catch (error) { reportError(error); }
+        return;
+      }
+      const pullRequestCommand = /^\/pr(?:\s+([\s\S]+))?$/.exec(text);
+      if (pullRequestCommand) {
+        console.error(err.info("◆", "Opening a pull request…"));
+        void openPullRequest({ cwd: workspacePath, prompts: room.promptHistory(), ...(pullRequestCommand[1] ? { title: pullRequestCommand[1] } : {}) })
+          .then((result) => { for (const line of pullRequestLines(result)) console.error(err.info(result.url ? "✓" : "◆", line)); })
+          .catch(reportError);
         return;
       }
       if (text === "/participants") { for (const participant of room.participants()) console.error(`${participant.id}  ${participant.name}  [${participant.capabilities.join(", ")}]`); return; }

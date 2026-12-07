@@ -41,6 +41,12 @@ export const sessionHelloSchema = z.object({
   name: z.string().trim().min(1).max(64),
   requestedRole: z.enum(["viewer", "participant"]).optional(),
   protocolCapabilities: z.array(z.enum(["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"])).max(16).optional(),
+  /**
+   * The participant's git identity, for Co-authored-by credit when the host
+   * opens a pull request. Only the host sees it; a malformed value is dropped
+   * rather than failing the handshake.
+   */
+  author: z.object({ name: z.string().trim().min(1).max(128), email: z.string().trim().email().max(256) }).optional().catch(undefined),
 });
 export type SessionHello = z.infer<typeof sessionHelloSchema>;
 
@@ -158,6 +164,7 @@ export class HostChannel {
 
 export interface ParticipantHelloFields {
   name: string;
+  author?: { name: string; email: string };
   requestedRole?: "viewer" | "participant";
   protocolCapabilities?: ProtocolCapability[];
 }
@@ -193,6 +200,7 @@ export class ParticipantSession {
         name: this.hello.name,
         ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
         ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
+        ...(this.hello.author ? { author: this.hello.author } : {}),
       };
       return { reply: this.sealRaw(hello), messages: [] };
     }

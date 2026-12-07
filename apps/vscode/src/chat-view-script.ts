@@ -431,7 +431,7 @@ export function chatViewScript(squareLogoUri: string): string {
 
     function renderPeople() {
       const cap = window.innerWidth <= 340 ? 2 : 4;
-      const signature = renderSignature([state.participants, cap]);
+      const signature = renderSignature([state.participants, cap, state.usageSummary]);
       if (signature === peopleSignature) return;
       peopleSignature = signature;
       elements.people.replaceChildren();
@@ -440,17 +440,18 @@ export function chatViewScript(squareLogoUri: string): string {
         const disc = whoDisc(person.name, person.host ? 'is-host' : '');
         disc.removeAttribute('aria-hidden');
         disc.setAttribute('role', 'listitem');
-        const label = person.name + (person.host ? ', host' : '') + (person.synced || person.host ? '' : ', syncing workspace');
+        const label = person.name + (person.host ? ', host' : '') + (person.synced || person.host ? '' : ', syncing workspace') + (person.usage ? ' · ' + person.usage : '');
         disc.setAttribute('aria-label', label);
         disc.title = label;
         enterOnce(disc, seenParticipants, person.name);
         elements.people.append(disc);
       }
+      elements.people.title = state.usageSummary ? 'This room: ' + state.usageSummary + (state.promptLimit ? ' · limit ' + state.promptLimit + (state.promptLimit === 1 ? ' prompt' : ' prompts') + ' per participant' : '') : '';
       const hidden = state.participants.slice(visible.length);
       if (hidden.length) {
         const more = node('span', 'who more', '+' + hidden.length);
         more.setAttribute('role', 'listitem');
-        more.title = hidden.map(person => person.name).join(', ');
+        more.title = hidden.map(person => person.name + (person.usage ? ' (' + person.usage + ')' : '')).join(', ');
         more.setAttribute('aria-label', hidden.length + ' more: ' + more.title);
         elements.people.append(more);
       }
@@ -597,6 +598,11 @@ export function chatViewScript(squareLogoUri: string): string {
       review.title = 'Open Source Control';
       review.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('reviewChanges'); });
       summary.append(glyph('files'), node('span', 'changes-title', plural(files.length, 'file', 'files') + ' changed'), totals, node('span', 'spacer'), chevron());
+      const pullRequest = latest && state.mode === 'host' && state.connection === 'connected' ? node('button', 'secondary pull-request', 'Pull request') : undefined;
+      if (pullRequest) {
+        pullRequest.title = "Open a draft pull request with the room's changes, crediting everyone who prompted";
+        pullRequest.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('openPullRequest'); });
+      }
       summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes.additions + ' additions, ' + item.changes.deletions + ' deletions');
       head.append(summary);
       const turnUndone = Boolean(item.turnId && (state.undoneTurnIds || []).includes(item.turnId));
@@ -610,6 +616,7 @@ export function chatViewScript(squareLogoUri: string): string {
         head.append(undo);
       }
       head.append(review);
+      if (pullRequest) head.append(pullRequest);
       // Diffs are against HEAD, so per-file accept and revert only act on the newest card.
       const fileActions = latest && !turnUndone && state.canApprove && state.connection === 'connected';
       const accepted = new Set(state.acceptedFiles || []);

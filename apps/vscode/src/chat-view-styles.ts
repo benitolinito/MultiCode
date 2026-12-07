@@ -170,7 +170,7 @@ export const chatViewStyles = `
     .del { color: var(--del); }
     .totals { display: flex; gap: 6px; flex: none; font: 12px/1 var(--mono); }
     .changes .spacer { flex: 1; }
-    .changes button.review { min-height: 22px; padding: 2px 8px; font-size: 11.5px; }
+    .changes button.review, .changes button.pull-request { min-height: 22px; padding: 2px 8px; font-size: 11.5px; }
     .change-files { border-top: 1px solid var(--line); }
     .change-file-entry + .change-file-entry { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
     .changes button.undo { gap: 4px; min-height: 22px; padding: 2px 8px 2px 6px; font-size: 11.5px; }

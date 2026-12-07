@@ -1,4 +1,5 @@
-import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import { describeUsage, promptCount, roomAlert, usageTotals } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -41,6 +42,8 @@ export interface ParticipantView {
   name: string;
   host: boolean;
   synced: boolean;
+  /** "4 prompts · 120k tokens · ≈$0.31" */
+  usage?: string;
 }
 
 export interface ChatSnapshot {
@@ -49,6 +52,9 @@ export interface ChatSnapshot {
   roomId?: string;
   roomLabel?: string;
   participants: ParticipantView[];
+  /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
+  usageSummary?: string;
+  promptLimit?: number;
   queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
   activePrompt?: { id: string; name: string; text: string };
   agentConfig?: AgentConfig;
@@ -93,9 +99,15 @@ export class ChatModel {
   private lastCompletedTurnId: string | undefined;
   private readonly undoneTurnIds = new Set<string>();
   private readonly acceptedFiles = new Set<string>();
+  private usage: ParticipantUsage[] = [];
+  private promptLimit: number | null = null;
+  private activePromptStartedAt: number | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
+    this.usage = [];
+    this.promptLimit = null;
+    this.activePromptStartedAt = undefined;
     this.mode = mode;
     this.roomId = undefined;
     this.roomLabel = roomLabel;
@@ -143,6 +155,9 @@ export class ChatModel {
 
   reset(): void {
     this.connection = "idle";
+    this.usage = [];
+    this.promptLimit = null;
+    this.activePromptStartedAt = undefined;
     this.mode = undefined;
     this.roomId = undefined;
     this.roomLabel = undefined;
@@ -184,10 +199,21 @@ export class ChatModel {
         this.queue = [...message.queue];
         this.activePrompt = message.activePrompt ?? undefined;
         this.agentConfig = message.agentConfig;
+        this.usage = message.usage ?? [];
+        this.promptLimit = message.promptLimit ?? null;
+        this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
         if (message.activePrompt) this.addPrompt(message.activePrompt);
         if (message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
         this.add("system", `Connected to room ${message.roomId}`);
+        if (this.promptLimit) this.add("system", `Each participant can run ${promptCount(this.promptLimit)} in this room`);
         break;
+      case "room.usage": {
+        const changed = message.promptLimit !== this.promptLimit;
+        this.usage = message.usage;
+        this.promptLimit = message.promptLimit;
+        if (changed) this.add("system", message.promptLimit ? `Prompt limit: ${promptCount(message.promptLimit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed");
+        break;
+      }
       case "participant.joined": {
         const alreadyPresent = [...this.participants.values()].some((participant) => this.sameParticipantName(participant.name, message.participant.name));
         this.participants.set(message.participant.id, message.participant);
@@ -238,6 +264,7 @@ export class ChatModel {
       case "prompt.started":
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
         this.activePrompt = message.prompt;
+        this.activePromptStartedAt = Date.now();
         this.addPrompt(message.prompt);
         break;
       case "agent.config":
@@ -263,23 +290,42 @@ export class ChatModel {
     }
   }
 
+  /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
+  alertFor(message: RoomServerMessage, now = Date.now()): RoomAlert | undefined {
+    const self = this.selfId ? this.participants.get(this.selfId) : undefined;
+    return roomAlert(message, {
+      selfId: this.selfId,
+      selfName: self?.name,
+      canReview: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
+      activePrompt: this.activePrompt ?? null,
+      activeStartedAt: this.activePromptStartedAt,
+    }, now);
+  }
+
   snapshot(): ChatSnapshot {
     const byName = new Map<string, ParticipantView>();
+    const usageByName = new Map(this.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
     for (const participant of this.participants.values()) {
       const key = participant.name.toLocaleLowerCase();
       const current = byName.get(key);
+      const usage = usageByName.get(key);
+      const host = Boolean(current?.host || participant.host);
       byName.set(key, {
         name: participant.name,
-        host: Boolean(current?.host || participant.host),
+        host,
         synced: Boolean(current?.synced || participant.synced),
+        ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
       });
     }
+    const totals = usageTotals(this.usage);
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
       ...(this.roomId ? { roomId: this.roomId } : {}),
       ...(this.roomLabel ? { roomLabel: this.roomLabel } : {}),
       participants: [...byName.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name)),
+      ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
+      ...(this.promptLimit ? { promptLimit: this.promptLimit } : {}),
       queue: this.queue.map((prompt) => promptView(prompt, this.selfId)),
       ...(this.activePrompt ? { activePrompt: promptView(this.activePrompt, this.selfId) } : {}),
       ...(this.agentConfig ? { agentConfig: this.cloneAgentConfig(this.agentConfig) } : {}),

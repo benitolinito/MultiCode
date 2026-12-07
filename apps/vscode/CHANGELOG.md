@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.4.14
+
+- **Open a pull request from the room.** The host's new **Pull request** button (or **MultiCode: Open Pull Request**) commits the room's changes to a new branch without touching your checkout, pushes it, and opens a draft pull request. The description lists every prompt and who wrote it, and everyone who prompted is credited as a co-author. Turn off sharing your git identity for this with `multicode.creditInPullRequests`.
+- **Usage and limits.** Hover a person in the sidebar header to see their prompts, tokens, and estimated cost. Hosts can cap prompts per participant with `multicode.promptLimit` or **MultiCode: Limit Prompts per Participant**, and review everything with **MultiCode: Show Room Usage**. The host and reviewers are never limited.
+- **Notifications.** When VS Code or the sidebar is out of view, MultiCode tells you about approvals and questions waiting for you, your queued prompt starting or finishing, and `@name` mentions. Turn them off with `multicode.notifications`.
+
 ## 0.4.13
 
 - MultiCode now checks how Claude and Codex are signed in before hosting. API keys, Amazon Bedrock, Google Vertex AI, Microsoft Foundry, and company gateways start right away. A Claude.ai or ChatGPT plan asks you once first, because teammates' prompts count against it. **Select Claude Authentication** still lets you pick a fixed choice.

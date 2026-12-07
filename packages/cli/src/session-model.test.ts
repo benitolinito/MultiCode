@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
-import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, shellCommand, type SessionState } from "./session-model.js";
+import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, ownUsage, shellCommand, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -64,6 +64,19 @@ describe("session model", () => {
     state = room(state, { type: "prompt.removed", promptId: "Later" });
     expect(state.queue).toEqual([]);
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
+  it("follows room usage and announces prompt limit changes", () => {
+    let state = hosting();
+    state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });
+    expect(ownUsage(state)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
+    const before = state.transcript.length;
+    state = room(state, { type: "room.usage", usage: state.usage, promptLimit: 5 });
+    expect(state.promptLimit).toBe(5);
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "Prompt limit: 5 prompts per participant (the host and reviewers are exempt)" });
+    state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 5_000 }], promptLimit: 5 });
+    expect(state.transcript).toHaveLength(before + 1);
+    expect(availableCommands(state).map((command) => command.name)).toEqual(expect.arrayContaining(["/usage", "/limit", "/pr"]));
   });
 
   it("shows the command a login shell wraps", () => {

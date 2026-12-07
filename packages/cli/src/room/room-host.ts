@@ -11,6 +11,7 @@ import {
   type AgentInputAnswers,
   type ApprovalDecision,
   type CollaborationEvent,
+  type ParticipantUsage,
   type QueuedPrompt,
   type RoomClientMessage,
   type RoomParticipant,
@@ -48,6 +49,8 @@ export interface RoomHostOptions {
   transport: RoomTransport;
   maxParticipants?: number;
   handshakeTimeoutMs?: number;
+  /** Prompts each person may run; the host and reviewers are exempt. */
+  promptLimit?: number | null;
   onPrompt: (prompt: QueuedPrompt) => Promise<void>;
   onSteer: (prompt: QueuedPrompt) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
@@ -62,7 +65,14 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }> };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor };
+
+export interface GitAuthor { name: string; email: string }
+
+/** A prompt that ran in the room, for the pull request description and co-author credit. */
+export interface PromptRecord { name: string; text: string; author?: GitAuthor }
+
+const maxPromptRecords = 500;
 
 const maxEventText = 60_000;
 
@@ -94,10 +104,16 @@ export class RoomHost {
   private readonly host: RoomParticipant;
   private readonly maxParticipants: number;
   private closed = false;
+  private readonly usage = new Map<string, ParticipantUsage>();
+  private readonly turnOwners = new Map<string, string>();
+  private lastPromptOwner: string | undefined;
+  private promptLimit: number | null;
+  private readonly promptRecords: PromptRecord[] = [];
 
   constructor(private readonly options: RoomHostOptions) {
     this.session = new HostSession(options.key);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
+    this.promptLimit = normalizeLimit(options.promptLimit);
     this.host = {
       id: "host",
       name: options.hostName,
@@ -123,7 +139,35 @@ export class RoomHost {
     return promptId;
   }
 
+  /** Usage per person, most active first. */
+  usageReport(): { usage: ParticipantUsage[]; promptLimit: number | null } {
+    return { usage: [...this.usage.values()].map((entry) => ({ ...entry })).sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens), promptLimit: this.promptLimit };
+  }
+
+  /** Every prompt that has run here, oldest first. */
+  promptHistory(): PromptRecord[] {
+    return this.promptRecords.map((record) => ({ ...record, ...(record.author ? { author: { ...record.author } } : {}) }));
+  }
+
+  setPromptLimit(limit: number | null): void {
+    this.promptLimit = normalizeLimit(limit);
+    this.broadcastUsage();
+  }
+
   publishAgentEvent(event: AgentEvent): void {
+    if (event.type === "turn.usage") {
+      const owner = this.turnOwners.get(event.turnId) ?? this.activePrompt?.participantName ?? this.lastPromptOwner ?? this.host.name;
+      const entry = this.usageFor(owner);
+      entry.tokens += Math.max(0, event.tokens);
+      if (event.costUsd !== undefined) entry.costUsd = (entry.costUsd ?? 0) + Math.max(0, event.costUsd);
+      this.broadcastUsage();
+      return;
+    }
+    if (event.type === "turn.started") {
+      const owner = this.activePrompt?.participantName ?? this.lastPromptOwner;
+      if (owner) this.turnOwners.set(event.turnId, owner);
+      if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
+    }
     this.broadcast({ type: "agent.event", event: fitEvent(event) });
     if (event.type === "turn.completed" && event.status !== "pending-conflict") {
       this.activePrompt = null;
@@ -232,6 +276,7 @@ export class RoomHost {
       return;
     }
     const { hello, channel } = accepted;
+    const author = hello.author ? { name: hello.author.name, email: hello.author.email } : undefined;
     if (this.participants().length >= this.maxParticipants) {
       this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true }));
       this.connections.delete(conn);
@@ -250,7 +295,7 @@ export class RoomHost {
     };
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map() });
+    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
     this.sendTo(conn, {
       type: "room.welcome",
@@ -263,6 +308,7 @@ export class RoomHost {
       latestCheckpoint: this.latestCheckpoint,
       collabHistory: this.latestPreview ? [this.latestPreview] : [],
       ...(this.agentConfig ? { agentConfig: this.agentConfig } : {}),
+      ...this.usageReport(),
     });
   }
 
@@ -357,6 +403,7 @@ export class RoomHost {
           const current = this.queue.findIndex((prompt) => prompt.promptId === queued.promptId);
           if (current >= 0) this.queue.splice(current, 1);
           this.broadcast({ type: "prompt.steered", prompt: queued });
+          this.recordPrompt(queued);
           this.dispatchNext();
         }).catch((error: unknown) => {
           this.steeringPromptIds.delete(queued.promptId);
@@ -368,6 +415,12 @@ export class RoomHost {
       case "prompt.submit": {
         if (!allow("prompt", 20) || !can("prompter")) return;
         if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
+        const limit = this.promptLimit;
+        if (limit !== null && !participant.capabilities.includes("reviewer")) {
+          const key = participant.name.toLocaleLowerCase();
+          const used = (this.usage.get(key)?.prompts ?? 0) + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
+          if (used >= limit) { fail(`You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`); return; }
+        }
         this.enqueue({
           promptId: message.promptId,
           participantId: participant.id,
@@ -421,11 +474,40 @@ export class RoomHost {
     if (!prompt) return;
     this.activePrompt = prompt;
     this.broadcast({ type: "prompt.started", prompt });
+    this.recordPrompt(prompt);
     void this.options.onPrompt(prompt).catch((error: unknown) => {
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
       this.activePrompt = null;
       this.dispatchNext();
     });
+  }
+
+  private usageFor(name: string): ParticipantUsage {
+    const key = name.toLocaleLowerCase();
+    let entry = this.usage.get(key);
+    if (!entry) { entry = { name, prompts: 0, tokens: 0 }; this.usage.set(key, entry); }
+    return entry;
+  }
+
+  /** Counts a prompt that started (or steered the active turn) against its author. */
+  private recordPrompt(prompt: QueuedPrompt): void {
+    this.lastPromptOwner = prompt.participantName;
+    this.usageFor(prompt.participantName).prompts += 1;
+    const connection = prompt.participantId === this.host.id ? undefined : this.findConnection(prompt.participantId);
+    this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(connection?.author ? { author: { ...connection.author } } : {}) });
+    if (this.promptRecords.length > maxPromptRecords) this.promptRecords.shift();
+    this.broadcastUsage();
+  }
+
+  private broadcastUsage(): void {
+    this.broadcast({ type: "room.usage", ...this.usageReport() });
+  }
+
+  private findConnection(participantId: string): Extract<Connection, { stage: "admitted" }> | undefined {
+    for (const connection of this.connections.values()) {
+      if (connection.stage === "admitted" && connection.participant.id === participantId) return connection;
+    }
+    return undefined;
   }
 
   private sendTo(conn: number, message: RoomServerMessage): void {
@@ -442,4 +524,9 @@ export class RoomHost {
     if (frame.byteLength > maxSealedPayloadBytes) { this.options.onWarning?.(`Dropped an oversized ${message.type} message`); return; }
     this.options.transport.broadcast(frame);
   }
+}
+
+function normalizeLimit(limit: number | null | undefined): number | null {
+  if (limit === null || limit === undefined || !Number.isFinite(limit) || limit <= 0) return null;
+  return Math.floor(limit);
 }

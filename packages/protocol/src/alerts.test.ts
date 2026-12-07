@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { describeUsage, formatCost, formatTokens, mentions, parsePromptLimit, roomAlert, usageTotals, type AlertContext, type QueuedPrompt } from "./index.js";
+
+const prompt = (participantId: string, text: string, submittedAt = "2026-12-07T12:00:00.000Z"): QueuedPrompt => ({ promptId: text, participantId, participantName: participantId === "me" ? "Grace" : "Ada", text, submittedAt });
+const now = Date.parse("2026-12-07T12:01:00.000Z");
+const context = (overrides: Partial<AlertContext> = {}): AlertContext => ({ selfId: "me", selfName: "Grace", canReview: false, activePrompt: null, ...overrides });
+
+describe("mentions", () => {
+  it("matches @name but not file paths or longer names", () => {
+    expect(mentions("@grace can you check this?", "Grace")).toBe(true);
+    expect(mentions("Thanks, @Grace.", "Grace")).toBe(true);
+    expect(mentions("ask @Grace Hopper", "Grace Hopper")).toBe(true);
+    expect(mentions("look at @Grace/notes.md", "Grace")).toBe(false);
+    expect(mentions("@Graceful exit", "Grace")).toBe(false);
+    expect(mentions("email grace@Grace.dev", "Grace")).toBe(false);
+    expect(mentions("@Grace", undefined)).toBe(false);
+  });
+});
+
+describe("room alerts", () => {
+  it("alerts reviewers about approvals and the author about their prompt", () => {
+    const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { input: { command: "npm test" } } } };
+    expect(roomAlert(approval, context())).toBeUndefined();
+    expect(roomAlert(approval, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
+
+    expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it") }, context(), now)).toMatchObject({ kind: "prompt-started" });
+    expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it", "2026-12-07T12:00:59.000Z") }, context(), now)).toBeUndefined();
+    expect(roomAlert({ type: "prompt.started", prompt: prompt("ada", "Theirs") }, context(), now)).toBeUndefined();
+
+    const done = { type: "agent.event" as const, event: { type: "turn.completed" as const, threadId: "t", turnId: "u", status: "completed" } };
+    expect(roomAlert(done, context({ activePrompt: prompt("me", "Fix it"), activeStartedAt: now - 30_000 }), now)).toEqual({ kind: "prompt-finished", text: "Done: Fix it" });
+    expect(roomAlert(done, context({ activePrompt: prompt("me", "Fix it"), activeStartedAt: now - 2_000 }), now)).toBeUndefined();
+    expect(roomAlert(done, context({ activePrompt: prompt("ada", "Theirs"), activeStartedAt: now - 30_000 }), now)).toBeUndefined();
+    const stopped = { type: "agent.event" as const, event: { type: "turn.completed" as const, threadId: "t", turnId: "u", status: "interrupted" } };
+    expect(roomAlert(stopped, context({ activePrompt: prompt("me", "Fix it"), activeStartedAt: now - 30_000 }), now)?.text).toBe("Stopped: Fix it");
+
+    expect(roomAlert({ type: "prompt.queued", prompt: prompt("ada", "@Grace please review"), position: 1 }, context())).toEqual({ kind: "mention", text: "Ada mentioned you: @Grace please review" });
+    expect(roomAlert({ type: "prompt.queued", prompt: prompt("me", "note to @Grace"), position: 1 }, context())).toBeUndefined();
+  });
+});
+
+describe("usage", () => {
+  it("formats and totals usage", () => {
+    expect(formatTokens(950)).toBe("950");
+    expect(formatTokens(1_250)).toBe("1.3k");
+    expect(formatTokens(120_400)).toBe("120k");
+    expect(formatTokens(2_000_000)).toBe("2M");
+    expect(formatCost(0.004)).toBe("<$0.01");
+    expect(formatCost(1.234)).toBe("≈$1.23");
+    expect(describeUsage({ prompts: 1, tokens: 0 })).toBe("1 prompt");
+    expect(describeUsage({ prompts: 3, tokens: 120_400, costUsd: 0.31 }, 10)).toBe("3/10 prompts · 120k tokens · ≈$0.31");
+    expect(usageTotals([{ name: "A", prompts: 1, tokens: 10 }, { name: "B", prompts: 2, tokens: 5, costUsd: 0.5 }])).toEqual({ prompts: 3, tokens: 15, costUsd: 0.5 });
+    expect(usageTotals([{ name: "A", prompts: 1, tokens: 10 }])).toEqual({ prompts: 1, tokens: 10 });
+  });
+
+  it("parses prompt limits", () => {
+    expect(parsePromptLimit("10")).toBe(10);
+    expect(parsePromptLimit("off")).toBeNull();
+    expect(parsePromptLimit("0")).toBeNull();
+    expect(parsePromptLimit(undefined)).toBeNull();
+    expect(() => parsePromptLimit("2.5")).toThrow(/whole number/);
+    expect(() => parsePromptLimit("lots")).toThrow(/whole number/);
+  });
+});

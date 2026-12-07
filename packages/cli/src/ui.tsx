@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
-import type { AgentProvider, AgentQuestion, RoomParticipant } from "@multicode/protocol";
+import { describeUsage, formatCost, promptCount, formatTokens, roomAlert, usageTotals, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
 import { agentExecutable } from "./agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
@@ -14,6 +14,7 @@ import {
   availableCommands,
   can,
   initialSession,
+  ownUsage,
   roleName,
   type PendingApproval,
   type PendingQuestion,
@@ -57,6 +58,17 @@ const defaultCheckLogin: CheckLogin = async (provider) => ({
   consented: await hasPlanConsent(provider),
 });
 const defaultAcceptPlan: AcceptPlan = (provider) => rememberPlanConsent(provider);
+
+/**
+ * Rings the terminal bell, or posts a desktop notification in terminals that
+ * support OSC 9 (iTerm2, WezTerm, Ghostty). MULTICODE_NOTIFY=off silences it.
+ */
+export function terminalAlert(alert: RoomAlert, output: NodeJS.WriteStream = process.stdout, environment: NodeJS.ProcessEnv = process.env): void {
+  if (/^(0|off|false|no)$/i.test(environment.MULTICODE_NOTIFY?.trim() ?? "") || !output.isTTY) return;
+  const osc9 = /^(iTerm\.app|WezTerm|ghostty)$/i.test(environment.TERM_PROGRAM ?? "");
+  const text = `MultiCode: ${alert.text}`.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
+  output.write(osc9 ? `\u001B]9;${text}\u0007` : "\u0007");
+}
 
 const choices: Array<{ value: SessionChoice; title: string; description: string }> = [
   { value: "host-codex", title: "Host with Codex", description: "Share a Codex session from this repository" },
@@ -353,6 +365,22 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
           <Result>{item.participants.map((participant) => <ParticipantLine key={participant.id} participant={participant} self={participant.id === item.selfId} />)}</Result>
         </Box>
       );
+    case "usage": {
+      if (!item.usage.length) return <Box marginTop={1}><Gutter symbol="⏺" color="cyan" /><Text>No prompts have run yet.</Text></Box>;
+      const width = Math.max(...item.usage.map((entry) => entry.name.length));
+      const totals = usageTotals(item.usage);
+      return (
+        <Box marginTop={1} flexDirection="column">
+          <Box><Gutter symbol="⏺" color="cyan" /><Text bold>Usage in this room</Text></Box>
+          <Result>
+            {item.usage.map((entry) => <Text key={entry.name}><Text color={colorFor(entry.name)}>{entry.name.padEnd(width)}</Text>  <Text dimColor>{describeUsage(entry, item.promptLimit)}</Text></Text>)}
+            <Text><Text bold>{"Total".padEnd(width)}</Text>  <Text dimColor>{describeUsage(totals)}</Text></Text>
+            {item.promptLimit ? <Text dimColor>Limit: {promptCount(item.promptLimit)} per participant · the host and reviewers are exempt</Text> : null}
+            {totals.costUsd !== undefined ? <Text dimColor>Cost is the agent's estimate; on a plan it is the API-equivalent price.</Text> : null}
+          </Result>
+        </Box>
+      );
+    }
     case "help":
       return (
         <Box marginTop={1} flexDirection="column">
@@ -500,7 +528,13 @@ function StatusLine({ state, notice, width }: { state: SessionState; notice?: st
   const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], ended: ["gray", "ended"] }[state.connection] as [string, string];
   const agent = state.agent ? [state.agent.displayName, state.billing, state.agent.model, state.agent.effort ? `${state.agent.effort} effort` : undefined, state.agent.permissionMode ? `${state.agent.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
   const people = state.participants.length ? `${state.participants.length} in room` : "";
-  const right = [people, state.roomCode].filter(Boolean).join(" · ");
+  const mine = ownUsage(state);
+  const totals = usageTotals(state.usage);
+  // The host sees what the room has cost; a limited participant sees how many prompts they have left.
+  const spend = state.role === "host"
+    ? (totals.costUsd !== undefined ? formatCost(totals.costUsd) : totals.tokens ? `${formatTokens(totals.tokens)} tokens` : "")
+    : state.promptLimit ? `${mine?.prompts ?? 0}/${state.promptLimit} prompts` : "";
+  const right = [spend, people, state.roomCode].filter(Boolean).join(" · ");
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box justifyContent="space-between" width={width - 2}>
@@ -522,12 +556,14 @@ export function InteractiveCli({
   spawnSession = defaultSpawn(options),
   checkLogin = defaultCheckLogin,
   acceptPlan = defaultAcceptPlan,
+  onAlert = terminalAlert,
   onExit,
 }: {
   options: InteractiveCliOptions;
   spawnSession?: SpawnSession;
   checkLogin?: CheckLogin;
   acceptPlan?: AcceptPlan;
+  onAlert?: (alert: RoomAlert) => void;
   onExit?: (code: number) => void;
 }): React.JSX.Element {
   const { exit } = useApp();
@@ -632,6 +668,16 @@ export function InteractiveCli({
     running.events?.on("data", lineReader((lines) => setSession((current) => lines.reduce((state, line) => {
       let event: UiEvent;
       try { event = JSON.parse(line) as UiEvent; } catch { return state; }
+      if (event.kind === "room") {
+        const alert = roomAlert(event.message, {
+          selfId: state.selfId,
+          selfName: state.participants.find((participant) => participant.id === state.selfId)?.name,
+          canReview: can(state, "reviewer"),
+          activePrompt: state.activePrompt,
+          activeStartedAt: state.turnStartedAt,
+        });
+        if (alert) queueMicrotask(() => onAlert(alert));
+      }
       return applyUiEvent(state, event);
     }, current))));
     const finish = (code: number, text: string): void => {
@@ -656,6 +702,7 @@ export function InteractiveCli({
     switch (command.name) {
       case "/help": local({ kind: "help", commands }); return;
       case "/participants": local({ kind: "participants", participants: session.participants, ...(session.selfId ? { selfId: session.selfId } : {}) }); return;
+      case "/usage": local({ kind: "usage", usage: session.usage, promptLimit: session.promptLimit }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite }); return;
       case "/quit": leave(); return;
       case "/stop":
@@ -664,7 +711,7 @@ export function InteractiveCli({
         setNotice("Stopping the turn…");
         return;
       default:
-        if (command.args && !rest.length) { setDraft({ text: `${command.name} `, cursor: command.name.length + 1 }); return; }
+        if (command.args && !command.args.startsWith("[") && !rest.length) { setDraft({ text: `${command.name} `, cursor: command.name.length + 1 }); return; }
         send(text);
     }
   };
