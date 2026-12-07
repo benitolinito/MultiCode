@@ -1,104 +1,108 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import chalk from "chalk";
-import { parseApprovalRequestId, type AgentEvent, type RoomServerMessage } from "@multicode/protocol";
+import {
+  ParticipantSession,
+  SessionKeyError,
+  maxPipeFrameBytes,
+  parseApprovalRequestId,
+  parseInvite,
+  sessionKey,
+  type ParticipantControl,
+  type RoomClientMessage,
+} from "@multicode/protocol";
 import WebSocket from "ws";
 import { structuredAnswerCommand } from "./agent.js";
-import { openWebSocket } from "./host-remote.js";
-import { err, out, printAgentEvent, printRoomMessage } from "./output.js";
+import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
-import { decryptPromptMessage, openTransport, sealInputAnswers, sealPrompt, transportKey } from "./transport.js";
 
-export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean }): Promise<void> {
-  let url: URL;
-  let token: string;
-  let relayTransportKey: Buffer | undefined;
-  if (/^wss?:\/\//i.test(inviteOrCode)) {
-    url = new URL(inviteOrCode);
-    if (url.protocol !== "ws:" && url.protocol !== "wss:") throw new Error("Invite must use ws:// or wss://");
-    const fragment = new URLSearchParams(url.hash.replace(/^#/, ""));
-    token = fragment.get("token") ?? url.searchParams.get("token") ?? "";
-    if (!token) throw new Error("Invite URL is missing its room token");
-    const [urlCode, urlSecret] = token.split(".", 2);
-    if (!urlSecret || !/^[A-Za-z0-9_-]{40,}$/.test(urlSecret)) throw new Error("Invalid room token");
-    const canonicalCode = (urlCode ?? "").replace(/-/g, "").toUpperCase();
-    if (!/^[A-HJ-NP-Z2-9]{10}$/.test(canonicalCode)) throw new Error("Invalid room code");
-    const roomCode = `${canonicalCode.slice(0, 5)}-${canonicalCode.slice(5)}`;
-    token = roomCode;
-    relayTransportKey = transportKey(urlSecret, roomCode);
-    url.hash = "";
-    url.searchParams.delete("token");
-  } else {
-    const relayUrl = options.relay ?? defaultRelayUrl;
-    const [roomCode, roomKey] = inviteOrCode.split(".", 2);
-    if (!roomKey || !/^[A-Za-z0-9_-]{40,}$/.test(roomKey)) throw new Error("Invalid room token");
-    const canonical = (roomCode ?? "").replace(/-/g, "").toUpperCase();
-    if (!/^[A-HJ-NP-Z2-9]{10}$/.test(canonical)) throw new Error("Invalid room code");
-    token = `${canonical.slice(0, 5)}-${canonical.slice(5)}`;
-    relayTransportKey = transportKey(roomKey, token);
-    url = remoteUrl(relayUrl, `/rooms/${token}`);
+async function openRoomSocket(url: URL): Promise<WebSocket> {
+  let announced = false;
+  for (;;) {
+    const socket = new WebSocket(url, { maxPayload: maxPipeFrameBytes });
+    try {
+      await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+      return socket;
+    } catch {
+      socket.terminate();
+      if (!announced) { console.error(err.warning("Room unavailable; waiting for it to come back…")); announced = true; }
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
   }
+}
 
-  const socket = await openWebSocket(url);
+/** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
+export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean }): Promise<void> {
+  const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
+  // Room content is end-to-end encrypted either way; TLS still hides the room code and traffic from the network.
+  if (!/^wss?:\/\//i.test(inviteOrCode)) remoteUrl(invite.baseUrl, "");
+  const session = new ParticipantSession(sessionKey(invite.secret, invite.code), {
+    name: options.name,
+    ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
+    protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
+  });
+  const socket = await openRoomSocket(invite.joinUrl);
   let joined = false;
   let input: Interface | undefined;
+  const send = (message: RoomClientMessage): void => {
+    if (socket.readyState !== WebSocket.OPEN || !session.accepted) { console.error(err.warning("Not connected; that was not sent.")); return; }
+    socket.send(session.seal(message));
+  };
 
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
     input = promptInput((text) => {
-      if (socket.readyState !== WebSocket.OPEN) {
-        console.error(err.warning("Not connected; prompt was not sent."));
-        return;
-      }
       const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
-      if (approval) socket.send(JSON.stringify({ type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision: approval[2] }));
-      else if (text.startsWith("/answer ")) {
+      if (approval) { send({ type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision: approval[2] as "accept" | "decline" | "cancel" }); return; }
+      if (text === "/stop") { send({ type: "agent.interrupt.request" }); return; }
+      if (text.startsWith("/answer ")) {
         try {
           const answer = structuredAnswerCommand(text);
-          if (answer) socket.send(JSON.stringify({ type: "input.resolve", requestId: answer.requestId, ...(relayTransportKey ? { payload: sealInputAnswers(relayTransportKey, answer.requestId, answer.answers) } : { answers: answer.answers }) }));
+          if (answer) send({ type: "input.resolve", requestId: answer.requestId, answers: answer.answers });
         } catch (error) {
           console.error(err.error(error instanceof Error ? error.message : String(error)));
         }
-      } else {
-        const promptId = randomUUID();
-        socket.send(JSON.stringify({ type: "prompt.submit", promptId, text: relayTransportKey ? sealPrompt(relayTransportKey, promptId, text) : text }));
+        return;
       }
+      send({ type: "prompt.submit", promptId: randomUUID(), text });
     });
   };
 
-  const closed = new Promise<void>((resolve, reject) => {
-    socket.send(JSON.stringify({ type: "room.join", token, name: options.name, ...(options.viewer ? { requestedRole: "viewer" } : {}), protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"] }));
-    socket.on("message", (data) => {
-      let message: RoomServerMessage;
-      try {
-        message = JSON.parse(data.toString()) as RoomServerMessage;
-      } catch {
-        console.error(err.error("Received an invalid message from the room"));
+  const closed = new Promise<void>((resolve) => {
+    socket.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        let notice: ParticipantControl;
+        try { notice = JSON.parse(data.toString()) as ParticipantControl; } catch { return; }
+        if (notice.t === "host") console.error(notice.status === "away" ? err.warning("The host's connection dropped; waiting for it to resume…") : err.success("The host is back."));
+        else console.error(err.error(notice.message));
         return;
       }
-      if (message.type === "agent.encrypted") {
-        if (!relayTransportKey) { console.error(err.error("Received encrypted agent output without a room key")); return; }
-        try { printAgentEvent(JSON.parse(new TextDecoder().decode(openTransport(relayTransportKey, message.payload))) as AgentEvent); }
-        catch { console.error(err.error("Could not decrypt agent output")); }
-      } else {
-        printRoomMessage(relayTransportKey ? decryptPromptMessage(message, relayTransportKey) : message);
-      }
-      if (message.type === "room.welcome" && !joined) {
-        joined = true;
-        console.log(`${chalk.green("●")} ${out.label("Joined room")} ${out.value(message.roomId)}`);
-        if (options.bootstrapOnly) {
-          socket.close(1000, "Room connection handed off");
-          return;
+      let result: ReturnType<ParticipantSession["receive"]>;
+      try {
+        result = session.receive(new Uint8Array(data as Buffer));
+      } catch (error) {
+        if (error instanceof SessionKeyError && !session.accepted) {
+          console.error(err.error("This invite's secret doesn't match the room. Ask the host for a new invite."));
+          socket.close(1000, "Wrong room key");
         }
-        console.log(out.muted(options.viewer ? "Following the shared agent session." : "Type a prompt and press Enter to add it to the shared queue."));
-        startPromptInput();
+        return;
       }
-      if (message.type === "room.error" && message.fatal) socket.close();
+      if (result.reply) socket.send(result.reply);
+      for (const message of result.messages) {
+        if (message.type === "room.welcome" && message.agentConfig) setActiveAgentDisplayName(message.agentConfig.displayName);
+        if (message.type === "agent.config") setActiveAgentDisplayName(message.config.displayName);
+        printRoomMessage(message);
+        if (message.type === "room.welcome" && !joined) {
+          joined = true;
+          if (options.bootstrapOnly) { socket.close(1000, "Room connection handed off"); return; }
+          console.log(out.muted(options.viewer ? "Following the shared agent session." : "Type a prompt and press Enter to add it to the shared queue. /stop stops the current turn."));
+          startPromptInput();
+        }
+        if (message.type === "room.error" && message.fatal) socket.close(1000, "Room ended");
+      }
     });
-    socket.once("error", reject);
     socket.once("close", (code, reason) => {
       input?.close();
-      console.error(`\n${err.warning(`Disconnected from room${reason.length ? `: ${reason.toString()}` : ` (code ${code})`}`)}`);
+      if (!(options.bootstrapOnly && joined)) console.error(`\n${err.warning(`Disconnected from room${reason.length ? `: ${reason.toString()}` : ` (code ${code})`}`)}`);
       resolve();
     });
   });
@@ -106,6 +110,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   const cleanupSignals = installStopHandlers(async () => socket.close(1000, "Participant left"));
   try {
     await closed;
+    if (options.bootstrapOnly && !joined) throw new Error("Could not join the room");
   } finally {
     cleanupSignals();
   }

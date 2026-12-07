@@ -1,5 +1,5 @@
 import chalk, { chalkStderr } from "chalk";
-import { type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { canonicalRoomCode, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 
 export let activeAgentDisplayName = "Agent";
@@ -112,7 +112,7 @@ export function printAgentEvent(event: AgentEvent): void {
 export function printRoomMessage(message: RoomServerMessage, includeAgent = true): void {
   switch (message.type) {
     case "room.welcome":
-      console.log(out.success(`${out.label("Joined room")} ${out.value(message.roomId)}`));
+      console.log(out.success(`${out.label("Joined room")} ${out.value(canonicalRoomCode(message.roomId) ?? message.roomId)}`));
       console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participant.name).join(", ")}`);
       if (message.activePrompt) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
@@ -139,8 +139,6 @@ export function printRoomMessage(message: RoomServerMessage, includeAgent = true
     case "prompt.steered":
       console.error(`\n${err.info("↪", `${err.label(message.prompt.participantName)} steered: ${message.prompt.text}`)}`);
       break;
-    case "prompt.steer":
-      break;
     case "agent.interrupt.requested":
       console.error(`\n${err.warning(`${err.label(message.name)} stopped the current turn`)}`);
       break;
@@ -149,9 +147,6 @@ export function printRoomMessage(message: RoomServerMessage, includeAgent = true
       break;
     case "workspace.diff":
       printWorkspaceDiff(message.diff);
-      break;
-    case "workspace.checkpoint":
-      console.error(`\n${err.info("↻", `${err.label("Workspace checkpoint")} ${message.checkpoint.sequence} ${err.muted(message.checkpoint.commit.slice(0, 12))}`)}`);
       break;
     case "workspace.checkpoint.available":
       console.error(`\n${err.info("↻", `${err.label("Workspace version available")} ${message.checkpoint.sequence} ${err.muted(message.checkpoint.commit.slice(0, 12))}`)}`);

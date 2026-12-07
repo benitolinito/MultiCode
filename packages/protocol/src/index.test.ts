@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controllerActionSchema, parseApprovalRequestId, roomClientMessageSchema, roomEventSchema, workspaceDiffSchema } from "./index.js";
+import { controllerActionSchema, parseApprovalRequestId, roomClientMessageSchema, roomEventSchema, sessionHelloSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("accepts a valid append-only event", () => {
@@ -53,12 +53,13 @@ describe("room protocol", () => {
   });
 
   it("negotiates managed workspace mirrors", () => {
-    expect(roomClientMessageSchema.parse({
-      type: "room.join",
-      token: "room-token",
+    expect(sessionHelloSchema.parse({
+      type: "session.hello",
+      challenge: "c".repeat(32),
+      sid: "s".repeat(22),
       name: "Grace",
       protocolCapabilities: ["workspace-mirror-v1"],
-    })).toMatchObject({ type: "room.join", protocolCapabilities: ["workspace-mirror-v1"] });
+    })).toMatchObject({ type: "session.hello", protocolCapabilities: ["workspace-mirror-v1"] });
   });
 
   it("accepts structured per-file workspace statistics", () => {

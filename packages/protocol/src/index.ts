@@ -220,37 +220,29 @@ export interface AgentAdapter {
   stop(): Promise<void>;
 }
 
+/**
+ * What a participant sends the host, inside the encrypted session (see
+ * `session.ts`). The relay never sees these.
+ */
 export const roomClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("room.join"),
-    token: z.string().min(1),
-    name: z.string().trim().min(1).max(64),
-    requestedRole: z.enum(["viewer", "participant"]).optional(),
-    protocolCapabilities: z.array(z.enum(["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"])).max(16).optional(),
-  }),
-  z.object({
     type: z.literal("prompt.submit"),
-    promptId: z.string().min(1),
-    text: z.string().trim().min(1).max(200_000),
+    promptId: z.string().min(1).max(128),
+    text: z.string().trim().min(1).max(60_000),
     model: z.string().trim().min(1).max(128).optional(),
     effort: z.string().trim().min(1).max(32).optional(),
   }),
   z.object({
     type: z.literal("prompt.update"),
-    promptId: z.string().min(1),
-    text: z.string().trim().min(1).max(200_000),
+    promptId: z.string().min(1).max(128),
+    text: z.string().trim().min(1).max(60_000),
     model: z.string().trim().min(1).max(128).optional(),
     effort: z.string().trim().min(1).max(32).optional(),
   }),
-  z.object({ type: z.literal("prompt.remove"), promptId: z.string().min(1) }),
-  z.object({ type: z.literal("prompt.steer"), promptId: z.string().min(1) }),
+  z.object({ type: z.literal("prompt.remove"), promptId: z.string().min(1).max(128) }),
+  z.object({ type: z.literal("prompt.steer"), promptId: z.string().min(1).max(128) }),
   z.object({ type: z.literal("agent.interrupt.request") }),
-  z.object({
-    type: z.literal("workspace.action"),
-    actionId: z.string().uuid(),
-    /** End-to-end encrypted JSON `WorkspaceAction`, sealed with AAD `workspace-action:<actionId>`. */
-    payload: z.string().min(1).max(16 * 1024),
-  }),
+  z.object({ type: z.literal("workspace.action"), action: workspaceActionSchema }),
   z.object({
     type: z.literal("agent.settings.update"),
     model: z.string().trim().min(1).max(128),
@@ -276,19 +268,7 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     answers: z.record(z.string().min(1).max(512), z.union([
       z.string().max(10_000),
       z.array(z.string().max(1_000)).max(20),
-    ])).nullable().optional(),
-    /** End-to-end encrypted JSON `{ answers }` used by current clients. */
-    payload: z.string().min(1).max(64 * 1024).optional(),
-  }),
-  z.object({
-    type: z.literal("collab.publish"),
-    event: z.object({
-      id: z.string().uuid(),
-      kind: z.enum(["document.subscribe", "document.snapshot", "document.update", "manifest.operation", "presence.update", "agent.preview"]),
-      payload: z.string().min(1).max(256 * 1024),
-      sequence: z.number().int().positive().optional(),
-      committedAt: z.string().datetime().optional(),
-    }),
+    ])).nullable(),
   }),
 ]);
 
@@ -333,135 +313,6 @@ export const workspaceCheckpointChunkSchema = z.object({
   index: z.number().int().nonnegative().max(maxCheckpointChunks - 1),
   data: z.string().min(1).max(Math.ceil(checkpointChunkBytes / 3) * 4),
 });
-
-const agentModelSchema = z.object({
-  id: z.string().min(1).max(128),
-  model: z.string().min(1).max(128),
-  displayName: z.string().min(1).max(128),
-  description: z.string().max(1_000),
-  isDefault: z.boolean(),
-  defaultReasoningEffort: z.string().min(1).max(32),
-  supportedReasoningEfforts: z.array(z.object({
-    reasoningEffort: z.string().min(1).max(32),
-    description: z.string().max(500),
-  })).max(16),
-});
-
-const agentConfigSchema = z.object({
-  provider: z.enum(["codex", "claude"]).optional().default("codex"),
-  displayName: z.string().min(1).max(64).optional().default("Agent"),
-  models: z.array(agentModelSchema).max(100),
-  model: z.string().min(1).max(128).optional(),
-  effort: z.string().min(1).max(32).optional(),
-  permissionMode: z.enum(["ask", "auto-edit", "plan"]).optional(),
-  capabilities: z.object({
-    modelSelection: z.boolean(),
-    effortSelection: z.boolean(),
-    steering: z.boolean(),
-    interruption: z.boolean(),
-    approvals: z.boolean(),
-    structuredQuestions: z.boolean(),
-  }).optional().default({ modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false }),
-});
-
-export const relayHostMessageSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("relay.room.create"),
-    name: z.string().trim().min(1).max(64),
-  }),
-  z.object({
-    type: z.literal("relay.room.resume"),
-    roomId: z.string().min(1).max(64),
-    resumeToken: z.string().min(32).max(256),
-  }),
-  z.object({
-    type: z.literal("prompt.submit"),
-    promptId: z.string().min(1),
-    text: z.string().trim().min(1).max(200_000),
-    model: z.string().trim().min(1).max(128).optional(),
-    effort: z.string().trim().min(1).max(32).optional(),
-  }),
-  z.object({
-    type: z.literal("relay.agent.config"),
-    config: agentConfigSchema,
-  }),
-  z.object({
-    type: z.literal("relay.agent.event"),
-    event: z.object({ type: z.string().min(1) }).passthrough(),
-  }),
-  z.object({
-    type: z.literal("relay.agent.encrypted"),
-    eventType: z.string().min(1).max(64),
-    status: z.string().max(64).optional(),
-    payload: z.string().min(1).max(256 * 1024),
-  }),
-  z.object({
-    type: z.literal("relay.workspace.diff"),
-    diff: workspaceDiffSchema,
-  }),
-  z.object({
-    type: z.literal("relay.workspace.checkpoint"),
-    checkpoint: workspaceCheckpointSchema,
-  }),
-  z.object({
-    type: z.literal("relay.workspace.checkpoint.start"),
-    checkpoint: workspaceCheckpointDescriptorSchema,
-    targetParticipantId: z.string().min(1).max(128).optional(),
-  }),
-  z.object({
-    type: z.literal("relay.workspace.checkpoint.chunk"),
-    chunk: workspaceCheckpointChunkSchema,
-    targetParticipantId: z.string().min(1).max(128).optional(),
-  }),
-  z.object({
-    type: z.literal("relay.workspace.checkpoint.complete"),
-    sequence: z.number().int().positive(),
-    targetParticipantId: z.string().min(1).max(128).optional(),
-  }),
-  z.object({
-    type: z.literal("relay.prompt.failed"),
-    promptId: z.string().min(1),
-    message: z.string().min(1).max(1_000),
-  }),
-  z.object({ type: z.literal("relay.prompt.steered"), promptId: z.string().min(1) }),
-  z.object({
-    type: z.literal("relay.workspace.action.failed"),
-    participantId: z.string().min(1),
-    actionId: z.string().uuid(),
-    message: z.string().max(2_000),
-  }),
-  z.object({
-    type: z.literal("relay.prompt.steer.failed"),
-    promptId: z.string().min(1),
-    message: z.string().min(1).max(1_000),
-  }),
-  z.object({
-    type: z.literal("relay.participant.capabilities"),
-    participantId: z.string().min(1).max(128),
-    capabilities: z.array(z.enum(["viewer", "prompter", "reviewer"])).max(3),
-  }),
-  z.object({
-    type: z.literal("relay.collab.event"),
-    event: z.object({
-      id: z.string().uuid(),
-      kind: z.enum(["document.subscribe", "document.snapshot", "document.update", "manifest.operation", "presence.update", "agent.preview", "agent.proposal", "workspace.commit.prepare", "workspace.commit.finalize"]),
-      payload: z.string().min(1).max(256 * 1024),
-      sequence: z.number().int().positive().optional(),
-      committedAt: z.string().datetime().optional(),
-      actorId: z.string().min(1).max(128).optional(),
-      recipientId: z.string().min(1).max(128).optional(),
-      transactionId: z.string().uuid().optional(),
-      partIndex: z.number().int().nonnegative().optional(),
-      partCount: z.number().int().positive().max(10_000).optional(),
-    }),
-  }),
-  z.object({
-    type: z.literal("relay.collab.rejected"),
-    participantId: z.string().min(1).max(128),
-    eventId: z.string().uuid(),
-    message: z.string().min(1).max(1_000),
-  }),
-]);
 
 export interface RoomParticipant {
   id: string;
@@ -529,29 +380,6 @@ export interface WorkspaceCheckpointChunk {
   data: string;
 }
 
-export type RelayHostMessage =
-  | {
-      type: "relay.room.create";
-      name: string;
-    }
-  | { type: "relay.room.resume"; roomId: string; resumeToken: string }
-  | { type: "prompt.submit"; promptId: string; text: string; model?: string; effort?: string }
-  | { type: "relay.agent.config"; config: AgentConfig }
-  | { type: "relay.agent.event"; event: AgentEvent }
-  | { type: "relay.agent.encrypted"; eventType: string; status?: string; payload: string }
-  | { type: "relay.workspace.diff"; diff: WorkspaceDiff }
-  | { type: "relay.workspace.checkpoint"; checkpoint: WorkspaceCheckpoint }
-  | { type: "relay.workspace.checkpoint.start"; checkpoint: WorkspaceCheckpointDescriptor; targetParticipantId?: string }
-  | { type: "relay.workspace.checkpoint.chunk"; chunk: WorkspaceCheckpointChunk; targetParticipantId?: string }
-  | { type: "relay.workspace.checkpoint.complete"; sequence: number; targetParticipantId?: string }
-  | { type: "relay.prompt.failed"; promptId: string; message: string }
-  | { type: "relay.prompt.steered"; promptId: string }
-  | { type: "relay.prompt.steer.failed"; promptId: string; message: string }
-  | { type: "relay.workspace.action.failed"; participantId: string; actionId: string; message: string }
-  | { type: "relay.participant.capabilities"; participantId: string; capabilities: Capability[] }
-  | { type: "relay.collab.event"; event: CollaborationEvent }
-  | { type: "relay.collab.rejected"; participantId: string; eventId: string; message: string };
-
 export interface CollaborationEvent {
   id: string;
   kind: "document.subscribe" | "document.snapshot" | "document.update" | "manifest.operation" | "presence.update" | "agent.preview" | "agent.proposal" | "workspace.commit.prepare" | "workspace.commit.finalize";
@@ -565,10 +393,7 @@ export interface CollaborationEvent {
   partCount?: number | undefined;
 }
 
-export type RelayServerMessage =
-  | RoomServerMessage
-  | { type: "relay.room.created"; roomId: string; code: string; resumeToken: string; resumed?: boolean };
-
+/** What the host sends participants, inside the encrypted session. */
 export type RoomServerMessage =
   | {
       type: "room.welcome";
@@ -578,7 +403,8 @@ export type RoomServerMessage =
       activePrompt: QueuedPrompt | null;
       queue: QueuedPrompt[];
       latestDiff: WorkspaceDiff | null;
-      latestCheckpoint: WorkspaceCheckpointDescriptor | WorkspaceCheckpoint | null;
+      latestCheckpoint: WorkspaceCheckpointDescriptor | null;
+      /** The latest agent preview, so late joiners see it. */
       collabHistory: CollaborationEvent[];
       agentConfig?: AgentConfig;
     }
@@ -590,26 +416,16 @@ export type RoomServerMessage =
   | { type: "prompt.updated"; prompt: QueuedPrompt }
   | { type: "prompt.removed"; promptId: string }
   | { type: "prompt.steered"; prompt: QueuedPrompt }
-  | { type: "prompt.steer"; prompt: QueuedPrompt }
   | { type: "prompt.started"; prompt: QueuedPrompt }
   | { type: "agent.config"; config: AgentConfig }
   | { type: "agent.event"; event: AgentEvent }
-  | { type: "agent.encrypted"; eventType: string; status?: string; payload: string }
   | { type: "workspace.diff"; diff: WorkspaceDiff }
-  | { type: "workspace.checkpoint"; checkpoint: WorkspaceCheckpoint }
   | { type: "workspace.checkpoint.available"; checkpoint: WorkspaceCheckpointDescriptor }
   | { type: "workspace.checkpoint.start"; checkpoint: WorkspaceCheckpointDescriptor }
   | { type: "workspace.checkpoint.chunk"; chunk: WorkspaceCheckpointChunk }
   | { type: "workspace.checkpoint.complete"; sequence: number }
-  | { type: "workspace.checkpoint.request"; participantId: string; sequence: number }
-  | { type: "collab.submitted"; participantId: string; event: CollaborationEvent }
-  | { type: "approval.submitted"; participantId: string; requestId: string | number; decision: ApprovalDecision }
   | { type: "agent.interrupt.requested"; participantId: string; name: string }
-  | { type: "workspace.action.submitted"; participantId: string; participantName: string; actionId: string; payload: string }
-  | { type: "input.submitted"; participantId: string; requestId: string; answers?: AgentInputAnswers | null; payload?: string }
   | { type: "collab.event"; event: CollaborationEvent }
-  | { type: "collab.rate_limited"; eventId: string; kind: CollaborationEvent["kind"]; retryAfterMs: number }
-  | { type: "collab.rejected"; eventId: string; message: string }
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
   | { type: "room.error"; message: string; fatal?: boolean };
 
@@ -685,3 +501,6 @@ export function chunkBytes(payload: Uint8Array, chunkSize = maxFrameBytes): Uint
   for (let offset = 0; offset < payload.byteLength; offset += chunkSize) chunks.push(payload.slice(offset, offset + chunkSize));
   return chunks;
 }
+
+export * from "./pipe.js";
+export * from "./session.js";

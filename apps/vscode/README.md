@@ -34,7 +34,7 @@ Host + Codex/Claude ── encrypted outbound WSS ──▶ MultiCode relay
                                               Teammate in VS Code
 ```
 
-The relay routes encrypted session traffic. Prompt contents, agent output, approvals, and workspace previews are encrypted end to end with the secret contained in the complete invitation token.
+The relay forwards encrypted session traffic and nothing else; the host runs the room. Names, prompts, agent output, approvals, and workspace previews are encrypted end to end with the secret contained in the complete invitation token.
 
 ## Requirements
 
@@ -70,6 +70,8 @@ The relay routes encrypted session traffic. Prompt contents, agent output, appro
 - Agent credentials remain on the host's machine.
 - API keys are never included in invitations or relayed session data.
 - Invitation secrets are not sent to the public relay.
+- The host runs the room. The relay only forwards encrypted frames and cannot read, replay, or alter room traffic. Rooms hosted directly on your network are encrypted the same way.
+- A participant must prove it holds the invitation secret before the host admits it.
 - Existing participant folders are never overwritten.
 - Local participant edits pause synchronization instead of being discarded.
 

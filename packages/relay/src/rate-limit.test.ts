@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TokenBucket, collaborationRateGroup } from "./rate-limit.js";
+import { TokenBucket } from "./rate-limit.js";
 
 describe("TokenBucket", () => {
   it("allows a bounded burst and reports when another token is available", () => {
@@ -23,12 +23,5 @@ describe("TokenBucket", () => {
     expect(bucket.take().allowed).toBe(true);
     expect(bucket.take().allowed).toBe(true);
     expect(bucket.take().allowed).toBe(false);
-  });
-
-  it("separates lossy presence from durable collaboration groups", () => {
-    expect(collaborationRateGroup("presence.update")).toBe("presence");
-    expect(collaborationRateGroup("manifest.operation")).toBe("manifest");
-    expect(collaborationRateGroup("document.update")).toBe("document");
-    expect(collaborationRateGroup("document.subscribe")).toBe("document");
   });
 });

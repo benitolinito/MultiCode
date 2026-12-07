@@ -14,14 +14,16 @@ Only the host needs the repository, Git, and the selected coding-agent CLI. Part
 Host + Agent ── outbound WSS ──▶ multicode.luisagd.com ◀── outbound WSS ── Collaborator
 ```
 
-- The host owns the single authoritative checkout and its workspace commits.
-- The relay generates a random `XXXXX-XXXXX` locator; a separate high-entropy invitation secret encrypts application payloads end to end.
+- The host runs the room: the prompt queue, roles, approvals, and the single authoritative checkout and its workspace commits.
+- The relay is a forwarding pipe. It generates a random `XXXXX-XXXXX` locator and passes sealed frames between the host and participants; it does not parse, store, or decide anything about room content.
+- A separate high-entropy invitation secret encrypts every frame end to end (AES-256-GCM, with per-channel counters so a relay cannot replay or reorder frames). A participant must prove it holds the secret before the host admits it.
 - Each originating IP can host at most five active rooms.
 - Observer, prompter, and reviewer capabilities are controlled by the host.
 - Prompts from all participants execute through one FIFO queue. Any participant with prompter access can edit, remove, or steer any queued prompt, including one submitted by the host.
 - The selected agent runs directly in the host checkout, so its changes appear there immediately.
 - VS Code participants receive the host's published file tree in a separate MultiCode-managed mirror; their existing folders are never overwritten.
-- The public relay sees routing metadata and encrypted payload sizes, not prompts, agent output, previews, proposals, or workspace contents.
+- The public relay sees the room locator, connection times, and encrypted frame sizes. It does not see names, roles, prompts, agent output, approvals, previews, proposals, or workspace contents.
+- Direct (`multicode room host --local`) rooms use the same encrypted session, without a relay.
 
 ## Requirements
 
@@ -256,13 +258,16 @@ docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml down
 ```
 
-Relay diagnostics are emitted as one structured JSON object per line. They cover relay and room lifecycle, participant joins and disconnects, queue mutations, synchronized agent settings, turn boundaries, and workspace checkpoint transfers. Inspect them with:
+Relay diagnostics are emitted as one structured JSON object per line. They cover relay and room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. Inspect them with:
 
 ```bash
 docker compose -f deploy/compose.yaml logs -f relay
 ```
 
-The VS Code **MultiCode** output channel records corresponding client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
+The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
+
+> [!IMPORTANT]
+> Room protocol v3 changed the relay. Redeploy the relay when you update, and update hosts and VS Code clients together: older clients are told to update MultiCode. PostgreSQL now stores only room open and close times and a hash of the opening IP; the old `multicode_relay_events` table is no longer written and can be dropped.
 
 Optional limits can be changed in `deploy/.env`:
 
@@ -333,7 +338,7 @@ the same version only produce temporary Actions artifacts.
 | `@multicode/session-core`   | Host-local transaction journal, recovery state, and authenticated IPC                                 |
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
-| `@multicode/relay`          | Embedded and standalone WebSocket relays                                                             |
+| `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic                                           |
 | `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
 
 ## Current limitations
@@ -347,3 +352,4 @@ the same version only produce temporary Actions artifacts.
 - Encrypted workspace mirrors are limited to 32 MiB per checkpoint and do not materialize ignored dependency directories or nested submodule checkouts.
 - Conflict resolution is host-driven: reviewers inspect the encrypted proposal, and the host resolves the local files before retrying.
 - Relay process restarts are not persisted as live WebSocket rooms; host-local authoritative state and acknowledged edits remain recoverable from SQLite.
+- The invitation secret is the room's only key: anyone holding the complete token can join until the room ends, and there is no forward secrecy if a token leaks later. Start a new room to revoke access.

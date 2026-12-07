@@ -3,9 +3,8 @@ import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { TurnHistory, expandFileMentions, openWorkspaceAction, sealWorkspaceAction, withLastTurn } from "./workspace-actions.js";
+import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
 const repositories: string[] = [];
@@ -90,16 +89,6 @@ describe("TurnHistory", () => {
     expect(await staged(root)).toEqual(["b.txt"]);
     await expect(turns.apply({ action: "revert-file", path: "../outside.txt" }, "Ben")).rejects.toThrow();
     await expect(turns.apply({ action: "accept-file", path: ".env" }, "Ben")).rejects.toThrow(/sensitive/);
-  });
-});
-
-describe("workspace action transport", () => {
-  it("round-trips a sealed action and rejects a mismatched action id", () => {
-    const key = Buffer.alloc(32, 7);
-    const actionId = randomUUID();
-    const sealed = sealWorkspaceAction(key, actionId, { action: "revert-file", path: "src/a.ts" });
-    expect(openWorkspaceAction(key, actionId, sealed)).toEqual({ action: "revert-file", path: "src/a.ts" });
-    expect(() => openWorkspaceAction(key, randomUUID(), sealed)).toThrow();
   });
 });
 

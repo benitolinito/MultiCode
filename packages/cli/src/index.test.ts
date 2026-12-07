@@ -10,7 +10,7 @@ describe("public join command", () => {
   it("accepts the extension's bootstrap and viewer options", async () => {
     await expect(execFileAsync(process.execPath, [cli, "join", "invalid-token", "--bootstrap-only", "--viewer"]))
       .rejects.toMatchObject({
-        stderr: expect.stringContaining("Invalid room token"),
+        stderr: expect.stringContaining("Invalid room code"),
       });
   });
 

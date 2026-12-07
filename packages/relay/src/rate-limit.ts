@@ -40,22 +40,3 @@ export class TokenBucket {
     };
   }
 }
-
-export const collaborationRatePolicy = {
-  presence: { capacity: 20, refillPerSecond: 10 },
-  document: { capacity: 60, refillPerSecond: 30 },
-  manifest: { capacity: 30, refillPerSecond: 3 },
-  roomPresence: { capacity: 100, refillPerSecond: 100 },
-} as const;
-
-export type CollaborationRateGroup = "presence" | "document" | "manifest";
-
-export function collaborationRateGroup(kind: string): CollaborationRateGroup {
-  if (kind === "presence.update") return "presence";
-  if (kind === "manifest.operation") return "manifest";
-  return "document";
-}
-
-export function createCollaborationBucket(group: CollaborationRateGroup, now?: () => number): TokenBucket {
-  return new TokenBucket({ ...collaborationRatePolicy[group], ...(now ? { now } : {}) });
-}

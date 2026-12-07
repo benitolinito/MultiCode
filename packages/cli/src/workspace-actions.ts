@@ -8,8 +8,7 @@ import {
   stageFile,
   treeEntries,
 } from "@multicode/workspace";
-import { isSensitiveWorkspacePath, workspaceActionSchema, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
-import { openTransport, sealTransport } from "./transport.js";
+import { isSensitiveWorkspacePath, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
 import { safeRoomFile } from "./room-workspace.js";
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
@@ -88,16 +87,6 @@ export class TurnHistory {
     record.undone = true;
     return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, paths: restorable, skipped };
   }
-}
-
-/** Open a participant's sealed workspace action. */
-export function openWorkspaceAction(key: Buffer, actionId: string, payload: string): WorkspaceAction {
-  const decoded = JSON.parse(new TextDecoder().decode(openTransport(key, payload, `workspace-action:${actionId}`))) as unknown;
-  return workspaceActionSchema.parse(decoded);
-}
-
-export function sealWorkspaceAction(key: Buffer, actionId: string, action: WorkspaceAction): string {
-  return sealTransport(key, new TextEncoder().encode(JSON.stringify(action)), `workspace-action:${actionId}`);
 }
 
 const maxMentionedFiles = 8;

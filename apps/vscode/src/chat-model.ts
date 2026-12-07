@@ -232,12 +232,8 @@ export class ChatModel {
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
         this.addPrompt(message.prompt);
         break;
-      case "prompt.steer":
-        break;
       case "agent.interrupt.requested":
         this.add("system", `${message.name} stopped the turn`);
-        break;
-      case "workspace.action.submitted":
         break;
       case "prompt.started":
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
@@ -253,18 +249,12 @@ export class ChatModel {
       case "workspace.diff":
         this.handleWorkspaceDiff(message.diff);
         break;
-      case "workspace.checkpoint":
-        this.add("system", `Workspace checkpoint ${message.checkpoint.sequence} · ${message.checkpoint.commit.slice(0, 12)}`);
-        break;
       case "workspace.checkpoint.available":
       case "workspace.checkpoint.start":
       case "workspace.checkpoint.chunk":
       case "workspace.checkpoint.complete":
-      case "workspace.checkpoint.request":
         break;
       case "collab.event":
-      case "collab.rate_limited":
-      case "collab.rejected":
         break;
       case "room.error":
         if (message.fatal) this.connection = "error";

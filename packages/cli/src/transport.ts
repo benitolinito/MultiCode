@@ -10,16 +10,6 @@ import {
 import { encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { parseAgentInputAnswers } from "./agent.js";
 
-export function decryptPromptMessage(message: RoomServerMessage, key: Buffer): RoomServerMessage {
-  if (message.type === "prompt.queued" || message.type === "prompt.started" || message.type === "prompt.updated" || message.type === "prompt.steered" || message.type === "prompt.steer") return { ...message, prompt: { ...message.prompt, text: openPrompt(key, message.prompt.promptId, message.prompt.text) } };
-  if (message.type !== "room.welcome") return message;
-  return {
-    ...message,
-    activePrompt: message.activePrompt ? { ...message.activePrompt, text: openPrompt(key, message.activePrompt.promptId, message.activePrompt.text) } : null,
-    queue: message.queue.map((prompt) => ({ ...prompt, text: openPrompt(key, prompt.promptId, prompt.text) })),
-  };
-}
-
 export interface EncryptedContentPayload {
   file: string;
   nonce: string;
@@ -43,14 +33,6 @@ export function openTransport(key: Buffer, sealed: string, aad?: string): Uint8A
   return new Uint8Array(Buffer.concat([decipher.update(Buffer.from(value.ciphertext, "base64url")), decipher.final()]));
 }
 
-export function sealPrompt(key: Buffer, promptId: string, text: string): string { return sealTransport(key, new TextEncoder().encode(text), `prompt:${promptId}`); }
-export function openPrompt(key: Buffer, promptId: string, text: string): string { return new TextDecoder().decode(openTransport(key, text, `prompt:${promptId}`)); }
-export function sealInputAnswers(key: Buffer, requestId: string, answers: AgentInputAnswers | null): string { return sealTransport(key, new TextEncoder().encode(JSON.stringify({ answers })), `input:${requestId}`); }
-export function openInputAnswers(key: Buffer, requestId: string, payload: string): AgentInputAnswers | null {
-  const decoded = JSON.parse(new TextDecoder().decode(openTransport(key, payload, `input:${requestId}`))) as unknown;
-  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || !("answers" in decoded)) throw new Error("Encrypted input response has no answers");
-  return parseAgentInputAnswers((decoded as { answers: unknown }).answers);
-}
 
 export function encryptedWorkspaceCheckpoint(key: Buffer, checkpoint: WorkspaceCheckpoint): WorkspaceCheckpoint {
   const encrypted = encryptWorkspaceCheckpointBundle(key, checkpoint.sequence, Buffer.from(checkpoint.bundle, "base64"));
@@ -74,26 +56,6 @@ export function workspaceCheckpointDescriptor(checkpoint: WorkspaceCheckpoint): 
   };
 }
 
-export function sendRemoteWorkspaceCheckpoint(
-  send: (message: unknown) => void,
-  checkpoint: WorkspaceCheckpoint,
-  targetParticipantId?: string,
-): void {
-  const { descriptor, bundle } = workspaceCheckpointDescriptor(checkpoint);
-  send({ type: "relay.workspace.checkpoint.start", checkpoint: descriptor, ...(targetParticipantId ? { targetParticipantId } : {}) });
-  for (let index = 0; index < descriptor.chunkCount; index += 1) {
-    send({
-      type: "relay.workspace.checkpoint.chunk",
-      chunk: {
-        sequence: checkpoint.sequence,
-        index,
-        data: bundle.subarray(index * checkpointChunkBytes, (index + 1) * checkpointChunkBytes).toString("base64"),
-      },
-      ...(targetParticipantId ? { targetParticipantId } : {}),
-    });
-  }
-  send({ type: "relay.workspace.checkpoint.complete", sequence: checkpoint.sequence, ...(targetParticipantId ? { targetParticipantId } : {}) });
-}
 
 export function serializeWorkspaceCheckpointPublisher(
   publish: (force?: boolean, targetParticipantId?: string) => Promise<void>,
@@ -104,10 +66,4 @@ export function serializeWorkspaceCheckpointPublisher(
     tail = result.catch(() => undefined);
     return result;
   };
-}
-export function sealAgentEvent(key: Buffer, event: AgentEvent): string {
-  const safe = { ...event } as AgentEvent & { text?: string; output?: string; truncated?: boolean };
-  if (typeof safe.text === "string" && safe.text.length > 96_000) { safe.text = safe.text.slice(0, 96_000); safe.truncated = true; }
-  if (typeof safe.output === "string" && safe.output.length > 96_000) { safe.output = safe.output.slice(0, 96_000); safe.truncated = true; }
-  return sealTransport(key, new TextEncoder().encode(JSON.stringify(safe)));
 }

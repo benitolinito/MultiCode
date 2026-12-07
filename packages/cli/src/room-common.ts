@@ -4,7 +4,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
-import { isSensitiveWorkspacePath } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, roomJoinUrl } from "@multicode/protocol";
 import {
   inspectManagedRoomWorktree,
   inspectRepository,
@@ -70,11 +70,10 @@ export function defaultPublicHost(listenHost: string): string {
   return "localhost";
 }
 
-export function inviteUrl(options: { publicUrl?: string; listenHost: string; port: number; roomId: string; token: string }): string {
+/** A direct invite: the host's own address with the room path, and the full token in the fragment so it is never sent to a server. */
+export function inviteUrl(options: { publicUrl?: string; listenHost: string; port: number; code: string; token: string }): string {
   const base = options.publicUrl ?? `ws://${defaultPublicHost(options.listenHost)}:${options.port}`;
-  const url = new URL(base);
-  if (url.protocol !== "ws:" && url.protocol !== "wss:") throw new Error("--public-url must use ws:// or wss://");
-  url.pathname = `${url.pathname.replace(/\/$/, "")}/rooms/${options.roomId}`;
+  const url = roomJoinUrl(base, options.code);
   url.hash = new URLSearchParams({ token: options.token }).toString();
   return url.toString();
 }

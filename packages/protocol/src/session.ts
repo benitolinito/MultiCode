@@ -1,0 +1,259 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
+import type { ProtocolCapability, RoomClientMessage, RoomServerMessage } from "./index.js";
+
+/**
+ * The end-to-end encrypted room session that runs over the relay pipe or a
+ * direct connection.
+ *
+ * Every frame is AES-256-GCM sealed with a key derived from the invite's
+ * secret, which never reaches the relay. Inside each frame is a channel label
+ * and a counter, so a relay can drop or delay frames but cannot replay,
+ * reorder, or redirect them undetected:
+ *
+ * - `x`          the host's challenge to a new connection
+ * - `p:<sid>`    one participant's frames to the host
+ * - `d:<sid>`    the host's frames to that participant
+ * - `b:<epoch>`  the host's frames to everyone
+ *
+ * A participant proves it holds the key by answering the challenge with a
+ * sealed `session.hello`; only then does the host admit it to the room.
+ */
+
+const frameAad = new TextEncoder().encode("multicode/v3/frame");
+const nonceBytes = 12;
+const tagBytes = 16;
+
+export interface SessionFrame {
+  ch: string;
+  n: number;
+  m: unknown;
+}
+
+export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3 }
+export interface SessionAccepted { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number }
+
+export const sessionHelloSchema = z.object({
+  type: z.literal("session.hello"),
+  challenge: z.string().min(16).max(64),
+  sid: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
+  name: z.string().trim().min(1).max(64),
+  requestedRole: z.enum(["viewer", "participant"]).optional(),
+  protocolCapabilities: z.array(z.enum(["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"])).max(16).optional(),
+});
+export type SessionHello = z.infer<typeof sessionHelloSchema>;
+
+/** Raised when a frame cannot be decrypted: almost always an invite whose secret does not match the room. */
+export class SessionKeyError extends Error {
+  constructor() { super("Could not decrypt a room message. The invite's secret does not match this room."); }
+}
+
+/** The 32-byte session key for a room, derived from the invite's secret and code. */
+export function sessionKey(secret: string, code: string): Buffer {
+  const canonical = canonicalRoomCode(code);
+  if (!canonical) throw new Error("Invalid room code");
+  return Buffer.from(hkdfSync("sha256", Buffer.from(secret, "base64url"), Buffer.from(canonical.replace("-", "")), Buffer.from("multicode/v3/session"), 32));
+}
+
+export function sealFrame(key: Buffer, frame: SessionFrame): Uint8Array {
+  const nonce = randomBytes(nonceBytes);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(frameAad);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(frame), "utf8"), cipher.final()]);
+  return new Uint8Array(Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]));
+}
+
+export function openFrame(key: Buffer, bytes: Uint8Array): SessionFrame {
+  if (bytes.byteLength <= nonceBytes + tagBytes) throw new SessionKeyError();
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let plaintext: string;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, buffer.subarray(0, nonceBytes));
+    decipher.setAAD(frameAad);
+    decipher.setAuthTag(buffer.subarray(buffer.byteLength - tagBytes));
+    plaintext = Buffer.concat([decipher.update(buffer.subarray(nonceBytes, buffer.byteLength - tagBytes)), decipher.final()]).toString("utf8");
+  } catch {
+    throw new SessionKeyError();
+  }
+  const value = JSON.parse(plaintext) as Partial<SessionFrame>;
+  if (typeof value.ch !== "string" || typeof value.n !== "number" || !Number.isSafeInteger(value.n) || !("m" in value)) throw new Error("Malformed room frame");
+  return { ch: value.ch, n: value.n, m: value.m };
+}
+
+/** Accepts each channel's counter only if it is higher than any seen before. */
+export class ReplayGuard {
+  private readonly last = new Map<string, number>();
+  accept(channel: string, n: number): boolean {
+    if (n <= (this.last.get(channel) ?? 0)) return false;
+    this.last.set(channel, n);
+    return true;
+  }
+  /** Ignore everything on `channel` up to and including `n`. */
+  startAfter(channel: string, n: number): void { this.last.set(channel, n); }
+}
+
+function randomId(bytes: number): string { return randomBytes(bytes).toString("base64url"); }
+
+/** The host's half of the session: challenges new connections and seals broadcasts. */
+export class HostSession {
+  readonly broadcastChannel = `b:${randomId(12)}`;
+  private broadcastCount = 0;
+
+  constructor(private readonly key: Buffer) {}
+
+  challenge(): { challenge: string; frame: Uint8Array } {
+    const challenge = randomId(24);
+    const message: SessionChallenge = { type: "session.challenge", challenge, version: 3 };
+    return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }) };
+  }
+
+  /** Validate a connection's answer to `challenge`. Throws `SessionKeyError` for the wrong key. */
+  acceptHello(challenge: string, bytes: Uint8Array): { hello: SessionHello; channel: HostChannel } {
+    const frame = openFrame(this.key, bytes);
+    const hello = sessionHelloSchema.parse(frame.m);
+    if (hello.challenge !== challenge) throw new Error("The room handshake was answered for a different challenge");
+    if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
+    const channel = new HostChannel(this.key, hello.sid);
+    channel.markReceived(frame.n);
+    return { hello, channel };
+  }
+
+  /** Seal a message for every admitted participant. */
+  broadcast(message: RoomServerMessage): Uint8Array {
+    this.broadcastCount += 1;
+    return sealFrame(this.key, { ch: this.broadcastChannel, n: this.broadcastCount, m: message });
+  }
+
+  /** Tell a newly admitted participant which broadcasts are theirs. */
+  accepted(channel: HostChannel): Uint8Array {
+    const message: SessionAccepted = { type: "session.accepted", broadcastChannel: this.broadcastChannel, broadcastAfter: this.broadcastCount };
+    return channel.seal(message);
+  }
+}
+
+/** One admitted participant's channel, as the host sees it. */
+export class HostChannel {
+  private sent = 0;
+  private received = 0;
+
+  constructor(private readonly key: Buffer, readonly sid: string) {}
+
+  markReceived(n: number): void { this.received = Math.max(this.received, n); }
+
+  seal(message: RoomServerMessage | SessionAccepted): Uint8Array {
+    this.sent += 1;
+    return sealFrame(this.key, { ch: `d:${this.sid}`, n: this.sent, m: message });
+  }
+
+  /** Decrypt a frame from this participant. Throws on the wrong key, channel, or a replayed counter. */
+  open(bytes: Uint8Array): unknown {
+    const frame = openFrame(this.key, bytes);
+    if (frame.ch !== `p:${this.sid}`) throw new Error("Room frame arrived on the wrong channel");
+    if (frame.n <= this.received) throw new Error("Room frame was replayed");
+    this.received = frame.n;
+    return frame.m;
+  }
+}
+
+export interface ParticipantHelloFields {
+  name: string;
+  requestedRole?: "viewer" | "participant";
+  protocolCapabilities?: ProtocolCapability[];
+}
+
+/**
+ * A participant's half of the session. Feed it every binary frame; it answers
+ * the challenge, then returns the room messages addressed to this participant.
+ * Create a new one for every connection.
+ */
+export class ParticipantSession {
+  private readonly sid = randomId(16);
+  private readonly guard = new ReplayGuard();
+  private sent = 0;
+  private answered = false;
+  private broadcastChannel: string | undefined;
+
+  constructor(private readonly key: Buffer, private readonly hello: ParticipantHelloFields) {}
+
+  /** True once the host has admitted this participant. */
+  get accepted(): boolean { return this.broadcastChannel !== undefined; }
+
+  /** Throws `SessionKeyError` when the frame was sealed with a different key. */
+  receive(bytes: Uint8Array): { reply?: Uint8Array; messages: RoomServerMessage[] } {
+    const frame = openFrame(this.key, bytes);
+    if (frame.ch === "x") {
+      const challenge = frame.m as Partial<SessionChallenge>;
+      if (this.answered || challenge.type !== "session.challenge" || typeof challenge.challenge !== "string") return { messages: [] };
+      this.answered = true;
+      const hello: SessionHello = {
+        type: "session.hello",
+        challenge: challenge.challenge,
+        sid: this.sid,
+        name: this.hello.name,
+        ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
+        ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
+      };
+      return { reply: this.sealRaw(hello), messages: [] };
+    }
+    if (frame.ch === `d:${this.sid}`) {
+      if (!this.guard.accept(frame.ch, frame.n)) return { messages: [] };
+      const message = frame.m as { type?: unknown };
+      if (message.type === "session.accepted") {
+        const accepted = frame.m as SessionAccepted;
+        this.broadcastChannel = accepted.broadcastChannel;
+        this.guard.startAfter(accepted.broadcastChannel, accepted.broadcastAfter);
+        return { messages: [] };
+      }
+      return { messages: [frame.m as RoomServerMessage] };
+    }
+    // Broadcasts sealed before this participant was admitted are not its to read.
+    if (frame.ch === this.broadcastChannel && this.guard.accept(frame.ch, frame.n)) return { messages: [frame.m as RoomServerMessage] };
+    return { messages: [] };
+  }
+
+  seal(message: RoomClientMessage): Uint8Array {
+    if (!this.accepted) throw new Error("The room has not admitted this connection yet");
+    return this.sealRaw(message);
+  }
+
+  private sealRaw(message: unknown): Uint8Array {
+    this.sent += 1;
+    return sealFrame(this.key, { ch: `p:${this.sid}`, n: this.sent, m: message });
+  }
+}
+
+export interface ParsedInvite {
+  /** The relay, or for a direct invite the host, to connect to. */
+  baseUrl: string;
+  code: string;
+  secret: string;
+  /** The URL to open for this room. */
+  joinUrl: URL;
+}
+
+const secretPattern = /^[A-Za-z0-9_-]{40,}$/;
+
+/**
+ * Accepts `CODE.secret` (joined through `defaultRelayUrl`) or a direct invite
+ * URL such as `ws://192.168.1.5:7337/v3/rooms/CODE#token=CODE.secret`.
+ */
+export function parseInvite(invite: string, defaultRelayUrl: string): ParsedInvite {
+  const trimmed = invite.trim();
+  let token = trimmed;
+  let baseUrl = defaultRelayUrl;
+  if (/^wss?:\/\//i.test(trimmed)) {
+    const url = new URL(trimmed);
+    token = new URLSearchParams(url.hash.replace(/^#/, "")).get("token") ?? url.searchParams.get("token") ?? "";
+    if (!token) throw new Error("The invite link is missing its room token");
+    url.hash = "";
+    url.search = "";
+    url.pathname = url.pathname.replace(/\/(?:v3\/)?rooms\/[^/]+\/?$/, "");
+    baseUrl = url.toString();
+  }
+  const [rawCode, secret] = token.split(".", 2);
+  const code = canonicalRoomCode(rawCode ?? "");
+  if (!code) throw new Error("Invalid room code");
+  if (!secret || !secretPattern.test(secret)) throw new Error("The room token is incomplete: it needs the secret after the dot");
+  return { baseUrl, code, secret, joinUrl: roomJoinUrl(baseUrl, code) };
+}

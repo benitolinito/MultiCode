@@ -1,0 +1,94 @@
+import { randomBytes } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { decodePipeData, encodePipeData, pipeOp, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
+import { HostSession, ParticipantSession, SessionKeyError, openFrame, parseInvite, sealFrame, sessionKey } from "./session.js";
+
+const secret = randomBytes(32).toString("base64url");
+const code = "K7MNP-4XQ2R";
+const key = sessionKey(secret, code);
+
+function handshake(host: HostSession, participant: ParticipantSession) {
+  const { challenge, frame } = host.challenge();
+  const { reply } = participant.receive(frame);
+  const { hello, channel } = host.acceptHello(challenge, reply as Uint8Array);
+  participant.receive(host.accepted(channel));
+  return { hello, channel };
+}
+
+describe("room session", () => {
+  it("admits a participant that holds the key and carries messages both ways", () => {
+    const host = new HostSession(key);
+    const participant = new ParticipantSession(sessionKey(secret, "k7mnp4xq2r"), { name: "Grace", requestedRole: "participant" });
+    const { hello, channel } = handshake(host, participant);
+    expect(hello).toMatchObject({ name: "Grace", requestedRole: "participant" });
+    expect(participant.accepted).toBe(true);
+
+    expect(channel.open(participant.seal({ type: "agent.interrupt.request" }))).toEqual({ type: "agent.interrupt.request" });
+    expect(participant.receive(channel.seal({ type: "prompt.removed", promptId: "p1" })).messages).toEqual([{ type: "prompt.removed", promptId: "p1" }]);
+    expect(participant.receive(host.broadcast({ type: "participant.left", participantId: "x", name: "X" })).messages).toHaveLength(1);
+  });
+
+  it("rejects the wrong key, replays, redirected frames, and stale handshakes", () => {
+    const host = new HostSession(key);
+    const outsider = new ParticipantSession(sessionKey(randomBytes(32).toString("base64url"), code), { name: "Mallory" });
+    expect(() => outsider.receive(host.challenge().frame)).toThrow(SessionKeyError);
+
+    const alice = new ParticipantSession(key, { name: "Alice" });
+    const bob = new ParticipantSession(key, { name: "Bob" });
+    const aliceChannel = handshake(host, alice).channel;
+    const bobChannel = handshake(host, bob).channel;
+
+    const prompt = alice.seal({ type: "prompt.remove", promptId: "p1" });
+    aliceChannel.open(prompt);
+    expect(() => aliceChannel.open(prompt)).toThrow(/replayed/);
+    // A relay cannot pass Alice's frames off as Bob's.
+    expect(() => bobChannel.open(alice.seal({ type: "prompt.remove", promptId: "p2" }))).toThrow(/wrong channel/);
+    // Nor can it answer a new challenge with an old hello.
+    const first = host.challenge();
+    const carol = new ParticipantSession(key, { name: "Carol" });
+    const oldHello = carol.receive(first.frame).reply as Uint8Array;
+    expect(() => host.acceptHello(host.challenge().challenge, oldHello)).toThrow(/different challenge/);
+    // Host frames replayed to a participant are ignored.
+    const notice = aliceChannel.seal({ type: "prompt.removed", promptId: "p3" });
+    expect(alice.receive(notice).messages).toHaveLength(1);
+    expect(alice.receive(notice).messages).toHaveLength(0);
+    // Another participant's direct frames are not delivered.
+    expect(alice.receive(bobChannel.seal({ type: "prompt.removed", promptId: "p4" })).messages).toHaveLength(0);
+  });
+
+  it("only delivers broadcasts sealed after the participant was admitted", () => {
+    const host = new HostSession(key);
+    const early = host.broadcast({ type: "prompt.removed", promptId: "before" });
+    const participant = new ParticipantSession(key, { name: "Dana" });
+    handshake(host, participant);
+    expect(participant.receive(early).messages).toHaveLength(0);
+    expect(participant.receive(host.broadcast({ type: "prompt.removed", promptId: "after" })).messages).toHaveLength(1);
+  });
+
+  it("refuses to seal before admission and tampered frames", () => {
+    const participant = new ParticipantSession(key, { name: "Eve" });
+    expect(() => participant.seal({ type: "agent.interrupt.request" })).toThrow(/not admitted/);
+    const sealed = sealFrame(key, { ch: "x", n: 0, m: {} });
+    sealed[20] = (sealed[20] as number) ^ 1;
+    expect(() => openFrame(key, sealed)).toThrow(SessionKeyError);
+  });
+});
+
+describe("invites and pipe framing", () => {
+  it("parses relay tokens and direct invite links", () => {
+    expect(parseInvite(`k7mnp4xq2r.${secret}`, "wss://relay.example")).toMatchObject({ code, secret, baseUrl: "wss://relay.example" });
+    expect(parseInvite(`k7mnp4xq2r.${secret}`, "wss://relay.example").joinUrl.toString()).toBe(`wss://relay.example/v3/rooms/${code}`);
+    const direct = parseInvite(`ws://192.168.1.5:7337/v3/rooms/${code}#token=${code}.${secret}`, "wss://relay.example");
+    expect(direct.joinUrl.toString()).toBe(`ws://192.168.1.5:7337/v3/rooms/${code}`);
+    expect(() => parseInvite(code, "wss://relay.example")).toThrow(/secret/);
+    expect(roomCodeFromPath(`/v3/rooms/${code}`)).toBe(code);
+    expect(roomCodeFromPath("/rooms/K7MNP-4XQ2R")).toBeUndefined();
+    expect(roomJoinUrl("wss://relay.example/base/", code).pathname).toBe(`/base/v3/rooms/${code}`);
+  });
+
+  it("round-trips pipe data frames", () => {
+    const payload = new Uint8Array([1, 2, 3]);
+    expect(decodePipeData(encodePipeData(pipeOp.broadcast, 4_000_000_000, payload))).toEqual({ op: pipeOp.broadcast, conn: 4_000_000_000, payload });
+    expect(() => decodePipeData(new Uint8Array([9, 0, 0, 0, 1, 5]))).toThrow(/opcode/);
+  });
+});

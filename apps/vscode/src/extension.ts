@@ -12,6 +12,7 @@ import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-worksp
 import { roomSessionFromOutput, roomTokenFromOutput, roomWorkspaceFromOutput } from "./output-parser.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
+import { parseInvite } from "@multicode/protocol";
 import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
@@ -214,12 +215,8 @@ class MultiCodeController implements vscode.Disposable {
     if (relay) args.push("--relay", relay);
     this.roomCode = code.trim();
     this.startSession("join", args, cwd);
-    let collaborationRelay = relay || "wss://multicode.luisagd.com"; let collaborationToken = invite;
-    if (/^wss?:\/\//i.test(invite)) {
-      const url = new URL(invite); collaborationToken = new URLSearchParams(url.hash.replace(/^#/, "")).get("token") ?? "";
-      url.hash = ""; url.search = ""; url.pathname = url.pathname.replace(/\/rooms\/[^/]+\/?$/, ""); collaborationRelay = url.toString();
-    }
-    this.pendingCollaboration = { relay: collaborationRelay, token: collaborationToken, name, role: "participant" };
+    const parsed = parseInvite(invite, relay || "wss://multicode.luisagd.com");
+    this.pendingCollaboration = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}`, name, role: "participant" };
   }
 
   async sendPrompt(): Promise<void> {
@@ -935,9 +932,7 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   private validRoomToken(value: string): boolean {
-    const input = value.trim();
-    if (/^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}\.[A-Za-z0-9_-]{40,}$/i.test(input)) return true;
-    try { const url = new URL(input); const token = new URLSearchParams(url.hash.replace(/^#/, "")).get("token") ?? ""; return (url.protocol === "ws:" || url.protocol === "wss:") && /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}\.[A-Za-z0-9_-]{40,}$/i.test(token); } catch { return false; }
+    try { parseInvite(value, "wss://multicode.luisagd.com"); return true; } catch { return false; }
   }
 
   private defaultName(): string {

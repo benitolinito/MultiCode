@@ -6,7 +6,7 @@ import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type Capability } from "@multicode/protocol";
 import { runInteractiveCli } from "./ui.js";
 import { doctor } from "./doctor.js";
-import { createRoom, hostRoom } from "./host-local.js";
+import { createRoom, hostRoom } from "./host.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
