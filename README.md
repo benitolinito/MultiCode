@@ -26,7 +26,7 @@ Host + Agent ── outbound WSS ──▶ multicode.luisagd.com ◀── outbo
 ## Requirements
 
 - [Node.js](https://nodejs.org/) 22.5 or newer (the session journal uses the built-in SQLite API in WAL mode)
-- Hosting: Git, either an authenticated Codex CLI or a Claude CLI signed in with a Claude subscription or configured with an Anthropic API key, and a repository with at least one commit
+- Hosting: Git, either an authenticated Codex CLI or the Claude CLI with an Anthropic API key, and a repository with at least one commit
 - VS Code: version 1.96 or newer
 - Joining: VS Code or Node.js; no repository clone or agent installation is required
 
@@ -56,14 +56,38 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Open Chat** — open the shared agent conversation sidebar.
 - **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
 - **MultiCode: Check Setup** — check Node.js, Git, the configured agent, authentication, and the current repository.
-- **MultiCode: Select Claude Authentication** — choose the host's local Claude subscription or explicit API-key billing.
+- **MultiCode: Select Claude Authentication** — choose API-key authentication (the default) or, for personal use, the host's local Claude subscription.
+- **MultiCode: Select Claude Approval Mode** — choose Ask before changes, Auto-edit, or Plan only. During a room the host can also switch modes from the chat composer.
 - **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Stop or Leave Room** — end the current host or participant session.
 
 Room activity appears in the MultiCode sidebar as a shared conversation with participants, queue state, synchronized model and reasoning-level controls, streaming reasoning and responses, commands, generic tools, structured questions, and workspace diffs. A change to either agent setting is reflected for the host and every connected participant, including users who join later. The **MultiCode** output channel keeps the raw process logs, and the status bar shows the current connection. The packaged VSIX includes the MultiCode CLI; hosts still need Git and the selected agent CLI installed locally.
 
-Claude is currently an external-binary MVP. Install the Claude CLI, enable `multicode.experimentalClaude`, optionally set `multicode.claudeExecutable`, and run `claude auth login`. MultiCode uses that local login by default without reading, copying, or relaying its credentials. Hosts can instead select API-key authentication; the key is passed only to the local host subprocess and is not stored in settings, handoff state, or relay messages. Existing stored-key users remain on API-key authentication until they switch explicitly. Claude steering is intentionally hidden until active-turn semantics are verified; queue or interrupt instead.
+From the sidebar you can also:
+
+- **Mention files with @** — the host attaches each mentioned file's current contents to the prompt. Sensitive files such as `.env` are never attached.
+- **Undo the last turn** — puts back the files the agent changed in its most recent turn, leaving any file someone edited since then untouched. Host and reviewers only.
+- **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
+- **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
+
+Claude is currently an external-binary MVP. Install the Claude CLI, enable `multicode.experimentalClaude`, and optionally set `multicode.claudeExecutable`. MultiCode finds an Anthropic API key without asking when it can, in this order:
+
+1. A key saved with **MultiCode: Configure Claude API Key** (kept in VS Code SecretStorage).
+2. `ANTHROPIC_API_KEY` in the environment VS Code or the CLI was started with.
+3. The Claude CLI's own login, when it is signed in with an Anthropic Console account (API billing).
+
+Only when none exist does MultiCode ask for a key. Keys are passed only to the local host subprocess and never stored in settings, handoff state, or relay messages.
+
+A local Claude subscription login is available as an explicit personal-use option. Anthropic [does not allow third-party products to offer Claude.ai login or subscription rate limits](https://code.claude.com/docs/en/agent-sdk/overview) without prior approval, and in a shared room every participant's prompts count against the host's subscription, so API keys are the default.
+
+Claude rooms:
+
+- **Approval modes** — Ask before changes (default), Auto-edit (file edits inside the workspace run without approval; commands still ask), and Plan only (read-only until a reviewer approves Claude's plan, which returns the room to Ask). Only the host can change the mode.
+- **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
+- **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
+- **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
+- **Continuing a conversation** — when a workspace has hosted Claude before, MultiCode offers to continue the previous conversation.
 
 Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [`apps/vscode`](apps/vscode) for extension development details.
 
@@ -87,7 +111,7 @@ Check the hosting environment from the repository you want the agent to modify:
 
 ```bash
 multicode doctor
-multicode doctor --agent claude --claude-auth subscription
+ANTHROPIC_API_KEY=... multicode doctor --agent claude
 ```
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
@@ -108,10 +132,12 @@ From the Git repository you want to work on:
 multicode
 # Or start a room directly:
 multicode host
-multicode host --agent claude --claude-auth subscription
+ANTHROPIC_API_KEY=... multicode host --agent claude
+multicode host --agent claude --claude-mode plan     # start read-only until a plan is approved
+multicode host --agent claude --resume-claude        # continue this workspace's previous Claude conversation
 ```
 
-For explicit pay-as-you-go API billing, set `ANTHROPIC_API_KEY` and use `--claude-auth api-key`. Direct CLI invocations retain `--claude-auth auto` as the compatibility default, so use an explicit mode when the billing source matters.
+Claude rooms use API billing by default (`--claude-auth api-key`): `ANTHROPIC_API_KEY` when it is set, otherwise the Claude CLI's Console login. `--claude-auth subscription` uses the local `claude auth login` for personal use only; see the note above. `--claude-auth auto` passes the environment through unchanged. While a room runs, the host can type `/mode ask|auto-edit|plan` or run `multicode mode <mode>` from another terminal.
 
 MultiCode leases the clean checkout, starts the selected agent there, connects outbound to the untrusted relay, and prints one complete invite token:
 
@@ -141,7 +167,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/approve <request> accept|decline|cancel`, and `/proposal show|retry|discard`.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, and `/proposal show|retry|discard`.
 
 The same controls are available as authenticated thin-client commands:
 
@@ -149,6 +175,9 @@ The same controls are available as authenticated thin-client commands:
 multicode status [room-id]
 multicode prompt "implement the next step" --session <room-id>
 multicode interrupt --session <room-id>
+multicode undo --session <room-id>             # put back the files the last turn changed
+multicode revert <path> --session <room-id>    # discard one file's uncommitted changes
+multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
 multicode proposal show|resolve|discard --session <room-id>
@@ -309,9 +338,9 @@ the same version only produce temporary Actions artifacts.
 
 ## Current limitations
 
-- Claude requires an external Claude CLI. Subscription login and explicit BYOK API-key authentication are supported; platform-specific Claude binaries are not bundled in the VSIX yet.
-- Anthropic's treatment of third-party Agent SDK subscription usage may change. API-key authentication remains the predictable pay-as-you-go fallback.
-- Claude active-turn steering remains disabled until its semantics are verified; queued prompts and interruption are supported.
+- Claude requires an external Claude CLI. Platform-specific Claude binaries are not bundled in the VSIX yet.
+- Claude subscription login is a personal-use option only; shared or distributed use needs API keys unless Anthropic has approved otherwise.
+- Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.
 - Only one regular agent turn or pending proposal is allowed at a time.
 - The host device must remain online. A transient host relay connection can resume, but rooms do not survive the host device being offline.
 - Participant mirrors are view-oriented; edits made inside a mirror are preserved locally but pause further synchronization instead of changing the host.

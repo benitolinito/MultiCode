@@ -11,9 +11,17 @@ export interface ClaudeAuthStatus {
   subscriptionType?: string;
 }
 
+/**
+ * Anthropic does not allow third-party products to offer Claude.ai login or
+ * subscription rate limits without prior approval, so API keys are the
+ * default and subscription mode is an explicit, personal-use opt-in.
+ * https://code.claude.com/docs/en/agent-sdk/overview
+ */
+export const claudeSubscriptionNotice = "Claude subscription mode is for personal use. Anthropic does not allow third-party products to offer Claude.ai login or subscription limits without approval, and prompts from other room participants count against your subscription. Use --claude-auth api-key for shared rooms.";
+
 export function claudeAuthMode(value: string | undefined): ClaudeAuthMode {
-  if (value === undefined || value === "auto") return "auto";
-  if (value === "subscription" || value === "api-key") return value;
+  if (value === undefined) return "api-key";
+  if (value === "subscription" || value === "api-key" || value === "auto") return value;
   throw new Error(`Unsupported Claude authentication mode: ${value}. Use subscription, api-key, or auto.`);
 }
 
@@ -26,11 +34,29 @@ export function claudeEnvironment(mode: ClaudeAuthMode, source: NodeJS.ProcessEn
   delete environment.ANTHROPIC_AUTH_TOKEN;
   delete environment.CLAUDE_CODE_OAUTH_TOKEN;
 
-  if (mode === "api-key") {
-    if (!apiKey) throw new Error("Claude API-key authentication requires ANTHROPIC_API_KEY");
-    environment.ANTHROPIC_API_KEY = apiKey;
-  }
+  // Without ANTHROPIC_API_KEY, API-key mode falls back to the Claude CLI's own
+  // stored credential; preflight verifies that it is API-billed.
+  if (mode === "api-key" && apiKey) environment.ANTHROPIC_API_KEY = apiKey;
   return environment;
+}
+
+export const claudeApiKeyMissingMessage = "No Anthropic API key found. Set ANTHROPIC_API_KEY, or sign the Claude CLI in with an Anthropic Console account (`claude auth login`), then try again.";
+
+/**
+ * Resolves where API-key mode gets its credential: ANTHROPIC_API_KEY when it
+ * is set, otherwise the Claude CLI's own login if that login is API-billed.
+ */
+export async function resolveClaudeApiKeySource(executable: string, source: NodeJS.ProcessEnv = process.env): Promise<"environment" | "claude-cli"> {
+  if (source.ANTHROPIC_API_KEY?.trim()) return "environment";
+  let status: ClaudeAuthStatus;
+  try {
+    status = await readClaudeAuthStatus(executable, claudeEnvironment("api-key", source));
+  } catch (error) {
+    throw new Error(`${claudeApiKeyMissingMessage} (Could not check the Claude CLI: ${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (status.loggedIn && status.source === "api-key") return "claude-cli";
+  if (status.loggedIn && status.source === "subscription") throw new Error(`${claudeApiKeyMissingMessage} The Claude CLI is signed in with a Claude subscription; use --claude-auth subscription only for personal use.`);
+  throw new Error(claudeApiKeyMissingMessage);
 }
 
 export function parseClaudeAuthStatus(value: unknown): ClaudeAuthStatus {
@@ -66,7 +92,10 @@ export async function readClaudeAuthStatus(executable: string, environment: Node
 
 export async function preflightClaudeAuthentication(executable: string, mode: ClaudeAuthMode, source: NodeJS.ProcessEnv = process.env): Promise<ClaudeAuthStatus | undefined> {
   const environment = claudeEnvironment(mode, source);
-  if (mode === "api-key") return { loggedIn: true, source: "api-key", authMethod: "api_key" };
+  if (mode === "api-key") {
+    const keySource = await resolveClaudeApiKeySource(executable, source);
+    return { loggedIn: true, source: "api-key", authMethod: keySource === "environment" ? "api_key" : "claude_cli_api_key" };
+  }
   if (mode === "auto") return undefined;
 
   let status: ClaudeAuthStatus;

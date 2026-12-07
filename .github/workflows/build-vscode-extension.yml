@@ -14,6 +14,16 @@ on:
       - "tsconfig.json"
       - "tsconfig.base.json"
       - "vitest.config.ts"
+  pull_request:
+    paths:
+      - ".github/workflows/build-vscode-extension.yml"
+      - "apps/vscode/**"
+      - "packages/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "tsconfig.base.json"
+      - "vitest.config.ts"
 
 permissions:
   contents: read

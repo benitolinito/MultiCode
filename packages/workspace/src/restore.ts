@@ -1,0 +1,90 @@
+import { mkdtemp, rm, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { git, gitWithEnv, inspectRepository } from "./git.js";
+
+/** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
+export function assertRepositoryPath(file: string): string {
+  if (!file || file.includes("\0") || file.includes("\\") || path.posix.isAbsolute(file) || /^[A-Za-z]:/.test(file)) throw new Error(`Invalid workspace path: ${file}`);
+  const normalized = path.posix.normalize(file);
+  if (normalized !== file || normalized === "." || normalized === ".." || normalized.startsWith("../") || normalized.startsWith(".git/") || normalized === ".git") {
+    throw new Error(`Workspace path escapes the repository: ${file}`);
+  }
+  return normalized;
+}
+
+function splitNul(value: string): string[] {
+  return value.split("\0").filter(Boolean);
+}
+
+/** Files that differ between two trees (or commits), as repository-relative paths. */
+export async function changedPathsBetween(cwd: string, from: string, to: string): Promise<string[]> {
+  const repository = await inspectRepository(cwd);
+  return splitNul(await git(repository.root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]));
+}
+
+/** `mode blob` for each requested path present in the tree; absent paths are missing from the map. */
+export async function treeEntries(cwd: string, treeish: string, paths: string[]): Promise<Map<string, string>> {
+  const entries = new Map<string, string>();
+  if (!paths.length) return entries;
+  const repository = await inspectRepository(cwd);
+  // `--full-tree` with literal pathspecs keeps results root-relative whatever the cwd.
+  const output = await git(repository.root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", treeish, "--", ...paths]);
+  for (const record of splitNul(output)) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, , object] = record.slice(0, tab).split(" ");
+    entries.set(record.slice(tab + 1), `${mode} ${object}`);
+  }
+  return entries;
+}
+
+/**
+ * Make the working-tree copies of `paths` match `sourceTree`: files present in
+ * the tree are written from it, files absent from it are deleted. The real
+ * index and HEAD are not touched.
+ */
+export async function restoreWorkspacePaths(cwd: string, sourceTree: string, paths: string[]): Promise<void> {
+  const files = [...new Set(paths.map(assertRepositoryPath))];
+  if (!files.length) return;
+  const repository = await inspectRepository(cwd);
+  const present = await treeEntries(cwd, sourceTree, files);
+  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-restore-"));
+  try {
+    const restore = files.filter((file) => present.has(file));
+    if (restore.length) {
+      const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
+      await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
+      await gitWithEnv(repository.root, ["--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
+    }
+    for (const file of files.filter((candidate) => !present.has(candidate))) {
+      await unlink(path.join(repository.root, ...file.split("/"))).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+/** Discard every uncommitted change to one file, staged or not, returning it to HEAD (or deleting it when HEAD lacks it). */
+export async function discardFileChanges(cwd: string, file: string): Promise<void> {
+  const relative = assertRepositoryPath(file);
+  const repository = await inspectRepository(cwd);
+  const inHead = (await treeEntries(cwd, "HEAD", [relative])).has(relative);
+  if (inHead) {
+    await git(repository.root, ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", relative]);
+    return;
+  }
+  await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
+  await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
+/** Stage one file (including a deletion) in the repository's real index. */
+export async function stageFile(cwd: string, file: string): Promise<void> {
+  const relative = assertRepositoryPath(file);
+  const repository = await inspectRepository(cwd);
+  await git(repository.root, ["--literal-pathspecs", "add", "-A", "--", relative]);
+}

@@ -253,6 +253,44 @@ describe("RoomRelay", () => {
     expect(answers).toEqual([{ requestId: "question-1", value: { choice: "Simple" } }]);
   });
 
+  it("lets prompters stop the active turn and routes workspace actions only from reviewers", async () => {
+    const interrupts: string[] = [];
+    const actions: Array<{ name: string; actionId: string; payload: string }> = [];
+    let finishTurn: () => void = () => undefined;
+    const relay = new RoomRelay({
+      roomId: "room-actions", token: "secret-token", hostName: "Ada",
+      onPrompt: () => new Promise<void>((resolve) => { finishTurn = resolve; }),
+      onCollaborationEvent: async (_participant, event) => event,
+      onInterrupt: async (participant) => { interrupts.push(participant.name); },
+      onWorkspaceAction: async (participant, actionId, payload) => { actions.push({ name: participant.name, actionId, payload }); },
+    });
+    relays.push(relay);
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    const client = await connect(port, "secret-token", "Grace");
+    const viewer = await connect(port, "secret-token", "Viewer", "viewer");
+    sockets.push(client.socket, viewer.socket);
+
+    client.socket.send(JSON.stringify({ type: "agent.interrupt.request" }));
+    expect((await client.messages.next("room.error")).message).toMatch(/no active turn/);
+    client.socket.send(JSON.stringify({ type: "prompt.submit", promptId: randomUUID(), text: "Long task" }));
+    await client.messages.next("prompt.started");
+    viewer.socket.send(JSON.stringify({ type: "agent.interrupt.request" }));
+    expect((await viewer.messages.next("room.error")).message).toMatch(/prompter capability/);
+    client.socket.send(JSON.stringify({ type: "agent.interrupt.request" }));
+    expect(await viewer.messages.next("agent.interrupt.requested")).toMatchObject({ participantId: client.welcome.selfId, name: "Grace" });
+    expect(interrupts).toEqual(["Grace"]);
+    finishTurn();
+
+    const actionId = randomUUID();
+    client.socket.send(JSON.stringify({ type: "workspace.action", actionId, payload: "sealed" }));
+    expect((await client.messages.next("room.error")).message).toMatch(/reviewer capability/);
+    relay.setParticipantCapabilities(client.welcome.selfId, ["viewer", "prompter", "reviewer"]);
+    await client.messages.next("participant.capabilities");
+    client.socket.send(JSON.stringify({ type: "workspace.action", actionId, payload: "sealed" }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(actions).toEqual([{ name: "Grace", actionId, payload: "sealed" }]);
+  });
+
   it("rejects participants above the configured room capacity", async () => {
     const relay = new RoomRelay({ roomId: "room-1", token: "secret-token", hostName: "Ada", maxParticipants: 2, onPrompt: async () => undefined, onCollaborationEvent: async (_participant, event) => event });
     relays.push(relay);

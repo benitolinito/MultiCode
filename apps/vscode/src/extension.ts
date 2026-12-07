@@ -12,7 +12,7 @@ import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-worksp
 import { roomSessionFromOutput, roomTokenFromOutput, roomWorkspaceFromOutput } from "./output-parser.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
-import type { AgentInputAnswers, AgentProvider, ApprovalDecision } from "@multicode/protocol";
+import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
@@ -26,6 +26,8 @@ interface CliCommand {
 const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
 const claudeApiKeySecret = "multicode.claude-api-key";
 const claudeAuthenticationMigrationKey = "multicode.claude-authentication-migrated.v1";
+const claudeConversationKey = (workspace: string) => `multicode.claude-conversation.${workspaceHandoffId(workspace)}`;
+const claudeSubscriptionWarning = "Claude subscription mode is for personal use. Anthropic does not allow third-party products to offer Claude.ai login or subscription limits without approval, and prompts from other room participants count against your subscription.";
 
 class MultiCodeController implements vscode.Disposable {
   private readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -58,6 +60,12 @@ class MultiCodeController implements vscode.Disposable {
       updateQueuedPrompt: (promptId, text, settings) => this.updateQueuedPrompt(promptId, text, settings),
       removeQueuedPrompt: (promptId) => this.removeQueuedPrompt(promptId),
       steerQueuedPrompt: (promptId) => this.steerQueuedPrompt(promptId),
+      setAgentMode: (mode) => this.setAgentMode(mode),
+      interrupt: () => this.interruptTurn(),
+      undoTurn: (turnId) => this.workspaceAction({ action: "undo-turn", turnId }),
+      revertFile: (file) => this.workspaceAction({ action: "revert-file", path: file }),
+      acceptFile: (file) => this.workspaceAction({ action: "accept-file", path: file }),
+      searchFiles: (query) => this.searchWorkspaceFiles(query),
       approve: (requestId, decision) => this.resolveApproval(requestId, decision),
       answer: (requestId, answers) => this.resolveInput(requestId, answers),
       copyInvite: () => this.copyInvite(),
@@ -125,13 +133,9 @@ class MultiCodeController implements vscode.Disposable {
     if (selection.provider !== "claude") this.claudeAuthentication = undefined;
     const providerExecutable = config.get<string>(selection.provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
     if (selection.provider === "claude") {
-      this.claudeAuthentication = config.get<ClaudeAuthentication>("claudeAuthentication", "subscription");
+      this.claudeAuthentication = config.get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
       if (this.claudeAuthentication === "apiKey") {
-        this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
-        if (!this.claudeApiKey) {
-          if (!await this.configureClaudeApiKey()) return;
-          this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
-        }
+        if (!await this.prepareClaudeApiKey(providerExecutable || "claude")) return;
       } else if (!await this.prepareClaudeSubscription(providerExecutable || "claude")) {
         return;
       }
@@ -139,7 +143,21 @@ class MultiCodeController implements vscode.Disposable {
     const name = config.get<string>("displayName")?.trim() || this.defaultName();
     const relay = config.get<string>("relayUrl")?.trim();
     const args = ["host", "--agent", selection.provider, "--name", name];
-    if (selection.provider === "claude") args.push("--claude-auth", this.claudeAuthentication === "apiKey" ? "api-key" : "subscription");
+    if (selection.provider === "claude") {
+      args.push("--claude-auth", this.claudeAuthentication === "apiKey" ? "api-key" : "subscription");
+      const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
+      if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
+      if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
+      if (this.context.workspaceState.get<boolean>(claudeConversationKey(cwd))) {
+        const choice = await vscode.window.showQuickPick([
+          { label: "Continue previous Claude conversation", resume: true },
+          { label: "Start a new conversation", resume: false },
+        ], { placeHolder: "This workspace hosted a Claude room before", ignoreFocusOut: true });
+        if (!choice) return;
+        if (choice.resume) args.push("--resume-claude");
+      }
+      await this.context.workspaceState.update(claudeConversationKey(cwd), true);
+    }
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (relay) args.push("--relay", relay);
     this.startSession("host", args, cwd);
@@ -268,6 +286,96 @@ class MultiCodeController implements vscode.Disposable {
     throw new Error("MultiCode is reconnecting; the answer was not sent");
   }
 
+  async interruptTurn(): Promise<void> {
+    if (this.mode === "host" && this.roomWorkspace && this.roomSessionId) {
+      await this.runCliCommand(["interrupt", "--session", this.roomSessionId], this.roomWorkspace);
+      return;
+    }
+    if (!this.collaboration.requestInterrupt()) void vscode.window.showWarningMessage("MultiCode is reconnecting; the stop request was not sent.");
+  }
+
+  /** Undo, revert, or accept on the host workspace, confirming first when files would be overwritten. */
+  async workspaceAction(action: WorkspaceAction): Promise<void> {
+    const agent = this.agentProvider === "claude" ? "Claude" : "Codex";
+    const confirmations: Partial<Record<WorkspaceAction["action"], { message: string; detail: string; button: string }>> = {
+      "undo-turn": { message: `Undo ${agent}'s last turn?`, detail: `Files ${agent} changed in that turn go back to how they were before it. Files someone edited after the turn are left alone. The conversation itself is not rewound.`, button: "Undo turn" },
+      "revert-file": { message: `Discard all changes to ${"path" in action ? action.path : "this file"}?`, detail: "The file goes back to its last committed version on the host, including any uncommitted edits that are not from the agent. This cannot be undone.", button: "Discard changes" },
+    };
+    const confirmation = confirmations[action.action];
+    if (confirmation && await vscode.window.showWarningMessage(confirmation.message, { modal: true, detail: confirmation.detail }, confirmation.button) !== confirmation.button) return;
+    if (this.mode === "host" && this.roomWorkspace && this.roomSessionId) {
+      const args = action.action === "undo-turn" ? ["undo", "--turn", action.turnId] : [action.action === "revert-file" ? "revert" : "accept", action.path];
+      await this.runCliCommand([...args, "--session", this.roomSessionId], this.roomWorkspace);
+      return;
+    }
+    if (!this.collaboration.sendWorkspaceAction(action)) void vscode.window.showWarningMessage("MultiCode is reconnecting; the request was not sent.");
+  }
+
+  private fileIndex: { root: string; files: string[]; at: number } | undefined;
+
+  /** Repository-relative paths for the composer's @ picker, best matches first. */
+  async searchWorkspaceFiles(query: string): Promise<string[]> {
+    const root = path.resolve(this.roomWorkspace ?? this.workspaceDirectory(false));
+    if (!this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
+      const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), "{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/out/**,**/coverage/**,**/.next/**}", 20_000);
+      const files = uris.map((uri) => path.relative(root, uri.fsPath).split(path.sep).join("/")).filter((file) => file && !file.startsWith("..")).sort();
+      this.fileIndex = { root, files, at: Date.now() };
+    }
+    const needle = query.trim().toLowerCase();
+    const score = (file: string): number => {
+      if (!needle) return file.split("/").length;
+      const lower = file.toLowerCase();
+      const name = lower.slice(lower.lastIndexOf("/") + 1);
+      if (name === needle) return 0;
+      if (name.startsWith(needle)) return 1;
+      if (name.includes(needle)) return 2;
+      if (lower.includes(needle)) return 3;
+      let position = 0;
+      for (const character of needle) { position = lower.indexOf(character, position); if (position < 0) return Infinity; position += 1; }
+      return 4;
+    };
+    return this.fileIndex.files
+      .map((file) => ({ file, rank: score(file) }))
+      .filter((entry) => Number.isFinite(entry.rank))
+      .sort((a, b) => a.rank - b.rank || a.file.length - b.file.length)
+      .slice(0, 12)
+      .map((entry) => entry.file);
+  }
+
+  /** Explorer and editor "Add File to Prompt": insert an @mention into the composer. */
+  async addFileToPrompt(uri: vscode.Uri | undefined): Promise<void> {
+    const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (!target) return;
+    const root = path.resolve(this.roomWorkspace ?? this.workspaceDirectory(false));
+    const relative = path.relative(root, target.fsPath).split(path.sep).join("/");
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      void vscode.window.showWarningMessage("That file is outside the room workspace, so the agent can't see it.");
+      return;
+    }
+    await this.openChat();
+    this.chat.insertMention(relative);
+  }
+
+  async setAgentMode(mode: AgentPermissionMode): Promise<void> {
+    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
+      void vscode.window.showWarningMessage("Only the host can change the agent's approval mode.");
+      return;
+    }
+    await this.runCliCommand(["mode", mode, "--session", this.roomSessionId], this.roomWorkspace);
+  }
+
+  async selectClaudeMode(): Promise<void> {
+    const options: Array<vscode.QuickPickItem & { value: AgentPermissionMode }> = [
+      { label: "Ask before changes", description: "Every edit and command needs approval", value: "ask" },
+      { label: "Auto-edit", description: "Workspace file edits run without approval; commands still ask", value: "auto-edit" },
+      { label: "Plan only", description: "Read-only until a reviewer approves the plan", value: "plan" },
+    ];
+    const selected = await vscode.window.showQuickPick(options, { placeHolder: "Claude approval mode", ignoreFocusOut: true });
+    if (!selected) return;
+    if (this.mode === "host" && this.roomSessionId && this.agentProvider === "claude") await this.setAgentMode(selected.value);
+    else await vscode.workspace.getConfiguration("multicode").update("claudeMode", selected.value, vscode.ConfigurationTarget.Global);
+  }
+
   async configureClaudeApiKey(): Promise<boolean> {
     const value = await vscode.window.showInputBox({
       title: "Configure Claude API Key",
@@ -284,21 +392,22 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   async selectClaudeAuthentication(): Promise<void> {
-    const current = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "subscription");
+    const current = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
     const options = [
-      { label: "Claude subscription", description: "Use the account signed in through the local Claude CLI", value: "subscription" as const },
-      { label: "Anthropic API key", description: "Use an API key stored in VS Code SecretStorage", value: "apiKey" as const },
+      { label: "Anthropic API key", description: "Recommended. Uses ANTHROPIC_API_KEY, the Claude CLI's Console login, or a key stored in VS Code", value: "apiKey" as const },
+      { label: "Claude subscription (personal use)", description: "Use the account signed in through the local Claude CLI", value: "subscription" as const },
     ];
     options.sort((left, right) => Number(right.value === current) - Number(left.value === current));
     const selected = await vscode.window.showQuickPick(options, { placeHolder: "Choose how MultiCode authenticates Claude", ignoreFocusOut: true });
     if (!selected) return;
-    if (selected.value === "apiKey" && !await this.context.secrets.get(claudeApiKeySecret)) {
-      await this.configureClaudeApiKey();
-      return;
+    if (selected.value === "subscription") {
+      const proceed = await vscode.window.showWarningMessage(claudeSubscriptionWarning, { modal: true }, "Use Subscription");
+      if (proceed !== "Use Subscription") return;
     }
+
     await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", selected.value, vscode.ConfigurationTarget.Global);
     this.claudeAuthentication = selected.value;
-    void vscode.window.showInformationMessage(selected.value === "subscription" ? "MultiCode will use your local Claude subscription login." : "MultiCode will use your stored Anthropic API key.");
+    void vscode.window.showInformationMessage(selected.value === "subscription" ? "MultiCode will use your local Claude subscription login." : "MultiCode will use an Anthropic API key: one stored in VS Code, ANTHROPIC_API_KEY, or the Claude CLI's Console login.");
   }
 
   async forgetClaudeApiKey(): Promise<void> {
@@ -314,7 +423,6 @@ class MultiCodeController implements vscode.Disposable {
     const explicitlyConfigured = inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
     if (!explicitlyConfigured && await this.context.secrets.get(claudeApiKeySecret)) {
       await config.update("claudeAuthentication", "apiKey", vscode.ConfigurationTarget.Global);
-      void vscode.window.showInformationMessage("MultiCode preserved your existing Claude API-key authentication. You can switch to your local Claude subscription with “MultiCode: Select Claude Authentication”.");
     }
     await this.context.globalState.update(claudeAuthenticationMigrationKey, true);
   }
@@ -387,8 +495,8 @@ class MultiCodeController implements vscode.Disposable {
     const provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
     this.agentProvider = provider;
     if (provider === "claude") {
-      this.claudeAuthentication = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "subscription");
-      if (this.claudeAuthentication === "apiKey") this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
+      this.claudeAuthentication = vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "apiKey");
+      if (this.claudeAuthentication === "apiKey") this.claudeApiKey = await this.existingClaudeApiKey();
     }
     this.output.appendLine(`$ multicode doctor --agent ${provider}\n`);
     const command = this.cliCommand();
@@ -680,6 +788,33 @@ class MultiCodeController implements vscode.Disposable {
     return env;
   }
 
+  /** A key stored in SecretStorage, or ANTHROPIC_API_KEY from the environment VS Code started with. */
+  private async existingClaudeApiKey(): Promise<string | undefined> {
+    return await this.context.secrets.get(claudeApiKeySecret) ?? (process.env.ANTHROPIC_API_KEY?.trim() || undefined);
+  }
+
+  /**
+   * Finds API-billed Claude credentials without asking when possible: a stored
+   * key, ANTHROPIC_API_KEY, or a Claude CLI signed in with an Anthropic Console
+   * account. The user is asked for a key only when none of those exist.
+   */
+  private async prepareClaudeApiKey(executable: string): Promise<boolean> {
+    this.claudeApiKey = await this.existingClaudeApiKey();
+    if (this.claudeApiKey) return true;
+    const status = await this.readClaudeAuthStatus(executable).catch(() => undefined);
+    if (status?.loggedIn === true && status.authMethod === "api_key") return true;
+    const choice = await vscode.window.showWarningMessage(
+      "MultiCode needs an Anthropic API key to host Claude.",
+      { modal: true, detail: "Sign the Claude CLI in with an Anthropic Console account, start VS Code with ANTHROPIC_API_KEY set, or enter a key for MultiCode to keep in VS Code SecretStorage." },
+      "Sign In to Claude CLI",
+      "Enter API Key",
+    );
+    if (choice === "Sign In to Claude CLI") { this.openClaudeSignInTerminal(executable); return false; }
+    if (choice !== "Enter API Key" || !await this.configureClaudeApiKey()) return false;
+    this.claudeApiKey = await this.context.secrets.get(claudeApiKeySecret);
+    return Boolean(this.claudeApiKey);
+  }
+
   private async prepareClaudeSubscription(executable: string): Promise<boolean> {
     let status: { loggedIn?: boolean; authMethod?: string } | undefined;
     try {
@@ -867,10 +1002,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("multicode.join", () => controller.join()),
     vscode.commands.registerCommand("multicode.openChat", () => controller.openChat()),
     vscode.commands.registerCommand("multicode.sendPrompt", () => controller.sendPrompt()),
+    vscode.commands.registerCommand("multicode.addFileToPrompt", (uri?: vscode.Uri) => controller.addFileToPrompt(uri)),
     vscode.commands.registerCommand("multicode.doctor", () => controller.doctor()),
     vscode.commands.registerCommand("multicode.selectClaudeAuthentication", () => controller.selectClaudeAuthentication()),
     vscode.commands.registerCommand("multicode.configureClaudeApiKey", () => controller.configureClaudeApiKey()),
     vscode.commands.registerCommand("multicode.forgetClaudeApiKey", () => controller.forgetClaudeApiKey()),
+    vscode.commands.registerCommand("multicode.selectClaudeMode", () => controller.selectClaudeMode()),
     vscode.commands.registerCommand("multicode.stop", () => controller.stop()),
     vscode.commands.registerCommand("multicode.openProposal", () => controller.openProposal()),
     vscode.commands.registerCommand("multicode.openPreview", () => controller.openPreview()),

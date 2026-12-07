@@ -88,6 +88,14 @@ describe("RelayServer", () => {
     const prompt = await host.messages.next("prompt.started");
     expect(prompt.prompt).toMatchObject({ participantName: "Grace", text: "Fix the test", model: "gpt-5.6-terra", effort: "high" });
 
+    participant.socket.send(JSON.stringify({ type: "agent.interrupt.request" }));
+    expect(await host.messages.next("agent.interrupt.requested")).toMatchObject({ participantId: joined.participant.id, name: "Grace" });
+    const actionId = randomUUID();
+    participant.socket.send(JSON.stringify({ type: "workspace.action", actionId, payload: "sealed" }));
+    expect(await host.messages.next("workspace.action.submitted")).toMatchObject({ participantId: joined.participant.id, participantName: "Grace", actionId, payload: "sealed" });
+    host.socket.send(JSON.stringify({ type: "relay.workspace.action.failed", participantId: joined.participant.id, actionId, message: "Only the most recent turn can be undone." }));
+    expect((await participant.messages.next("room.error")).message).toBe("Only the most recent turn can be undone.");
+
     host.socket.send(JSON.stringify({ type: "prompt.submit", promptId: "host-owned-edit", text: "Host draft" }));
     await participant.messages.next("prompt.queued");
     participant.socket.send(JSON.stringify({ type: "prompt.update", promptId: "host-owned-edit", text: "Shared draft" }));

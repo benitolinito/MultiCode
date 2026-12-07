@@ -1,0 +1,761 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T04:20:49.332Z",
+  "title": "Design System: MultiCode",
+  "extensions": {
+    "colorMeta": {
+      "fg": {
+        "role": "neutral",
+        "displayName": "Foreground",
+        "canonical": "var(--vscode-foreground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-foreground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-foreground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-foreground) 80%, black)",
+          "var(--vscode-foreground)",
+          "color-mix(in oklch, var(--vscode-foreground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-foreground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-foreground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-foreground) 12%, white)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "var(--vscode-descriptionForeground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 80%, black)",
+          "var(--vscode-descriptionForeground)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-descriptionForeground) 12%, white)"
+        ]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "Sidebar Ground",
+        "canonical": "var(--vscode-sideBar-background, var(--vscode-editor-background))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 80%, black)",
+          "var(--vscode-sideBar-background, var(--vscode-editor-background))",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-sideBar-background, var(--vscode-editor-background)) 12%, white)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "var(--vscode-widget-border, var(--vscode-panel-border))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 80%, black)",
+          "var(--vscode-widget-border, var(--vscode-panel-border))",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-widget-border, var(--vscode-panel-border)) 12%, white)"
+        ]
+      },
+      "contrast-border": {
+        "role": "neutral",
+        "displayName": "Contrast Border",
+        "canonical": "var(--vscode-contrastBorder, transparent)"
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Hover Wash",
+        "canonical": "var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 80%, black)",
+          "var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground))",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)) 12%, white)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Tint Surface",
+        "canonical": "color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background)))",
+        "tonalRamp": [
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 40%, black)",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 60%, black)",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 80%, black)",
+          "color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background)))",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 75%, white)",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 50%, white)",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 30%, white)",
+          "color-mix(in oklch, color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background))) 12%, white)"
+        ]
+      },
+      "bubble": {
+        "role": "neutral",
+        "displayName": "Request Bubble",
+        "canonical": "var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background))))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 40%, black)",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 60%, black)",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 80%, black)",
+          "var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background))))",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 75%, white)",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 50%, white)",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 30%, white)",
+          "color-mix(in oklch, var(--vscode-chat-requestBackground, color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))) 12%, white)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus Signal",
+        "canonical": "var(--vscode-focusBorder)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-focusBorder) 40%, black)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 60%, black)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 80%, black)",
+          "var(--vscode-focusBorder)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 75%, white)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 50%, white)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 30%, white)",
+          "color-mix(in oklch, var(--vscode-focusBorder) 12%, white)"
+        ]
+      },
+      "add": {
+        "role": "tertiary",
+        "displayName": "Diff Green",
+        "canonical": "var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 80%, black)",
+          "var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green))",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green)) 12%, white)"
+        ]
+      },
+      "del": {
+        "role": "tertiary",
+        "displayName": "Diff Red",
+        "canonical": "var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 80%, black)",
+          "var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red))",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red)) 12%, white)"
+        ]
+      },
+      "button": {
+        "role": "primary",
+        "displayName": "Theme Button",
+        "canonical": "var(--vscode-button-background)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-button-background) 40%, black)",
+          "color-mix(in oklch, var(--vscode-button-background) 60%, black)",
+          "color-mix(in oklch, var(--vscode-button-background) 80%, black)",
+          "var(--vscode-button-background)",
+          "color-mix(in oklch, var(--vscode-button-background) 75%, white)",
+          "color-mix(in oklch, var(--vscode-button-background) 50%, white)",
+          "color-mix(in oklch, var(--vscode-button-background) 30%, white)",
+          "color-mix(in oklch, var(--vscode-button-background) 12%, white)"
+        ]
+      },
+      "button-fg": {
+        "role": "primary",
+        "displayName": "Theme Button Text",
+        "canonical": "var(--vscode-button-foreground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-button-foreground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 80%, black)",
+          "var(--vscode-button-foreground)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-button-foreground) 12%, white)"
+        ]
+      },
+      "button-hover": {
+        "role": "primary",
+        "displayName": "Theme Button Hover",
+        "canonical": "var(--vscode-button-hoverBackground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 80%, black)",
+          "var(--vscode-button-hoverBackground)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-button-hoverBackground) 12%, white)"
+        ]
+      },
+      "button-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Button",
+        "canonical": "var(--vscode-button-secondaryBackground, transparent)"
+      },
+      "button-secondary-fg": {
+        "role": "neutral",
+        "displayName": "Secondary Button Text",
+        "canonical": "var(--vscode-button-secondaryForeground, var(--vscode-foreground))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 80%, black)",
+          "var(--vscode-button-secondaryForeground, var(--vscode-foreground))",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryForeground, var(--vscode-foreground)) 12%, white)"
+        ]
+      },
+      "button-secondary-hover": {
+        "role": "neutral",
+        "displayName": "Secondary Button Hover",
+        "canonical": "var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 80%, black)",
+          "var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground))",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)) 12%, white)"
+        ]
+      },
+      "input": {
+        "role": "neutral",
+        "displayName": "Input Field",
+        "canonical": "var(--vscode-input-background)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-input-background) 40%, black)",
+          "color-mix(in oklch, var(--vscode-input-background) 60%, black)",
+          "color-mix(in oklch, var(--vscode-input-background) 80%, black)",
+          "var(--vscode-input-background)",
+          "color-mix(in oklch, var(--vscode-input-background) 75%, white)",
+          "color-mix(in oklch, var(--vscode-input-background) 50%, white)",
+          "color-mix(in oklch, var(--vscode-input-background) 30%, white)",
+          "color-mix(in oklch, var(--vscode-input-background) 12%, white)"
+        ]
+      },
+      "input-fg": {
+        "role": "neutral",
+        "displayName": "Input Text",
+        "canonical": "var(--vscode-input-foreground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-input-foreground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 80%, black)",
+          "var(--vscode-input-foreground)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-input-foreground) 12%, white)"
+        ]
+      },
+      "input-border": {
+        "role": "neutral",
+        "displayName": "Input Border",
+        "canonical": "var(--vscode-input-border, var(--vscode-widget-border))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 80%, black)",
+          "var(--vscode-input-border, var(--vscode-widget-border))",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-input-border, var(--vscode-widget-border)) 12%, white)"
+        ]
+      },
+      "error": {
+        "role": "tertiary",
+        "displayName": "Error",
+        "canonical": "var(--vscode-errorForeground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-errorForeground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 80%, black)",
+          "var(--vscode-errorForeground)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-errorForeground) 12%, white)"
+        ]
+      },
+      "error-bg": {
+        "role": "tertiary",
+        "displayName": "Error Ground",
+        "canonical": "var(--vscode-inputValidation-errorBackground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 80%, black)",
+          "var(--vscode-inputValidation-errorBackground)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-inputValidation-errorBackground) 12%, white)"
+        ]
+      },
+      "link": {
+        "role": "tertiary",
+        "displayName": "Link",
+        "canonical": "var(--vscode-textLink-foreground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 80%, black)",
+          "var(--vscode-textLink-foreground)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-textLink-foreground) 12%, white)"
+        ]
+      },
+      "code-block": {
+        "role": "neutral",
+        "displayName": "Code Ground",
+        "canonical": "var(--vscode-textCodeBlock-background)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 40%, black)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 60%, black)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 80%, black)",
+          "var(--vscode-textCodeBlock-background)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 75%, white)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 50%, white)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 30%, white)",
+          "color-mix(in oklch, var(--vscode-textCodeBlock-background) 12%, white)"
+        ]
+      },
+      "preformat": {
+        "role": "neutral",
+        "displayName": "Preformatted Text",
+        "canonical": "var(--vscode-textPreformat-foreground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 80%, black)",
+          "var(--vscode-textPreformat-foreground)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-textPreformat-foreground) 12%, white)"
+        ]
+      },
+      "editor": {
+        "role": "neutral",
+        "displayName": "Editor Ground",
+        "canonical": "var(--vscode-editor-background)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-editor-background) 40%, black)",
+          "color-mix(in oklch, var(--vscode-editor-background) 60%, black)",
+          "color-mix(in oklch, var(--vscode-editor-background) 80%, black)",
+          "var(--vscode-editor-background)",
+          "color-mix(in oklch, var(--vscode-editor-background) 75%, white)",
+          "color-mix(in oklch, var(--vscode-editor-background) 50%, white)",
+          "color-mix(in oklch, var(--vscode-editor-background) 30%, white)",
+          "color-mix(in oklch, var(--vscode-editor-background) 12%, white)"
+        ]
+      },
+      "progress": {
+        "role": "tertiary",
+        "displayName": "Progress Bar",
+        "canonical": "var(--vscode-progressBar-background)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-progressBar-background) 40%, black)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 60%, black)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 80%, black)",
+          "var(--vscode-progressBar-background)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 75%, white)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 50%, white)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 30%, white)",
+          "color-mix(in oklch, var(--vscode-progressBar-background) 12%, white)"
+        ]
+      },
+      "status-idle": {
+        "role": "tertiary",
+        "displayName": "Status Idle",
+        "canonical": "var(--vscode-disabledForeground)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-disabledForeground) 40%, black)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 60%, black)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 80%, black)",
+          "var(--vscode-disabledForeground)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 75%, white)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 50%, white)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 30%, white)",
+          "color-mix(in oklch, var(--vscode-disabledForeground) 12%, white)"
+        ]
+      },
+      "status-connected": {
+        "role": "tertiary",
+        "displayName": "Status Connected",
+        "canonical": "var(--vscode-testing-iconPassed, var(--vscode-charts-green))",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 40%, black)",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 60%, black)",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 80%, black)",
+          "var(--vscode-testing-iconPassed, var(--vscode-charts-green))",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 75%, white)",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 50%, white)",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 30%, white)",
+          "color-mix(in oklch, var(--vscode-testing-iconPassed, var(--vscode-charts-green)) 12%, white)"
+        ]
+      },
+      "status-working": {
+        "role": "tertiary",
+        "displayName": "Status Working",
+        "canonical": "var(--vscode-charts-yellow)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-yellow) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 80%, black)",
+          "var(--vscode-charts-yellow)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 12%, white)"
+        ]
+      },
+      "participant-blue": {
+        "role": "secondary",
+        "displayName": "Participant Blue",
+        "canonical": "var(--vscode-charts-blue)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-blue) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 80%, black)",
+          "var(--vscode-charts-blue)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-blue) 12%, white)"
+        ]
+      },
+      "participant-green": {
+        "role": "secondary",
+        "displayName": "Participant Green",
+        "canonical": "var(--vscode-charts-green)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-green) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-green) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-green) 80%, black)",
+          "var(--vscode-charts-green)",
+          "color-mix(in oklch, var(--vscode-charts-green) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-green) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-green) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-green) 12%, white)"
+        ]
+      },
+      "participant-orange": {
+        "role": "secondary",
+        "displayName": "Participant Orange",
+        "canonical": "var(--vscode-charts-orange)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-orange) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 80%, black)",
+          "var(--vscode-charts-orange)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-orange) 12%, white)"
+        ]
+      },
+      "participant-purple": {
+        "role": "secondary",
+        "displayName": "Participant Purple",
+        "canonical": "var(--vscode-charts-purple)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-purple) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 80%, black)",
+          "var(--vscode-charts-purple)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-purple) 12%, white)"
+        ]
+      },
+      "participant-yellow": {
+        "role": "secondary",
+        "displayName": "Participant Yellow",
+        "canonical": "var(--vscode-charts-yellow)",
+        "tonalRamp": [
+          "color-mix(in oklch, var(--vscode-charts-yellow) 40%, black)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 60%, black)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 80%, black)",
+          "var(--vscode-charts-yellow)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 75%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 50%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 30%, white)",
+          "color-mix(in oklch, var(--vscode-charts-yellow) 12%, white)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Empty-state title only."
+      },
+      "markdown-h1": {
+        "displayName": "Markdown H1",
+        "purpose": "Top-level headings inside agent prose."
+      },
+      "markdown-h2": {
+        "displayName": "Markdown H2",
+        "purpose": "Second-level headings inside agent prose."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Room name, pending decision titles, byline names, Up next, changes title."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Prompts and agent prose."
+      },
+      "body-small": {
+        "displayName": "Body Small",
+        "purpose": "Activity summaries, changes rows, decision bodies, queue text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Bylines, system lines, decision state, queue head, pickers, small buttons."
+      },
+      "initials": {
+        "displayName": "Initials",
+        "purpose": "Participant discs."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Inline code and decision commands, in the editor font."
+      },
+      "code-small": {
+        "displayName": "Code Small",
+        "purpose": "Step output, diff lines, totals and change counts."
+      }
+    },
+    "shadows": [
+      {
+        "name": "pending-ring",
+        "value": "0 0 0 1px var(--vscode-focusBorder)",
+        "purpose": "Doubles the focus-colored border of a decision waiting on a person."
+      },
+      {
+        "name": "disc-ring",
+        "value": "inset 0 0 0 1px color-mix(in srgb, var(--who) 45%, transparent)",
+        "purpose": "Defines a participant initials disc on any ground."
+      },
+      {
+        "name": "decision-flash",
+        "value": "0 0 0 4px color-mix(in srgb, var(--vscode-focusBorder) 35%, transparent)",
+        "purpose": "Peak of the one-time 900ms pulse when the pending pill jumps to a decision."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.2, .8, .2, 1)",
+        "purpose": "Chevron rotation, progress sweep, decision flash."
+      },
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(.16, 1, .3, 1)",
+        "purpose": "Entrances: items, steps and queue rows rise 5px; discs pop from 0.8 scale."
+      },
+      {
+        "name": "fast",
+        "value": "120ms",
+        "purpose": "Hover color, opacity and chevron transitions."
+      },
+      {
+        "name": "medium",
+        "value": "200ms",
+        "purpose": "Entrance animations and status-dot color changes."
+      },
+      {
+        "name": "progress",
+        "value": "1.6s infinite",
+        "purpose": "2px progress track sweeping a 30% segment while the agent works."
+      },
+      {
+        "name": "breathe",
+        "value": "1.4s ease-in-out infinite",
+        "purpose": "Status dot while starting or stopping (opacity to 0.4)."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation: none; transition: none",
+        "purpose": "All motion removed under prefers-reduced-motion; progress becomes a static 50% strip."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-sidebar",
+        "value": "340px",
+        "purpose": "Container query on #app: at or below this width the agent name hides and the header tightens."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action in a group: Allow, Approve plan, Host a room, Join, Save.",
+      "html": "<div class=\"ds-scope\"><button class=\"ds-btn-primary\">Allow</button></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 4px 11px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; color: var(--btn-fg); background: var(--btn); } .ds-btn-primary:hover { background: var(--btn-hover); } .ds-btn-primary:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; } .ds-btn-primary:disabled { opacity: .45; cursor: default; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "The alternative in a pair: Deny, Keep planning, Join a room, Cancel, Review.",
+      "html": "<div class=\"ds-scope\"><button class=\"ds-btn-secondary\">Deny</button></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 4px 11px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; color: var(--vscode-button-secondaryForeground, var(--fg)); background: var(--vscode-button-secondaryBackground, transparent); } .ds-btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); } .ds-btn-secondary:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Low-stakes escape actions such as Stop turn and Skip.",
+      "html": "<div class=\"ds-scope\"><button class=\"ds-btn-ghost\">Stop turn</button></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 4px 11px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; color: var(--muted); background: transparent; border-color: transparent; } .ds-btn-ghost:hover { color: var(--fg); background: var(--hover); } .ds-btn-ghost:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Theme input field; invite codes use the editor font.",
+      "html": "<div class=\"ds-scope\"><input class=\"ds-input\" placeholder=\"Paste invite code\" aria-label=\"Invite code\"></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-input { width: 260px; padding: 5px 8px; color: var(--field-fg); background: var(--field); border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 4px; font: 12px/1.5 var(--mono); outline: none; } .ds-input::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); } .ds-input:focus { border-color: var(--focus); }"
+    },
+    {
+      "name": "Composer",
+      "kind": "input",
+      "refersTo": "composer",
+      "description": "Rounded prompt shell with ghost-select pickers and a round send button.",
+      "html": "<div class=\"ds-scope\"><div class=\"ds-composer\"><textarea class=\"ds-composer-text\" rows=\"1\" placeholder=\"Ask the agent or describe a change…\" aria-label=\"Prompt\"></textarea><div class=\"ds-composer-bar\"><label class=\"ds-picker\"><select aria-label=\"Model\"><option>Opus 5.5</option></select><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m4 6 4 4 4-4\"/></svg></label><label class=\"ds-picker\"><select aria-label=\"Reasoning level\"><option>High</option></select><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m4 6 4 4 4-4\"/></svg></label><label class=\"ds-picker\"><select aria-label=\"Approval mode\"><option>Ask first</option></select><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m4 6 4 4 4-4\"/></svg></label><span class=\"ds-spacer\"></span><button class=\"ds-send\" aria-label=\"Send prompt\"><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 13V3.5M4 7.5l4-4 4 4\"/></svg></button></div></div></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; } .ds-composer { width: 340px; border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 10px; background: var(--field); transition: border-color 120ms ease; } .ds-composer:focus-within { border-color: var(--focus); } .ds-composer-text { display: block; width: 100%; box-sizing: border-box; min-height: 44px; margin: 0; padding: 9px 11px 2px; resize: none; color: var(--field-fg); background: transparent; border: 0; font: inherit; line-height: 1.45; outline: none; } .ds-composer-bar { display: flex; align-items: center; gap: 2px; padding: 4px 5px 5px 6px; } .ds-spacer { flex: 1; } .ds-picker { position: relative; display: inline-flex; align-items: center; border-radius: 5px; color: var(--muted); } .ds-picker:hover { color: var(--fg); background: var(--hover); } .ds-picker select { height: 24px; max-width: 140px; padding: 0 18px 0 6px; color: inherit; background: transparent; border: 0; border-radius: 5px; font: 11.5px/1 inherit; font-family: inherit; appearance: none; -webkit-appearance: none; cursor: pointer; outline: none; } .ds-picker select:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; } .ds-picker .ds-i { position: absolute; right: 4px; width: 11px; height: 11px; pointer-events: none; } .ds-send { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; color: var(--btn-fg); background: var(--btn); border: 0; border-radius: 50%; cursor: pointer; transition: background-color 120ms ease; } .ds-send:hover { background: var(--btn-hover); } .ds-send:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; } .ds-send .ds-i { width: 15px; height: 15px; stroke-width: 1.8; }"
+    },
+    {
+      "name": "Prompt Bubble with Byline",
+      "kind": "custom",
+      "refersTo": "prompt-bubble",
+      "description": "A teammate prompt: right-aligned neutral bubble under an initials-disc author line.",
+      "html": "<div class=\"ds-scope\"><div class=\"ds-prompt\"><div class=\"ds-byline\"><span class=\"ds-who\" style=\"--who: var(--vscode-charts-orange, AccentColor)\">A</span><strong>Aiko</strong><time>11:12 PM</time></div><div class=\"ds-bubble\">Move the session token checks into middleware and keep the old helper as a thin wrapper.</div></div></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-prompt { width: 340px; display: flex; flex-direction: column; align-items: flex-end; } .ds-byline { display: flex; align-items: center; gap: 6px; margin: 0 2px 5px; color: var(--muted); font-size: 11.5px; } .ds-byline strong { color: var(--fg); font-weight: 600; } .ds-byline time { opacity: .8; font-variant-numeric: tabular-nums; } .ds-who { --who: var(--vscode-charts-blue, LinkText); display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--who); background: color-mix(in srgb, var(--who) 22%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--who) 45%, transparent); font-size: 8px; font-weight: 700; line-height: 1; letter-spacing: .02em; } .ds-bubble { max-width: min(92%, 560px); padding: 8px 12px; color: var(--fg); background: var(--bubble); border: 1px solid var(--vscode-chat-requestBorder, var(--vscode-contrastBorder, transparent)); border-radius: 12px 12px 4px 12px; }"
+    },
+    {
+      "name": "Participant Stack",
+      "kind": "custom",
+      "refersTo": "participant-disc",
+      "description": "Header discs: theme chart hues, overlapping, knocked out with the sidebar ground, plus an overflow count.",
+      "html": "<div class=\"ds-scope\"><div class=\"ds-people\" role=\"list\" aria-label=\"People in this room\"><span class=\"ds-disc\" role=\"listitem\" style=\"--who: var(--vscode-charts-blue, LinkText)\">BL</span><span class=\"ds-disc\" role=\"listitem\" style=\"--who: var(--vscode-charts-orange, AccentColor)\">A</span><span class=\"ds-disc\" role=\"listitem\" style=\"--who: var(--vscode-charts-purple, VisitedText)\">JR</span><span class=\"ds-disc ds-more\" role=\"listitem\">+2</span></div></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-people { display: flex; align-items: center; padding: 8px; background: var(--bg); } .ds-disc { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: -5px; border: 2px solid var(--bg); border-radius: 50%; color: var(--who); background: color-mix(in srgb, var(--who) 22%, var(--bg)); font-size: 9.5px; font-weight: 700; line-height: 1; letter-spacing: .02em; user-select: none; animation: ds-pop 200ms cubic-bezier(.16, 1, .3, 1) both; } .ds-disc:first-child { margin-left: 0; } .ds-more { color: var(--muted); background: var(--surface); } @keyframes ds-pop { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: none; } } @media (prefers-reduced-motion: reduce) { .ds-disc { animation: none; } }"
+    },
+    {
+      "name": "Activity Line",
+      "kind": "custom",
+      "refersTo": "activity-line",
+      "description": "One muted, foldable line per burst of agent work, with steps on a hairline rail.",
+      "html": "<div class=\"ds-scope\"><details class=\"ds-activity\" open><summary><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m3.5 8.5 3 3 6-7\"/></svg><span class=\"ds-activity-label\">Read 1 file, edited 3 files, 1 search</span><span class=\"ds-time\">2m 14s</span><svg class=\"ds-i ds-chev\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 4 4 4-4 4\"/></svg></summary><div class=\"ds-steps\"><div class=\"ds-step\"><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M2.5 3.5h4a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3.5h-4A1.5 1.5 0 0 0 8 5v8a1.5 1.5 0 0 1 1.5-1.5h4z\"/></svg><span class=\"ds-step-label\">Read session.ts</span><span class=\"ds-time ds-step-time\">0.4s</span></div><div class=\"ds-step\"><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"4\"/><path d=\"m10 10 3.5 3.5\"/></svg><span class=\"ds-step-label\">Searched for verifyToken</span><span class=\"ds-time ds-step-time\">0.2s</span></div></div></details></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; } .ds-activity { width: 340px; } .ds-activity > summary { list-style: none; display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; cursor: pointer; user-select: none; font-size: 12.5px; } .ds-activity > summary::-webkit-details-marker { display: none; } .ds-activity > summary:hover { color: var(--fg); background: var(--hover); } .ds-activity > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; } .ds-activity-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-time { flex: none; opacity: .8; font-variant-numeric: tabular-nums; } .ds-chev { width: 12px; height: 12px; opacity: .55; transition: opacity 120ms ease, transform 120ms cubic-bezier(.2, .8, .2, 1); } .ds-activity > summary:hover .ds-chev, .ds-activity[open] > summary .ds-chev { opacity: 1; } .ds-activity[open] > summary .ds-chev { transform: rotate(90deg); } .ds-steps { margin: 3px 0 2px 3px; padding: 2px 0 2px 11px; border-left: 1px solid var(--line); } .ds-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-height: 24px; padding: 1px 4px; color: var(--muted); border-radius: 4px; font-size: 12px; } .ds-step:hover { color: var(--fg); background: var(--hover); } .ds-step .ds-i { width: 15px; height: 15px; } .ds-step-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-step-time { opacity: .75; font-size: 11px; }"
+    },
+    {
+      "name": "Changes Row",
+      "kind": "card",
+      "refersTo": "changes-row",
+      "description": "Slim bordered summary of workspace edits with +/− counts and a Review action, opening into per-file rows.",
+      "html": "<div class=\"ds-scope\"><div class=\"ds-changes\"><div class=\"ds-changes-head\"><button class=\"ds-changes-toggle\" aria-expanded=\"true\"><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M4 2.5h5l3 3v8H4z\"/><path d=\"M8 7v4M6 9h4\"/></svg><span class=\"ds-changes-title\">3 files changed</span><span class=\"ds-totals\"><span class=\"ds-add\">+42</span><span class=\"ds-del\">−8</span></span><span class=\"ds-spacer\"></span><svg class=\"ds-i ds-chev\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 4 4 4-4 4\"/></svg></button><button class=\"ds-review\">Review</button></div><div class=\"ds-files\"><button class=\"ds-file\"><svg class=\"ds-i ds-chev\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 4 4 4-4 4\"/></svg><span class=\"ds-path\">src/middleware/<span class=\"ds-name\">auth.ts</span></span><span class=\"ds-count ds-add\">+31</span><span class=\"ds-count ds-del\">−2</span></button><button class=\"ds-file\"><svg class=\"ds-i ds-chev\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 4 4 4-4 4\"/></svg><span class=\"ds-path\">src/auth/<span class=\"ds-name\">session.ts</span></span><span class=\"ds-count ds-add\">+9</span><span class=\"ds-count ds-del\">−6</span></button></div></div></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; } .ds-changes { width: 340px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; } .ds-changes-head { display: flex; align-items: center; gap: 4px; padding-right: 6px; } .ds-changes-head:hover { background: var(--hover); } .ds-changes-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 4px 4px 10px; color: var(--fg); background: transparent; border: 0; font: inherit; font-size: 12.5px; cursor: pointer; } .ds-changes-toggle:focus-visible { outline: 1px solid var(--focus); outline-offset: -2px; } .ds-changes-title { font-weight: 600; white-space: nowrap; } .ds-totals { display: flex; gap: 6px; font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; } .ds-add { color: var(--add); } .ds-del { color: var(--del); } .ds-spacer { flex: 1; } .ds-chev { width: 12px; height: 12px; color: var(--muted); transform: rotate(90deg); } .ds-review { min-height: 22px; padding: 2px 8px; color: var(--vscode-button-secondaryForeground, var(--fg)); background: var(--vscode-button-secondaryBackground, transparent); border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; font: inherit; font-size: 11.5px; cursor: pointer; } .ds-review:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); } .ds-review:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; } .ds-files { border-top: 1px solid var(--line); } .ds-file { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 3px 10px 3px 8px; color: var(--muted); background: transparent; border: 0; font: inherit; font-size: 12px; text-align: left; cursor: pointer; } .ds-file + .ds-file { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); } .ds-file .ds-chev { transform: none; opacity: .7; } .ds-file:hover { background: var(--vscode-list-hoverBackground, var(--hover)); } .ds-file:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; } .ds-name { color: var(--fg); } .ds-count { min-width: 26px; text-align: right; font: 11.5px/1 var(--mono); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Pending Decision",
+      "kind": "card",
+      "refersTo": "decision-pending",
+      "description": "An approval waiting on a person: focus-colored double ring, command in mono, Allow / Deny / Stop turn.",
+      "html": "<div class=\"ds-scope\"><div class=\"ds-decision\"><div class=\"ds-decision-body\"><div class=\"ds-decision-head\"><svg class=\"ds-i\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M2.5 3.5h11v9h-11z\"/><path d=\"m5 6.5 2 1.5-2 1.5M8.5 10h2.5\"/></svg><div class=\"ds-decision-title\">Run this command?</div></div><pre class=\"ds-decision-command\">npm test -- auth</pre><div class=\"ds-decision-meta\">~/code/auth-refactor</div></div><div class=\"ds-decision-actions\"><button class=\"ds-d-primary\">Allow</button><button class=\"ds-d-secondary\">Deny</button><span class=\"ds-spacer\"></span><button class=\"ds-d-ghost\">Stop turn</button></div></div></div>",
+      "css": ":host, .ds-scope { --fg: var(--vscode-foreground, CanvasText); --muted: var(--vscode-descriptionForeground, GrayText); --bg: var(--vscode-sideBar-background, var(--vscode-editor-background, Canvas)); --line: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, CanvasText 18%, Canvas))); --hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, CanvasText 8%, Canvas)); --surface: color-mix(in srgb, var(--fg) 5%, var(--bg)); --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg))); --focus: var(--vscode-focusBorder, AccentColor); --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, LinkText)); --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, VisitedText)); --mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace); --btn: var(--vscode-button-background, AccentColor); --btn-fg: var(--vscode-button-foreground, AccentColorText); --btn-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, AccentColor 85%, CanvasText)); --field: var(--vscode-input-background, Field); --field-fg: var(--vscode-input-foreground, FieldText); font: 13px/1.5 var(--vscode-font-family, system-ui, sans-serif); color: var(--fg); } .ds-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; } .ds-decision { width: 340px; overflow: hidden; border: 1px solid var(--focus); border-radius: 8px; background: var(--surface); box-shadow: 0 0 0 1px var(--focus); font-size: 12.5px; animation: ds-flash 900ms cubic-bezier(.2, .8, .2, 1) 1; } .ds-decision-body { display: grid; gap: 8px; padding: 11px 12px 10px; } .ds-decision-head { display: flex; align-items: center; gap: 8px; } .ds-decision-head .ds-i { color: var(--focus); } .ds-decision-title { flex: 1; font-size: 13px; font-weight: 600; line-height: 1.35; } .ds-decision-command { margin: 0; padding: 7px 9px; color: var(--vscode-textPreformat-foreground, var(--fg)); background: var(--vscode-textCodeBlock-background, var(--bg)); border: 1px solid var(--vscode-contrastBorder, transparent); border-radius: 5px; white-space: pre-wrap; font: 12px/1.5 var(--mono); } .ds-decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; } .ds-decision-actions { display: flex; align-items: center; gap: 6px; padding: 0 12px 11px; } .ds-spacer { flex: 1; } .ds-d-primary, .ds-d-secondary, .ds-d-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 4px 11px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; } .ds-d-primary { color: var(--btn-fg); background: var(--btn); } .ds-d-primary:hover { background: var(--btn-hover); } .ds-d-secondary { color: var(--vscode-button-secondaryForeground, var(--fg)); background: var(--vscode-button-secondaryBackground, transparent); } .ds-d-secondary:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); } .ds-d-ghost { color: var(--muted); background: transparent; border-color: transparent; } .ds-d-ghost:hover { color: var(--fg); background: var(--hover); } .ds-d-primary:focus-visible, .ds-d-secondary:focus-visible, .ds-d-ghost:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; } @keyframes ds-flash { 0%, 100% { box-shadow: 0 0 0 1px var(--focus); } 40% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 35%, transparent); } } @media (prefers-reduced-motion: reduce) { .ds-decision { animation: none; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Room in the Sidebar",
+    "overview": "MultiCode is a familiar agent-sidebar conversation that adds only what a room needs: who asked, decisions that cannot be missed, and what runs next. Everything else is borrowed from the editor it lives in. The webview owns no palette, no typeface and no shadow; it reads the active VS Code theme through `--vscode-*` variables, so in Dark Modern, Light+, Solarized or High Contrast it looks like a panel VS Code shipped itself. MultiCode's identity lives in layout, rhythm and a small set of signature rows, never in color.\n\nDensity is editor-grade: a 13px body, 24–34px rows, hairline borders and a 14px side gutter tuned for a 300–500px sidebar. Hierarchy comes from alignment and weight rather than containers. Prompts sit right-aligned in neutral bubbles with a small author line; agent prose runs unboxed at full width; tool work collapses into one muted line with a chevron and a tabular duration. The only things that get a ring of the focus color are things waiting on a person.\n\nConfirmed rejections, from the surface's direction contract and visible in the build: no per-person colored bubbles, no cards around agent prose, no banners.",
+    "keyCharacteristics": [
+      "Every color is a VS Code theme variable behind a semantic alias; MultiCode adds no hue of its own.",
+      "Participant identity is a 20px initials disc tinted with a theme chart color, the only per-person color in the view.",
+      "Agent prose is unboxed; only prompts, diffs, decisions and the queue get edges.",
+      "Activity is one quiet, foldable line per burst of agent work, with steps behind a hairline rail.",
+      "Pending decisions carry a focus-colored double ring and a pill in the footer when scrolled away.",
+      "Flat: depth is hairline borders and a 5% foreground tint, never a drop shadow."
+    ],
+    "rules": [
+      {
+        "name": "The Borrowed Palette Rule",
+        "body": "Every color is a `--vscode-*` variable or a `color-mix()` of one. If a value would look identical in every theme, it is wrong.",
+        "section": "colors"
+      },
+      {
+        "name": "The Red Is Taken Rule",
+        "body": "Participant colors come from blue, green, orange, purple and yellow only. Red means errors and deletions in this view and is never someone's identity.",
+        "section": "colors"
+      },
+      {
+        "name": "The Focus Means Waiting Rule",
+        "body": "The focus color appears only where a person's attention is wanted: a pending decision, its footer pill, a checked choice, or the field they are typing in. Settled decisions drop the ring and their fill.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Time Rule",
+        "body": "Durations, counts and timestamps use `font-variant-numeric: tabular-nums` and sit at the right edge of their row, so columns of numbers do not jitter while streaming.",
+        "section": "typography"
+      },
+      {
+        "name": "The Editor Font Is for Code Rule",
+        "body": "Monospace marks things that are literally code or machine text: commands, output, diffs, paths in meta lines, invite codes, +/− totals. Never for labels or decoration.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Sidebar Rule",
+        "body": "Nothing floats. If a surface needs separating, give it a hairline or the 5% tint; shadows are reserved for the 1px rings above.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** reach every color through the semantic aliases (`--fg`, `--muted`, `--bg`, `--line`, `--surface`, `--bubble`, `--focus`, `--add`, `--del`) or a `--vscode-*` variable, and derive tints with `color-mix()` into `--bg` or `transparent`.",
+      "**Do** give a person's identity only through an initials disc tinted with a theme chart color (blue, green, orange, purple, yellow).",
+      "**Do** mark anything waiting on a person with the focus color: a 1px border plus a 1px ring, and the footer pill when it is off-screen.",
+      "**Do** keep durations, counts and timestamps tabular and right-aligned.",
+      "**Do** separate with 1px hairlines and the 5% tint; keep radii between 4px and 10px, with circles only for people and the send action.",
+      "**Do** cap every scroll region's height so one item never takes over the sidebar.",
+      "**Do** honor `prefers-reduced-motion` and draw `--vscode-contrastBorder` edges in high-contrast themes."
+    ],
+    "donts": [
+      "**Don't** introduce hex, rgb or named colors; a value that does not change with the theme does not belong here.",
+      "**Don't** use red, or any error color, as a participant identity.",
+      "**Don't** tint prompt bubbles per person; bubbles are neutral and the disc carries the identity.",
+      "**Don't** put agent prose in a card or bordered box.",
+      "**Don't** add banners; status lives in the header dot, the progress track, system lines and the pending pill.",
+      "**Don't** use drop shadows; the only box-shadows are 1px rings and the decision flash.",
+      "**Don't** set labels or UI text in the editor font; monospace is for code, commands, paths and counts."
+    ]
+  }
+}

@@ -43,7 +43,7 @@ The relay routes encrypted session traffic. Prompt contents, agent output, appro
 - VS Code 1.96 or newer
 - Node.js 22.5 or newer
 - Git and a repository with at least one commit
-- An authenticated Codex CLI, or the Claude CLI signed in with a subscription or configured API key
+- An authenticated Codex CLI, or the Claude CLI with an Anthropic API key
 
 ### Participant
 
@@ -59,7 +59,9 @@ The relay routes encrypted session traffic. Prompt contents, agent output, appro
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.
 - **MultiCode: Stop or Leave Room** — end the current session.
 - **MultiCode: Check Setup** — verify Node.js, Git, agent installation, authentication, and repository state.
-- **MultiCode: Select Claude Authentication** — choose a local Claude subscription or API-key billing.
+- **MultiCode: Select Claude Authentication** — choose API-key authentication (default) or a local Claude subscription for personal use.
+- **MultiCode: Select Claude Approval Mode** — Ask before changes, Auto-edit, or Plan only.
+- **MultiCode: Add File to Prompt** — mention the file in the chat composer (also in the explorer and editor context menus). You can also type @ in the composer.
 - **MultiCode: Open Agent Preview (Not Merged)** — inspect the encrypted read-only workspace preview.
 - **MultiCode: Open Agent Conflict Proposal** — review a pending proposal without applying it.
 

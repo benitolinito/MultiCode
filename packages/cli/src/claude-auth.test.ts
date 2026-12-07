@@ -1,9 +1,22 @@
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus } from "./claude-auth.js";
+import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
+
+/** Writes a stand-in `claude` executable that prints the given `auth status --json` output. */
+async function stubClaudeCli(status: object): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "multicode-claude-cli-stub-"));
+  const executable = path.join(directory, "claude");
+  await writeFile(executable, `#!/bin/sh\necho '${JSON.stringify(status)}'\n`);
+  await chmod(executable, 0o755);
+  return executable;
+}
 
 describe("Claude authentication", () => {
   it("validates authentication modes", () => {
-    expect(claudeAuthMode(undefined)).toBe("auto");
+    expect(claudeAuthMode(undefined)).toBe("api-key");
+    expect(claudeAuthMode("auto")).toBe("auto");
     expect(claudeAuthMode("subscription")).toBe("subscription");
     expect(claudeAuthMode("api-key")).toBe("api-key");
     expect(() => claudeAuthMode("other")).toThrow(/Unsupported Claude authentication mode/);
@@ -18,13 +31,14 @@ describe("Claude authentication", () => {
     })).toEqual({ PATH: "/bin" });
   });
 
-  it("requires and isolates an API key in API-key mode", () => {
+  it("isolates an API key in API-key mode", () => {
     expect(claudeEnvironment("api-key", {
       PATH: "/bin",
       ANTHROPIC_API_KEY: " api-secret ",
       ANTHROPIC_AUTH_TOKEN: "auth-secret",
     })).toEqual({ PATH: "/bin", ANTHROPIC_API_KEY: "api-secret" });
-    expect(() => claudeEnvironment("api-key", { PATH: "/bin" })).toThrow(/requires ANTHROPIC_API_KEY/);
+    // Without a key the Claude CLI's own stored credential is used.
+    expect(claudeEnvironment("api-key", { PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret" })).toEqual({ PATH: "/bin" });
   });
 
   it("classifies status responses without depending on account identity fields", () => {
@@ -36,5 +50,12 @@ describe("Claude authentication", () => {
     expect(parseClaudeAuthStatus({ loggedIn: false, authMethod: "none" })).toEqual({ loggedIn: false, source: "signed-out", authMethod: "none" });
     expect(parseClaudeAuthStatus({ loggedIn: true, authMethod: "future_method" })).toEqual({ loggedIn: true, source: "unknown", authMethod: "future_method" });
     expect(parseClaudeAuthStatus("invalid")).toEqual({ loggedIn: false, source: "unknown" });
+  });
+
+  it.skipIf(process.platform === "win32")("finds an API key in the environment or the Claude CLI's Console login", async () => {
+    await expect(resolveClaudeApiKeySource("/nonexistent/claude", { ANTHROPIC_API_KEY: "sk-ant-x" })).resolves.toBe("environment");
+    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "api_key" }), { PATH: "/bin" })).resolves.toBe("claude-cli");
+    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }), { PATH: "/bin" })).rejects.toThrow(/signed in with a Claude subscription/);
+    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: false, authMethod: "none" }), { PATH: "/bin" })).rejects.toThrow(/No Anthropic API key found/);
   });
 });

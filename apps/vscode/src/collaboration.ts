@@ -9,6 +9,7 @@ import type {
   CollaborationEvent,
   QueuedPrompt,
   RoomServerMessage,
+  WorkspaceAction,
   WorkspaceCheckpointDescriptor,
   WorkspaceDiff,
 } from "@multicode/protocol";
@@ -178,6 +179,23 @@ export class CollaborationBridge implements vscode.Disposable {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify({ type: "prompt.steer", promptId }));
     this.diagnostic("queue.prompt_steer_sent", { promptId });
+    return true;
+  }
+
+  /** Ask the host to stop the active turn; the relay checks the prompter capability. */
+  requestInterrupt(): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify({ type: "agent.interrupt.request" }));
+    this.diagnostic("agent.interrupt_request_sent", {});
+    return true;
+  }
+
+  /** Send an end-to-end encrypted undo, revert, or accept request to the host. */
+  sendWorkspaceAction(action: WorkspaceAction): boolean {
+    if (!this.welcomed || !this.promptKey || this.socket?.readyState !== WebSocket.OPEN) return false;
+    const actionId = crypto.randomUUID();
+    this.socket.send(JSON.stringify({ type: "workspace.action", actionId, payload: this.sealTransport(JSON.stringify(action), `workspace-action:${actionId}`) }));
+    this.diagnostic("workspace.action_sent", { actionId, action: action.action });
     return true;
   }
 
@@ -422,9 +440,13 @@ export class CollaborationBridge implements vscode.Disposable {
   }
 
   private sealPrompt(promptId: string, text: string): string {
+    return this.sealTransport(text, `prompt:${promptId}`);
+  }
+
+  private sealTransport(text: string, aad: string): string {
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.promptKey as Buffer, nonce);
-    cipher.setAAD(Buffer.from(`prompt:${promptId}`));
+    cipher.setAAD(Buffer.from(aad));
     const ciphertext = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
     return JSON.stringify({
       version: 1,

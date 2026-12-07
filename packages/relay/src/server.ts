@@ -87,6 +87,7 @@ const agentEventTypes = new Set<AgentEvent["type"]>([
   "input.cancelled",
   "agent.error",
   "agent.exited",
+  "workspace.action.applied",
 ]);
 
 function secretMatches(expected: string, received: string): boolean {
@@ -338,6 +339,21 @@ class CentralRoom {
       send(socket, { type: "room.error", message: "Shared workspace editing is disabled for this room" });
       return;
     }
+    if (participantMessage.type === "agent.interrupt.request") {
+      if (!participant.capabilities.includes("prompter")) { send(socket, { type: "room.error", message: "Participant does not have prompter capability" }); return; }
+      if (!this.activePrompt) { send(socket, { type: "room.error", message: "There is no active turn to stop" }); return; }
+      if (!this.allowRate(socket, "interrupt", 10, 60_000)) { send(socket, { type: "room.error", message: "Stop request rate limit exceeded" }); return; }
+      this.log("info", "agent.interrupt_requested", { roomId: this.roomId, participantId: participant.id });
+      this.broadcast({ type: "agent.interrupt.requested", participantId: participant.id, name: participant.name });
+      return;
+    }
+    if (participantMessage.type === "workspace.action") {
+      if (!participant.capabilities.includes("reviewer")) { send(socket, { type: "room.error", message: "Participant does not have reviewer capability" }); return; }
+      if (!this.allowRate(socket, "workspace-action", 30, 60_000)) { send(socket, { type: "room.error", message: "Workspace action rate limit exceeded" }); return; }
+      this.log("info", "workspace.action_requested", { roomId: this.roomId, participantId: participant.id });
+      send(this.hostSocket, { type: "workspace.action.submitted", participantId: participant.id, participantName: participant.name, actionId: participantMessage.actionId, payload: participantMessage.payload });
+      return;
+    }
     if (participantMessage.type === "approval.resolve") {
       if (!participant.capabilities.includes("reviewer")) { send(socket, { type: "room.error", message: "Participant does not have reviewer capability" }); return; }
       send(this.hostSocket, { type: "approval.submitted", participantId: participant.id, requestId: participantMessage.requestId, decision: participantMessage.decision }); return;
@@ -480,6 +496,11 @@ class CentralRoom {
         this.queue.splice(index, 1);
         this.broadcast({ type: "prompt.steered", prompt });
         this.dispatchNext();
+        break;
+      }
+      case "relay.workspace.action.failed": {
+        const target = [...this.participants.entries()].find(([, participant]) => participant.id === message.participantId);
+        if (target) send(target[0], { type: "room.error", message: message.message });
         break;
       }
       case "relay.prompt.steer.failed":

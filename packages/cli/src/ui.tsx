@@ -149,7 +149,7 @@ function SessionView({
       ) : null}
       <Box paddingX={1} justifyContent="space-between">
         <Text dimColor>{stopped ? "q quit" : "enter send  esc clear  ctrl+c stop"}</Text>
-        <Text dimColor>/interrupt  /participants  /approve</Text>
+        <Text dimColor>/interrupt  /mode  /participants  /approve</Text>
       </Box>
     </Box>
   );

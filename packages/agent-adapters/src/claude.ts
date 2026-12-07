@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
+  HookCallback,
   ModelInfo,
+  PermissionMode,
   PermissionResult,
   PermissionUpdate,
   Query,
@@ -13,6 +15,7 @@ import type {
 import type {
   AgentAdapter,
   AgentConfig,
+  AgentPermissionMode,
   AgentEvent,
   AgentInputAnswers,
   AgentModel,
@@ -28,11 +31,58 @@ export interface ClaudeQueryFactory {
   (options: { prompt: AsyncIterable<SDKUserMessage>; options: Record<string, unknown> }): Query;
 }
 
+/**
+ * Host-selected approval policy. `ask` requires a room decision for every
+ * mutation and command, `auto-edit` lets Claude edit files inside the
+ * workspace without asking, and `plan` keeps Claude read-only until a
+ * reviewer approves its plan. Bypassing permissions is deliberately absent:
+ * prompts come from every room participant, not only the host.
+ */
+export type ClaudePermissionMode = AgentPermissionMode;
+
+export const claudePermissionModes: readonly ClaudePermissionMode[] = ["ask", "auto-edit", "plan"];
+
+const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
+
+export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
+  if (value === undefined) return "ask";
+  if ((claudePermissionModes as readonly string[]).includes(value)) return value as ClaudePermissionMode;
+  throw new Error(`Unsupported Claude permission mode: ${value}. Use ${claudePermissionModes.join(", ")}.`);
+}
+
 export interface ClaudeAgentAdapterOptions {
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
   queryFactory?: ClaudeQueryFactory;
   initializationTimeoutMs?: number;
+  permissionMode?: ClaudePermissionMode;
+  /**
+   * Load the repository's `.claude/settings.json`. Off by default because its
+   * allow rules and hooks take effect before MultiCode's room approvals.
+   */
+  loadProjectSettings?: boolean;
+  /**
+   * Claude session to continue. MultiCode uses its thread ID as the Claude
+   * session ID, so a previous room's thread ID resumes its conversation.
+   */
+  resumeSessionId?: string;
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Largest CLAUDE.md MultiCode appends to the system prompt. */
+const maximumProjectInstructionsBytes = 64 * 1024;
+
+async function projectInstructions(cwd: string): Promise<string | undefined> {
+  try {
+    const contents = await readFile(path.join(cwd, "CLAUDE.md"), "utf8");
+    if (!contents.trim()) return undefined;
+    const truncated = Buffer.byteLength(contents) > maximumProjectInstructionsBytes;
+    const body = truncated ? Buffer.from(contents).subarray(0, maximumProjectInstructionsBytes).toString("utf8") : contents;
+    return `Project instructions from CLAUDE.md in the workspace root${truncated ? " (truncated)" : ""}:\n\n${body}`;
+  } catch {
+    return undefined;
+  }
 }
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
@@ -83,7 +133,7 @@ function safePreview(value: unknown, maximum = 2_000): string {
 function toolDisplayName(name: string): string {
   const known: Record<string, string> = {
     Bash: "Shell command", Read: "Read file", Edit: "Edit file", Write: "Write file",
-    Glob: "Find files", Grep: "Search files", AskUserQuestion: "Question",
+    Glob: "Find files", Grep: "Search files", AskUserQuestion: "Question", ExitPlanMode: "Plan approval",
   };
   return known[name] ?? name.replace(/([a-z])([A-Z])/g, "$1 $2");
 }
@@ -138,6 +188,7 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
   }
 
   if (type === "assistant") {
+    const subagent = Boolean(text(frame.parent_tool_use_id));
     const assistant = object(frame.message);
     const messageId = text(assistant?.id) ?? text(frame.uuid) ?? "claude";
     const content = Array.isArray(assistant?.content) ? assistant.content : [];
@@ -145,6 +196,9 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
     content.forEach((rawBlock, index) => {
       const block = object(rawBlock);
       if (!block) return;
+      // Subagent text only arrives with forwardSubagentText; never mix it
+      // into the main reply if a future SDK starts forwarding it by default.
+      if (subagent && (block.type === "text" || block.type === "thinking")) return;
       if (block.type === "text") {
         events.push({ type: "agent.message.completed", threadId, turnId, itemId: `${messageId}:${index}`, text: text(block.text) ?? "" });
       } else if (block.type === "thinking") {
@@ -158,7 +212,8 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
           const cwd = text(input.cwd);
           events.push({ type: "command.started", threadId, turnId, itemId, command: text(input.command) ?? safePreview(input), ...(cwd ? { cwd } : {}) });
         } else {
-          events.push({ type: "tool.started", threadId, turnId, itemId, toolName: name, displayName: toolDisplayName(name), summary: toolSummary(name, input), preview: input });
+          const summary = toolSummary(name, input);
+          events.push({ type: "tool.started", threadId, turnId, itemId, toolName: name, displayName: toolDisplayName(name), summary: subagent ? `Subagent · ${summary}` : summary, preview: input });
         }
       }
     });
@@ -250,6 +305,7 @@ export async function assertToolPathsWithinWorkspace(cwd: string, toolName: stri
 }
 
 interface PendingPermission {
+  toolName: string;
   input: JsonObject;
   suggestions?: PermissionUpdate[];
   resolve: (result: PermissionResult) => void;
@@ -276,20 +332,45 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
   private interruptedTurnId: string | undefined;
+  /** Steering text waiting for the interrupted run to finish. */
+  private readonly pendingSteers: string[] = [];
   private stopped = false;
   private cwd = "";
+  private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: false, interruption: true, approvals: true, structuredQuestions: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true },
   };
 
-  constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {}
+  constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
+    this.permissionMode = options.permissionMode ?? "ask";
+    if (options.resumeSessionId !== undefined && !uuidPattern.test(options.resumeSessionId)) throw new Error("Claude resume session ID must be a UUID");
+  }
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
     const queryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query as ClaudeQueryFactory;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
+    // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
+    // hook runs for every call, so the workspace boundary also holds in
+    // auto-edit mode and for anything a settings rule pre-approves.
+    const workspaceGuard: HookCallback = async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse") return {};
+      try {
+        await assertToolPathsWithinWorkspace(this.cwd, hookInput.tool_name, object(hookInput.tool_input) ?? {});
+        return {};
+      } catch (error) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) } };
+      }
+    };
+    const loadProjectSettings = this.options.loadProjectSettings === true;
+    const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
+    // MultiCode owns its stable thread identity just as it owns turn IDs, and
+    // gives the same UUID to Claude as its session ID so the conversation can
+    // be resumed by a later host process.
+    const resumeSessionId = this.options.resumeSessionId;
+    const threadId = resumeSessionId ?? randomUUID();
     const environment = {
       ...(this.options.environment ? { ...this.options.environment } : { ...process.env }),
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
@@ -301,19 +382,23 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         cwd: this.cwd,
         env: environment,
         includePartialMessages: true,
-        permissionMode: "default",
+        permissionMode: sdkPermissionModes[this.permissionMode],
         canUseTool,
-        persistSession: false,
+        hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
+        // Without an explicit list the SDK loads user, project, and local
+        // settings, whose allow rules would skip the room's approvals.
+        settingSources: loadProjectSettings ? ["project"] : [],
+        systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
+        persistSession: true,
+        ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
         ...(options.model ? { model: options.model } : {}),
         ...(options.effort && options.effort !== "none" ? { effort: options.effort } : {}),
         ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
       },
     });
 
-    // MultiCode owns its stable thread identity just as it owns turn IDs. The
-    // current SDK does not emit its init frame until the first user message,
-    // while MultiCode must finish room startup before accepting that message.
-    const threadId = randomUUID();
+    // The SDK does not emit its init frame until the first user message, while
+    // MultiCode must finish room startup before accepting that message.
     this.threadId = threadId;
     this.normalizer.threadId = threadId;
     this.consumeTask = this.consume();
@@ -347,14 +432,24 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       provider: "claude", displayName: "Claude", models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort && selectedEffort !== "none" ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: false, interruption: true, approvals: true, structuredQuestions: true },
+      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
   }
 
+  /** Current host-selected approval policy. */
+  currentPermissionMode(): ClaudePermissionMode { return this.permissionMode; }
+
+  /** Changes the approval policy for later tool calls, including mid-turn. */
+  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
+    if (!this.query) throw new Error("Claude adapter is not started");
+    await this.query.setPermissionMode(sdkPermissionModes[claudePermissionMode(mode)]);
+    this.permissionMode = mode;
+  }
+
   configuration(): AgentConfig {
-    return { ...this.config, capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
+    return { ...this.config, permissionMode: this.permissionMode, capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
@@ -369,16 +464,36 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
     this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
-    this.inputQueue.push({ type: "user", message: { role: "user", content: prompt.text }, parent_tool_use_id: null, session_id: this.threadId, uuid: prompt.promptId as `${string}-${string}-${string}-${string}-${string}` });
+    this.pushUserMessage(prompt.text, prompt.promptId);
     return { turnId };
   }
 
-  async steer(_prompt: AgentPrompt): Promise<{ turnId: string }> {
-    throw new Error("Claude steering is disabled until active-turn semantics are verified; queue the prompt instead");
+  /**
+   * Redirects the active turn. Claude has no in-place steer, so MultiCode
+   * interrupts the current run and continues the same MultiCode turn with the
+   * new instruction once the interrupted run reports its result. Room
+   * participants see one uninterrupted turn, as with Codex.
+   */
+  async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
+    if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
+    const turnId = this.activeTurnId;
+    const alreadyInterrupting = this.pendingSteers.length > 0;
+    this.pendingSteers.push(prompt.text);
+    if (!alreadyInterrupting) {
+      this.interruptedTurnId = turnId;
+      this.cancelPending("Turn redirected by a collaborator");
+      await this.query.interrupt();
+    }
+    return { turnId };
+  }
+
+  private pushUserMessage(text: string, uuid: string = randomUUID()): void {
+    this.inputQueue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: this.threadId ?? "", uuid: uuid as `${string}-${string}-${string}-${string}-${string}` });
   }
 
   async interrupt(): Promise<void> {
     if (!this.query || !this.activeTurnId) return;
+    this.pendingSteers.length = 0;
     this.interruptedTurnId = this.activeTurnId;
     await this.query.interrupt();
     this.cancelPending("Turn interrupted");
@@ -389,8 +504,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const pending = this.pendingPermissions.get(id);
     if (!pending) throw new Error(`Approval request ${id} is no longer pending`);
     this.pendingPermissions.delete(id); pending.cleanup();
-    if (decision === "accept") pending.resolve({ behavior: "allow", updatedInput: pending.input });
-    else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
+    if (decision === "accept") {
+      // An approved plan ends plan mode. Set it explicitly so the room's
+      // reported mode matches what Claude will do next.
+      if (pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) {
+        await this.query.setPermissionMode(sdkPermissionModes.ask);
+        this.permissionMode = "ask";
+      }
+      pending.resolve({ behavior: "allow", updatedInput: pending.input });
+    } else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     this.eventQueue.push({ type: "approval.resolved", requestId: id, decision });
     if (decision === "cancel") await this.interrupt();
   }
@@ -437,6 +559,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           // represented by the terminal turn event, not as an agent failure.
           if (event.type === "agent.error" && this.interruptedTurnId === this.normalizer.turnId) continue;
           if (event.type === "agent.error") event = { ...event, message: this.redact(event.message) };
+          if (event.type === "turn.completed" && this.pendingSteers.length && event.turnId === this.activeTurnId) {
+            // The interrupted run finished; continue the same turn with the
+            // steering instruction instead of reporting a completion.
+            const steering = this.pendingSteers.splice(0).join("\n\n");
+            this.interruptedTurnId = undefined;
+            this.cancelPending("Turn redirected by a collaborator");
+            this.pushUserMessage(steering);
+            continue;
+          }
           if (event.type === "turn.completed") {
             if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
             this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
@@ -451,6 +582,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     } finally {
       if (this.threadId && !this.stopped) {
         if (this.activeTurnId) {
+          this.pendingSteers.length = 0;
           this.eventQueue.push({ type: "turn.completed", threadId: this.threadId, turnId: this.activeTurnId, status: "process-exited" });
           this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
         }
@@ -474,7 +606,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const abort = () => { if (!this.pendingPermissions.delete(requestId)) return; settle({ behavior: "deny", message: "Permission request aborted" }); };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
-      this.pendingPermissions.set(requestId, { input, ...(options.suggestions ? { suggestions: options.suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
+      this.pendingPermissions.set(requestId, { toolName, input, ...(options.suggestions ? { suggestions: options.suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
       if (options.signal.aborted) abort();
       if (!this.pendingPermissions.has(requestId)) return promise;
       this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: { toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description, reason: options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: options.suggestions ?? [] } });

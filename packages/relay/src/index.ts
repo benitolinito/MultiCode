@@ -35,6 +35,10 @@ export interface RoomRelayOptions {
   onApproval?: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
   onInput?: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null | undefined, payload?: string) => Promise<void>;
   onCheckpointRequest?: (participantId: string, sequence: number) => Promise<void> | void;
+  /** A participant asked to stop the active turn. Everyone is told who asked. */
+  onInterrupt?: (participant: RoomParticipant) => Promise<void>;
+  /** A reviewer asked to change the host workspace; `payload` is the sealed `WorkspaceAction`. */
+  onWorkspaceAction?: (participant: RoomParticipant, actionId: string, payload: string) => Promise<void>;
   onRoomEvent?: (message: RoomServerMessage) => void;
   maxParticipants?: number;
 }
@@ -300,6 +304,25 @@ export class RoomRelay {
 
     if (parsed.data.type === "collab.publish") {
       this.send(socket, { type: "room.error", message: "Shared workspace editing is disabled for this room" });
+      return;
+    }
+
+    if (parsed.data.type === "agent.interrupt.request") {
+      if (!state.participant.capabilities.includes("prompter")) { this.send(socket, { type: "room.error", message: "Participant does not have prompter capability" }); return; }
+      if (!this.activePrompt) { this.send(socket, { type: "room.error", message: "There is no active turn to stop" }); return; }
+      if (!this.allowRate(state, "interrupt", 10, 60_000)) { this.send(socket, { type: "room.error", message: "Stop request rate limit exceeded" }); return; }
+      if (!this.options.onInterrupt) { this.send(socket, { type: "room.error", message: "This room does not support stopping turns" }); return; }
+      const participant = state.participant;
+      this.broadcast({ type: "agent.interrupt.requested", participantId: participant.id, name: participant.name });
+      void this.options.onInterrupt(participant).catch((error: unknown) => this.send(socket, { type: "room.error", message: `Could not stop the turn: ${error instanceof Error ? error.message : String(error)}` }));
+      return;
+    }
+
+    if (parsed.data.type === "workspace.action") {
+      if (!state.participant.capabilities.includes("reviewer")) { this.send(socket, { type: "room.error", message: "Participant does not have reviewer capability" }); return; }
+      if (!this.allowRate(state, "workspace-action", 30, 60_000)) { this.send(socket, { type: "room.error", message: "Workspace action rate limit exceeded" }); return; }
+      if (!this.options.onWorkspaceAction) { this.send(socket, { type: "room.error", message: "This room does not support workspace actions" }); return; }
+      void this.options.onWorkspaceAction(state.participant, parsed.data.actionId, parsed.data.payload).catch((error: unknown) => this.send(socket, { type: "room.error", message: error instanceof Error ? error.message : String(error) }));
       return;
     }
 

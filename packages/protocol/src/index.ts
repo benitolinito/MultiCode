@@ -48,6 +48,7 @@ export const roomEventTypeSchema = z.enum([
   "input.cancelled",
   "file.changed",
   "diff.updated",
+  "workspace.action.applied",
 ]);
 
 export const roomEventSchema = z.object({
@@ -102,6 +103,14 @@ export interface AgentModel {
 
 export type AgentProvider = "codex" | "claude";
 
+/**
+ * Host-selected approval policy: `ask` needs a room decision for every edit
+ * and command, `auto-edit` lets the agent edit workspace files without asking,
+ * and `plan` keeps the agent read-only until its plan is approved.
+ */
+export type AgentPermissionMode = "ask" | "auto-edit" | "plan";
+export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan"];
+
 export interface AgentCapabilities {
   modelSelection: boolean;
   effortSelection: boolean;
@@ -117,6 +126,8 @@ export interface AgentConfig {
   models: AgentModel[];
   model?: string;
   effort?: string;
+  /** Present only for agents whose approval policy the host can change. */
+  permissionMode?: AgentPermissionMode;
   capabilities: AgentCapabilities;
 }
 
@@ -169,7 +180,27 @@ export type AgentEvent =
   | { type: "input.answered"; requestId: string; answers: AgentInputAnswers }
   | { type: "input.cancelled"; requestId: string; reason?: string }
   | { type: "agent.error"; message: string }
-  | { type: "agent.exited"; exitCode: number | null; signal: string | null };
+  | { type: "agent.exited"; exitCode: number | null; signal: string | null }
+  | WorkspaceActionAppliedEvent;
+
+/** A room member's request to change the host's workspace, sent end-to-end encrypted. */
+export const workspaceActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
+  z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
+  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
+]);
+export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
+
+export interface WorkspaceActionAppliedEvent {
+  type: "workspace.action.applied";
+  action: WorkspaceAction["action"];
+  actorName: string;
+  turnId?: string;
+  /** Files that were changed by the action. */
+  paths: string[];
+  /** Files an undo left alone because someone changed them after the turn. */
+  skipped: string[];
+}
 
 export interface AgentStartOptions {
   cwd: string;
@@ -213,6 +244,13 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("prompt.remove"), promptId: z.string().min(1) }),
   z.object({ type: z.literal("prompt.steer"), promptId: z.string().min(1) }),
+  z.object({ type: z.literal("agent.interrupt.request") }),
+  z.object({
+    type: z.literal("workspace.action"),
+    actionId: z.string().uuid(),
+    /** End-to-end encrypted JSON `WorkspaceAction`, sealed with AAD `workspace-action:<actionId>`. */
+    payload: z.string().min(1).max(16 * 1024),
+  }),
   z.object({
     type: z.literal("agent.settings.update"),
     model: z.string().trim().min(1).max(128),
@@ -315,6 +353,7 @@ const agentConfigSchema = z.object({
   models: z.array(agentModelSchema).max(100),
   model: z.string().min(1).max(128).optional(),
   effort: z.string().min(1).max(32).optional(),
+  permissionMode: z.enum(["ask", "auto-edit", "plan"]).optional(),
   capabilities: z.object({
     modelSelection: z.boolean(),
     effortSelection: z.boolean(),
@@ -385,6 +424,12 @@ export const relayHostMessageSchema = z.discriminatedUnion("type", [
     message: z.string().min(1).max(1_000),
   }),
   z.object({ type: z.literal("relay.prompt.steered"), promptId: z.string().min(1) }),
+  z.object({
+    type: z.literal("relay.workspace.action.failed"),
+    participantId: z.string().min(1),
+    actionId: z.string().uuid(),
+    message: z.string().max(2_000),
+  }),
   z.object({
     type: z.literal("relay.prompt.steer.failed"),
     promptId: z.string().min(1),
@@ -502,6 +547,7 @@ export type RelayHostMessage =
   | { type: "relay.prompt.failed"; promptId: string; message: string }
   | { type: "relay.prompt.steered"; promptId: string }
   | { type: "relay.prompt.steer.failed"; promptId: string; message: string }
+  | { type: "relay.workspace.action.failed"; participantId: string; actionId: string; message: string }
   | { type: "relay.participant.capabilities"; participantId: string; capabilities: Capability[] }
   | { type: "relay.collab.event"; event: CollaborationEvent }
   | { type: "relay.collab.rejected"; participantId: string; eventId: string; message: string };
@@ -558,6 +604,8 @@ export type RoomServerMessage =
   | { type: "workspace.checkpoint.request"; participantId: string; sequence: number }
   | { type: "collab.submitted"; participantId: string; event: CollaborationEvent }
   | { type: "approval.submitted"; participantId: string; requestId: string | number; decision: ApprovalDecision }
+  | { type: "agent.interrupt.requested"; participantId: string; name: string }
+  | { type: "workspace.action.submitted"; participantId: string; participantName: string; actionId: string; payload: string }
   | { type: "input.submitted"; participantId: string; requestId: string; answers?: AgentInputAnswers | null; payload?: string }
   | { type: "collab.event"; event: CollaborationEvent }
   | { type: "collab.rate_limited"; eventId: string; kind: CollaborationEvent["kind"]; retryAfterMs: number }

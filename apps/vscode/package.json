@@ -32,7 +32,7 @@
     "codex",
     "openai codex",
     "claude",
-    "claude code",
+    "claude agent",
     "collaboration",
     "pair programming",
     "collaborative coding",
@@ -62,8 +62,8 @@
     }
   ],
   "dependencies": {
-    "@multicode/protocol": "0.0.0",
-    "@multicode/workspace": "0.0.0",
+    "@multicode/protocol": "0.1.0",
+    "@multicode/workspace": "0.1.0",
     "markdown-it": "^14.3.0",
     "ws": "^8.18.0"
   },
@@ -77,6 +77,7 @@
     "onCommand:multicode.selectClaudeAuthentication",
     "onCommand:multicode.configureClaudeApiKey",
     "onCommand:multicode.forgetClaudeApiKey",
+    "onCommand:multicode.selectClaudeMode",
     "onCommand:multicode.stop",
     "onCommand:multicode.openPreview",
     "onCommand:multicode.openProposal",
@@ -139,6 +140,10 @@
         "title": "MultiCode: Forget Claude API Key"
       },
       {
+        "command": "multicode.selectClaudeMode",
+        "title": "MultiCode: Select Claude Approval Mode"
+      },
+      {
         "command": "multicode.stop",
         "title": "MultiCode: Stop or Leave Room",
         "icon": "$(debug-stop)"
@@ -152,6 +157,12 @@
         "command": "multicode.openPreview",
         "title": "MultiCode: Open Agent Preview (Not Merged)",
         "icon": "$(diff)"
+      },
+      {
+        "command": "multicode.addFileToPrompt",
+        "title": "Add File to Prompt",
+        "category": "MultiCode",
+        "icon": "$(mention)"
       }
     ],
     "menus": {
@@ -175,6 +186,27 @@
           "command": "multicode.openPreview",
           "when": "multicode.connected && multicode.hasPreview"
         }
+      ],
+      "explorer/context": [
+        {
+          "command": "multicode.addFileToPrompt",
+          "when": "multicode.connected && !explorerResourceIsFolder",
+          "group": "multicode@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "multicode.addFileToPrompt",
+          "when": "multicode.connected",
+          "group": "multicode@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "multicode.addFileToPrompt",
+          "when": "multicode.connected",
+          "group": "multicode@1"
+        }
       ]
     },
     "configuration": {
@@ -192,7 +224,10 @@
         },
         "multicode.defaultAgent": {
           "type": "string",
-          "enum": ["codex", "claude"],
+          "enum": [
+            "codex",
+            "claude"
+          ],
           "default": "codex",
           "description": "Agent provider preselected when hosting a room."
         },
@@ -203,13 +238,36 @@
         },
         "multicode.claudeAuthentication": {
           "type": "string",
-          "enum": ["subscription", "apiKey"],
-          "enumDescriptions": [
-            "Use the account signed in through the local Claude CLI.",
-            "Use an Anthropic API key stored in VS Code SecretStorage."
+          "enum": [
+            "apiKey",
+            "subscription"
           ],
-          "default": "subscription",
-          "description": "Authentication used by the local Claude host process. Subscription mode never exports or copies Claude's saved credentials."
+          "enumDescriptions": [
+            "Recommended. Uses ANTHROPIC_API_KEY, the Claude CLI signed in with an Anthropic Console account, or a key stored with MultiCode: Configure Claude API Key.",
+            "Personal use only: use the account signed in through the local Claude CLI. Anthropic does not allow third-party products to offer Claude.ai login without approval, and other participants' prompts count against your subscription."
+          ],
+          "default": "apiKey",
+          "description": "Authentication used by the local Claude host process. Neither mode sends credentials to the relay or other participants."
+        },
+        "multicode.claudeMode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto-edit",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "Every edit and command needs a room approval.",
+            "File edits inside the workspace run without approval; commands still ask.",
+            "Claude stays read-only until a reviewer approves its plan."
+          ],
+          "default": "ask",
+          "description": "Approval mode for new Claude rooms. The host can change it during a room from the chat composer."
+        },
+        "multicode.claudeProjectSettings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Load the repository's .claude/settings.json in Claude rooms. Its allow rules and hooks take effect without room approval, so enable this only for repositories you trust. CLAUDE.md is always included."
         },
         "multicode.claudeExecutable": {
           "type": "string",

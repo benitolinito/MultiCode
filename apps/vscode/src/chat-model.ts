@@ -22,6 +22,10 @@ export interface TimelineItem {
     command?: string;
     cwd?: string;
     reason?: string;
+    title?: string;
+    summary?: string;
+    toolName?: string;
+    plan?: string;
   };
   input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
   changes?: {
@@ -53,6 +57,11 @@ export interface ChatSnapshot {
   canApprove: boolean;
   canManageQueue: boolean;
   canReturnToStart: boolean;
+  /** The most recent finished turn, while it can still be undone. */
+  undoableTurnId?: string;
+  undoneTurnIds: string[];
+  /** Files accepted (staged) since the current turn began. */
+  acceptedFiles: string[];
 }
 
 const maxTimelineItems = 300;
@@ -81,6 +90,9 @@ export class ChatModel {
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean }>();
   private readonly turnStartedAt = new Map<string, string>();
+  private lastCompletedTurnId: string | undefined;
+  private readonly undoneTurnIds = new Set<string>();
+  private readonly acceptedFiles = new Set<string>();
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
@@ -94,6 +106,9 @@ export class ChatModel {
     this.selfId = undefined;
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
+    this.lastCompletedTurnId = undefined;
+    this.undoneTurnIds.clear();
+    this.acceptedFiles.clear();
     this.timeline.splice(0);
     this.add("system", mode === "host" ? "Starting a shared agent room…" : "Joining the shared agent room…");
   }
@@ -120,6 +135,9 @@ export class ChatModel {
     this.selfId = undefined;
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
+    this.lastCompletedTurnId = undefined;
+    this.undoneTurnIds.clear();
+    this.acceptedFiles.clear();
     this.add("system", message);
   }
 
@@ -135,6 +153,9 @@ export class ChatModel {
     this.selfId = undefined;
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
+    this.lastCompletedTurnId = undefined;
+    this.undoneTurnIds.clear();
+    this.acceptedFiles.clear();
     this.timeline.splice(0);
   }
 
@@ -213,6 +234,11 @@ export class ChatModel {
         break;
       case "prompt.steer":
         break;
+      case "agent.interrupt.requested":
+        this.add("system", `${message.name} stopped the turn`);
+        break;
+      case "workspace.action.submitted":
+        break;
       case "prompt.started":
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
         this.activePrompt = message.prompt;
@@ -277,6 +303,9 @@ export class ChatModel {
       canApprove: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("reviewer")),
       canManageQueue: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter")),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
+      ...(this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) && this.turnStartedAt.size === 0 ? { undoableTurnId: this.lastCompletedTurnId } : {}),
+      undoneTurnIds: [...this.undoneTurnIds],
+      acceptedFiles: [...this.acceptedFiles],
     };
   }
 
@@ -414,7 +443,7 @@ export class ChatModel {
         break;
       }
       case "tool.output":
-        this.append(`tool:${event.itemId}`, "command", event.text, "Tool", "running");
+        this.append(`tool:${event.itemId}`, "command", event.text, undefined, "running");
         break;
       case "tool.completed": {
         const current = this.find(`tool:${event.itemId}`); const finishedAt = new Date().toISOString();
@@ -445,12 +474,27 @@ export class ChatModel {
       case "input.cancelled": { const current = this.find(`input:${event.requestId}`); if (current) current.status = "cancelled"; break; }
       case "turn.completed":
         this.activePrompt = undefined;
+        this.lastCompletedTurnId = event.turnId;
         for (const reasoning of this.reasoningItems.values()) {
           if (reasoning.turnId === event.turnId) reasoning.completed = true;
         }
         this.renderReasoning(event.turnId, new Date().toISOString());
         this.turnStartedAt.delete(event.turnId);
         break;
+      case "workspace.action.applied": {
+        const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+        if (event.action === "undo-turn") {
+          if (event.turnId) this.undoneTurnIds.add(event.turnId);
+          this.add("system", `${event.actorName} undid the last turn · restored ${files(event.paths.length)}${event.skipped.length ? ` · kept ${files(event.skipped.length)} changed since` : ""}`);
+        } else if (event.action === "revert-file") {
+          for (const file of event.paths) this.acceptedFiles.delete(file);
+          this.add("system", `${event.actorName} reverted ${event.paths.join(", ")}`);
+        } else {
+          for (const file of event.paths) this.acceptedFiles.add(file);
+          this.add("system", `${event.actorName} accepted ${event.paths.join(", ")}`);
+        }
+        break;
+      }
       case "agent.error":
         this.add("error", event.message, agentName);
         break;
@@ -462,6 +506,7 @@ export class ChatModel {
         break;
       case "turn.started":
         this.turnStartedAt.set(event.turnId, new Date().toISOString());
+        this.acceptedFiles.clear();
         break;
     }
   }
@@ -520,22 +565,38 @@ export class ChatModel {
   }
 
   private approvalText(event: Extract<AgentEvent, { type: "approval.requested" }>): string {
-    const { command, cwd, reason } = this.approvalDetails(event);
-    return [command ? `Command: ${command}` : undefined, cwd ? `Working directory: ${cwd}` : undefined, reason, !command && !cwd && !reason ? event.approvalKind : undefined].filter(Boolean).join("\n");
+    const { command, cwd, reason, title, summary } = this.approvalDetails(event);
+    return [title, command ? `Command: ${command}` : summary, cwd ? `Working directory: ${cwd}` : undefined, reason, !title && !command && !summary && !cwd && !reason ? event.approvalKind : undefined].filter(Boolean).join("\n");
   }
 
   private approvalDetails(event: Extract<AgentEvent, { type: "approval.requested" }>): {
     command?: string;
     cwd?: string;
     reason?: string;
+    title?: string;
+    summary?: string;
+    toolName?: string;
+    plan?: string;
   } {
-    const command = typeof event.details.command === "string" ? event.details.command : undefined;
-    const cwd = typeof event.details.cwd === "string" ? event.details.cwd : undefined;
-    const reason = typeof event.details.reason === "string" ? event.details.reason : undefined;
+    const details = event.details;
+    const textValue = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
+    const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
+    const toolName = textValue(details.toolName);
+    // Claude reports shell commands inside the tool input rather than as a top-level field.
+    const command = textValue(details.command) ?? (toolName === "Bash" ? textValue(input?.command) : undefined);
+    const cwd = textValue(details.cwd);
+    const reason = textValue(details.reason) ?? textValue(details.description);
+    const title = textValue(details.title);
+    const summary = command ? undefined : textValue(details.summary);
+    const plan = toolName === "ExitPlanMode" ? textValue(input?.plan) : undefined;
     return {
       ...(command ? { command } : {}),
       ...(cwd ? { cwd } : {}),
       ...(reason ? { reason } : {}),
+      ...(title ? { title } : {}),
+      ...(summary ? { summary } : {}),
+      ...(toolName ? { toolName } : {}),
+      ...(plan ? { plan } : {}),
     };
   }
 

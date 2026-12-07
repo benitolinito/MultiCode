@@ -2,6 +2,32 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Redesigned the sidebar in the style of familiar agent sidebars. Each prompt is a bubble showing who asked and when, with a color per person. Agent replies are plain text. Each burst of agent work collapses into one line (for example "Read 2 files, edited 1 file · 1m 4s") that opens to show every step with its duration. Changed files appear as a compact row with per-file diffs, and queued prompts sit in an "Up next" tray above the composer. Everything follows your VS Code theme, including light and high-contrast themes.
+- Approvals and agent questions are highlighted while pending, and a "decisions waiting" button jumps to any that have scrolled out of view.
+- Plan approvals now show the plan itself.
+- A live "Working" line with elapsed time shows while the agent runs.
+- While the agent is running, the composer says the prompt will be queued. With an empty composer, the host's Send button becomes Stop, which ends the current turn without closing the room; Esc does the same.
+- Mention files with @. Type @ (or use the @ button) to pick a workspace file; the host attaches its current contents to the prompt, so the agent sees exactly what you mean. **Add File to Prompt** in the explorer and editor context menus does the same.
+- Undo the last turn. The newest changes card has an **Undo** button that puts back the files the agent changed in that turn. Files someone edited after the turn ended are left alone and listed. Available to the host and reviewers, with a confirmation.
+- Accept or discard a single file from the changes list. Hover a file to stage it (accept) or discard its changes; staged files are marked "Staged".
+- Teammates with the prompter role can stop the current turn, not only the host. Everyone sees who stopped it.
+- Fixed Claude tool steps showing as "Ran Read file: …"; they now read "Read session.ts", "Edited auth.ts", and so on.
+- Fixed Claude approvals showing an internal "claude.tool.…" label instead of the command or file they ask about.
+- Fixed failed or interrupted Claude tools not being marked as failed.
+- Fixed agent activity flickering or disappearing when an approval arrived in the middle of a turn.
+- Fixed Enter sending the prompt while an input method (for example Japanese or Chinese) was still composing text.
+- Fixed open model and effort dropdowns closing whenever the room updated, and the queued-prompt editor losing its cursor position.
+- Claude rooms default to Anthropic API-key authentication. Subscription login remains available as an explicit personal-use option with a warning, because Anthropic does not allow third-party products to offer Claude.ai login without approval. MultiCode now finds an existing key without asking (`ANTHROPIC_API_KEY`, or the Claude CLI signed in with an Anthropic Console account) and asks for one only when none exists.
+- Claude no longer loads the repository's `.claude/settings.json` by default, so its allow rules and hooks cannot bypass room approvals. `CLAUDE.md` is still included. Opt in with `multicode.claudeProjectSettings`.
+- Claude now runs with the Claude Code system prompt, and the workspace boundary is enforced on every file tool call through a pre-tool hook.
+- Added Claude approval modes (Ask before changes, Auto-edit, Plan only), selectable in settings, from the command palette, or by the host from the chat composer.
+- Claude rooms now support steering: the current step is interrupted and the same turn continues with the new instruction.
+- Hosts can continue a workspace's previous Claude conversation.
+- Tools run by Claude subagents are labeled in the conversation.
+- Removed the "claude code" Marketplace keyword to follow Anthropic's branding guidelines.
+
 ## 0.4.11
 
 - Improved Marketplace title, description, categories, tags, resources, and visual presentation.

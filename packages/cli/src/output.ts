@@ -1,0 +1,184 @@
+import chalk, { chalkStderr } from "chalk";
+import { type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { renderTerminalMarkdown } from "./markdown.js";
+
+export let activeAgentDisplayName = "Agent";
+export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = name; }
+
+export const out = {
+  success: (message: string) => `${chalk.green("✓")} ${message}`,
+  warning: (message: string) => `${chalk.yellow("!")} ${message}`,
+  label: (label: string) => chalk.bold(label),
+  value: (value: string) => chalk.cyan(value),
+  muted: (value: string) => chalk.dim(value),
+  command: (value: string) => chalk.cyan(value),
+};
+
+export const err = {
+  success: (message: string) => `${chalkStderr.green("✓")} ${message}`,
+  error: (message: string) => `${chalkStderr.red("✗")} ${message}`,
+  info: (symbol: string, message: string) => `${chalkStderr.cyan(symbol)} ${message}`,
+  warning: (message: string) => `${chalkStderr.yellow("!")} ${message}`,
+  label: (label: string) => chalkStderr.bold(label),
+  value: (value: string) => chalkStderr.cyan(value),
+  muted: (value: string) => chalkStderr.dim(value),
+};
+
+export const streamingReasoningItems = new Set<string>();
+export const streamingAssistantItems = new Map<string, { turnId: string; text: string }>();
+
+export function finishAssistantMessage(itemId: string, completedText?: string): void {
+  const buffered = streamingAssistantItems.get(itemId);
+  streamingAssistantItems.delete(itemId);
+  if (!buffered) process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
+  const rendered = renderTerminalMarkdown(completedText || buffered?.text || "");
+  if (rendered) process.stdout.write(`${rendered}\n`);
+}
+
+export function printAgentEvent(event: AgentEvent): void {
+  switch (event.type) {
+    case "agent.reasoning.delta":
+      if (!streamingReasoningItems.has(event.itemId)) {
+        streamingReasoningItems.add(event.itemId);
+        process.stdout.write(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n`);
+      }
+      process.stdout.write(chalk.dim(event.text));
+      break;
+    case "agent.reasoning.completed":
+      if (streamingReasoningItems.delete(event.itemId)) {
+        process.stdout.write("\n");
+      } else if (event.text) {
+        process.stdout.write(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n${chalk.dim(event.text)}\n`);
+      }
+      break;
+    case "agent.message.delta": {
+      if (!streamingAssistantItems.has(event.itemId)) {
+        process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
+      }
+      const current = streamingAssistantItems.get(event.itemId);
+      streamingAssistantItems.set(event.itemId, { turnId: event.turnId, text: `${current?.text ?? ""}${event.text}` });
+      break;
+    }
+    case "agent.message.completed":
+      finishAssistantMessage(event.itemId, event.text);
+      break;
+    case "command.output":
+      process.stdout.write(event.text);
+      break;
+    case "tool.started":
+      console.error(`\n${err.info("◆", `${err.label(event.displayName)} ${err.muted(event.summary)}`)}`);
+      break;
+    case "tool.output":
+      if (event.text) console.error(err.muted(event.text));
+      break;
+    case "tool.completed":
+      console.error(event.status === "completed" ? err.success(`${event.displayName} completed`) : err.warning(`${event.displayName} ${event.status}`));
+      break;
+    case "approval.requested":
+      console.error(`\n${err.warning(`${err.label("Approval required on the host")} ${err.muted(`(${event.approvalKind}, request ${event.requestId})`)}`)}`);
+      console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel, or grant a participant reviewer capability.`));
+      break;
+    case "approval.resolved":
+      console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision})`)}`)}`);
+      break;
+    case "input.requested":
+      console.error(`\n${err.warning(`${err.label("Input required on the host")} ${err.muted(`(request ${event.requestId})`)}`)}`);
+      for (const question of event.questions) console.error(`  ${question.id}: ${question.question} [${question.options.map((option) => option.label).join(" | ")}]`);
+      console.error(err.muted(`  Resolve with /answer ${event.requestId} {"${event.questions[0]?.id ?? "question"}":"answer"}, or /answer ${event.requestId} cancel.`));
+      break;
+    case "input.answered":
+      console.error(`\n${err.success(`${err.label("Input answered")} ${err.muted(`(request ${event.requestId})`)}`)}`);
+      break;
+    case "input.cancelled":
+      console.error(`\n${err.warning(`${err.label("Input cancelled")} ${err.muted(`(request ${event.requestId})`)}`)}`);
+      break;
+    case "agent.error":
+      console.error(`\n${err.error(`${err.label(activeAgentDisplayName)} ${event.message}`)}`);
+      break;
+    case "workspace.action.applied":
+      console.error(`\n${err.info("↺", `${err.label(event.actorName)} ${workspaceActionSummary(event)}`)}`);
+      break;
+    case "turn.completed":
+      for (const [itemId, item] of streamingAssistantItems) {
+        if (item.turnId === event.turnId) finishAssistantMessage(itemId);
+      }
+      console.error(`\n${err.success(`${err.label("Turn completed")}${event.status ? err.muted(` (${event.status})`) : ""}`)}`);
+      break;
+    default:
+      break;
+  }
+}
+
+export function printRoomMessage(message: RoomServerMessage, includeAgent = true): void {
+  switch (message.type) {
+    case "room.welcome":
+      console.log(out.success(`${out.label("Joined room")} ${out.value(message.roomId)}`));
+      console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participant.name).join(", ")}`);
+      if (message.activePrompt) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
+      if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
+      if (message.latestDiff) printWorkspaceDiff(message.latestDiff);
+      break;
+    case "participant.joined":
+      console.error(`\n${err.info("+", `${err.label(message.participant.name)} joined the room`)}`);
+      break;
+    case "participant.left":
+      console.error(`\n${err.muted(`− ${message.name} left the room`)}`);
+      break;
+    case "prompt.queued":
+      console.error(`\n${err.info("→", `${err.label(message.prompt.participantName)} queued prompt ${err.muted(`#${message.position}`)}: ${message.prompt.text}`)}`);
+      break;
+    case "prompt.started":
+      console.error(`\n${err.info("▶", `${err.label(message.prompt.participantName)}: ${message.prompt.text}`)}`);
+      break;
+    case "prompt.updated":
+      console.error(`\n${err.info("✎", `${err.label(message.prompt.participantName)} updated a queued prompt: ${message.prompt.text}`)}`);
+      break;
+    case "prompt.removed":
+      console.error(`\n${err.muted(`− Queued prompt ${message.promptId} removed`)}`);
+      break;
+    case "prompt.steered":
+      console.error(`\n${err.info("↪", `${err.label(message.prompt.participantName)} steered: ${message.prompt.text}`)}`);
+      break;
+    case "prompt.steer":
+      break;
+    case "agent.interrupt.requested":
+      console.error(`\n${err.warning(`${err.label(message.name)} stopped the current turn`)}`);
+      break;
+    case "agent.event":
+      if (includeAgent) printAgentEvent(message.event);
+      break;
+    case "workspace.diff":
+      printWorkspaceDiff(message.diff);
+      break;
+    case "workspace.checkpoint":
+      console.error(`\n${err.info("↻", `${err.label("Workspace checkpoint")} ${message.checkpoint.sequence} ${err.muted(message.checkpoint.commit.slice(0, 12))}`)}`);
+      break;
+    case "workspace.checkpoint.available":
+      console.error(`\n${err.info("↻", `${err.label("Workspace version available")} ${message.checkpoint.sequence} ${err.muted(message.checkpoint.commit.slice(0, 12))}`)}`);
+      break;
+    case "participant.syncing":
+      break;
+    case "participant.synced":
+      console.error(`\n${err.success(`${err.label("Participant synchronized")} ${err.muted(`checkpoint ${message.sequence}`)}`)}`);
+      break;
+    case "room.error":
+      console.error(`\n${err.error(`${err.label("Room error")} ${message.message}`)}`);
+      break;
+  }
+}
+
+export function printWorkspaceDiff(diff: WorkspaceDiff): void {
+  console.error(`\n${chalkStderr.cyan("──")} ${err.label("Workspace changes")} ${err.muted(`after ${diff.revision}${diff.truncated ? " · truncated" : ""}`)} ${chalkStderr.cyan("──")}`);
+  console.error(diff.text || "No tracked workspace changes.");
+  console.error(chalkStderr.cyan("────────────────────────"));
+}
+
+/** One-line description of an applied workspace action, shared by the terminal and tests. */
+export function workspaceActionSummary(event: { action: string; paths: string[]; skipped: string[] }): string {
+  const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+  if (event.action === "undo-turn") {
+    return `undid the last turn, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
+  }
+  if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
+  return `accepted ${event.paths.join(", ")} (staged)`;
+}

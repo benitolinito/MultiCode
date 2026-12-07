@@ -7,7 +7,7 @@ export interface CreateAgentAdapterOptions {
   cwd?: string;
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
-  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs">;
+  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings">;
 }
 
 export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAdapter {

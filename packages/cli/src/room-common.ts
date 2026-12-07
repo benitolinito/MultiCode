@@ -1,0 +1,128 @@
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { networkInterfaces } from "node:os";
+import path from "node:path";
+import { createInterface, type Interface } from "node:readline";
+import { promisify } from "node:util";
+import { isSensitiveWorkspacePath } from "@multicode/protocol";
+import {
+  inspectManagedRoomWorktree,
+  inspectRepository,
+  prepareDirectHostedWorkspace,
+  type DirectHostedWorkspace,
+} from "@multicode/workspace";
+import { type AgentLaunchOptions } from "./agent.js";
+import { out } from "./output.js";
+
+export const execFileAsync = promisify(execFile);
+export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? "wss://multicode.luisagd.com";
+export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode";
+export const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export function localInviteCode(): string { const bytes = randomBytes(10); const value = [...bytes].map((byte) => inviteAlphabet[byte % inviteAlphabet.length]).join(""); return `${value.slice(0, 5)}-${value.slice(5)}`; }
+
+export async function prepareRoom(dryRun = false, includeSensitive = false): Promise<{
+  roomId: string;
+  workspacePath?: string;
+  baseCommit?: string;
+}> {
+  const repository = await inspectRepository(process.cwd());
+  const managedWorktree = await inspectManagedRoomWorktree(repository.root);
+  if (managedWorktree) {
+    throw new Error(`Refusing to host from a MultiCode ${managedWorktree.role} worktree. Open the original repository at ${managedWorktree.repositoryRoot}`);
+  }
+  const tracked = (await execFileAsync("git", ["-C", repository.root, "ls-files", "-z"], { encoding: "utf8" })).stdout.split("\0").filter(Boolean);
+  const sensitive = tracked.filter(isSensitiveWorkspacePath);
+  if (sensitive.length && !includeSensitive) throw new Error(`Tracked sensitive files require explicit confirmation: ${sensitive.slice(0, 5).join(", ")}. Re-run with --include-sensitive only if every participant may receive them.`);
+  console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
+  if (repository.dirty) throw new Error("Commit or stash all tracked and untracked changes before starting a room");
+  if (repository.operationInProgress) throw new Error("Finish the current Git operation before creating a room");
+  if (dryRun) {
+    console.log(out.success(`${out.label("Base commit")} ${out.muted(repository.head)}`));
+    console.log(out.success("Repository is ready for a shared agent room"));
+    return { roomId: "dry-run" };
+  }
+
+  const roomId = randomUUID().split("-")[0] as string;
+  console.log(out.success(`${out.label("Workspace")} ${out.value(repository.root)}`));
+  console.log(out.success(`${out.label("Branch")} ${out.value(repository.branch ?? "detached HEAD")}`));
+  return { roomId, workspacePath: repository.root, baseCommit: repository.head };
+}
+
+export async function prepareHostedWorkspace(roomId: string): Promise<DirectHostedWorkspace> {
+  const room = await prepareDirectHostedWorkspace({ cwd: process.cwd(), roomId });
+  console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
+  console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
+  return room;
+}
+
+export function parsePort(value: string): number {
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error(`Invalid port: ${value}`);
+  return port;
+}
+
+export function defaultPublicHost(listenHost: string): string {
+  if (listenHost !== "0.0.0.0" && listenHost !== "::") return listenHost;
+  for (const addresses of Object.values(networkInterfaces())) {
+    const address = addresses?.find((candidate) => candidate.family === "IPv4" && !candidate.internal);
+    if (address) return address.address;
+  }
+  return "localhost";
+}
+
+export function inviteUrl(options: { publicUrl?: string; listenHost: string; port: number; roomId: string; token: string }): string {
+  const base = options.publicUrl ?? `ws://${defaultPublicHost(options.listenHost)}:${options.port}`;
+  const url = new URL(base);
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") throw new Error("--public-url must use ws:// or wss://");
+  url.pathname = `${url.pathname.replace(/\/$/, "")}/rooms/${options.roomId}`;
+  url.hash = new URLSearchParams({ token: options.token }).toString();
+  return url.toString();
+}
+
+export function remoteUrl(base: string, path: string): URL {
+  const url = new URL(base);
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") throw new Error("Relay URL must use ws:// or wss://");
+  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol === "ws:" && !loopback) throw new Error("Remote relays must use wss:// to protect room traffic");
+  url.hash = "";
+  url.search = "";
+  url.pathname = `${url.pathname.replace(/\/$/, "")}${path}`;
+  return url;
+}
+
+export function promptInput(onLine: (line: string) => void): Interface {
+  const input = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+  input.on("line", (line) => {
+    const text = line.trim();
+    if (text) onLine(text);
+  });
+  return input;
+}
+
+export function installStopHandlers(stop: () => Promise<void>): () => void {
+  let stopping = false;
+  const handler = () => {
+    if (stopping) return;
+    stopping = true;
+    void stop();
+  };
+  process.once("SIGINT", handler);
+  process.once("SIGTERM", handler);
+  return () => {
+    process.removeListener("SIGINT", handler);
+    process.removeListener("SIGTERM", handler);
+  };
+}
+
+export interface HostRoomOptions extends AgentLaunchOptions {
+  prompt?: string;
+  model?: string;
+  effort?: string;
+  name: string;
+  listen: string;
+  port: string;
+  publicUrl?: string;
+  relay?: string;
+  local?: boolean;
+  includeSensitive?: boolean;
+}
