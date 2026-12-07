@@ -18,6 +18,7 @@ import {
   decryptWorkspaceCheckpointBundle,
   encryptWorkspaceCheckpointBundle,
   inspectDirectCheckout,
+  isStaleCheckoutLease,
   inspectManagedRoomWorktree,
   inspectRepository,
   prepareParticipantWorkspace,
@@ -342,9 +343,40 @@ describe("direct host workspace", () => {
     await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "initial"]);
     const first = await prepareDirectHostedWorkspace({ cwd: repository, roomId: "first", dataDirectory: firstData });
 
-    await expect(prepareDirectHostedWorkspace({ cwd: repository, roomId: "second", dataDirectory: secondData })).rejects.toThrow(/already leased by room first/);
+    // The first room's host (this process) is still running, so its lease is kept.
+    await expect(prepareDirectHostedWorkspace({ cwd: repository, roomId: "second", dataDirectory: secondData })).rejects.toThrow(/already in use by room first/);
     await expect(readFile(path.join(secondData, "second", ".multicode-session.json"), "utf8")).rejects.toThrow();
     await releaseDirectCheckoutLease(first.lease);
+  });
+
+  it("takes over a checkout whose room ended without releasing it", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-direct-stale-"));
+    const firstData = await mkdtemp(path.join(tmpdir(), "multicode-direct-first-"));
+    const secondData = await mkdtemp(path.join(tmpdir(), "multicode-direct-second-"));
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "initial"]);
+    const first = await prepareDirectHostedWorkspace({ cwd: repository, roomId: "crashed", dataDirectory: firstData });
+    // Pretend the host that wrote the lease has exited: point it at a process that has finished.
+    const exited = await new Promise<number>((resolve) => { const child = execFile(process.execPath, ["-e", ""]); child.on("exit", () => resolve(child.pid!)); });
+    await writeFile(first.lease.path, JSON.stringify({ ...JSON.parse(await readFile(first.lease.path, "utf8")), pid: exited }));
+
+    const recovered: string[] = [];
+    const second = await prepareDirectHostedWorkspace({ cwd: repository, roomId: "next", dataDirectory: secondData, onStaleLease: (roomId) => recovered.push(roomId) });
+    expect(recovered).toEqual(["crashed"]);
+    expect(JSON.parse(await readFile(second.lease.path, "utf8"))).toMatchObject({ roomId: "next", pid: process.pid });
+    await releaseDirectCheckoutLease(second.lease);
+  });
+
+  it("judges leases written before hosts recorded their process by age and control socket", async () => {
+    const sessionDirectory = await mkdtemp(path.join(tmpdir(), "multicode-direct-session-"));
+    const now = Date.parse("2026-12-07T12:00:00.000Z");
+    const lease = { roomId: "old", sessionDirectory };
+    expect(await isStaleCheckoutLease({ ...lease, createdAt: "2026-12-07T11:59:30.000Z" }, now)).toBe(false);
+    expect(await isStaleCheckoutLease({ ...lease, createdAt: "2026-12-07T11:00:00.000Z" }, now)).toBe(true);
+    expect(await isStaleCheckoutLease({ ...lease, createdAt: "not a date" }, now)).toBe(false);
+    expect(await isStaleCheckoutLease({ ...lease, createdAt: "2026-12-07T11:00:00.000Z", pid: process.pid }, now)).toBe(false);
   });
 });
 

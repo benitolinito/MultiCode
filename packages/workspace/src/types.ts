@@ -33,6 +33,8 @@ export interface DirectCheckoutLease {
   nonce: string;
   createdAt: string;
   path: string;
+  /** The host process holding the lease, so a lease left by a crashed host can be reclaimed. */
+  pid?: number;
 }
 
 export interface DirectHostedWorkspace {

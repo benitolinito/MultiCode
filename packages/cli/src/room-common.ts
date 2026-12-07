@@ -12,7 +12,7 @@ import {
   type DirectHostedWorkspace,
 } from "@multicode/workspace";
 import { type AgentLaunchOptions } from "./agent.js";
-import { out } from "./output.js";
+import { err, out } from "./output.js";
 import { decodeUiInput, uiEventsEnabled } from "./ui-events.js";
 
 export const execFileAsync = promisify(execFile);
@@ -50,7 +50,11 @@ export async function prepareRoom(dryRun = false, includeSensitive = false): Pro
 }
 
 export async function prepareHostedWorkspace(roomId: string): Promise<DirectHostedWorkspace> {
-  const room = await prepareDirectHostedWorkspace({ cwd: process.cwd(), roomId });
+  const room = await prepareDirectHostedWorkspace({
+    cwd: process.cwd(),
+    roomId,
+    onStaleLease: (previous) => console.error(err.warning(`Took over this checkout from room ${previous}, which ended without releasing it.`)),
+  });
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
   return room;
@@ -107,11 +111,11 @@ export function installStopHandlers(stop: () => Promise<void>): () => void {
     stopping = true;
     void stop();
   };
-  process.once("SIGINT", handler);
-  process.once("SIGTERM", handler);
+  // SIGHUP arrives when the terminal window or tab is closed; without it the room would exit without releasing the checkout.
+  const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.once(signal, handler);
   return () => {
-    process.removeListener("SIGINT", handler);
-    process.removeListener("SIGTERM", handler);
+    for (const signal of signals) process.removeListener(signal, handler);
   };
 }
 

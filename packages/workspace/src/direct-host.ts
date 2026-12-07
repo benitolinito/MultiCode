@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
@@ -24,6 +25,8 @@ export async function prepareDirectHostedWorkspace(options: {
   cwd: string;
   roomId: string;
   dataDirectory?: string;
+  /** Called when the checkout was leased by a room that is no longer running and the lease was reclaimed. */
+  onStaleLease?: (roomId: string) => void;
 }): Promise<DirectHostedWorkspace> {
   const repository = await inspectDirectCheckout({ cwd: options.cwd });
   const roomId = sanitizeRoomId(options.roomId);
@@ -42,6 +45,7 @@ export async function prepareDirectHostedWorkspace(options: {
       repository,
       roomId,
       sessionDirectory,
+      ...(options.onStaleLease ? { onStaleLease: options.onStaleLease } : {}),
     });
     // Close the preflight-to-lease race before creating any checkpoint from the
     // checkout. Cooperative room writers now see the lease and must stand down.
@@ -136,10 +140,42 @@ export async function cleanupLegacyHostedWorkspace(options: {
   return { repositoryRoot: marker.repositoryRoot, sharedPath: marker.sharedPath, agentPath: marker.agentPath };
 }
 
+/** Whether a process is running (one we may not signal still counts). */
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** Whether a room's control socket accepts connections; undecided after a second counts as yes. */
+function controlSocketAnswers(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(socketPath);
+    const finish = (answer: boolean) => { clearTimeout(timer); socket.destroy(); resolve(answer); };
+    const timer = setTimeout(() => finish(true), 1_000);
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+/**
+ * Whether a checkout lease belongs to a room that is no longer running, so a
+ * new room may take the checkout over. A lease whose host process is alive is
+ * never stale. Leases written before hosts recorded their process are stale
+ * once they are a few minutes old and their room's control socket is gone.
+ */
+export async function isStaleCheckoutLease(existing: Record<string, unknown>, now = Date.now()): Promise<boolean> {
+  if (typeof existing.pid === "number" && Number.isInteger(existing.pid) && existing.pid > 0) return !processAlive(existing.pid);
+  const created = Date.parse(String(existing.createdAt));
+  if (!Number.isFinite(created) || now - created < 2 * 60_000) return false;
+  if (typeof existing.roomId !== "string" || typeof existing.sessionDirectory !== "string") return false;
+  const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\multicode-${existing.roomId}` : path.join(existing.sessionDirectory, "daemon.sock");
+  return !await controlSocketAnswers(socketPath);
+}
+
 export async function acquireDirectCheckoutLease(options: {
   repository: RepositoryInfo & { initialTree: string };
   roomId: string;
   sessionDirectory: string;
+  onStaleLease?: (roomId: string) => void;
 }): Promise<DirectCheckoutLease> {
   const commonDirectory = await realpath(path.resolve(options.repository.root, await git(options.repository.root, ["rev-parse", "--git-common-dir"])));
   const leaseDirectory = path.join(commonDirectory, "multicode");
@@ -155,20 +191,30 @@ export async function acquireDirectCheckoutLease(options: {
     nonce: randomBytes(32).toString("base64url"),
     createdAt: new Date().toISOString(),
     path: leasePath,
+    pid: process.pid,
   };
   let handle;
-  try {
-    handle = await open(leasePath, "wx", 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      handle = await open(leasePath, "wx", 0o600);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let owner = "another room";
+      let existing: Record<string, unknown> | undefined;
       try {
-        const existing = JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>;
+        existing = JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>;
         if (typeof existing.roomId === "string") owner = `room ${existing.roomId}`;
+        if (typeof existing.pid === "number") owner += ` (process ${existing.pid})`;
       } catch { /* Preserve an invalid lease for explicit recovery instead of deleting it. */ }
-      throw new Error(`Checkout is already leased by ${owner}; stop or recover that room before continuing`);
+      // A host that crashed or had its terminal closed can leave its lease behind; take it over once.
+      if (attempt === 0 && existing && await isStaleCheckoutLease(existing)) {
+        await rm(leasePath, { force: true });
+        if (typeof existing.roomId === "string") options.onStaleLease?.(existing.roomId);
+        continue;
+      }
+      throw new Error(`Checkout is already in use by ${owner}. Stop that room first; if it is no longer running, delete ${leasePath}.`);
     }
-    throw error;
   }
   try {
     await handle.writeFile(JSON.stringify(lease, null, 2));
