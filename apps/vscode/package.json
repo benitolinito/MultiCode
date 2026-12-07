@@ -2,7 +2,7 @@
   "name": "multicode-vscode",
   "displayName": "MultiCode — Shared Codex & Claude Sessions",
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
-  "version": "0.4.15",
+  "version": "0.4.16",
   "private": true,
   "publisher": "benitolinito1",
   "license": "MIT",

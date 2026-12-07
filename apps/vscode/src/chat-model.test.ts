@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 
@@ -316,6 +316,28 @@ describe("ChatModel", () => {
     expect(reasoning).toEqual([
       expect.objectContaining({ id: "reasoning:turn", text: "Inspecting files\n\nChecking tests", status: "running" }),
     ]);
+  });
+
+  it("labels thinking with a headline and the time spent thinking", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-07T12:00:00.000Z") });
+    try {
+      const model = new ChatModel();
+      model.handle(welcome());
+      const reasoning = () => model.snapshot().timeline.find((item) => item.kind === "reasoning");
+      model.handle({ type: "agent.event", event: { type: "agent.reasoning.delta", threadId: "t", turnId: "turn", itemId: "r1", text: "**Inspecting the lease**\n\nIt has no pid." } });
+      expect(reasoning()).toMatchObject({ headline: "Inspecting the lease", status: "running" });
+      expect(reasoning()?.durationMs).toBeUndefined();
+      vi.advanceTimersByTime(3_000);
+      model.handle({ type: "agent.event", event: { type: "agent.reasoning.completed", threadId: "t", turnId: "turn", itemId: "r1", text: "" } });
+      vi.advanceTimersByTime(10_000);
+      model.handle({ type: "agent.event", event: { type: "agent.reasoning.delta", threadId: "t", turnId: "turn", itemId: "r2", text: "**Planning the fix**" } });
+      vi.advanceTimersByTime(2_000);
+      model.handle({ type: "agent.event", event: { type: "agent.reasoning.completed", threadId: "t", turnId: "turn", itemId: "r2", text: "**Planning the fix**" } });
+      // Thinking took 5s of the 15s: the command in between isn't counted.
+      expect(reasoning()).toMatchObject({ headline: "Planning the fix", status: "completed", durationMs: 5_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps nonfatal room errors from breaking the connection or flooding the timeline", () => {

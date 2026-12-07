@@ -374,5 +374,6 @@ export type RoomServerMessage =
 
 export * from "./alerts.js";
 export * from "./pipe.js";
+export * from "./reasoning.js";
 export * from "./session.js";
 export * from "./usage.js";

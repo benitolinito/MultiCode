@@ -330,7 +330,11 @@ export function chatViewScript(squareLogoUri: string): string {
       return { ...presentation, detail: title === 'Shell command' ? value : (value || title) };
     };
     const stepPresentation = (item, running) => {
-      if (item.kind === 'reasoning') return { glyph: 'thinking', category: 'thinking', label: running ? 'Thinking' : 'Thought' };
+      // Like Codex, say what the agent is thinking about; like Claude Code, keep the thought itself folded away.
+      if (item.kind === 'reasoning') {
+        const label = item.headline ? (running ? item.headline + '…' : 'Thought · ' + item.headline) : (running ? 'Thinking' : 'Thought');
+        return { glyph: 'thinking', category: 'thinking', label };
+      }
       if (item.id.startsWith('tool:')) return toolPresentation(item, running);
       return commandPresentation(item.command, running);
     };

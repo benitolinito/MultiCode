@@ -188,7 +188,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 

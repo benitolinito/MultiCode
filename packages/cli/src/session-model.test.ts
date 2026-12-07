@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
-import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, ownUsage, shellCommand, type SessionState } from "./session-model.js";
+import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, shellCommand, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -77,6 +77,20 @@ describe("session model", () => {
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 5_000 }], promptLimit: 5 });
     expect(state.transcript).toHaveLength(before + 1);
     expect(availableCommands(state).map((command) => command.name)).toEqual(expect.arrayContaining(["/usage", "/limit", "/pr"]));
+  });
+
+  it("folds a finished thought to its headline and how long it took", () => {
+    let state = initialSession();
+    state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: "**Planning the fix**\n\nRelease the lease" }, 1_000);
+    expect(state.thinking).toMatchObject({ itemId: "r", startedAt: 1_000 });
+    state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: " on SIGHUP." }, 5_000);
+    state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r", text: "" }, 13_000);
+    expect(state.thinking).toBeUndefined();
+    expect(latestThinking(state)).toMatchObject({ kind: "thinking", headline: "Planning the fix", durationMs: 12_000, text: "**Planning the fix**\n\nRelease the lease on SIGHUP." });
+    // A thought that arrives whole has no measurable duration.
+    state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r2", text: "Checking the tests." }, 14_000);
+    expect(latestThinking(state)).toMatchObject({ headline: "Checking the tests" });
+    expect(latestThinking(state)?.durationMs).toBeUndefined();
   });
 
   it("shows the command a login shell wraps", () => {

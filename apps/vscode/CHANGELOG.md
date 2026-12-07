@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.4.16
+
+- Thinking now says what the agent is thinking about. While it thinks, the step reads like "Planning the fix…"; afterwards it folds to "Thought · Planning the fix" with the time spent thinking. Click it to read the whole thought. The terminal UI matches: "✻ Thought for 12s · Planning the fix", with `/thinking` to print the latest thought in full.
+
 ## 0.4.15
 
 - Hosting no longer gets stuck on "Checkout is already leased" after a room ends unexpectedly, such as when its terminal is closed. Closing the terminal now releases the checkout, and a new room takes over a checkout whose previous room is no longer running.

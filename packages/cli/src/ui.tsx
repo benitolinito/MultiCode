@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
-import { describeUsage, formatCost, promptCount, formatTokens, roomAlert, usageTotals, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
+import { describeUsage, formatCost, promptCount, formatTokens, reasoningHeadline, roomAlert, usageTotals, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
 import { agentExecutable } from "./agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
@@ -14,6 +14,7 @@ import {
   availableCommands,
   can,
   initialSession,
+  latestThinking,
   ownUsage,
   roleName,
   type PendingApproval,
@@ -293,14 +294,12 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
         </Box>
       );
     case "thinking": {
-      const { lines, hidden } = outputPreview(item.text, false, 3);
+      // Folded to one line, as in Claude Code; /thinking prints the whole thought.
+      const heading = `${item.full ? "Thinking" : "Thought"}${item.durationMs !== undefined ? ` for ${formatDuration(item.durationMs)}` : ""}${item.headline ? ` · ${item.headline}` : ""}`;
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box><Gutter symbol="✻" dim /><Text dimColor italic>Thinking</Text></Box>
-          <Box paddingLeft={2} flexDirection="column">
-            {lines.map((line, index) => <Text key={index} dimColor italic>{truncate(line, width - 4)}</Text>)}
-            {hidden ? <Text dimColor>… {hidden} more line{hidden === 1 ? "" : "s"}</Text> : null}
-          </Box>
+          <Box><Gutter symbol="✻" dim /><Text dimColor italic wrap="truncate-end">{heading}</Text></Box>
+          {item.full ? <Box paddingLeft={2}><Text dimColor>{renderTerminalMarkdown(item.text)}</Text></Box> : null}
         </Box>
       );
     }
@@ -403,6 +402,20 @@ function ParticipantLine({ participant, self }: { participant: RoomParticipant; 
 function Spinner({ color = "cyan" }: { color?: string }): React.JSX.Element {
   const { frame } = useAnimation({ interval: 90 });
   return <Text color={color}>{spinnerFrames[frame % spinnerFrames.length]}</Text>;
+}
+
+/** "✻ Planning the fix… (8s)": what the agent is thinking about, as Codex shows it. */
+function ThinkingLine({ thinking }: { thinking: NonNullable<SessionState["thinking"]> }): React.JSX.Element {
+  const { time } = useAnimation({ interval: 1_000 });
+  void time;
+  const headline = reasoningHeadline(thinking.text, true);
+  const elapsed = Date.now() - thinking.startedAt;
+  return (
+    <Box marginTop={1}>
+      <Gutter symbol="✻" dim />
+      <Text dimColor italic wrap="truncate-end">{headline ? `${headline}…` : "Thinking…"} ({elapsed < 1_000 ? "0s" : formatDuration(elapsed)})</Text>
+    </Box>
+  );
 }
 
 function WorkingLine({ state, canStop }: { state: SessionState; canStop: boolean }): React.JSX.Element {
@@ -702,6 +715,11 @@ export function InteractiveCli({
     switch (command.name) {
       case "/help": local({ kind: "help", commands }); return;
       case "/participants": local({ kind: "participants", participants: session.participants, ...(session.selfId ? { selfId: session.selfId } : {}) }); return;
+      case "/thinking": {
+        const thought = latestThinking(session);
+        if (thought) local({ ...thought, full: true }); else setNotice("The agent hasn't thought out loud yet.");
+        return;
+      }
       case "/usage": local({ kind: "usage", usage: session.usage, promptLimit: session.promptLimit }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite }); return;
       case "/quit": leave(); return;
@@ -927,12 +945,7 @@ export function InteractiveCli({
                 <Box flexGrow={1}><Text>{renderTerminalMarkdown(message.text)}</Text></Box>
               </Box>
             ))}
-            {session.thinking ? (
-              <Box marginTop={1}>
-                <Gutter symbol="✻" dim />
-                <Text dimColor italic wrap="truncate-end">Thinking… {session.thinking.text.trim().split("\n").pop()}</Text>
-              </Box>
-            ) : null}
+            {session.thinking ? <ThinkingLine thinking={session.thinking} /> : null}
             {session.tools.map((tool) => {
               const last = outputPreview(tool.output, true, 1).lines[0];
               return (

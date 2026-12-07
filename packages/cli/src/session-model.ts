@@ -1,6 +1,7 @@
 import {
   canonicalRoomCode,
   promptCount,
+  reasoningHeadline,
   type AgentConfig,
   type AgentEvent,
   type AgentQuestion,
@@ -21,7 +22,8 @@ export type TranscriptItem = Distribute<
   | { kind: "invite"; token: string; command: string; localOnly?: boolean }
   | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
   | { kind: "message"; text: string }
-  | { kind: "thinking"; text: string }
+  /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
+  | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
   | { kind: "tool"; name: string; detail: string; status: ToolStatus; output: string; durationMs?: number }
   | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped"; text: string }
   | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
@@ -52,7 +54,7 @@ export interface SessionState {
   activePrompt: QueuedPrompt | null;
   turnStartedAt?: number;
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
-  thinking?: { itemId: string; text: string };
+  thinking?: { itemId: string; text: string; startedAt: number };
   tools: RunningTool[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -72,6 +74,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/undo", description: "Undo the files the agent changed in its last turn", hostOnly: true },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
+  { name: "/thinking", description: "Show the agent's latest thinking in full" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", hostOnly: true },
   { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", hostOnly: true },
@@ -244,12 +247,18 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const next = { ...state, streaming: state.streaming.filter((item) => item.itemId !== event.itemId) };
       return text ? append(next, { kind: "message", text }) : next;
     }
-    case "agent.reasoning.delta":
-      return { ...state, thinking: { itemId: event.itemId, text: (state.thinking?.itemId === event.itemId ? state.thinking.text : "") + event.text } };
+    case "agent.reasoning.delta": {
+      const same = state.thinking?.itemId === event.itemId ? state.thinking : undefined;
+      return { ...state, thinking: { itemId: event.itemId, text: (same?.text ?? "") + event.text, startedAt: same?.startedAt ?? now } };
+    }
     case "agent.reasoning.completed": {
-      const text = (event.text || (state.thinking?.itemId === event.itemId ? state.thinking.text : "")).trim();
+      const same = state.thinking?.itemId === event.itemId ? state.thinking : undefined;
+      const text = (event.text || same?.text || "").trim();
       const { thinking: _done, ...next } = state;
-      return text ? append(next, { kind: "thinking", text }) : next;
+      if (!text) return next;
+      const headline = reasoningHeadline(text);
+      const durationMs = same ? now - same.startedAt : undefined;
+      return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
     }
     case "command.started":
       return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
@@ -384,6 +393,15 @@ export function roleName(participant: RoomParticipant): string {
 
 function roleSuffix(participant: RoomParticipant): string {
   return ` as ${roleName(participant).replace(/^(the|a) /, "")}`;
+}
+
+/** The newest finished thought, to show in full. */
+export function latestThinking(state: Pick<SessionState, "transcript">): Extract<TranscriptItem, { kind: "thinking" }> | undefined {
+  for (let index = state.transcript.length - 1; index >= 0; index -= 1) {
+    const item = state.transcript[index];
+    if (item?.kind === "thinking") return item;
+  }
+  return undefined;
 }
 
 /** This person's usage, for the status line. */

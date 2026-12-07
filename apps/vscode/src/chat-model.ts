@@ -1,4 +1,4 @@
-import { describeUsage, promptCount, roomAlert, usageTotals } from "@multicode/protocol";
+import { describeUsage, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
@@ -16,6 +16,8 @@ export interface TimelineItem {
   turnId?: string;
   command?: string;
   durationMs?: number;
+  /** For thinking: a short headline, such as "Planning the fix". */
+  headline?: string;
   authorId?: string;
   approval?: {
     requestId: string | number;
@@ -36,7 +38,7 @@ export interface TimelineItem {
   };
 }
 
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "authorId" | "changes">>;
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes">>;
 
 export interface ParticipantView {
   name: string;
@@ -94,7 +96,7 @@ export class ChatModel {
   private agentConfig: AgentConfig | undefined;
   private selfId: string | undefined;
   private readonly timeline: TimelineItem[] = [];
-  private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean }>();
+  private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
   private readonly turnStartedAt = new Map<string, string>();
   private lastCompletedTurnId: string | undefined;
   private readonly undoneTurnIds = new Set<string>();
@@ -512,7 +514,7 @@ export class ChatModel {
         this.activePrompt = undefined;
         this.lastCompletedTurnId = event.turnId;
         for (const reasoning of this.reasoningItems.values()) {
-          if (reasoning.turnId === event.turnId) reasoning.completed = true;
+          if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: Date.now() });
         }
         this.renderReasoning(event.turnId, new Date().toISOString());
         this.turnStartedAt.delete(event.turnId);
@@ -554,10 +556,13 @@ export class ChatModel {
 
   private updateReasoning(turnId: string, itemId: string, text: string, completed: boolean): void {
     const current = this.reasoningItems.get(itemId);
+    const now = Date.now();
     this.reasoningItems.set(itemId, {
       turnId,
       text: completed ? (text || current?.text || "") : `${current?.text ?? ""}${text}`,
       completed,
+      startedAt: current?.startedAt ?? now,
+      ...(completed ? { finishedAt: current?.finishedAt ?? now } : {}),
     });
     this.renderReasoning(turnId);
   }
@@ -567,17 +572,23 @@ export class ChatModel {
     if (!items.length) return;
     const text = items.map((item) => item.text.trim()).filter(Boolean).join("\n\n");
     const startedAt = this.turnStartedAt.get(turnId);
+    const done = items.every((item) => item.completed);
+    const headline = reasoningHeadline(text, !done);
+    // Time spent thinking, not counting the tool calls between thoughts.
+    const durationMs = done ? items.reduce((total, item) => total + Math.max(0, (item.finishedAt ?? item.startedAt) - item.startedAt), 0) : undefined;
     this.upsert(
       `reasoning:${turnId}`,
       "reasoning",
       text,
       "Thinking",
-      items.every((item) => item.completed) ? "completed" : "running",
+      done ? "completed" : "running",
       undefined,
       {
         turnId,
         ...(startedAt ? { startedAt } : {}),
         ...(finishedAt ? { finishedAt } : {}),
+        ...(headline ? { headline } : {}),
+        ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}),
       },
     );
   }

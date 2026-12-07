@@ -108,6 +108,22 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("shows what the agent is thinking about, folds the thought, and prints it in full on /thinking", async () => {
+    const { child, instance } = await startHost();
+    const reasoning = (type: "agent.reasoning.delta" | "agent.reasoning.completed", text: string) =>
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type, threadId: "t", turnId: "u", itemId: "r", text } } });
+    reasoning("agent.reasoning.delta", "**Planning the fix**\n\nRelease the lease when the terminal closes.");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Planning the fix… (0s)"));
+    reasoning("agent.reasoning.completed", "");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Thought · Planning the fix"));
+    expect(instance.lastFrame()).not.toContain("Release the lease");
+    instance.stdin.write("/thinking");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Show the agent's latest thinking"));
+    instance.stdin.write("\r");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Release the lease when the terminal closes."));
+    instance.cleanup();
+  });
+
   it("suggests slash commands and runs local ones", async () => {
     const { instance } = await startHost();
     instance.stdin.write("/pa");

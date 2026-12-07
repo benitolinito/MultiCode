@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUsage, formatCost, formatTokens, mentions, parsePromptLimit, roomAlert, usageTotals, type AlertContext, type QueuedPrompt } from "./index.js";
+import { describeUsage, formatCost, formatTokens, mentions, parsePromptLimit, reasoningHeadline, roomAlert, usageTotals, type AlertContext, type QueuedPrompt } from "./index.js";
 
 const prompt = (participantId: string, text: string, submittedAt = "2026-12-07T12:00:00.000Z"): QueuedPrompt => ({ promptId: text, participantId, participantName: participantId === "me" ? "Grace" : "Ada", text, submittedAt });
 const now = Date.parse("2026-12-07T12:01:00.000Z");
@@ -60,5 +60,24 @@ describe("usage", () => {
     expect(parsePromptLimit(undefined)).toBeNull();
     expect(() => parsePromptLimit("2.5")).toThrow(/whole number/);
     expect(() => parsePromptLimit("lots")).toThrow(/whole number/);
+  });
+});
+
+describe("reasoning headlines", () => {
+  it("uses the newest bold title of a Codex reasoning summary", () => {
+    expect(reasoningHeadline("**Inspecting the repository**\n\nI'll look around.\n\n**Planning the fix**\n\nThe lease is stale.")).toBe("Planning the fix");
+  });
+
+  it("uses the first sentence of the newest paragraph of Claude's thinking", () => {
+    expect(reasoningHeadline("The user wants a fix.\n\nLet me check `direct-host.ts` first. Then the tests.")).toBe("Let me check direct-host.ts first");
+    expect(reasoningHeadline("I need to look at how the host releases its checkout lease when the terminal closes and the process gets SIGHUP"))
+      .toBe("I need to look at how the host releases its checkout lease…");
+    expect(reasoningHeadline("  ")).toBeUndefined();
+  });
+
+  it("skips a sentence that is still being written", () => {
+    expect(reasoningHeadline("Reading the tests.\n\nNow let me che", true)).toBe("Reading the tests");
+    expect(reasoningHeadline("Now let me che", true)).toBeUndefined();
+    expect(reasoningHeadline("Now let me check the lease.", true)).toBe("Now let me check the lease");
   });
 });
