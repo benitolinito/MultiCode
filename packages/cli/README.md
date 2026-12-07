@@ -24,5 +24,5 @@ multicode join <full-room-token>
 
 Share the complete invitation token, including the secret after the dot.
 
-See the [project documentation](https://github.com/benitolinito/idkbro#readme)
+See the [project documentation](https://github.com/benitolinito/MultiCode#readme)
 for setup, VS Code integration, and self-hosting instructions.

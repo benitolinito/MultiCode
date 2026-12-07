@@ -1,7 +1,5 @@
 # MultiCode
 
-> Shared-change test: **If you can read this, the README update reached the other user.** (September 1, 2026)
-
 MultiCode lets a team co-prompt one Codex or Claude session running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
 
 The public relay defaults to `wss://multicode-relay.blin97198.workers.dev`, so the normal workflow uses short room codes instead of network configuration or accounts.
@@ -22,12 +20,12 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 - Prompts from all participants execute through one FIFO queue. Any participant with prompter access can edit, remove, or steer any queued prompt, including one submitted by the host.
 - The selected agent runs directly in the host checkout, so its changes appear there immediately.
 - VS Code participants receive the host's published file tree in a separate MultiCode-managed mirror; their existing folders are never overwritten.
-- The public relay sees the room locator, connection times, and encrypted frame sizes. It does not see names, roles, prompts, agent output, approvals, previews, proposals, or workspace contents.
+- The public relay sees the room locator, connection times, and encrypted frame sizes. It does not see names, roles, prompts, agent output, approvals, previews, or workspace contents.
 - Direct (`multicode room host --local`) rooms use the same encrypted session, without a relay.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) 22.5 or newer (the session journal uses the built-in SQLite API in WAL mode)
+- [Node.js](https://nodejs.org/) 22.5 or newer
 - Hosting: Git, either an authenticated Codex CLI or the Claude CLI with an Anthropic API key, and a repository with at least one commit
 - VS Code: version 1.96 or newer
 - Joining: VS Code or Node.js; no repository clone or agent installation is required
@@ -41,7 +39,7 @@ ext install benitolinito1.multicode-vscode
 ```
 
 Download the latest packaged extension from
-[GitHub Releases](https://github.com/benitolinito/idkbro/releases/latest), or
+[GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest), or
 build and install it from this checkout:
 
 ```bash
@@ -96,8 +94,8 @@ Settings are available for the default agent, agent executable paths, participan
 ## CLI setup
 
 ```bash
-git clone https://github.com/benitolinito/idkbro
-cd idkbro
+git clone https://github.com/benitolinito/MultiCode
+cd MultiCode
 npm install
 npm run build
 npm link --workspace @multicode/cli
@@ -169,7 +167,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, and `/proposal show|retry|discard`.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, and `/approve <request> accept|decline|cancel`.
 
 The same controls are available as authenticated thin-client commands:
 
@@ -182,7 +180,6 @@ multicode revert <path> --session <room-id>    # discard one file's uncommitted 
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
-multicode proposal show|resolve|discard --session <room-id>
 multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>
 ```
@@ -217,10 +214,9 @@ On the free plan, Durable Objects allow 100,000 requests a day, and each WebSock
 The Node relay in `packages/relay` runs anywhere Docker does. The included deployment is a separate Compose project: nginx serves the website at `/` and forwards the relay routes, published only on loopback so a tunnel (for example Cloudflare Tunnel) or reverse proxy can provide TLS.
 
 ```bash
-git clone https://github.com/benitolinito/idkbro ~/multicode-relay
+git clone https://github.com/benitolinito/MultiCode ~/multicode-relay
 cd ~/multicode-relay
-cp deploy/.env.example deploy/.env
-# Edit deploy/.env and replace the database password.
+cp deploy/.env.example deploy/.env   # optional limits
 
 docker compose -f deploy/compose.yaml up -d --build
 curl http://127.0.0.1:7337/health
@@ -232,19 +228,17 @@ curl http://127.0.0.1:7337/health
 
 Update with `git pull && docker compose -f deploy/compose.yaml up -d --build`; stop with `docker compose -f deploy/compose.yaml down`. Logs are one JSON object per line (`docker compose -f deploy/compose.yaml logs -f relay`) and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it.
 
-PostgreSQL stores only room open and close times and a hash of the opening IP. It is relay infrastructure, configured once by the operator; people who host or join rooms never need it. The relay uses Cloudflare's `CF-Connecting-IP` header for the per-IP limit and falls back to the socket address outside Cloudflare. Optional limits in `deploy/.env`:
+The relay keeps no database and stores nothing. It uses Cloudflare's `CF-Connecting-IP` header for the per-IP limit and falls back to the socket address outside Cloudflare. Optional limits in `deploy/.env`:
 
 ```dotenv
 MULTICODE_MAX_ROOMS=100
 MULTICODE_ROOMS_PER_IP=5
 MULTICODE_MAX_PARTICIPANTS_PER_ROOM=32
 TZ=America/New_York
-MULTICODE_POSTGRES_USER=multicode
-MULTICODE_POSTGRES_PASSWORD=use-a-long-random-secret
 ```
 
 > [!IMPORTANT]
-> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode. The old `multicode_relay_events` table is no longer written and can be dropped.
+> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode. The relay no longer uses PostgreSQL; an existing `multicode-postgres` container and volume can be removed.
 
 The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 
@@ -301,7 +295,7 @@ the same version only produce temporary Actions artifacts.
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `@multicode/cli`            | Host daemon/controller and authenticated thin-client commands                                        |
 | `@multicode/protocol`       | Shared schemas and event types                                                                       |
-| `@multicode/session-core`   | Host-local transaction journal, recovery state, and authenticated IPC                                 |
+| `@multicode/session-core`   | The host's room secret and the authenticated local socket for CLI and VS Code control                |
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
@@ -313,10 +307,9 @@ the same version only produce temporary Actions artifacts.
 - Claude requires an external Claude CLI. Platform-specific Claude binaries are not bundled in the VSIX yet.
 - Claude subscription login is a personal-use option only; shared or distributed use needs API keys unless Anthropic has approved otherwise.
 - Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.
-- Only one regular agent turn or pending proposal is allowed at a time.
+- Only one agent turn runs at a time; other prompts wait in the queue.
 - The host device must remain online. A transient host relay connection can resume, but rooms do not survive the host device being offline.
 - Participant mirrors are view-oriented; edits made inside a mirror are preserved locally but pause further synchronization instead of changing the host.
 - Encrypted workspace mirrors are limited to 32 MiB per checkpoint and do not materialize ignored dependency directories or nested submodule checkouts.
-- Conflict resolution is host-driven: reviewers inspect the encrypted proposal, and the host resolves the local files before retrying.
-- Relay process restarts are not persisted as live WebSocket rooms; host-local authoritative state and acknowledged edits remain recoverable from SQLite.
+- A relay restart drops every connection. Hosts resume their rooms within 30 seconds; a room whose host does not return closes.
 - The invitation secret is the room's only key: anyone holding the complete token can join until the room ends, and there is no forward secrecy if a token leaks later. Start a new room to revoke access.

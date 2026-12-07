@@ -1,35 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { controllerActionSchema, parseApprovalRequestId, roomClientMessageSchema, roomEventSchema, sessionHelloSchema, workspaceDiffSchema } from "./index.js";
+import { checkpointChunkBytes, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
-  it("accepts a valid append-only event", () => {
-    const result = roomEventSchema.safeParse({
-      eventId: "evt_1",
-      roomId: "room_1",
-      sequenceNumber: null,
-      eventType: "prompt.proposed",
-      actorId: "user_1",
-      actorType: "human",
-      timestamp: "2026-08-19T12:00:00.000Z",
-      payload: { text: "Add a regression test" },
-    });
-
-    expect(result.success).toBe(true);
-  });
-
-  it("requires a positive controller epoch", () => {
-    const result = controllerActionSchema.safeParse({
-      type: "prompt.dispatch",
-      actionId: "action_1",
-      promptId: "prompt_1",
-      text: "Continue",
-      controllerId: "user_1",
-      controllerEpoch: 0,
-    });
-
-    expect(result.success).toBe(false);
-  });
-
   it("preserves numeric approval request IDs across CLI input", () => {
     expect(parseApprovalRequestId("91")).toBe(91);
     expect(parseApprovalRequestId("approval-91")).toBe("approval-91");
@@ -72,5 +44,20 @@ describe("room protocol", () => {
       deletions: 5,
       files: [{ path: "apps/vscode/src/chat-view.ts", additions: 6, deletions: 5 }],
     })).toMatchObject({ additions: 6, deletions: 5, files: [{ path: "apps/vscode/src/chat-view.ts" }] });
+  });
+
+  it("bounds checkpoint chunks and accepts explicit late-join requests", () => {
+    expect(workspaceCheckpointDescriptorSchema.parse({
+      sequence: 1,
+      baseCommit: "base",
+      commit: "checkpoint",
+      ref: "refs/multicode/checkpoints/room",
+      bundleBytes: checkpointChunkBytes,
+      bundleHash: "a".repeat(64),
+      chunkCount: 1,
+      createdAt: new Date().toISOString(),
+    }).chunkCount).toBe(1);
+    expect(workspaceCheckpointChunkSchema.safeParse({ sequence: 1, index: 0, data: "a".repeat(checkpointChunkBytes * 2) }).success).toBe(false);
+    expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 1 }).type).toBe("workspace.checkpoint.request");
   });
 });

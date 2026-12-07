@@ -20,7 +20,7 @@ import {
   type WorkspaceCheckpointDescriptor,
   type WorkspaceDiff,
 } from "@multicode/protocol";
-import { workspaceCheckpointDescriptor } from "../transport.js";
+import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
 
 /**
  * Carries opaque frames between the host and its participants: through the

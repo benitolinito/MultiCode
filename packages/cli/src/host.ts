@@ -22,7 +22,7 @@ import { RoomHost } from "./room/room-host.js";
 import { DirectTransport, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
-import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, transportKey } from "./transport.js";
+import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, transportKey } from "./checkpoint-transfer.js";
 
 /** Run an agent in the current workspace without a shared room. */
 export async function createRoom(options: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
@@ -156,7 +156,7 @@ export async function hostRoom(options: HostRoomOptions): Promise<void> {
     const ipcToken = await writeSessionToken(path.join(hosted.sessionDirectory, "token"));
     const ipc = new LocalIpcServer(ipcToken, async (payload) => {
       const request = payload as { type?: string; mode?: unknown; text?: string; model?: string; effort?: string; participantId?: string; capabilities?: Capability[]; requestId?: string | number; decision?: unknown; answers?: AgentInputAnswers | null };
-      if (request.type === "status") return { roomId, mode: relay ? "remote" : "local", workspacePath, participants: room.participants(), pendingProposal: null, ...(relay ? { relayConnected: relay.connected } : {}) };
+      if (request.type === "status") return { roomId, mode: relay ? "remote" : "local", workspacePath, participants: room.participants(), ...(relay ? { relayConnected: relay.connected } : {}) };
       if (request.type === "prompt" && request.text) {
         room.submitHostPrompt(request.text, { ...(typeof request.model === "string" ? { model: request.model } : {}), ...(typeof request.effort === "string" ? { effort: request.effort } : {}) });
         return { queued: true };
@@ -167,7 +167,6 @@ export async function hostRoom(options: HostRoomOptions): Promise<void> {
       if (request.type === "approval.resolve" && request.requestId !== undefined && isApprovalDecision(request.decision)) { await adapter.resolveApproval(request.requestId, request.decision); return { resolved: true }; }
       if (request.type === "input.resolve" && typeof request.requestId === "string") { await adapter.resolveInput(request.requestId, request.answers ?? null); return { resolved: true }; }
       if (request.type === "capabilities" && request.participantId && request.capabilities) { room.setParticipantCapabilities(request.participantId, request.capabilities); return { updated: true }; }
-      if (request.type === "proposal.discard" || request.type === "proposal.retry") throw new Error("Direct rooms do not create merge proposals");
       throw new Error("Unsupported session command");
     });
     await ipc.listen(process.platform === "win32" ? `\\\\.\\pipe\\multicode-${roomId}` : path.join(hosted.sessionDirectory, "daemon.sock"));
@@ -271,7 +270,6 @@ export async function hostRoom(options: HostRoomOptions): Promise<void> {
         setCapability(participant, capabilityCommand[3] as Capability, capabilityCommand[1] === "grant");
         return;
       }
-      if (text.startsWith("/proposal")) { console.error(err.muted("Direct rooms do not create merge proposals.")); return; }
       room.submitHostPrompt(text);
     });
     cleanupSignals = installStopHandlers(async () => {

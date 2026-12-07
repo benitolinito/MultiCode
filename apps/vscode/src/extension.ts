@@ -523,10 +523,6 @@ class MultiCodeController implements vscode.Disposable {
     }, 10_000);
   }
 
-  async openProposal(): Promise<void> {
-    await this.collaboration.showProposal();
-  }
-
   async openPreview(): Promise<void> { await this.collaboration.showPreview(); }
 
   dispose(): void {
@@ -1004,7 +1000,6 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("multicode.forgetClaudeApiKey", () => controller.forgetClaudeApiKey()),
     vscode.commands.registerCommand("multicode.selectClaudeMode", () => controller.selectClaudeMode()),
     vscode.commands.registerCommand("multicode.stop", () => controller.stop()),
-    vscode.commands.registerCommand("multicode.openProposal", () => controller.openProposal()),
     vscode.commands.registerCommand("multicode.openPreview", () => controller.openPreview()),
   );
 }

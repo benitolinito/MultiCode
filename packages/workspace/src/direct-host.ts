@@ -4,7 +4,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
 import { git, inspectRepository, sanitizeRoomId, tree } from "./git.js";
-import { verifyOwnedHostWorktrees } from "./merge.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace, type RepositoryInfo } from "./types.js";
 
 export async function inspectDirectCheckout(options: { cwd: string; expectedBaseCommit?: string }): Promise<RepositoryInfo & { initialTree: string }> {
@@ -178,4 +177,28 @@ export async function acquireDirectCheckoutLease(options: {
     await handle.close();
   }
   return lease;
+}
+
+/** Refuse to touch worktrees unless their marker proves MultiCode created them for this room. */
+async function verifyOwnedHostWorktrees(sharedPath: string, agentPath: string, roomId: string): Promise<void> {
+  const shared = await realpath(sharedPath); const agent = await realpath(agentPath); const sessionDirectory = path.dirname(agent); const markerPath = path.join(sessionDirectory, ".multicode-session.json");
+  if (path.basename(agent) !== "agent") throw new Error("Refusing destructive operation outside a MultiCode-owned agent worktree");
+  const marker = JSON.parse(await readFile(markerPath, "utf8")) as Record<string, unknown>;
+  const validNonce = typeof marker.creationNonce === "string" && marker.creationNonce.length >= 32;
+  const validV2 = marker.version === 2
+    && path.dirname(shared) === sessionDirectory
+    && path.basename(shared) === "shared"
+    && marker.sharedPath === shared;
+  const validV3 = marker.version === 3
+    && marker.workspacePath === shared
+    && typeof marker.leasePath === "string";
+  if (marker.roomId !== sanitizeRoomId(roomId) || marker.agentPath !== agent || !validNonce || (!validV2 && !validV3)) throw new Error("Refusing destructive operation because the host workspace marker is invalid");
+  if (validV3) {
+    const lease = JSON.parse(await readFile(marker.leasePath as string, "utf8")) as Record<string, unknown>;
+    if (lease.version !== 3 || lease.roomId !== marker.roomId || lease.repositoryRoot !== shared || lease.nonce !== marker.creationNonce) {
+      throw new Error("Refusing destructive operation because the direct checkout lease is invalid");
+    }
+  }
+  const [sharedCommon, agentCommon] = await Promise.all([git(shared, ["rev-parse", "--git-common-dir"]), git(agent, ["rev-parse", "--git-common-dir"])]);
+  if (await realpath(path.resolve(shared, sharedCommon)) !== await realpath(path.resolve(agent, agentCommon))) throw new Error("Host worktrees do not belong to the same repository");
 }

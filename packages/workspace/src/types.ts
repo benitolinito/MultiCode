@@ -1,4 +1,3 @@
-import path from "node:path";
 
 export interface RepositoryInfo {
   root: string;
@@ -84,15 +83,4 @@ export interface MirroredWorkspaceState {
   root: string;
   sequence: number;
   commit: string;
-}
-
-export interface WorkspaceProjectionIdentity {
-  fileId?: string;
-  documentEpoch?: number;
-  authoritySequence?: number;
-}
-
-export interface WorkspaceProjectionRecord extends WorkspaceProjectionIdentity {
-  path: string;
-  contentHash: string;
 }

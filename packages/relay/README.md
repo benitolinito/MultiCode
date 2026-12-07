@@ -3,5 +3,5 @@
 The forwarding relay for MultiCode rooms. The host opens a room and the relay passes end-to-end encrypted frames between the host and its participants. It enforces connection, rate, and size limits, holds a room for 30 seconds while the host reconnects, and never sees room content.
 
 For the command-line application, install [@multicode/cli](https://www.npmjs.com/package/@multicode/cli).
-See the [project documentation](https://github.com/benitolinito/idkbro#readme)
+See the [project documentation](https://github.com/benitolinito/MultiCode#readme)
 for relay self-hosting instructions.

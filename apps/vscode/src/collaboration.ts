@@ -47,9 +47,6 @@ export class CollaborationBridge implements vscode.Disposable {
   private readonly previewChanged = new vscode.EventEmitter<vscode.Uri>();
   private readonly previewUri = vscode.Uri.parse("multicode-preview:/Agent changes.patch");
   private previewText = "The agent has not produced a preview yet.";
-  private readonly proposalChanged = new vscode.EventEmitter<vscode.Uri>();
-  private readonly proposalUri = vscode.Uri.parse("multicode-proposal:/Pending agent proposal.patch");
-  private proposalText = "There is no pending agent proposal.";
   private readonly disposables: vscode.Disposable[];
 
   private socket: WebSocket | undefined;
@@ -86,14 +83,9 @@ export class CollaborationBridge implements vscode.Disposable {
   ) {
     this.disposables = [
       this.previewChanged,
-      this.proposalChanged,
       vscode.workspace.registerTextDocumentContentProvider("multicode-preview", {
         onDidChange: this.previewChanged.event,
         provideTextDocumentContent: () => this.previewText,
-      }),
-      vscode.workspace.registerTextDocumentContentProvider("multicode-proposal", {
-        onDidChange: this.proposalChanged.event,
-        provideTextDocumentContent: () => this.proposalText,
       }),
     ];
   }
@@ -167,10 +159,6 @@ export class CollaborationBridge implements vscode.Disposable {
 
   async showPreview(): Promise<void> {
     await vscode.window.showTextDocument(this.previewUri, { preview: false, viewColumn: vscode.ViewColumn.Beside });
-  }
-
-  async showProposal(): Promise<void> {
-    await vscode.window.showTextDocument(this.proposalUri, { preview: false, viewColumn: vscode.ViewColumn.Beside });
   }
 
   sendPrompt(text: string, settings: { model?: string; effort?: string } = {}): boolean {
@@ -516,47 +504,37 @@ export class CollaborationBridge implements vscode.Disposable {
   }
 
   private async applyReadOnlyEvent(event: CollaborationEvent, notifyAgentPreview = true): Promise<void> {
-    if (event.kind !== "agent.preview" && event.kind !== "agent.proposal") return;
+    if (event.kind !== "agent.preview") return;
     const encrypted = JSON.parse(Buffer.from(event.payload, "base64url").toString()) as EncryptedPayload;
-    if (event.kind === "agent.preview") {
-      if (encrypted.file !== "__preview__") throw new Error("Invalid agent preview");
-      const preview = JSON.parse(Buffer.from(this.decryptContent(encrypted)).toString()) as { turnId?: unknown; revision?: unknown; diff?: unknown };
-      if (typeof preview.turnId !== "string" || typeof preview.revision !== "number" || !Number.isInteger(preview.revision)) {
-        throw new Error("Invalid agent preview metadata");
-      }
-      const parsedDiff = workspaceDiffSchema.parse(preview.diff);
-      const diff: WorkspaceDiff = {
-        revision: parsedDiff.revision,
-        text: parsedDiff.text,
-        truncated: parsedDiff.truncated,
-        createdAt: parsedDiff.createdAt,
-        ...(parsedDiff.additions !== undefined ? { additions: parsedDiff.additions } : {}),
-        ...(parsedDiff.deletions !== undefined ? { deletions: parsedDiff.deletions } : {}),
-        ...(parsedDiff.files ? { files: parsedDiff.files.map((file) => ({
-          path: file.path,
-          additions: file.additions,
-          deletions: file.deletions,
-          ...(file.binary !== undefined ? { binary: file.binary } : {}),
-        })) } : {}),
-      };
-      if (preview.turnId === this.latestPreviewTurn && preview.revision <= this.latestPreviewRevision) return;
-      this.latestPreviewTurn = preview.turnId;
-      this.latestPreviewRevision = preview.revision;
-      this.previewText = `# Preview — host workspace not modified\n# Turn ${preview.turnId} · revision ${preview.revision}\n\n${diff.text || "No changed files."}`;
-      this.previewChanged.fire(this.previewUri);
-      void vscode.commands.executeCommand("setContext", "multicode.hasPreview", true);
-      this.previewOutput.clear();
-      this.previewOutput.append(diff.text);
-      if (notifyAgentPreview) this.onAgentPreview?.(preview.turnId, preview.revision, diff);
-      return;
+    if (encrypted.file !== "__preview__") throw new Error("Invalid agent preview");
+    const preview = JSON.parse(Buffer.from(this.decryptContent(encrypted)).toString()) as { turnId?: unknown; revision?: unknown; diff?: unknown };
+    if (typeof preview.turnId !== "string" || typeof preview.revision !== "number" || !Number.isInteger(preview.revision)) {
+      throw new Error("Invalid agent preview metadata");
     }
-
-    if (encrypted.file !== "__proposal__") throw new Error("Invalid agent proposal");
-    const proposal = JSON.parse(Buffer.from(this.decryptContent(encrypted)).toString()) as { turnId?: unknown; patchText?: unknown; truncated?: unknown };
-    if (typeof proposal.turnId !== "string" || typeof proposal.patchText !== "string") throw new Error("Invalid agent proposal");
-    this.proposalText = `# Pending host review\n# Turn ${proposal.turnId}${proposal.truncated ? " · preview truncated" : ""}\n\n${proposal.patchText}`;
-    this.proposalChanged.fire(this.proposalUri);
-    void vscode.commands.executeCommand("setContext", "multicode.hasProposal", true);
+    const parsedDiff = workspaceDiffSchema.parse(preview.diff);
+    const diff: WorkspaceDiff = {
+      revision: parsedDiff.revision,
+      text: parsedDiff.text,
+      truncated: parsedDiff.truncated,
+      createdAt: parsedDiff.createdAt,
+      ...(parsedDiff.additions !== undefined ? { additions: parsedDiff.additions } : {}),
+      ...(parsedDiff.deletions !== undefined ? { deletions: parsedDiff.deletions } : {}),
+      ...(parsedDiff.files ? { files: parsedDiff.files.map((file) => ({
+        path: file.path,
+        additions: file.additions,
+        deletions: file.deletions,
+        ...(file.binary !== undefined ? { binary: file.binary } : {}),
+      })) } : {}),
+    };
+    if (preview.turnId === this.latestPreviewTurn && preview.revision <= this.latestPreviewRevision) return;
+    this.latestPreviewTurn = preview.turnId;
+    this.latestPreviewRevision = preview.revision;
+    this.previewText = `# Preview — host workspace not modified\n# Turn ${preview.turnId} · revision ${preview.revision}\n\n${diff.text || "No changed files."}`;
+    this.previewChanged.fire(this.previewUri);
+    void vscode.commands.executeCommand("setContext", "multicode.hasPreview", true);
+    this.previewOutput.clear();
+    this.previewOutput.append(diff.text);
+    if (notifyAgentPreview) this.onAgentPreview?.(preview.turnId, preview.revision, diff);
   }
 
   private decryptContent(value: EncryptedPayload): Uint8Array {

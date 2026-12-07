@@ -7,7 +7,7 @@ import { isSensitiveWorkspacePath, type CollaborationEvent, type WorkspaceDiff, 
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 import { execFileAsync } from "./room-common.js";
-import { type EncryptedContentPayload } from "./transport.js";
+import { type EncryptedContentPayload } from "./checkpoint-transfer.js";
 
 export async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
   try {
@@ -95,12 +95,7 @@ export class RoomAuthority {
     return this.encryptedEvent("agent.preview", "__preview__", new TextEncoder().encode(JSON.stringify({ turnId, revision, diff })));
   }
 
-  proposalEvent(turnId: string, patchText: string): CollaborationEvent {
-    const truncated = patchText.length > 96_000;
-    return this.encryptedEvent("agent.proposal", "__proposal__", new TextEncoder().encode(JSON.stringify({ turnId, status: "pending", patchText: truncated ? patchText.slice(0, 96_000) : patchText, truncated })));
-  }
-
-  private encryptedEvent(kind: "agent.preview" | "agent.proposal", file: string, payload: Uint8Array): CollaborationEvent {
+  private encryptedEvent(kind: "agent.preview", file: string, payload: Uint8Array): CollaborationEvent {
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.contentKey, nonce);
     const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);

@@ -6,7 +6,7 @@
 
 Pair-program with teammates through one shared Codex or Claude coding-agent session—without leaving VS Code.
 
-[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode) · [Documentation](https://github.com/benitolinito/idkbro) · [Report an issue](https://github.com/benitolinito/idkbro/issues)
+[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode) · [Documentation](https://github.com/benitolinito/MultiCode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
 
 ## Start collaborating
 
@@ -63,7 +63,6 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Select Claude Approval Mode** — Ask before changes, Auto-edit, or Plan only.
 - **MultiCode: Add File to Prompt** — mention the file in the chat composer (also in the explorer and editor context menus). You can also type @ in the composer.
 - **MultiCode: Open Agent Preview (Not Merged)** — inspect the encrypted read-only workspace preview.
-- **MultiCode: Open Agent Conflict Proposal** — review a pending proposal without applying it.
 
 ## Security and privacy
 

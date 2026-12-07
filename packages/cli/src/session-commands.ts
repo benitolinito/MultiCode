@@ -3,7 +3,7 @@ import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { requestLocalIpc } from "@multicode/session-core";
 import { parseApprovalRequestId, type AgentInputAnswers, type Capability, type RoomParticipant } from "@multicode/protocol";
-import { PostgresRelayRoomStore, RelayServer } from "@multicode/relay";
+import { RelayServer } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, sanitizeRoomId } from "@multicode/workspace";
 import { discoverLiveSessionForWorkspace } from "./live-session.js";
 import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";
@@ -17,8 +17,7 @@ export async function serveRelay(options: { host: string; port: string; maxRooms
   if (!Number.isInteger(maxRoomsPerIp) || maxRoomsPerIp < 1) throw new Error(`Invalid per-IP room limit: ${options.roomsPerIp}`);
   const maxParticipantsPerRoom = Number(options.maxParticipantsPerRoom);
   if (!Number.isInteger(maxParticipantsPerRoom) || maxParticipantsPerRoom < 2) throw new Error(`Invalid participant limit: ${options.maxParticipantsPerRoom}`);
-  const databaseUrl = process.env.MULTICODE_DATABASE_URL;
-  const relay = new RelayServer({ maxRooms, maxRoomsPerIp, maxParticipantsPerRoom, ...(databaseUrl ? { store: new PostgresRelayRoomStore(databaseUrl) } : {}) });
+  const relay = new RelayServer({ maxRooms, maxRoomsPerIp, maxParticipantsPerRoom });
   const bound = await relay.listen({ host: options.host, port: parsePort(options.port) });
   console.log(out.success(`${out.label("MultiCode relay")} ${out.value(`http://${bound.host}:${bound.port}`)}`));
   console.log(out.success(`${out.label("Health check")} ${out.value(`http://${bound.host}:${bound.port}/health`)}`));
@@ -48,7 +47,7 @@ export async function cleanupRoomWorkspace(roomId: string, options: { force?: bo
   }
 }
 
-export interface LiveSessionStatus { roomId: string; mode: string; workspacePath: string; participants: RoomParticipant[]; pendingProposal: string | null; relayConnected?: boolean }
+export interface LiveSessionStatus { roomId: string; mode: string; workspacePath: string; participants: RoomParticipant[]; relayConnected?: boolean }
 
 export async function sessionDirectoryFor(roomId?: string): Promise<{ roomId: string; directory: string }> {
   const root = path.join(homedir(), ".multicode", "sessions");
@@ -68,7 +67,6 @@ export async function showSessionStatus(roomId?: string): Promise<void> {
   console.log(`${out.label("Workspace")} ${status.workspacePath}`);
   console.log(`${out.label("Relay")} ${status.relayConnected === false ? err.error("reconnecting") : out.success("connected")}`);
   console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
-  if (status.pendingProposal) console.log(`${out.label("Pending proposal")} ${status.pendingProposal}`);
 }
 
 export async function resolveLiveApproval(roomId: string | undefined, requestId: string, decision: string): Promise<void> {

@@ -8,11 +8,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/benitolinito/idkbro.git"
+    "url": "https://github.com/benitolinito/MultiCode.git"
   },
-  "homepage": "https://github.com/benitolinito/idkbro#readme",
+  "homepage": "https://github.com/benitolinito/MultiCode#readme",
   "bugs": {
-    "url": "https://github.com/benitolinito/idkbro/issues"
+    "url": "https://github.com/benitolinito/MultiCode/issues"
   },
   "pricing": "Free",
   "qna": "marketplace",
@@ -80,7 +80,6 @@
     "onCommand:multicode.selectClaudeMode",
     "onCommand:multicode.stop",
     "onCommand:multicode.openPreview",
-    "onCommand:multicode.openProposal",
     "onView:multicode.chatView"
   ],
   "contributes": {
@@ -149,11 +148,6 @@
         "icon": "$(debug-stop)"
       },
       {
-        "command": "multicode.openProposal",
-        "title": "MultiCode: Open Agent Conflict Proposal",
-        "icon": "$(git-pull-request)"
-      },
-      {
         "command": "multicode.openPreview",
         "title": "MultiCode: Open Agent Preview (Not Merged)",
         "icon": "$(diff)"
@@ -177,10 +171,6 @@
         {
           "command": "multicode.stop",
           "when": "multicode.connected"
-        },
-        {
-          "command": "multicode.openProposal",
-          "when": "multicode.connected && multicode.hasProposal"
         },
         {
           "command": "multicode.openPreview",

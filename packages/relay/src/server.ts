@@ -14,7 +14,6 @@ import {
   type RelayControl,
 } from "@multicode/protocol";
 import WebSocket, { WebSocketServer } from "ws";
-import type { RelayRoomStore } from "./store.js";
 import { TokenBucket } from "./rate-limit.js";
 
 /**
@@ -35,7 +34,6 @@ export interface RelayServerOptions {
   authenticationTimeoutMs?: number;
   /** How long a room survives its host dropping before it closes. */
   hostResumeWindowMs?: number;
-  store?: RelayRoomStore;
   logger?: RelayLogger;
 }
 
@@ -252,7 +250,6 @@ export class RelayServer {
 
   async listen(options: { host: string; port: number }): Promise<{ host: string; port: number }> {
     if (this.httpServer) throw new Error("Relay server is already listening");
-    await this.options.store?.migrate();
     const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: maxPipeFrameBytes, perMessageDeflate: false });
     const httpServer = createServer((request, response) => {
       if (request.method === "GET" && request.url === "/health") {
@@ -299,7 +296,7 @@ export class RelayServer {
       throw error;
     }
     const address = httpServer.address() as AddressInfo;
-    this.log("info", "relay.listening", { host: options.host, port: address.port, maxRooms: this.maxRooms, maxRoomsPerIp: this.maxRoomsPerIp, maxParticipantsPerRoom: this.maxParticipantsPerRoom, persistenceEnabled: Boolean(this.options.store) });
+    this.log("info", "relay.listening", { host: options.host, port: address.port, maxRooms: this.maxRooms, maxRoomsPerIp: this.maxRoomsPerIp, maxParticipantsPerRoom: this.maxParticipantsPerRoom });
     // Ping every 25 seconds; a socket that missed the previous ping is dead, so drop it and let the host resume.
     this.heartbeatTimer = setInterval(() => {
       for (const socket of webSocketServer.clients) {
@@ -330,7 +327,6 @@ export class RelayServer {
       webSocketServer.close();
     }
     if (httpServer) await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-    await this.options.store?.close();
     this.log("info", "relay.stopped", {});
   }
 
@@ -338,7 +334,7 @@ export class RelayServer {
   private acceptHost(socket: WebSocket, ownerIp: string, resumeOnly: boolean): void {
     const timer = setTimeout(() => refuse(socket, "Room setup timed out", 4001), this.authenticationTimeoutMs);
     socket.once("close", () => clearTimeout(timer));
-    socket.once("message", (data, isBinary) => { void (async () => {
+    socket.once("message", (data, isBinary) => {
       clearTimeout(timer);
       let message: HostControl;
       try { message = JSON.parse(isBinary ? "" : data.toString()) as HostControl; } catch { refuse(socket, "Expected a room create or resume request", 4002); return; }
@@ -365,17 +361,11 @@ export class RelayServer {
       const room = new PipeRoom(code, randomBytes(32).toString("base64url"), ownerIp, socket, this.maxParticipantsPerRoom, this.hostResumeWindowMs, (reason) => {
         this.rooms.delete(code);
         this.log("info", "room.closed", { room: code, reason, rooms: this.rooms.size });
-        void this.options.store?.roomClosed(code).catch(() => undefined);
       }, this.log);
       this.rooms.set(code, room);
-      try { await this.options.store?.roomOpened({ roomId: code, ownerIp }); } catch (error) {
-        room.close("Relay persistence failed", 1011);
-        this.log("error", "room.persist_failed", { room: code, message: error instanceof Error ? error.message : String(error) });
-        return;
-      }
       control(socket, { t: "created", code, resumeToken: room.resumeToken });
       this.log("info", "room.created", { room: code, rooms: this.rooms.size });
-    })(); });
+    });
   }
 
   private acceptParticipant(socket: WebSocket, code: string): void {

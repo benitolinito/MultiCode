@@ -20,15 +20,12 @@ import {
   inspectDirectCheckout,
   inspectManagedRoomWorktree,
   inspectRepository,
-  mergeAgentWorkspace,
   prepareParticipantWorkspace,
-  prepareAgentTurnWorkspace,
   prepareDirectHostedWorkspace,
   prepareDirectParticipantWorkspace,
   restoreParticipantWorkspace,
   releaseDirectCheckoutLease,
   sanitizeRoomId,
-  WorkspaceProjectionTracker,
 } from "./index.js";
 
 const execFileAsync = promisify(execFile);
@@ -40,32 +37,6 @@ describe("sanitizeRoomId", () => {
 
   it("rejects an empty result", () => {
     expect(() => sanitizeRoomId("///")).toThrow(/letter or number/);
-  });
-});
-
-describe("workspace projection tracking", () => {
-  it("recognizes repeated watcher echoes without importing them as edits", () => {
-    const projections = new WorkspaceProjectionTracker();
-    const readme = "# MultiCode\n\nOne shared document.\n";
-    projections.record("README.md", readme, { fileId: "readme", documentEpoch: 1, authoritySequence: 42 });
-
-    for (let attempt = 0; attempt < 1_000; attempt += 1) {
-      expect(projections.matches("README.md", readme, { fileId: "readme", documentEpoch: 1 })).toBe(true);
-    }
-    expect(projections.matches("README.md", readme, { fileId: "other", documentEpoch: 1 })).toBe(false);
-    expect(projections.matches("README.md", readme, { fileId: "readme", documentEpoch: 2 })).toBe(false);
-    expect(projections.matches("README.md", `${readme}\nExternal edit.\n`, { fileId: "readme", documentEpoch: 1 })).toBe(false);
-  });
-
-  it("moves and retires projection identity with manifest operations", () => {
-    const projections = new WorkspaceProjectionTracker();
-    projections.record("src/old.ts", "export const value = 1;\n", { fileId: "value", documentEpoch: 3, authoritySequence: 7 });
-    projections.move("src/old.ts", "src/new.ts");
-
-    expect(projections.get("src/old.ts")).toBeUndefined();
-    expect(projections.get("src/new.ts")).toMatchObject({ fileId: "value", documentEpoch: 3, authoritySequence: 7 });
-    projections.forget("src/new.ts");
-    expect(projections.get("src/new.ts")).toBeUndefined();
   });
 });
 
@@ -268,7 +239,7 @@ describe("portable workspace mirrors", () => {
   });
 });
 
-describe("v2 host room worktrees", () => {
+describe("workspaces left by older hosts", () => {
   it("creates separate shared and agent worktrees without changing the original checkout", async () => {
     const repository = await mkdtemp(path.join(tmpdir(), "multicode-host-room-"));
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-host-data-"));
@@ -291,73 +262,6 @@ describe("v2 host room worktrees", () => {
     expect(removed).toMatchObject({ repositoryRoot, sharedPath: room.sharedPath, agentPath: room.agentPath });
     await expect(readFile(path.join(room.sharedPath, "file.txt"), "utf8")).rejects.toThrow();
     await expect(readFile(path.join(room.agentPath, "file.txt"), "utf8")).rejects.toThrow();
-  });
-
-  it("retries prompt preparation while the agent index has a transient lock", async () => {
-    const repository = await mkdtemp(path.join(tmpdir(), "multicode-agent-lock-repo-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-agent-lock-data-"));
-    await execFileAsync("git", ["init", "-q", repository]);
-    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(repository, "file.txt"), "base\n");
-    await execFileAsync("git", ["-C", repository, "add", "."]); await execFileAsync("git", ["-C", repository, "commit", "-qm", "base"]);
-    const room = await createRoomWorktrees({ cwd: repository, roomId: "agent-lock-room", dataDirectory });
-    const agentGitDirectory = (await execFileAsync("git", ["-C", room.agentPath, "rev-parse", "--git-dir"])).stdout.trim();
-    const indexLock = path.resolve(room.agentPath, agentGitDirectory, "index.lock");
-    await writeFile(indexLock, "transient lock");
-    const release = setTimeout(() => { void rm(indexLock, { force: true }); }, 100);
-    try {
-      await expect(prepareAgentTurnWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, roomId: room.roomId, sequence: 1, baseCommit: room.baseCommit, parentCommit: room.checkpointCommit })).resolves.toMatchObject({ sequence: 1 });
-    } finally {
-      clearTimeout(release);
-      await rm(indexLock, { force: true });
-    }
-  });
-
-  it("merges independent human and agent edits including agent-created files", async () => {
-    const repository = await mkdtemp(path.join(tmpdir(), "multicode-merge-repo-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-merge-data-"));
-    await execFileAsync("git", ["init", "-q", repository]);
-    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(repository, "agent.txt"), "base agent\n"); await writeFile(path.join(repository, "human.txt"), "base human\n");
-    await execFileAsync("git", ["-C", repository, "add", "."]); await execFileAsync("git", ["-C", repository, "commit", "-qm", "base"]);
-    const room = await createRoomWorktrees({ cwd: repository, roomId: "merge-room", dataDirectory });
-    const turn = await prepareAgentTurnWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, roomId: room.roomId, sequence: 1, baseCommit: room.baseCommit, parentCommit: room.checkpointCommit });
-    await writeFile(path.join(room.agentPath, "agent.txt"), "agent changed\n"); await writeFile(path.join(room.agentPath, "created.txt"), "new agent file\n");
-    await writeFile(path.join(room.sharedPath, "human.txt"), "human changed\n");
-
-    expect(await mergeAgentWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, sessionDirectory: room.sessionDirectory, roomId: room.roomId, baseCommit: room.baseCommit, turn, withCommitLock: async (operation) => operation() })).toMatchObject({ status: "merged" });
-    expect(await readFile(path.join(room.sharedPath, "agent.txt"), "utf8")).toBe("agent changed\n");
-    expect(await readFile(path.join(room.sharedPath, "human.txt"), "utf8")).toBe("human changed\n");
-    expect(await readFile(path.join(room.sharedPath, "created.txt"), "utf8")).toBe("new agent file\n");
-  }, 15_000);
-
-  it("keeps shared files untouched and writes an external proposal on conflict", async () => {
-    const repository = await mkdtemp(path.join(tmpdir(), "multicode-conflict-repo-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-conflict-data-"));
-    await execFileAsync("git", ["init", "-q", repository]);
-    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(repository, "same.txt"), "base\n"); await execFileAsync("git", ["-C", repository, "add", "."]); await execFileAsync("git", ["-C", repository, "commit", "-qm", "base"]);
-    const room = await createRoomWorktrees({ cwd: repository, roomId: "conflict-room", dataDirectory });
-    const turn = await prepareAgentTurnWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, roomId: room.roomId, sequence: 1, baseCommit: room.baseCommit, parentCommit: room.checkpointCommit });
-    await writeFile(path.join(room.agentPath, "same.txt"), "agent\n"); await writeFile(path.join(room.sharedPath, "same.txt"), "human\n");
-
-    const result = await mergeAgentWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, sessionDirectory: room.sessionDirectory, roomId: room.roomId, baseCommit: room.baseCommit, turn, withCommitLock: async (operation) => operation() });
-    expect(result.status).toBe("conflicted"); expect(result.proposalPath).toContain(path.join(room.sessionDirectory, "proposals"));
-    expect(await readFile(path.join(room.sharedPath, "same.txt"), "utf8")).toBe("human\n");
-    expect(await readFile(result.proposalPath as string, "utf8")).toContain("+agent");
-  });
-
-  it("rolls the filesystem patch back when the durable workspace commit fails", async () => {
-    const repository = await mkdtemp(path.join(tmpdir(), "multicode-rollback-repo-")); const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-rollback-data-"));
-    await execFileAsync("git", ["init", "-q", repository]); await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]); await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(repository, "file.txt"), "base\n"); await execFileAsync("git", ["-C", repository, "add", "."]); await execFileAsync("git", ["-C", repository, "commit", "-qm", "base"]);
-    const room = await createRoomWorktrees({ cwd: repository, roomId: "rollback-room", dataDirectory }); const turn = await prepareAgentTurnWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, roomId: room.roomId, sequence: 1, baseCommit: room.baseCommit, parentCommit: room.checkpointCommit });
-    await writeFile(path.join(room.agentPath, "file.txt"), "agent\n");
-    await expect(mergeAgentWorkspace({ sharedPath: room.sharedPath, agentPath: room.agentPath, sessionDirectory: room.sessionDirectory, roomId: room.roomId, baseCommit: room.baseCommit, turn, withCommitLock: async (operation) => operation(), onCommitted: async () => { throw new Error("journal failed"); } })).rejects.toThrow(/journal failed/);
-    expect(await readFile(path.join(room.sharedPath, "file.txt"), "utf8")).toBe("base\n");
   });
 });
 

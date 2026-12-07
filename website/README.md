@@ -2,8 +2,6 @@
 
 The marketing site is plain HTML, CSS, and JavaScript.
 
-Test change verified September 1, 2026.
-
 ## Production deployment
 
 The website is served from the same hostname as the relay, by either deployment in the main README:
