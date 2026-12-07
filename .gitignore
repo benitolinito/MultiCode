@@ -12,3 +12,6 @@ apps/vscode/.impeccable/review/
 apps/vscode/.impeccable/questions/
 apps/vscode/.impeccable/mocks/
 apps/vscode/.impeccable/hook.cache.json
+
+# Wrangler local state
+.wrangler/

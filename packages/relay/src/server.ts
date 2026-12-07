@@ -272,7 +272,8 @@ export class RelayServer {
     this.httpServer = httpServer;
 
     httpServer.on("upgrade", (request, socket, head) => {
-      const pathname = new URL(request.url ?? "/", "http://relay.invalid").pathname;
+      const url = new URL(request.url ?? "/", "http://relay.invalid");
+      const pathname = url.pathname;
       const roomCode = roomCodeFromPath(pathname);
       const legacy = pathname === "/host" || /^\/rooms\/[^/]+$/.test(pathname);
       if (pathname !== "/v3/host" && !roomCode && !legacy) { this.rejectUpgrade(socket); return; }
@@ -281,7 +282,7 @@ export class RelayServer {
         webSocket.on("pong", () => this.alive.add(webSocket));
         if (legacy) this.refuseOutdatedClient(webSocket);
         else if (roomCode) this.acceptParticipant(webSocket, roomCode);
-        else this.acceptHost(webSocket, originatingIp(request));
+        else this.acceptHost(webSocket, originatingIp(request), url.searchParams.has("room"));
       });
     });
 
@@ -333,7 +334,8 @@ export class RelayServer {
     this.log("info", "relay.stopped", {});
   }
 
-  private acceptHost(socket: WebSocket, ownerIp: string): void {
+  /** `resumeOnly`: the connection named a room to resume, so it may not create one. */
+  private acceptHost(socket: WebSocket, ownerIp: string, resumeOnly: boolean): void {
     const timer = setTimeout(() => refuse(socket, "Room setup timed out", 4001), this.authenticationTimeoutMs);
     socket.once("close", () => clearTimeout(timer));
     socket.once("message", (data, isBinary) => { void (async () => {
@@ -352,6 +354,7 @@ export class RelayServer {
         return;
       }
       if (message.t !== "create") { refuse(socket, "Expected a room create or resume request", 4002); return; }
+      if (resumeOnly) { refuse(socket, "Could not create the room; try again", 4013); return; }
       if (this.rooms.size >= this.maxRooms) { refuse(socket, "The relay has reached its room limit; try again later", 4013); return; }
       if ([...this.rooms.values()].filter((room) => room.ownerIp === ownerIp).length >= this.maxRoomsPerIp) {
         refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, 4013);

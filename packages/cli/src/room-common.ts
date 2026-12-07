@@ -4,7 +4,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
-import { isSensitiveWorkspacePath, roomJoinUrl } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
 import {
   inspectManagedRoomWorktree,
   inspectRepository,
@@ -15,7 +15,7 @@ import { type AgentLaunchOptions } from "./agent.js";
 import { out } from "./output.js";
 
 export const execFileAsync = promisify(execFile);
-export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? "wss://multicode.luisagd.com";
+export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? publicRelayUrl;
 export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode";
 export const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export function localInviteCode(): string { const bytes = randomBytes(10); const value = [...bytes].map((byte) => inviteAlphabet[byte % inviteAlphabet.length]).join(""); return `${value.slice(0, 5)}-${value.slice(5)}`; }

@@ -11,6 +11,8 @@
  */
 
 export const pipeProtocolVersion = 3 as const;
+/** The public relay. The VS Code `multicode.relayUrl` setting's default in apps/vscode/package.json must match. */
+export const publicRelayUrl = "wss://multicode.luisagd.com";
 /** Largest WebSocket message the relay accepts, in bytes. */
 export const maxPipeFrameBytes = 256 * 1024;
 /** Five bytes of opcode and connection number precede host ↔ relay data. */
@@ -79,9 +81,18 @@ function pipeUrl(base: string, path: string): URL {
   return url;
 }
 
-/** Where a host opens or resumes its room. */
-export function relayHostUrl(base: string): URL {
-  return pipeUrl(base, "/v3/host");
+/**
+ * Where a host opens its room, or resumes it. Resuming names the room in the
+ * URL so a relay that runs each room separately can route the connection.
+ */
+export function relayHostUrl(base: string, resumeCode?: string): URL {
+  const url = pipeUrl(base, "/v3/host");
+  if (resumeCode !== undefined) {
+    const canonical = canonicalRoomCode(resumeCode);
+    if (!canonical) throw new Error("Invalid room code");
+    url.searchParams.set("room", canonical);
+  }
+  return url;
 }
 
 /** Where a participant connects; the same path is served by direct (local network) hosts. */
@@ -89,6 +100,30 @@ export function roomJoinUrl(base: string, code: string): URL {
   const canonical = canonicalRoomCode(code);
   if (!canonical) throw new Error("Invalid room code");
   return pipeUrl(base, `/v3/rooms/${canonical}`);
+}
+
+interface PingableSocket {
+  ping(): void;
+  terminate(): void;
+  on(event: string, listener: () => void): unknown;
+}
+
+/**
+ * Ping the other end every `intervalMs` and drop the connection when a ping
+ * goes unanswered, so a silently dead link is noticed and reconnected. Relays
+ * are not required to ping (a Cloudflare Durable Object cannot run a timer
+ * while it sleeps), so clients do.
+ */
+export function keepAlive(socket: PingableSocket, intervalMs = 25_000): void {
+  let answered = true;
+  socket.on("pong", () => { answered = true; });
+  const timer = setInterval(() => {
+    if (!answered) { socket.terminate(); return; }
+    answered = false;
+    try { socket.ping(); } catch { /* the socket is closing */ }
+  }, intervalMs);
+  (timer as { unref?: () => void }).unref?.();
+  socket.on("close", () => clearInterval(timer));
 }
 
 /** The room code in a `/v3/rooms/<code>` path, if the path is one. */

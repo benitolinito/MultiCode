@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import {
   decodePipeData,
   encodePipeData,
+  keepAlive,
   maxPipeFrameBytes,
   pipeOp,
   relayHostUrl,
@@ -86,6 +87,7 @@ export class RelayTransport implements RoomTransport {
 
   private adopt(socket: WebSocket, backlog: Backlog): void {
     this.socket = socket;
+    keepAlive(socket);
     const receive = (data: WebSocket.RawData, isBinary: boolean) => {
       if (this.socket !== socket) return;
       if (isBinary) {
@@ -118,7 +120,7 @@ export class RelayTransport implements RoomTransport {
     let lastError: unknown;
     while (Date.now() < deadline && !this.stopping) {
       try {
-        const socket = await this.connectOnce();
+        const socket = await this.connectOnce(this.code);
         const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code: this.code, resumeToken: this.resumeToken }, "resumed");
         // Reconcile before replaying frames that arrived with the reply, so their connections are known.
         this.reconcile(resumed.conns);
@@ -145,8 +147,9 @@ export class RelayTransport implements RoomTransport {
     }
   }
 
-  private async connectOnce(): Promise<WebSocket> {
-    const socket = new WebSocket(relayHostUrl(this.relayUrl), { maxPayload: maxPipeFrameBytes });
+  /** Resuming names the room, so relays that run each room separately can route the connection. */
+  private async connectOnce(resumeCode?: string): Promise<WebSocket> {
+    const socket = new WebSocket(relayHostUrl(this.relayUrl, resumeCode), { maxPayload: maxPipeFrameBytes });
     try {
       await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
       return socket;

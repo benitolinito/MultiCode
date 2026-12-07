@@ -1,7 +1,7 @@
 import { createDecipheriv, createHash, hkdfSync } from "node:crypto";
 import * as vscode from "vscode";
 import WebSocket from "ws";
-import { ParticipantSession, SessionKeyError, parseInvite, sessionKey, workspaceDiffSchema } from "@multicode/protocol";
+import { ParticipantSession, SessionKeyError, keepAlive, parseInvite, sessionKey, workspaceDiffSchema } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -274,6 +274,7 @@ export class CollaborationBridge implements vscode.Disposable {
 
     socket.on("open", () => {
       if (this.socket !== socket) return;
+      keepAlive(socket);
       this.diagnostic("connection.opened", { room, role: this.requestedRole });
     });
     socket.on("message", (data, isBinary) => {

@@ -12,7 +12,7 @@ import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-worksp
 import { roomSessionFromOutput, roomTokenFromOutput, roomWorkspaceFromOutput } from "./output-parser.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
-import { parseInvite } from "@multicode/protocol";
+import { parseInvite, publicRelayUrl } from "@multicode/protocol";
 import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
@@ -215,7 +215,7 @@ class MultiCodeController implements vscode.Disposable {
     if (relay) args.push("--relay", relay);
     this.roomCode = code.trim();
     this.startSession("join", args, cwd);
-    const parsed = parseInvite(invite, relay || "wss://multicode.luisagd.com");
+    const parsed = parseInvite(invite, relay || publicRelayUrl);
     this.pendingCollaboration = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}`, name, role: "participant" };
   }
 
@@ -617,7 +617,7 @@ class MultiCodeController implements vscode.Disposable {
         void vscode.env.clipboard.writeText(inviteShareText(this.roomCode));
         void vscode.window.showInformationMessage("MultiCode room is ready. Shareable install and join instructions were copied to your clipboard.");
         const config = vscode.workspace.getConfiguration("multicode");
-        const relay = config.get<string>("relayUrl")?.trim() || "wss://multicode.luisagd.com";
+        const relay = config.get<string>("relayUrl")?.trim() || publicRelayUrl;
         const name = config.get<string>("displayName")?.trim() || this.defaultName();
         this.pendingCollaboration = { relay, token: this.roomCode, name, role: "participant" };
         this.connectCollaborationWhenSafe();
@@ -932,7 +932,7 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   private validRoomToken(value: string): boolean {
-    try { parseInvite(value, "wss://multicode.luisagd.com"); return true; } catch { return false; }
+    try { parseInvite(value, publicRelayUrl); return true; } catch { return false; }
   }
 
   private defaultName(): string {

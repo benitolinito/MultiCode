@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { decodePipeData, encodePipeData, pipeOp, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
+import { readFileSync } from "node:fs";
+import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
 import { HostSession, ParticipantSession, SessionKeyError, openFrame, parseInvite, sealFrame, sessionKey } from "./session.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -75,6 +76,11 @@ describe("room session", () => {
 });
 
 describe("invites and pipe framing", () => {
+  it("uses the same public relay in the CLI and the VS Code setting default", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../../../apps/vscode/package.json", import.meta.url), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } };
+    expect(manifest.contributes.configuration.properties["multicode.relayUrl"]?.default).toBe(publicRelayUrl);
+  });
+
   it("parses relay tokens and direct invite links", () => {
     expect(parseInvite(`k7mnp4xq2r.${secret}`, "wss://relay.example")).toMatchObject({ code, secret, baseUrl: "wss://relay.example" });
     expect(parseInvite(`k7mnp4xq2r.${secret}`, "wss://relay.example").joinUrl.toString()).toBe(`wss://relay.example/v3/rooms/${code}`);
@@ -84,6 +90,8 @@ describe("invites and pipe framing", () => {
     expect(roomCodeFromPath(`/v3/rooms/${code}`)).toBe(code);
     expect(roomCodeFromPath("/rooms/K7MNP-4XQ2R")).toBeUndefined();
     expect(roomJoinUrl("wss://relay.example/base/", code).pathname).toBe(`/base/v3/rooms/${code}`);
+    expect(relayHostUrl("wss://relay.example").href).toBe("wss://relay.example/v3/host");
+    expect(relayHostUrl("wss://relay.example", code.replace("-", "").toLowerCase()).href).toBe(`wss://relay.example/v3/host?room=${code}`);
   });
 
   it("round-trips pipe data frames", () => {

@@ -187,15 +187,34 @@ multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>
 ```
 
-## Self-host the relay on a Raspberry Pi
+## Run the relay
 
-> [!IMPORTANT]
-> PostgreSQL is relay infrastructure, configured once by the relay operator. It
-> is never a requirement for people who host or join a room from the CLI or VS Code.
+The relay only forwards encrypted frames, so it is small and cheap to run. There are two ways to run it; both pass the same tests (`packages/relay/src/conformance.ts`).
 
-The included deployment is a completely separate Compose project. It does not modify or join an existing Compose project or Docker network.
+### On Cloudflare (free)
 
-### 1. Clone and start it
+[`apps/relay-worker`](apps/relay-worker) runs the relay on Cloudflare Workers with one Durable Object per room, and serves the website from the same hostname. It fits in Cloudflare's free plan: no server, no database, nothing to patch.
+
+```bash
+npx wrangler login          # once; a free Cloudflare account, no card needed
+npm install
+npm run relay:deploy
+```
+
+Wrangler prints the relay's address, such as `https://multicode-relay.<your-subdomain>.workers.dev`. Use it as `wss://multicode-relay.<your-subdomain>.workers.dev`. To use your own domain, add a custom domain to the Worker in the Cloudflare dashboard.
+
+Run it locally with `npm run relay:dev`, then point a host at it with `--relay ws://127.0.0.1:8787`.
+
+Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_PARTICIPANTS_PER_ROOM`, `HOST_RESUME_WINDOW_MS`). Logs are in the Cloudflare dashboard under the Worker's **Observability** tab, or live with `npx wrangler tail`.
+
+> [!NOTE]
+> Deploying a new version drops every open connection. Hosts resume their rooms within 30 seconds and VS Code participants reconnect automatically; participants using the CLI rejoin with the same token.
+
+On the free plan, Durable Objects allow 100,000 requests a day, and each WebSocket message counts toward that. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap.
+
+### With Docker
+
+The Node relay in `packages/relay` runs anywhere Docker does. The included deployment is a separate Compose project: nginx serves the website at `/` and forwards the relay routes, published only on loopback so a tunnel (for example Cloudflare Tunnel) or reverse proxy can provide TLS.
 
 ```bash
 git clone https://github.com/benitolinito/idkbro ~/multicode-relay
@@ -204,72 +223,16 @@ cp deploy/.env.example deploy/.env
 # Edit deploy/.env and replace the database password.
 
 docker compose -f deploy/compose.yaml up -d --build
+curl http://127.0.0.1:7337/health
 ```
-
-nginx is published only on the Pi's loopback interface. It serves the website
-at `/` and proxies the relay routes over the private Compose network:
 
 ```text
 127.0.0.1:7337 -> multicode-website:80 -> multicode-relay:7337
 ```
 
-Check it locally:
+Update with `git pull && docker compose -f deploy/compose.yaml up -d --build`; stop with `docker compose -f deploy/compose.yaml down`. Logs are one JSON object per line (`docker compose -f deploy/compose.yaml logs -f relay`) and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it.
 
-```bash
-curl http://127.0.0.1:7337/health
-docker compose -f deploy/compose.yaml logs -f
-```
-
-### 2. Route the existing Cloudflare Tunnel
-
-Add this published application to the tunnel already running on the Pi:
-
-```text
-Hostname: multicode.luisagd.com
-Service:  http://localhost:7337
-```
-
-The existing `cloudflared` container uses host networking, so it can reach the loopback-only port. No port forwarding, second tunnel container, or change to the existing `orange-git` Compose project is required.
-
-Verify the public endpoint:
-
-```bash
-curl -I https://multicode.luisagd.com/
-curl https://multicode.luisagd.com/health
-```
-
-Expected response:
-
-```json
-{ "ok": true, "rooms": 0, "participants": 0, "droppedPresenceEvents": 0, "uptimeSeconds": 12 }
-```
-
-### Relay operations
-
-```bash
-# Status
-docker compose -f deploy/compose.yaml ps
-
-# Update
-git pull
-docker compose -f deploy/compose.yaml up -d --build
-
-# Stop only MultiCode
-docker compose -f deploy/compose.yaml down
-```
-
-Relay diagnostics are emitted as one structured JSON object per line. They cover relay and room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. Inspect them with:
-
-```bash
-docker compose -f deploy/compose.yaml logs -f relay
-```
-
-The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
-
-> [!IMPORTANT]
-> Room protocol v3 changed the relay. Redeploy the relay when you update, and update hosts and VS Code clients together: older clients are told to update MultiCode. PostgreSQL now stores only room open and close times and a hash of the opening IP; the old `multicode_relay_events` table is no longer written and can be dropped.
-
-Optional limits can be changed in `deploy/.env`:
+PostgreSQL stores only room open and close times and a hash of the opening IP. It is relay infrastructure, configured once by the operator; people who host or join rooms never need it. The relay uses Cloudflare's `CF-Connecting-IP` header for the per-IP limit and falls back to the socket address outside Cloudflare. Optional limits in `deploy/.env`:
 
 ```dotenv
 MULTICODE_MAX_ROOMS=100
@@ -280,7 +243,10 @@ MULTICODE_POSTGRES_USER=multicode
 MULTICODE_POSTGRES_PASSWORD=use-a-long-random-secret
 ```
 
-The relay uses Cloudflare's `CF-Connecting-IP` header when enforcing the per-IP limit and falls back to the direct socket address outside Cloudflare.
+> [!IMPORTANT]
+> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode. The old `multicode_relay_events` table is no longer written and can be dropped.
+
+The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 
 The host creates all room state automatically. Collaborators never configure
 databases, worktrees, encryption keys, ports, or relay credentials.
@@ -338,7 +304,8 @@ the same version only produce temporary Actions artifacts.
 | `@multicode/session-core`   | Host-local transaction journal, recovery state, and authenticated IPC                                 |
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
-| `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic                                           |
+| `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
+| `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects, plus the website                           |
 | `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
 
 ## Current limitations

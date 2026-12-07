@@ -1,0 +1,20 @@
+{
+  "name": "multicode-relay-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "The MultiCode relay on Cloudflare Workers and Durable Objects.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p . --pretty false"
+  },
+  "dependencies": {
+    "@multicode/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "wrangler": "^4.171.1"
+  }
+}

@@ -1,29 +1,15 @@
 # MultiCode website
 
-The marketing site is plain HTML, CSS, and JavaScript served by nginx.
+The marketing site is plain HTML, CSS, and JavaScript.
 
 Test change verified September 1, 2026.
 
 ## Production deployment
 
-The website and relay share `multicode.luisagd.com`. nginx serves the website
-and forwards the relay's `/host`, `/rooms/*`, and `/health` routes over the
-private Compose network.
+The website is served from the same hostname as the relay, by either deployment in the main README:
 
-From the repository root, start the existing MultiCode deployment:
-
-```bash
-docker compose -f deploy/compose.yaml up -d --build
-```
-
-The existing Cloudflare Tunnel target remains:
-
-```text
-http://localhost:7337
-```
-
-The public website is available at <https://multicode.luisagd.com/> and the
-existing `wss://multicode.luisagd.com` relay URL continues to work.
+- **Cloudflare:** the relay Worker in `apps/relay-worker` serves this directory as static assets. `_headers` sets the response headers and `.assetsignore` keeps the deployment files private.
+- **Docker:** nginx serves the site and forwards the relay's `/v3/*`, `/health`, and legacy `/host` and `/rooms/*` routes (`nginx.conf`).
 
 ## Run without Docker
 

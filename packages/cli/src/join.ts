@@ -3,6 +3,7 @@ import { type Interface } from "node:readline";
 import {
   ParticipantSession,
   SessionKeyError,
+  keepAlive,
   maxPipeFrameBytes,
   parseApprovalRequestId,
   parseInvite,
@@ -41,6 +42,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
     protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
   });
   const socket = await openRoomSocket(invite.joinUrl);
+  keepAlive(socket);
   let joined = false;
   let input: Interface | undefined;
   const send = (message: RoomClientMessage): void => {
