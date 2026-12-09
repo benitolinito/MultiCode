@@ -1,13 +1,12 @@
-import { createCipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
-import { isSensitiveWorkspacePath, type CollaborationEvent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, roomContentKeys, sealContent, type CollaborationEvent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 import { execFileAsync } from "./room-common.js";
-import { type EncryptedContentPayload } from "./checkpoint-transfer.js";
 
 export async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
   try {
@@ -74,15 +73,14 @@ export class RoomAuthority {
 
   static async create(options: {
     roomId: string;
-    contentSalt: string;
+    /** The room code, as in the invite. */
+    code: string;
     secret: string;
     workspacePath: string;
     sessionDirectory: string;
   }): Promise<RoomAuthority> {
     const secret = await loadOrCreateRoomSecret(path.join(options.sessionDirectory, "room-secret"), options.secret);
-    return new RoomAuthority(
-      Buffer.from(hkdfSync("sha256", Buffer.from(secret, "base64url"), Buffer.from(options.contentSalt), Buffer.from("multicode/v2/content"), 32)),
-    );
+    return new RoomAuthority(roomContentKeys(secret, options.code).content);
   }
 
   withWorkspaceLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -96,15 +94,7 @@ export class RoomAuthority {
   }
 
   private encryptedEvent(kind: "agent.preview", file: string, payload: Uint8Array): CollaborationEvent {
-    const nonce = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.contentKey, nonce);
-    const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
-    const encrypted: EncryptedContentPayload = {
-      file,
-      nonce: nonce.toString("base64url"),
-      tag: cipher.getAuthTag().toString("base64url"),
-      ciphertext: ciphertext.toString("base64url"),
-    };
+    const encrypted = sealContent(this.contentKey, file, payload);
     return {
       id: randomUUID(),
       kind,

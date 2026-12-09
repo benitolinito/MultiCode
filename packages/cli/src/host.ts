@@ -10,6 +10,7 @@ import {
   parsePromptLimit,
   promptCount,
   usageTotals,
+  roomContentKeys,
   sessionKey,
   workspaceActionSchema,
   type AgentInputAnswers,
@@ -26,8 +27,8 @@ import { RoomHost } from "./room/room-host.js";
 import { DirectTransport, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
-import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher, transportKey } from "./checkpoint-transfer.js";
-import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
+import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
+import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { openPullRequest, type PullRequestResult } from "./pull-request.js";
 
 /** Prints a usage table: one line per person, then the room total. */
@@ -131,8 +132,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const workspacePath = hosted.workspacePath;
     const baseCommit = hosted.baseCommit;
     const secret = roomSecret();
-    const checkpointKey = transportKey(secret, code);
-    const authority = await RoomAuthority.create({ roomId, contentSalt: code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
+    const checkpointKey = roomContentKeys(secret, code).checkpoint;
+    const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
     const adapter = await adapterFor(options);
     const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation));
     let checkpointSequence = 0;
@@ -279,6 +280,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     if (relay) {
       const relayArgument = relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`;
       const command = `multicode join ${token}${relayArgument}`;
+      emitSessionStatus({ kind: "invite", token, relayUrl });
       if (uiEventsEnabled()) emitUiEvent({ kind: "invite", token, command, relayUrl });
       else {
         console.log(`\n${out.label("Invite someone with")}`);

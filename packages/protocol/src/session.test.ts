@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, openFrame, parseInvite, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 
 const secret = randomBytes(32).toString("base64url");
 const code = "K7MNP-4XQ2R";
@@ -98,5 +98,23 @@ describe("invites and pipe framing", () => {
     const payload = new Uint8Array([1, 2, 3]);
     expect(decodePipeData(encodePipeData(pipeOp.broadcast, 4_000_000_000, payload))).toEqual({ op: pipeOp.broadcast, conn: 4_000_000_000, payload });
     expect(() => decodePipeData(new Uint8Array([9, 0, 0, 0, 1, 5]))).toThrow(/opcode/);
+  });
+});
+
+describe("room content keys", () => {
+  it("derives the keys every host and participant version has used", () => {
+    // Changing these values would stop hosts and participants on different versions from reading each other's previews and checkpoints.
+    const keys = roomContentKeys("A".repeat(43), "K7MNP-4XQ2R");
+    expect(keys.content.toString("hex")).toBe("68a7de0df72132808ecf83ac63d6dbfe72b118f1142fa3dc3a25125f90fb10df");
+    expect(keys.checkpoint.toString("hex")).toBe("9fdec1b3726ea4849ada8ccb778202f9c8e8bd20f57d1b93b11caac8528e4e51");
+    expect(roomContentKeys("A".repeat(43), "k7mnp4xq2r")).toEqual(keys);
+  });
+
+  it("seals content that only the same key opens", () => {
+    const keys = roomContentKeys(secret, code);
+    const sealed = sealContent(keys.content, "__preview__", new TextEncoder().encode("diff"));
+    expect(sealed.file).toBe("__preview__");
+    expect(new TextDecoder().decode(openContent(keys.content, sealed))).toBe("diff");
+    expect(() => openContent(keys.checkpoint, sealed)).toThrow();
   });
 });

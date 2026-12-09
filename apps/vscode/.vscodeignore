@@ -14,7 +14,6 @@ dist/invite.js
 dist/chat-view.js
 dist/collaboration.js
 *.vsix
-dist/chat-view-script.js
 dist/chat-view-styles.js
 .impeccable/**
 PRODUCT.md

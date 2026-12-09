@@ -3,10 +3,10 @@ import * as vscode from "vscode";
 import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, RoomAlert } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
-import { chatViewScript } from "./chat-view-script.js";
 import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
+import type { HostToWebview, WebviewMessage, WebviewState } from "./webview-protocol.js";
 
 const icons = {
   back: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
@@ -50,32 +50,6 @@ export interface ChatActions {
   openWorkspaceFile(reference: string): void | Promise<void>;
 }
 
-type WebviewMessage =
-  | { type: "ready" }
-  | { type: "back" }
-  | { type: "host" }
-  | { type: "join"; token?: string }
-  | { type: "stop" }
-  | { type: "interrupt" }
-  | { type: "undoTurn"; turnId?: string }
-  | { type: "revertFile"; file?: string }
-  | { type: "acceptFile"; file?: string }
-  | { type: "fileSearch"; requestId?: number; query?: string }
-  | { type: "submit"; text?: string; model?: string; effort?: string }
-  | { type: "agentSettings"; model?: string; effort?: string }
-  | { type: "queueUpdate"; promptId?: string; text?: string; model?: string; effort?: string }
-  | { type: "queueRemove"; promptId?: string }
-  | { type: "queueSteer"; promptId?: string }
-  | { type: "agentMode"; mode?: string }
-  | { type: "approval"; requestId?: string | number; decision?: ApprovalDecision }
-  | { type: "input"; requestId?: string; answers?: AgentInputAnswers | null }
-  | { type: "copyInvite" }
-  | { type: "openOutput" }
-  | { type: "reviewChanges" }
-  | { type: "openPullRequest" }
-  | { type: "setPromptLimit" }
-  | { type: "openChangedFile"; file?: string }
-  | { type: "openLink"; href?: string };
 
 function isApprovalDecision(value: unknown): value is ApprovalDecision {
   return value === "accept" || value === "decline" || value === "cancel";
@@ -122,7 +96,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   insertMention(file: string): void {
     this.pendingMention = file;
     setTimeout(() => { if (this.pendingMention === file) this.pendingMention = undefined; }, 3_000);
-    void this.view?.webview.postMessage({ type: "insertMention", file });
+    this.post({ type: "insertMention", file });
   }
 
   dispose(): void {
@@ -134,7 +108,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     switch (message.type) {
       case "ready":
         this.publish();
-        if (this.pendingMention) { void this.view?.webview.postMessage({ type: "insertMention", file: this.pendingMention }); this.pendingMention = undefined; }
+        if (this.pendingMention) { this.post({ type: "insertMention", file: this.pendingMention }); this.pendingMention = undefined; }
         break;
       case "back": await this.actions.back(); this.model.reset(); this.publish(); break;
       case "host": await this.actions.host(); break;
@@ -146,7 +120,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);
-        void this.view?.webview.postMessage({ type: "fileResults", requestId: message.requestId, files });
+        this.post({ type: "fileResults", ...(message.requestId !== undefined ? { requestId: message.requestId } : {}), files });
         break;
       }
       case "copyInvite": await this.actions.copyInvite(); break;
@@ -216,7 +190,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private publish(): void {
     if (this.disposed || !this.view) return;
     const state = this.model.snapshot();
-    const renderedState = {
+    const renderedState: WebviewState = {
       ...state,
       timeline: state.timeline.map((item) => {
         if (item.kind === "user" || item.kind === "assistant" || item.kind === "reasoning") {
@@ -230,12 +204,17 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     this.view.badge = state.connection === "connected" && state.participants.length > 0
       ? { value: state.participants.length, tooltip: `${state.participants.length} collaborator${state.participants.length === 1 ? "" : "s"}` }
       : undefined;
-    void this.view.webview.postMessage({ type: "state", state: renderedState });
+    this.post({ type: "state", state: renderedState });
+  }
+
+  private post(message: HostToWebview): void {
+    void this.view?.webview.postMessage(message);
   }
 
   private html(webview: vscode.Webview): string {
     const nonce = randomBytes(18).toString("base64");
     const squareLogoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "multicode-square.svg"));
+    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "webview", "chat.js"));
     const csp = [
       "default-src 'none'",
       `style-src ${webview.cspSource} 'unsafe-inline'`,
@@ -254,7 +233,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 ${chatViewStyles}
   </style>
 </head>
-<body>
+<body data-logo="${squareLogoUri.toString()}">
   <div id="app">
     <header>
       <span id="dot" class="status" role="img" aria-label="Not connected"></span>
@@ -293,9 +272,7 @@ ${chatViewStyles}
       </div>
     </footer>
   </div>
-  <script nonce="${nonce}">
-${chatViewScript(squareLogoUri.toString())}
-  </script>
+  <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
   }

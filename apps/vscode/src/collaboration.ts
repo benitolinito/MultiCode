@@ -1,12 +1,11 @@
-import { createDecipheriv, createHash, hkdfSync } from "node:crypto";
+import { createHash } from "node:crypto";
 import * as vscode from "vscode";
-import WebSocket from "ws";
-import { ParticipantSession, SessionKeyError, keepAlive, parseInvite, sessionKey, workspaceDiffSchema } from "@multicode/protocol";
+import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
+import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
   CollaborationEvent,
-  ParticipantControl,
   ProtocolCapability,
   RoomClientMessage,
   RoomServerMessage,
@@ -16,17 +15,7 @@ import type {
 } from "@multicode/protocol";
 import { applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
 
-interface EncryptedPayload {
-  file: string;
-  nonce: string;
-  tag: string;
-  ciphertext: string;
-}
-
 const hostAwayMessage = "Host connection interrupted; waiting for it to resume";
-const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
-/** Close reasons from the relay or host that retrying cannot fix. */
-const fatalCloseReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
 
 /**
  * Thin room client for shared agent sessions.
@@ -35,9 +24,9 @@ const fatalCloseReason = /room not found|invalid room|room key|participant limit
  * owns the coding workspace; participants share prompts, agent activity,
  * approvals, and read-only agent previews only.
  *
- * Everything exchanged with the host travels inside an end-to-end encrypted
- * `ParticipantSession`; the relay only forwards sealed binary frames and sends
- * plaintext `ParticipantControl` notices as text frames.
+ * The connection itself (handshake, reconnects, fatal errors) is the shared
+ * `RoomClient`; this bridge adds what VS Code needs on top of it: agent
+ * previews, the participant's workspace mirror, and editor notifications.
  */
 export class CollaborationBridge implements vscode.Disposable {
   private readonly statusChanged = new vscode.EventEmitter<"connecting" | "connected" | "reconnecting" | "disconnected">();
@@ -49,31 +38,20 @@ export class CollaborationBridge implements vscode.Disposable {
   private previewText = "The agent has not produced a preview yet.";
   private readonly disposables: vscode.Disposable[];
 
-  private socket: WebSocket | undefined;
-  private session: ParticipantSession | undefined;
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private room: RoomClient | undefined;
   private relayUrl = "";
   private inviteToken = "";
   private displayName = "";
   private requestedRole: "viewer" | "participant" = "participant";
   /** Sent to the host only, so it can credit this person as a co-author in pull requests. */
   private author: { name: string; email: string } | undefined;
-  private joinUrl: URL | undefined;
-  private roomCode = "";
-  private roomSessionKey: Buffer | undefined;
-  /** Bumped whenever this bridge replaces or closes its socket, so stale frames are dropped. */
-  private connectionGeneration = 0;
-  private contentKey: Buffer | undefined;
-  private checkpointKey: Buffer | undefined;
   private welcomed = false;
   private latestPreviewRevision = 0;
   private latestPreviewTurn = "";
-  private receiveTail: Promise<void> = Promise.resolve();
   private roomId = "";
   private workspaceDiskOwner: "daemon" | "extension" = "extension";
   private requestedCheckpointSequence = 0;
   private checkpointTransfer: { descriptor: WorkspaceCheckpointDescriptor; chunks: Buffer[]; nextIndex: number; receivedBytes: number } | undefined;
-  private lastCloseNotice = "";
 
   constructor(
     private readonly onRoomMessage?: (message: RoomServerMessage) => void,
@@ -109,10 +87,10 @@ export class CollaborationBridge implements vscode.Disposable {
       && this.inviteToken === inviteToken
       && this.displayName === name
       && this.requestedRole === requestedRole
-      && (this.socket?.readyState === WebSocket.OPEN || this.socket?.readyState === WebSocket.CONNECTING)
+      && this.room && !this.room.closed
     ) return;
 
-    this.closeSocket();
+    this.room?.close();
     const invite = parseInvite(inviteToken, relayUrl);
     this.relayUrl = relayUrl;
     this.inviteToken = inviteToken;
@@ -123,13 +101,24 @@ export class CollaborationBridge implements vscode.Disposable {
     this.latestPreviewTurn = "";
     this.welcomed = false;
     this.roomId = "";
-    this.requestedCheckpointSequence = 0;
-    this.checkpointTransfer = undefined;
-    this.lastCloseNotice = "";
-    this.deriveKeys(invite.code, invite.secret);
-    this.joinUrl = invite.joinUrl;
+    this.resetCheckpointTransfer();
     this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, workspaceDiskOwner });
-    this.openConnection("connecting");
+    this.room = new RoomClient({
+      invite,
+      hello: {
+        name,
+        ...(this.author ? { author: this.author } : {}),
+        requestedRole,
+        protocolCapabilities: this.protocolCapabilities(),
+      },
+      onMessage: (message, bytes) => this.receive(message, bytes),
+      onStatus: (status) => this.connectionStatus(status),
+      onNotice: (notice) => this.connectionNotice(notice),
+      onFatal: (message) => this.fatalRoomError(message),
+      onError: (error) => this.messageFailed(error),
+      onDiagnostic: (event, details) => this.diagnostic(event, details),
+    });
+    this.room.start();
   }
 
   setAuthor(author: { name: string; email: string } | undefined): void {
@@ -145,14 +134,10 @@ export class CollaborationBridge implements vscode.Disposable {
     this.displayName = "";
     this.welcomed = false;
     this.roomId = "";
-    this.roomCode = "";
-    this.joinUrl = undefined;
-    this.requestedCheckpointSequence = 0;
-    this.checkpointTransfer = undefined;
-    this.roomSessionKey = undefined;
-    this.contentKey = undefined;
-    this.checkpointKey = undefined;
-    this.closeSocket();
+    this.resetCheckpointTransfer();
+    const room = this.room;
+    this.room = undefined;
+    room?.close();
     this.statusChanged.fire("disconnected");
   }
 
@@ -226,20 +211,7 @@ export class CollaborationBridge implements vscode.Disposable {
 
   /** Seal and send a message to the host. False until the host has admitted this connection. */
   private send(message: RoomClientMessage): boolean {
-    const socket = this.socket;
-    const session = this.session;
-    if (!socket || socket.readyState !== WebSocket.OPEN || !session?.accepted) return false;
-    socket.send(session.seal(message));
-    return true;
-  }
-
-  private deriveKeys(code: string, secret: string): void {
-    // `code` is canonical (`XXXXX-XXXXX`), which is what the host derives these from.
-    const secretBytes = Buffer.from(secret, "base64url");
-    this.roomCode = code;
-    this.roomSessionKey = sessionKey(secret, code);
-    this.contentKey = Buffer.from(hkdfSync("sha256", secretBytes, Buffer.from(code), Buffer.from("multicode/v2/content"), 32));
-    this.checkpointKey = Buffer.from(hkdfSync("sha256", secretBytes, Buffer.from(code.replace(/-/g, "").toUpperCase()), Buffer.from("multicode/v2/transport"), 32));
+    return this.room?.send(message) ?? false;
   }
 
   private protocolCapabilities(): ProtocolCapability[] {
@@ -251,153 +223,41 @@ export class CollaborationBridge implements vscode.Disposable {
     ];
   }
 
-  private openConnection(status: "connecting" | "reconnecting"): void {
-    if (!this.inviteToken || !this.joinUrl || !this.roomSessionKey) return;
-    this.statusChanged.fire(status);
-    const room = this.roomCode;
-    const generation = ++this.connectionGeneration;
-    const session = new ParticipantSession(this.roomSessionKey, {
-      name: this.displayName,
-      ...(this.author ? { author: this.author } : {}),
-      requestedRole: this.requestedRole,
-      protocolCapabilities: this.protocolCapabilities(),
-    });
-    const socket = new WebSocket(this.joinUrl);
-    socket.binaryType = "nodebuffer";
-    this.socket = socket;
-    this.session = session;
-
-    socket.on("open", () => {
-      if (this.socket !== socket) return;
-      keepAlive(socket);
-      this.diagnostic("connection.opened", { room, role: this.requestedRole });
-    });
-    socket.on("message", (data, isBinary) => {
-      const bytes = rawBytes(data);
-      this.receiveTail = this.receiveTail
-        .then(async () => {
-          // Frames that arrived just before the socket closed (often the reason it closed) still count.
-          if (this.connectionGeneration !== generation) return;
-          if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
-          else await this.receiveControl(bytes.toString("utf8"));
-        })
-        .catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          this.diagnostic("room.message_failed", { message });
-          console.error(`MultiCode could not apply a room event: ${message}`);
-          if (/workspace checkpoint|workspace mirror|shared workspace/i.test(message)) {
-            this.requestedCheckpointSequence = 0;
-            this.checkpointTransfer = undefined;
-            void vscode.window.showErrorMessage(`MultiCode could not synchronize the shared workspace: ${message}`);
-          }
-        });
-    });
-    socket.on("close", (code, reasonBytes) => {
-      if (this.socket !== socket) return;
-      this.socket = undefined;
-      this.session = undefined;
+  private connectionStatus(status: RoomClientStatus): void {
+    if (status === "closed") return;
+    if (status === "reconnecting") {
       this.welcomed = false;
-      this.requestedCheckpointSequence = 0;
-      this.checkpointTransfer = undefined;
-      const reason = reasonBytes.toString().slice(0, 200);
-      const fatal = Boolean(reason) && fatalCloseReason.test(reason);
-      this.diagnostic("connection.closed", { code, reason, fatal, reconnecting: Boolean(this.inviteToken) && !fatal });
-      if (!this.inviteToken) return;
-      if (fatal) {
-        this.receiveTail = this.receiveTail
-          .then(() => this.fatalRoomError(reason))
-          .catch((error: unknown) => this.diagnostic("room.message_failed", { message: error instanceof Error ? error.message : String(error) }));
-        return;
-      }
-      if (reason && reason !== this.lastCloseNotice) {
-        this.lastCloseNotice = reason;
-        this.notifyRoomMessage({ type: "room.error", message: reason });
-      }
-      this.statusChanged.fire("reconnecting");
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = undefined;
-        this.openConnection("reconnecting");
-      }, 5_000);
-    });
-    socket.on("error", (error) => {
-      if (this.socket !== socket) return;
-      this.diagnostic("connection.error", { message: error.message });
-    });
+      this.resetCheckpointTransfer();
+    }
+    this.statusChanged.fire(status);
   }
 
-  private closeSocket(): void {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = undefined;
-    const socket = this.socket;
-    this.connectionGeneration += 1;
-    this.socket = undefined;
-    this.session = undefined;
-    socket?.close();
-  }
-
-  /** A sealed frame from the host, by way of the relay. */
-  private async receiveFrame(socket: WebSocket, session: ParticipantSession, generation: number, bytes: Buffer): Promise<void> {
-    const wasAccepted = session.accepted;
-    let result: ReturnType<ParticipantSession["receive"]>;
-    try {
-      result = session.receive(bytes);
-    } catch (error) {
-      // Before admission a frame we cannot open means the invite holds the wrong secret.
-      // Afterwards the key is known good, so treat it as a damaged frame and drop it.
-      if (error instanceof SessionKeyError && !wasAccepted) {
-        this.diagnostic("session.key_mismatch", {});
-        await this.fatalRoomError(wrongSecretMessage);
-        return;
-      }
-      throw error;
-    }
-    if (result.reply && socket.readyState === WebSocket.OPEN) socket.send(result.reply);
-    if (!wasAccepted && session.accepted) {
-      this.lastCloseNotice = "";
-      this.statusChanged.fire("connected");
-      this.diagnostic("session.accepted", { room: this.roomCode });
-    }
-    for (const message of result.messages) {
-      if (this.connectionGeneration !== generation) return;
-      await this.receive(message, bytes.byteLength);
+  private connectionNotice(notice: RoomClientNotice): void {
+    if (notice.kind === "host-away") {
+      this.resetCheckpointTransfer();
+      this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage });
+    } else if (notice.kind === "error") {
+      this.notifyRoomMessage({ type: "room.error", message: notice.message });
     }
   }
 
-  /** A plaintext notice from the relay itself. */
-  private async receiveControl(raw: string): Promise<void> {
-    let control: ParticipantControl;
-    try {
-      control = JSON.parse(raw) as ParticipantControl;
-    } catch {
-      this.diagnostic("relay.control_invalid", { bytes: raw.length });
-      return;
+  private messageFailed(error: Error): void {
+    this.diagnostic("room.message_failed", { message: error.message });
+    console.error(`MultiCode could not apply a room event: ${error.message}`);
+    if (/workspace checkpoint|workspace mirror|shared workspace/i.test(error.message)) {
+      this.resetCheckpointTransfer();
+      void vscode.window.showErrorMessage(`MultiCode could not synchronize the shared workspace: ${error.message}`);
     }
-    if (control.t === "host") {
-      this.diagnostic("relay.host_status", { status: control.status });
-      if (control.status === "away") {
-        this.requestedCheckpointSequence = 0;
-        this.checkpointTransfer = undefined;
-        this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage });
-      }
-      return;
-    }
-    if (control.t === "error") {
-      if (control.fatal) {
-        await this.fatalRoomError(control.message);
-        return;
-      }
-      this.diagnostic("relay.error", { message: control.message });
-      this.notifyRoomMessage({ type: "room.error", message: control.message });
-    }
+  }
+
+  private resetCheckpointTransfer(): void {
+    this.requestedCheckpointSequence = 0;
+    this.checkpointTransfer = undefined;
   }
 
   private async receive(message: RoomServerMessage, bytes: number): Promise<void> {
     if (message.type !== "agent.event" || !message.event.type.endsWith(".delta")) {
       this.diagnostic("room.message_received", { type: message.type, eventType: message.type === "agent.event" ? message.event.type : undefined, bytes });
-    }
-    if (message.type === "room.error" && message.fatal) {
-      await this.fatalRoomError(message.message);
-      return;
     }
     this.notifyRoomMessage(message);
     if (message.type === "room.welcome") {
@@ -425,8 +285,7 @@ export class CollaborationBridge implements vscode.Disposable {
       return;
     }
     if (message.type === "room.error" && /host connection interrupted/i.test(message.message)) {
-      this.requestedCheckpointSequence = 0;
-      this.checkpointTransfer = undefined;
+      this.resetCheckpointTransfer();
       return;
     }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
@@ -435,7 +294,6 @@ export class CollaborationBridge implements vscode.Disposable {
   /** Show a room error that reconnecting cannot fix, then leave the room. */
   private async fatalRoomError(message: string): Promise<void> {
     if (!this.inviteToken) return;
-    this.diagnostic("connection.fatal", { message });
     this.notifyRoomMessage({ type: "room.error", message, fatal: true });
     this.disconnect();
     await this.onFatalRoomError?.(message);
@@ -478,8 +336,8 @@ export class CollaborationBridge implements vscode.Disposable {
       || encrypted.byteLength !== transfer.descriptor.bundleBytes
       || createHash("sha256").update(encrypted).digest("hex") !== transfer.descriptor.bundleHash
     ) throw new Error("Workspace checkpoint failed integrity validation");
-    if (!this.checkpointKey || !this.workspaceDataDirectory || !this.roomId) throw new Error("Workspace checkpoint arrived before the room was ready");
-    const bundle = decryptWorkspaceCheckpointBundle(this.checkpointKey, sequence, encrypted);
+    if (!this.room || !this.workspaceDataDirectory || !this.roomId) throw new Error("Workspace checkpoint arrived before the room was ready");
+    const bundle = decryptWorkspaceCheckpointBundle(this.room.contentKeys.checkpoint, sequence, encrypted);
     const workspace = await applyPortableWorkspaceCheckpoint({
       dataDirectory: this.workspaceDataDirectory,
       roomId: this.roomId,
@@ -512,9 +370,10 @@ export class CollaborationBridge implements vscode.Disposable {
 
   private async applyReadOnlyEvent(event: CollaborationEvent, notifyAgentPreview = true): Promise<void> {
     if (event.kind !== "agent.preview") return;
-    const encrypted = JSON.parse(Buffer.from(event.payload, "base64url").toString()) as EncryptedPayload;
-    if (encrypted.file !== "__preview__") throw new Error("Invalid agent preview");
-    const preview = JSON.parse(Buffer.from(this.decryptContent(encrypted)).toString()) as { turnId?: unknown; revision?: unknown; diff?: unknown };
+    const sealed = JSON.parse(Buffer.from(event.payload, "base64url").toString()) as SealedContent;
+    if (sealed.file !== "__preview__") throw new Error("Invalid agent preview");
+    if (!this.room) throw new Error("Room content key is unavailable");
+    const preview = JSON.parse(Buffer.from(openContent(this.room.contentKeys.content, sealed)).toString()) as { turnId?: unknown; revision?: unknown; diff?: unknown };
     if (typeof preview.turnId !== "string" || typeof preview.revision !== "number" || !Number.isInteger(preview.revision)) {
       throw new Error("Invalid agent preview metadata");
     }
@@ -543,17 +402,4 @@ export class CollaborationBridge implements vscode.Disposable {
     this.previewOutput.append(diff.text);
     if (notifyAgentPreview) this.onAgentPreview?.(preview.turnId, preview.revision, diff);
   }
-
-  private decryptContent(value: EncryptedPayload): Uint8Array {
-    if (!this.contentKey) throw new Error("Room content key is unavailable");
-    const decipher = createDecipheriv("aes-256-gcm", this.contentKey, Buffer.from(value.nonce, "base64url"));
-    decipher.setAuthTag(Buffer.from(value.tag, "base64url"));
-    return new Uint8Array(Buffer.concat([decipher.update(Buffer.from(value.ciphertext, "base64url")), decipher.final()]));
-  }
-}
-
-function rawBytes(data: WebSocket.RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
 }

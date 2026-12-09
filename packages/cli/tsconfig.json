@@ -13,6 +13,7 @@
     { "path": "../workspace" },
     { "path": "../agent-adapters" },
     { "path": "../relay" },
+    { "path": "../room-client" },
     { "path": "../session-core" }
   ]
 }

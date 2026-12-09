@@ -62,6 +62,48 @@ export function sessionKey(secret: string, code: string): Buffer {
   return Buffer.from(hkdfSync("sha256", Buffer.from(secret, "base64url"), Buffer.from(canonical.replace("-", "")), Buffer.from("multicode/v3/session"), 32));
 }
 
+/**
+ * The keys for room content that travels inside the session, derived from the
+ * same invite: `content` seals agent previews, `checkpoint` seals workspace
+ * checkpoint bundles. The host and every participant must derive them
+ * identically, so they are only ever derived here.
+ */
+export function roomContentKeys(secret: string, code: string): { content: Buffer; checkpoint: Buffer } {
+  const canonical = canonicalRoomCode(code);
+  if (!canonical) throw new Error("Invalid room code");
+  const secretBytes = Buffer.from(secret, "base64url");
+  return {
+    content: Buffer.from(hkdfSync("sha256", secretBytes, Buffer.from(canonical), Buffer.from("multicode/v2/content"), 32)),
+    checkpoint: Buffer.from(hkdfSync("sha256", secretBytes, Buffer.from(canonical.replace("-", "")), Buffer.from("multicode/v2/transport"), 32)),
+  };
+}
+
+/** A payload sealed with the room's content key, as carried in a `collab.event`. */
+export interface SealedContent {
+  file: string;
+  nonce: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export function sealContent(key: Buffer, file: string, payload: Uint8Array): SealedContent {
+  const nonce = randomBytes(nonceBytes);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return {
+    file,
+    nonce: nonce.toString("base64url"),
+    tag: cipher.getAuthTag().toString("base64url"),
+    ciphertext: ciphertext.toString("base64url"),
+  };
+}
+
+export function openContent(key: Buffer, sealed: SealedContent): Uint8Array {
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.nonce, "base64url"));
+  decipher.setAuthTag(Buffer.from(sealed.tag, "base64url"));
+  return new Uint8Array(Buffer.concat([decipher.update(Buffer.from(sealed.ciphertext, "base64url")), decipher.final()]));
+}
+
 export function sealFrame(key: Buffer, frame: SessionFrame): Uint8Array {
   const nonce = randomBytes(nonceBytes);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);

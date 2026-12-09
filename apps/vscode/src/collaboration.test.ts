@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
-import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type RoomServerMessage } from "@multicode/protocol";
+import type { RoomServerMessage } from "@multicode/protocol";
+import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
 
 vi.mock("vscode", () => {
   class EventEmitter<T> {
@@ -32,54 +31,8 @@ vi.mock("vscode", () => {
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
 import { CollaborationBridge } from "./collaboration.js";
 
-const code = "K7MNP-4XQ2R";
 const secret = randomBytes(32).toString("base64url");
-
-const welcome: RoomServerMessage = {
-  type: "room.welcome",
-  roomId: "room-1",
-  selfId: "self",
-  participants: [],
-  activePrompt: null,
-  queue: [],
-  latestDiff: null,
-  latestCheckpoint: null,
-  collabHistory: [],
-};
-
-/** A minimal host that admits every connection holding the room key. */
-async function startHost(roomSecret = secret) {
-  const host = new HostSession(sessionKey(roomSecret, code));
-  const server = new WebSocketServer({ port: 0 });
-  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const received: unknown[] = [];
-  const paths: string[] = [];
-  const sockets: WebSocket[] = [];
-  server.on("connection", (socket, request) => {
-    paths.push(request.url ?? "");
-    sockets.push(socket);
-    const { challenge, frame } = host.challenge();
-    let channel: HostChannel | undefined;
-    socket.send(frame);
-    socket.on("message", (data) => {
-      const bytes = new Uint8Array(data as Buffer);
-      if (!channel) {
-        try {
-          channel = host.acceptHello(challenge, bytes).channel;
-        } catch {
-          socket.close(4001, "Invalid room key");
-          return;
-        }
-        socket.send(host.accepted(channel));
-        socket.send(channel.seal(welcome));
-        return;
-      }
-      received.push(roomClientMessageSchema.parse(channel.open(bytes)));
-    });
-  });
-  const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { url, received, paths, sockets, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
-}
+const startHost = (roomSecret = secret) => startTestHost(roomSecret);
 
 function bridgeWithSpies() {
   const messages: RoomServerMessage[] = [];

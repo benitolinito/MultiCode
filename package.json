@@ -9,14 +9,14 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && npm run build:webview -w multicode-vscode",
     "clean": "tsc -b --clean",
     "dev": "npm run dev -w @multicode/cli",
     "multicode": "node packages/cli/dist/index.js",
     "relay:serve": "node packages/cli/dist/index.js relay serve",
     "setup:cli": "npm install && npm run build && npm link --workspace @multicode/cli",
     "test": "npm run build && vitest run",
-    "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false",
+    "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false && tsc -p apps/vscode/src/webview --pretty false",
     "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
     "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker"
   },

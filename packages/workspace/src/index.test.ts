@@ -5,14 +5,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
-  applyWorkspaceCheckpoint,
   applyPortableWorkspaceCheckpoint,
-  applyDirectWorkspaceCheckpoint,
   closeDirectHostedWorkspace,
   cleanupLegacyHostedWorkspace,
   cleanupParticipantWorkspace,
-  createTaskWorktree,
-  createRoomWorktrees,
   createWorkspaceCheckpoint,
   createPortableWorkspaceCheckpoint,
   decryptWorkspaceCheckpointBundle,
@@ -20,14 +16,11 @@ import {
   inspectDirectCheckout,
   isStaleCheckoutLease,
   inspectManagedRoomWorktree,
-  inspectRepository,
-  prepareParticipantWorkspace,
   prepareDirectHostedWorkspace,
-  prepareDirectParticipantWorkspace,
-  restoreParticipantWorkspace,
   releaseDirectCheckoutLease,
   sanitizeRoomId,
 } from "./index.js";
+import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticipantWorkspace } from "./legacy-fixtures.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -41,92 +34,7 @@ describe("sanitizeRoomId", () => {
   });
 });
 
-describe("Git worktrees", () => {
-  it("creates an isolated branch from the repository HEAD", async () => {
-    const fixture = await mkdtemp(path.join(tmpdir(), "multicode-repo-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-data-"));
-    await execFileAsync("git", ["init", "-q", fixture]);
-    await execFileAsync("git", ["-C", fixture, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", fixture, "config", "user.name", "MultiCode"]);
-    await execFileAsync("git", ["-C", fixture, "commit", "--allow-empty", "-qm", "initial"]);
-
-    const repository = await inspectRepository(fixture);
-    const worktree = await createTaskWorktree({ cwd: fixture, roomId: "Auth Room", dataDirectory });
-
-    expect(worktree.branch).toBe("multicode/auth-room");
-    expect(worktree.baseCommit).toBe(repository.head);
-    expect(await inspectRepository(worktree.path)).toMatchObject({
-      root: worktree.path,
-      head: repository.head,
-      branch: "multicode/auth-room",
-      dirty: false,
-    });
-  });
-});
-
-describe("workspace checkpoints", () => {
-  it("synchronizes only an isolated participant room worktree", async () => {
-    const host = await mkdtemp(path.join(tmpdir(), "multicode-host-"));
-    const participant = await mkdtemp(path.join(tmpdir(), "multicode-participant-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-participant-data-"));
-    await execFileAsync("git", ["init", "-q", host]);
-    await execFileAsync("git", ["-C", host, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", host, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(host, "shared.txt"), "initial\n");
-    await execFileAsync("git", ["-C", host, "add", "shared.txt"]);
-    await execFileAsync("git", ["-C", host, "commit", "-qm", "initial"]);
-    const baseCommit = (await execFileAsync("git", ["-C", host, "rev-parse", "HEAD"])).stdout.trim();
-    await execFileAsync("git", ["clone", "-q", host, participant]);
-    const originalHead = (await execFileAsync("git", ["-C", participant, "rev-parse", "HEAD"])).stdout.trim();
-
-    await writeFile(path.join(participant, "local.txt"), "keep me\n");
-    await writeFile(path.join(host, "shared.txt"), "synchronized\n");
-    await writeFile(path.join(host, "added.txt"), "new file\n");
-    const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "room-1", sequence: 1, baseCommit });
-    expect(checkpoint).not.toBeNull();
-    if (!checkpoint) throw new Error("Expected a checkpoint");
-    const state = await prepareParticipantWorkspace({ cwd: participant, roomId: "room-1", baseCommit, dataDirectory });
-
-    await applyWorkspaceCheckpoint(state, checkpoint);
-    expect(await readFile(path.join(state.root, "shared.txt"), "utf8")).toBe("synchronized\n");
-    expect(await readFile(path.join(state.root, "added.txt"), "utf8")).toBe("new file\n");
-    expect((await execFileAsync("git", ["-C", state.root, "rev-parse", "HEAD"])).stdout.trim()).toBe(checkpoint.commit);
-    expect(await readFile(path.join(participant, "shared.txt"), "utf8")).toBe("initial\n");
-    expect(await readFile(path.join(participant, "local.txt"), "utf8")).toBe("keep me\n");
-    expect((await execFileAsync("git", ["-C", participant, "rev-parse", "HEAD"])).stdout.trim()).toBe(originalHead);
-
-    await restoreParticipantWorkspace(state);
-    expect(await readFile(path.join(participant, "local.txt"), "utf8")).toBe("keep me\n");
-    expect((await execFileAsync("git", ["-C", participant, "rev-parse", "HEAD"])).stdout.trim()).toBe(originalHead);
-  });
-
-  it("refuses to overwrite dirty participant room worktrees", async () => {
-    const host = await mkdtemp(path.join(tmpdir(), "multicode-dirty-host-"));
-    const participant = await mkdtemp(path.join(tmpdir(), "multicode-dirty-participant-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-dirty-data-"));
-    await execFileAsync("git", ["init", "-q", host]);
-    await execFileAsync("git", ["-C", host, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", host, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(host, "shared.txt"), "initial\n");
-    await execFileAsync("git", ["-C", host, "add", "shared.txt"]);
-    await execFileAsync("git", ["-C", host, "commit", "-qm", "initial"]);
-    const baseCommit = (await execFileAsync("git", ["-C", host, "rev-parse", "HEAD"])).stdout.trim();
-    await execFileAsync("git", ["clone", "-q", host, participant]);
-    const state = await prepareParticipantWorkspace({ cwd: participant, roomId: "room-dirty", baseCommit, dataDirectory });
-
-    await writeFile(path.join(host, "shared.txt"), "remote\n");
-    const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "room-dirty", sequence: 1, baseCommit });
-    expect(checkpoint).not.toBeNull();
-    if (!checkpoint) throw new Error("Expected a checkpoint");
-    await writeFile(path.join(state.root, "shared.txt"), "local\n");
-    await writeFile(path.join(state.root, "untracked.txt"), "preserve me\n");
-
-    await expect(applyWorkspaceCheckpoint(state, checkpoint)).rejects.toThrow(/unacknowledged local changes/);
-    expect(await readFile(path.join(state.root, "shared.txt"), "utf8")).toBe("local\n");
-    expect(await readFile(path.join(state.root, "untracked.txt"), "utf8")).toBe("preserve me\n");
-    expect((await execFileAsync("git", ["-C", state.root, "rev-parse", "HEAD"])).stdout.trim()).toBe(baseCommit);
-  });
-
+describe("cleanup of participant worktrees left by older versions", () => {
   it("rejects a tampered room ownership marker", async () => {
     const repository = await mkdtemp(path.join(tmpdir(), "multicode-marker-repo-"));
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-marker-data-"));
@@ -137,9 +45,13 @@ describe("workspace checkpoints", () => {
     const baseCommit = (await execFileAsync("git", ["-C", repository, "rev-parse", "HEAD"])).stdout.trim();
     const state = await prepareParticipantWorkspace({ cwd: repository, roomId: "room-marker", baseCommit, dataDirectory });
     const marker = JSON.parse(await readFile(state.markerPath, "utf8")) as Record<string, unknown>;
-    await writeFile(state.markerPath, JSON.stringify({ ...marker, repositoryRoot: "/tmp/not-the-repository" }));
+    const otherRepository = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-marker-other-")));
+    await execFileAsync("git", ["init", "-q", otherRepository]);
+    await execFileAsync("git", ["-C", otherRepository, "commit", "--allow-empty", "-qm", "other", "--author", "MultiCode <multicode@example.invalid>"], { env: { ...process.env, GIT_COMMITTER_NAME: "MultiCode", GIT_COMMITTER_EMAIL: "multicode@example.invalid" } });
+    await writeFile(state.markerPath, JSON.stringify({ ...marker, repositoryRoot: otherRepository }));
 
-    await expect(restoreParticipantWorkspace(state)).rejects.toThrow(/validated MultiCode room worktree/);
+    await expect(cleanupParticipantWorkspace({ roomId: state.roomId, dataDirectory, force: true })).rejects.toThrow(/Refusing destructive operation/);
+    expect((await execFileAsync("git", ["-C", state.root, "rev-parse", "HEAD"])).stdout.trim()).toBe(baseCommit);
   });
 
   it("removes a preserved room workspace only through explicit cleanup", async () => {
@@ -380,62 +292,24 @@ describe("direct host workspace", () => {
   });
 });
 
-describe("v3 direct participant workspace", () => {
-  it("projects checkpoints into the original checkout without moving HEAD", async () => {
-    const host = await mkdtemp(path.join(tmpdir(), "multicode-direct-participant-host-"));
-    const participant = await mkdtemp(path.join(tmpdir(), "multicode-direct-participant-"));
+describe("cleanup of direct participant state left by older versions", () => {
+  it("releases the checkout lease without touching the checkout", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-direct-participant-"));
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-direct-participant-data-"));
-    await execFileAsync("git", ["init", "-q", host]);
-    await execFileAsync("git", ["-C", host, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", host, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(host, "README.md"), "initial\n");
-    await execFileAsync("git", ["-C", host, "add", "README.md"]);
-    await execFileAsync("git", ["-C", host, "commit", "-qm", "initial"]);
-    const baseCommit = (await execFileAsync("git", ["-C", host, "rev-parse", "HEAD"])).stdout.trim();
-    await execFileAsync("git", ["clone", "-q", host, participant]);
-    await writeFile(path.join(host, "README.md"), "room edit\n");
-    await writeFile(path.join(host, "added.txt"), "added in room\n");
-    const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "direct-join", sequence: 1, baseCommit });
-    if (!checkpoint) throw new Error("Expected checkpoint");
-
-    const state = await prepareDirectParticipantWorkspace({ cwd: participant, roomId: "direct-join", baseCommit, dataDirectory });
-    expect(state.root).toBe(await realpath(participant));
-    await applyDirectWorkspaceCheckpoint(state, checkpoint);
-
-    expect(await readFile(path.join(participant, "README.md"), "utf8")).toBe("room edit\n");
-    expect(await readFile(path.join(participant, "added.txt"), "utf8")).toBe("added in room\n");
-    expect((await execFileAsync("git", ["-C", participant, "rev-parse", "HEAD"])).stdout.trim()).toBe(baseCommit);
-    expect((await execFileAsync("git", ["-C", participant, "status", "--porcelain"])).stdout).toContain("README.md");
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await writeFile(path.join(repository, "README.md"), "initial\n");
+    await execFileAsync("git", ["-C", repository, "add", "README.md"]);
+    await execFileAsync("git", ["-C", repository, "commit", "-qm", "initial"]);
+    const baseCommit = (await execFileAsync("git", ["-C", repository, "rev-parse", "HEAD"])).stdout.trim();
+    const state = await prepareDirectParticipantWorkspace({ cwd: repository, roomId: "direct-join", baseCommit, dataDirectory });
+    expect(state.root).toBe(await realpath(repository));
+    await writeFile(path.join(repository, "README.md"), "room edit\n");
 
     expect(await cleanupParticipantWorkspace({ roomId: state.roomId, dataDirectory })).toBe(state.root);
-    expect(await readFile(path.join(participant, "README.md"), "utf8")).toBe("room edit\n");
+    expect(await readFile(path.join(repository, "README.md"), "utf8")).toBe("room edit\n");
     await expect(readFile(state.markerPath, "utf8")).rejects.toThrow();
-  });
-
-  it("refuses a later checkpoint after an unsynchronized local edit", async () => {
-    const host = await mkdtemp(path.join(tmpdir(), "multicode-direct-conflict-host-"));
-    const participant = await mkdtemp(path.join(tmpdir(), "multicode-direct-conflict-participant-"));
-    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-direct-conflict-data-"));
-    await execFileAsync("git", ["init", "-q", host]);
-    await execFileAsync("git", ["-C", host, "config", "user.email", "multicode@example.invalid"]);
-    await execFileAsync("git", ["-C", host, "config", "user.name", "MultiCode"]);
-    await writeFile(path.join(host, "file.txt"), "base\n");
-    await execFileAsync("git", ["-C", host, "add", "file.txt"]);
-    await execFileAsync("git", ["-C", host, "commit", "-qm", "base"]);
-    const baseCommit = (await execFileAsync("git", ["-C", host, "rev-parse", "HEAD"])).stdout.trim();
-    await execFileAsync("git", ["clone", "-q", host, participant]);
-    const state = await prepareDirectParticipantWorkspace({ cwd: participant, roomId: "direct-conflict", baseCommit, dataDirectory });
-
-    await writeFile(path.join(host, "file.txt"), "first\n");
-    const first = await createWorkspaceCheckpoint({ cwd: host, roomId: state.roomId, sequence: 1, baseCommit });
-    if (!first) throw new Error("Expected first checkpoint");
-    await applyDirectWorkspaceCheckpoint(state, first);
-    await writeFile(path.join(participant, "file.txt"), "local unsynchronized\n");
-    await writeFile(path.join(host, "file.txt"), "second\n");
-    const second = await createWorkspaceCheckpoint({ cwd: host, roomId: state.roomId, sequence: 2, baseCommit, parentCommit: first.commit });
-    if (!second) throw new Error("Expected second checkpoint");
-
-    await expect(applyDirectWorkspaceCheckpoint(state, second)).rejects.toThrow(/Local checkout changed/);
-    expect(await readFile(path.join(participant, "file.txt"), "utf8")).toBe("local unsynchronized\n");
+    await expect(readFile(state.lease.path, "utf8")).rejects.toThrow();
   });
 });
