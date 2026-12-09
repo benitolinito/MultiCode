@@ -85,6 +85,7 @@ export interface ChatSnapshot {
 }
 
 const maxTimelineItems = 300;
+const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
 
 function promptView(prompt: QueuedPrompt, selfId?: string) {
   return {
@@ -140,7 +141,7 @@ export class ChatModel {
     this.plan = undefined;
     this.context = undefined;
     this.timeline.splice(0);
-    this.add("system", mode === "host" ? "Starting a shared agent room…" : "Joining the shared agent room…");
+    this.add("system", startingLine[mode]);
   }
 
   ready(roomLabel: string): void {
@@ -226,7 +227,7 @@ export class ChatModel {
         this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
         if (message.activePrompt) this.addPrompt(message.activePrompt);
         if (message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
-        this.add("system", `Connected to room ${message.roomId}`);
+        this.replaceStartingLine(`Connected to room ${message.roomId}`);
         if (this.promptLimit) this.add("system", `Each participant can run ${promptCount(this.promptLimit)} in this room`);
         break;
       case "room.usage": {
@@ -405,6 +406,12 @@ export class ChatModel {
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
       })),
     };
+  }
+
+  /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
+  private replaceStartingLine(text: string): void {
+    const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
+    if (starting) starting.text = text; else this.add("system", text);
   }
 
   private addError(message: string): void {

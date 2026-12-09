@@ -20,6 +20,9 @@ export const chatViewStyles = `
       --medium: 200ms;
       --gutter: 14px;
     }
+    /* Native controls (checkboxes, radios, scrollbars, selects) follow VS Code's theme, not the OS appearance. */
+    body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+    body.vscode-dark, body.vscode-high-contrast:not(.vscode-high-contrast-light) { color-scheme: dark; }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     html, body { height: 100%; }
@@ -67,7 +70,7 @@ export const chatViewStyles = `
     #people { display: flex; align-items: center; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 14px; }
     #people:empty { display: none; }
     #people:hover, #people[aria-expanded="true"] { background: var(--hover); }
-    .people-panel { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, .25)); font-size: 12.5px; }
+    .people-panel { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; font-size: 12.5px; }
     .people-panel[hidden] { display: none; }
     .people-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
     .people-head span { color: var(--muted); font-size: 11.5px; }
@@ -205,7 +208,9 @@ export const chatViewStyles = `
     .change-files { border-top: 1px solid var(--line); }
     .change-file-entry + .change-file-entry { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
     .changes button.undo { gap: 4px; min-height: 22px; padding: 2px 8px 2px 6px; font-size: 11.5px; }
-    .changes button.undo svg.i { width: 13px; height: 13px; }
+    .changes button.undo svg.i, .changes button.pull-request svg.i { width: 13px; height: 13px; }
+    .changes button.pull-request, .changes button.review { gap: 4px; padding-left: 6px; }
+    .changes button.review svg.i { width: 13px; height: 13px; }
     .undone-label { padding: 0 6px; color: var(--muted); font-size: 11.5px; }
     .change-file-row { position: relative; display: flex; align-items: center; }
     .change-file-row:hover { background: var(--vscode-list-hoverBackground); }
@@ -252,6 +257,9 @@ export const chatViewStyles = `
     .decision { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12.5px; transition: border-color var(--medium) ease, box-shadow var(--medium) ease; }
     .decision.pending { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
     .decision.pending.flash { animation: flash 900ms var(--ease) 1; }
+    .decision.pending.observing { border-color: var(--line); box-shadow: none; }
+    .decision.pending.observing .decision-head svg.i { color: var(--muted); }
+    .decision.pending.observing.flash { animation: none; }
     .decision-body { display: grid; gap: 8px; padding: 11px 12px 10px; }
     .decision-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .decision-head svg.i { color: var(--muted); }
@@ -295,6 +303,8 @@ export const chatViewStyles = `
     .pending-pill.visible { display: flex; }
     .pending-pill:hover { background: var(--hover); }
     .pending-pill svg.i { color: var(--focus); }
+    .pending-pill.observing { color: var(--muted); border-color: var(--line); }
+    .pending-pill.observing svg.i { color: var(--muted); }
     /* The agent's checklist (Claude's todos, Codex's plan) */
     .plan-tray { display: none; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
     .plan-tray.visible { display: block; animation: rise var(--medium) var(--ease-out) both; }
@@ -304,10 +314,10 @@ export const chatViewStyles = `
     .plan-toggle .plan-current { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .plan-toggle .chev { transition: transform var(--fast) ease; }
     .plan-tray.open .plan-toggle .chev { transform: rotate(90deg); }
-    .plan-list { display: none; margin: 0; padding: 2px 8px 7px; list-style: none; max-height: 180px; overflow-y: auto; }
+    .plan-list { display: none; margin: 0; padding: 2px 8px 7px; list-style: none; max-height: 132px; overflow-y: auto; overscroll-behavior: contain; }
     .plan-tray.open .plan-list { display: block; }
     .plan-step { display: flex; align-items: flex-start; gap: 7px; padding: 2px 0; font-size: 12.5px; line-height: 1.4; }
-    .plan-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; margin-top: 2px; border: 1.25px solid var(--muted); border-radius: 4px; }
+    .plan-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; margin-top: 2px; border: 1px solid var(--muted); border-radius: 4px; }
     .plan-mark svg.i { width: 11px; height: 11px; }
     .plan-step.completed { color: var(--muted); }
     .plan-step.completed .plan-text { text-decoration: line-through; }
@@ -324,12 +334,13 @@ export const chatViewStyles = `
     .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; max-height: 172px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--line); }
     .queue-item { background: var(--bg); }
     .queue-item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .queue-row { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 4px 4px 8px; }
+    .queue-row { position: relative; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px; }
     .queue-row .who { width: 18px; height: 18px; font-size: 8.5px; }
     .queue-editing { color: var(--muted); font-size: 12px; }
     .queue-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-    .queue-actions { display: flex; flex: none; align-items: center; gap: 1px; opacity: 0; transition: opacity var(--fast) ease; }
-    .queue-row:hover .queue-actions, .queue-row:focus-within .queue-actions { opacity: 1; }
+    /* Like the changed-file actions: they cover the end of the line on hover instead of always reserving its width. */
+    .queue-actions { position: absolute; top: 50%; right: 4px; display: flex; align-items: center; gap: 1px; padding-left: 10px; transform: translateY(-50%); background: linear-gradient(to right, transparent, var(--bg) 10px); opacity: 0; pointer-events: none; transition: opacity var(--fast) ease; }
+    .queue-row:hover .queue-actions, .queue-row:focus-within .queue-actions { opacity: 1; pointer-events: auto; }
     .queue-actions button.icon { width: 24px; min-height: 24px; color: var(--muted); }
     .queue-actions button.icon:hover { color: var(--fg); }
     .queue-actions button.steer { min-height: 22px; padding: 1px 7px; color: var(--vscode-textLink-foreground); background: transparent; border-color: transparent; font-size: 11.5px; }
@@ -342,6 +353,8 @@ export const chatViewStyles = `
     .composer { position: relative; border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 10px; background: var(--vscode-input-background); transition: border-color var(--fast) ease; }
     .composer:focus-within { border-color: var(--focus); }
     .composer.disabled { opacity: .6; }
+    .composer.watching textarea { cursor: default; }
+    .composer.watching textarea::placeholder { color: var(--muted); }
     .composer textarea { display: block; width: 100%; min-height: 44px; max-height: 200px; margin: 0; padding: 9px 11px 2px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
     .composer textarea:focus-visible { outline: none; }
     .composerbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 4px 5px 5px 6px; }
@@ -381,7 +394,19 @@ export const chatViewStyles = `
     .context-ring { width: 13px; height: 13px; fill: none; stroke-width: 2; }
     .context-ring .track { stroke: color-mix(in srgb, currentColor 30%, transparent); }
     .context-ring .fill { stroke: currentColor; stroke-linecap: round; }
-    @container (max-width: 420px) { .context-chip span { display: none; } }
+    /* A 380px sidebar is common: give the model and mode pickers their words back before anything else.
+       Typing @ still mentions a file, and the / menu offers it too. */
+    @container (max-width: 420px) {
+      .composerbar button.mention-button#mention { display: none; }
+      button.usage-chip svg.i { display: none; }
+      button.usage-chip { padding: 0 6px; }
+      .changes .action-label:not(.review-label) { display: none; }
+      /* The default mode folds to its icon; Auto-edit and Plan keep their tinted words until 360px, because those need noticing. */
+      .picker.mode[data-mode="ask"] { justify-content: center; width: 26px; }
+      .picker.mode[data-mode="ask"] .picker-icon { margin: 0; }
+      .picker.mode[data-mode="ask"] select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
+      .changes button.undo, .changes button.pull-request { width: 26px; padding: 0; }
+    }
     .context-chip[hidden] { display: none; }
     .context-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
     .command-option .mention-name { max-width: none; }
@@ -402,7 +427,7 @@ export const chatViewStyles = `
     .composerbar button.mention-button { width: 24px; min-height: 24px; color: var(--muted); }
     .composerbar button.mention-button:hover:not(:disabled) { color: var(--fg); }
     .composerbar button.mention-button svg.i { width: 14px; height: 14px; }
-    .mentions { position: absolute; left: 0; right: 0; bottom: calc(100% + 4px); z-index: 5; max-height: 232px; overflow-y: auto; padding: 4px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, .25)); }
+    .mentions { position: absolute; left: 0; right: 0; bottom: calc(100% + 4px); z-index: 5; max-height: 232px; overflow-y: auto; padding: 4px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; }
     .mention-option { display: flex; align-items: center; gap: 7px; min-height: 26px; padding: 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; }
     .mention-option svg.i { flex: none; width: 13px; height: 13px; color: var(--muted); }
     .mention-option[aria-selected="true"] { color: var(--vscode-list-activeSelectionForeground, var(--fg)); background: var(--vscode-list-activeSelectionBackground, var(--hover)); }
@@ -427,14 +452,13 @@ export const chatViewStyles = `
       .picker.mode { justify-content: center; width: 26px; }
       .picker.mode .picker-icon { margin: 0; }
       .picker.mode select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
-      button.usage-chip svg.i { display: none; }
-      button.usage-chip { padding: 0 6px; }
-      /* Typing @ still mentions a file, and the / menu offers it too. */
-      .composerbar button.mention-button#mention { display: none; }
+      .context-chip span { display: none; }
       .model-group .picker:first-child select { padding-left: 8px; }
       .model-group .picker.effort select { padding-right: 8px; }
     }
     @container (max-width: 340px) {
+      .changes .review-label { display: none; }
+      .changes button.review { width: 26px; padding: 0; }
       .agent-name { display: none; }
       .room { min-width: 10ch; }
       header { gap: 6px; padding-left: 10px; }

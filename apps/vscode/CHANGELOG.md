@@ -9,6 +9,10 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - **Context meter and /compact.** Once the agent's context is half full, a small ring by the message box shows how much is left, turning orange near the limit. The **Usage** panel shows the exact count. In Claude rooms, **Compact conversation** in the **/** menu (or `/compact`) summarizes the conversation to free space. The terminal UI warns the same way Claude Code does.
 - **People and roles.** Click the people in the header, or choose **People and roles** in the **/** menu, to see who is in the room and what each person can do. The host can tick **Can prompt** and **Can review** for each person, instead of using `/grant` and `/revoke`.
 - Fixed a file added from the Explorer running into the previous word when it ended in "s".
+- **Narrow sidebars.** The message box no longer squeezes its pickers at narrow widths. Buttons fold to icons in steps (mention, mode, Undo, Pull request, then Review), and the model name stays readable down to 380px.
+- People who can only watch get a read-only message box saying so. Decisions they can't make no longer flash or outline in the focus color.
+- Hovering a queued prompt no longer cuts its text short to make room for the edit buttons.
+- Checkboxes and dropdowns match light themes, menus no longer cast shadows, the task list folds on short windows, and "Connected to room" replaces "Joining…" instead of adding a second line.
 
 ## 0.4.17
 

@@ -69,8 +69,10 @@ let appliedSharedSettings = '';
 let modelControlsSignature = '';
 let queueSignature = '';
 let planSignature = '';
-// The checklist starts open; once someone folds it, it stays folded for the room.
-let planCollapsed = false;
+// The checklist starts open in a tall sidebar and folded in a short one, so the conversation keeps
+// its room; once someone opens or folds it, that choice sticks.
+let planChoice: boolean | undefined;
+const planFolded = () => planChoice ?? window.innerHeight < 760;
 let peopleSignature = '';
 let joinVisible = false;
 let editingQueuePromptId = '';
@@ -130,6 +132,7 @@ const iconPaths = {
   undo: '<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.75 6.5h6.5a3.75 3.75 0 0 1 0 7.5H6.5"/>',
   discard: '<path d="M4.5 3.5 2 6l2.5 2.5"/><path d="M2.5 6h7a3.5 3.5 0 0 1 0 7H8"/>',
   file: '<path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/>',
+  eye: '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="2"/>',
   people: '<circle cx="6" cy="5.5" r="2.25"/><path d="M1.75 13.25c.4-2.3 2.1-3.75 4.25-3.75s3.85 1.45 4.25 3.75"/><path d="M10.5 3.4a2.1 2.1 0 0 1 0 4.2M12 9.8c1.2.5 2 1.7 2.25 3.45"/>',
 };
 const icon = (name: string, className?: string): Element => {
@@ -592,6 +595,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && !e
 
 function renderPlan() {
   const plan = state.connection === 'connected' ? state.plan : undefined;
+  const planCollapsed = planFolded();
   const signature = renderSignature([plan, planCollapsed]);
   if (signature === planSignature) return;
   planSignature = signature;
@@ -606,7 +610,7 @@ function renderPlan() {
   toggle.append(chevron(), icon('plan'), node('strong', '', 'Tasks'), node('span', 'num', done + '/' + plan.items.length));
   // Folded, the line still says what the agent is doing now.
   if (planCollapsed) toggle.append(node('span', 'plan-current', current ? '· ' + (current.activeText || current.text) : ''));
-  toggle.addEventListener('click', () => { planCollapsed = !planCollapsed; renderPlan(); });
+  toggle.addEventListener('click', () => { planChoice = !planCollapsed; renderPlan(); });
   const list = node('ul', 'plan-list');
   list.setAttribute('aria-label', 'Tasks, ' + done + ' of ' + plan.items.length + ' done');
   if (plan.explanation) list.append(node('li', 'plan-explanation', plan.explanation));
@@ -758,12 +762,17 @@ function renderChanges(item, latest) {
   summary.setAttribute('aria-expanded', String(open));
   const totals = node('span', 'totals num');
   totals.append(node('span', 'add', '+' + item.changes.additions), node('span', 'del', '−' + item.changes.deletions));
-  const review = node('button', 'secondary review', 'Review');
+  const review = node('button', 'secondary review');
+  review.append(icon('eye'), node('span', 'action-label review-label', 'Review'));
+  review.setAttribute('aria-label', 'Review');
   review.title = 'Open Source Control';
   review.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('reviewChanges'); });
   summary.append(glyph('files'), node('span', 'changes-title', plural(files.length, 'file', 'files') + ' changed'), totals, node('span', 'spacer'), chevron());
-  const pullRequest = latest && state.mode === 'host' && state.connection === 'connected' ? node('button', 'secondary pull-request', 'Pull request') : undefined;
+  const pullRequest = latest && state.mode === 'host' && state.connection === 'connected' ? node('button', 'secondary pull-request') : undefined;
   if (pullRequest) {
+    // In a narrow sidebar the label folds away and the icon stays, so the "N files changed" title keeps its room.
+    pullRequest.append(icon('pullRequest'), node('span', 'action-label', 'Pull request'));
+    pullRequest.setAttribute('aria-label', 'Pull request');
     pullRequest.title = "Open a draft pull request with the room's changes, crediting everyone who prompted";
     pullRequest.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('openPullRequest'); });
   }
@@ -774,7 +783,8 @@ function renderChanges(item, latest) {
     head.append(node('span', 'undone-label', 'Undone'));
   } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove) {
     const undo = node('button', 'secondary undo');
-    undo.append(icon('undo'), node('span', '', 'Undo'));
+    undo.append(icon('undo'), node('span', 'action-label', 'Undo'));
+    undo.setAttribute('aria-label', 'Undo');
     undo.title = 'Undo the files this turn changed';
     undo.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('undoTurn', { turnId: item.turnId }); });
     head.append(undo);
@@ -957,7 +967,8 @@ function renderThought(item) {
 }
 
 function decisionShell(item, iconName, title, pending) {
-  const wrap = node('div', 'decision' + (pending ? ' pending' : ' settled'));
+  // The focus ring means "this is waiting on you"; someone who can only watch sees the same decision without it.
+  const wrap = node('div', 'decision' + (pending ? ' pending' + (state.canApprove ? '' : ' observing') : ' settled'));
   const body = node('div', 'decision-body');
   const head = node('div', 'decision-head');
   head.append(icon(iconName), node('div', 'decision-title', title));
@@ -1236,6 +1247,7 @@ function updatePendingPill() {
   const pill = elements.pending;
   if (!offscreen.length) { pill.classList.remove('visible'); return; }
   const label = (state.canApprove ? '' : 'Waiting on ') + plural(pending.length, 'decision', 'decisions') + (state.canApprove ? ' waiting for you' : '');
+  pill.classList.toggle('observing', !state.canApprove);
   if (pill.dataset.label !== label) {
     pill.dataset.label = label;
     pill.replaceChildren(icon('shield'), node('span', '', label));
@@ -1246,14 +1258,19 @@ function updatePendingPill() {
 function renderComposer() {
   const enabled = state.connection === 'connected';
   const busy = Boolean(state.activeTurnIds?.length);
-  elements.prompt.disabled = !enabled;
-  elements.mention.disabled = !enabled;
-  if (!enabled) closeMentions();
+  const watching = enabled && state.mode !== 'host' && state.canManageQueue === false;
+  // With no room there is nothing to type into: the start screen's buttons are the way in.
+  elements.composer.hidden = state.connection === 'idle';
+  elements.prompt.disabled = !enabled || watching;
+  elements.mention.disabled = !enabled || watching;
+  if (!enabled || watching) closeMentions();
   elements.composer.classList.toggle('disabled', !enabled);
+  elements.composer.classList.toggle('watching', watching);
+  elements.prompt.title = watching ? 'The host decides who can prompt. You can still follow along, see usage, and open the changes.' : '';
   elements.prompt.placeholder = !enabled
-    ? (state.connection === 'idle' ? 'Host or join a room to start' : 'Connecting…')
-    : state.canManageQueue === false && state.mode !== 'host'
-      ? 'You can watch this room; prompting is off for you'
+    ? 'Connecting…'
+    : watching
+      ? 'You’re watching this room'
       : busy ? 'Queue a prompt for ' + agentName() + '…' : 'Ask ' + agentName() + ' or describe a change…';
   elements.commandsButton.disabled = !enabled;
   if (!enabled) { closeCommands(); closeUsage(); }
@@ -1303,7 +1320,7 @@ function render() {
   elements.progress.classList.toggle('active', state.connection === 'connected' && Boolean(state.activeTurnIds?.length));
   announce();
 }
-window.addEventListener('resize', () => { const before = peopleSignature; peopleSignature = ''; renderPeople(); if (!peopleSignature) peopleSignature = before; });
+window.addEventListener('resize', () => { if (planChoice === undefined) renderPlan(); const before = peopleSignature; peopleSignature = ''; renderPeople(); if (!peopleSignature) peopleSignature = before; });
 
 // @ file mentions: the host attaches each mentioned file's contents to the prompt.
 const mention = { open: false, start: -1, query: '', files: [], active: 0, requestId: 0, timer: 0 };

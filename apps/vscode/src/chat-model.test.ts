@@ -14,6 +14,14 @@ const grace: RoomParticipant = { ...participant, name: "Grace" };
 const roomWithGrace = (extra: object = {}): RoomServerMessage => ({ ...welcome(), participants: [host, grace], ...extra } as RoomServerMessage);
 
 describe("ChatModel", () => {
+  it("replaces the starting line once the room says hello", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const lines = model.snapshot().timeline.filter((item) => item.kind === "system").map((item) => item.text);
+    expect(lines).toEqual(["Connected to room ABCDE-23456"]);
+  });
+
   it("reports how full the agent's context is", () => {
     const model = new ChatModel();
     model.start("join");
