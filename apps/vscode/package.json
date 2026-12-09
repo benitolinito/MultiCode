@@ -173,6 +173,20 @@
         "title": "Add File to Prompt",
         "category": "MultiCode",
         "icon": "$(mention)"
+      },
+      {
+        "command": "multicode.addSelectionToPrompt",
+        "title": "Add Selection to Prompt",
+        "category": "MultiCode",
+        "icon": "$(mention)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "multicode.addSelectionToPrompt",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m",
+        "when": "editorTextFocus && multicode.connected"
       }
     ],
     "menus": {
@@ -209,8 +223,13 @@
       ],
       "editor/context": [
         {
+          "command": "multicode.addSelectionToPrompt",
+          "when": "multicode.connected && editorHasSelection",
+          "group": "multicode@1"
+        },
+        {
           "command": "multicode.addFileToPrompt",
-          "when": "multicode.connected",
+          "when": "multicode.connected && !editorHasSelection",
           "group": "multicode@1"
         }
       ]

@@ -21,8 +21,10 @@ const elements = {
   back: byId<HTMLButtonElement>('back'),
   room: byId('room'),
   agentName: byId('agentName'),
-  people: byId('people'),
+  people: byId<HTMLButtonElement>('people'),
+  peoplePanel: byId('peoplePanel'),
   queue: byId('queue'),
+  plan: byId('plan'),
   pending: byId<HTMLButtonElement>('pending'),
   conversation: byId('conversation'),
   composer: byId('composer'),
@@ -45,6 +47,7 @@ const elements = {
   usagePanel: byId('usagePanel'),
   usageChip: byId<HTMLButtonElement>('usageChip'),
   usageText: byId('usageText'),
+  contextChip: byId('contextChip'),
   modelGroup: byId('modelGroup'),
 };
 let state: WebviewState = {
@@ -65,6 +68,9 @@ let selectedEffort = typeof savedComposer.effort === 'string' ? savedComposer.ef
 let appliedSharedSettings = '';
 let modelControlsSignature = '';
 let queueSignature = '';
+let planSignature = '';
+// The checklist starts open; once someone folds it, it stays folded for the room.
+let planCollapsed = false;
 let peopleSignature = '';
 let joinVisible = false;
 let editingQueuePromptId = '';
@@ -124,6 +130,7 @@ const iconPaths = {
   undo: '<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.75 6.5h6.5a3.75 3.75 0 0 1 0 7.5H6.5"/>',
   discard: '<path d="M4.5 3.5 2 6l2.5 2.5"/><path d="M2.5 6h7a3.5 3.5 0 0 1 0 7H8"/>',
   file: '<path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/>',
+  people: '<circle cx="6" cy="5.5" r="2.25"/><path d="M1.75 13.25c.4-2.3 2.1-3.75 4.25-3.75s3.85 1.45 4.25 3.75"/><path d="M10.5 3.4a2.1 2.1 0 0 1 0 4.2M12 9.8c1.2.5 2 1.7 2.25 3.45"/>',
 };
 const icon = (name: string, className?: string): Element => {
   const holder = document.createElement('span');
@@ -505,25 +512,113 @@ function renderPeople() {
   peopleSignature = signature;
   elements.people.replaceChildren();
   const visible = state.participants.length > cap + 1 ? state.participants.slice(0, cap) : state.participants;
+  // The discs are a summary; the button opens the People panel with each person's role.
   for (const person of visible) {
     const disc = whoDisc(person.name, person.host ? 'is-host' : '');
-    disc.removeAttribute('aria-hidden');
-    disc.setAttribute('role', 'listitem');
-    const label = person.name + (person.host ? ', host' : '') + (person.synced || person.host ? '' : ', syncing workspace') + (person.usage ? ' · ' + person.usage : '');
-    disc.setAttribute('aria-label', label);
-    disc.title = label;
     enterOnce(disc, seenParticipants, person.name);
     elements.people.append(disc);
   }
-  elements.people.title = state.usageSummary ? 'This room: ' + state.usageSummary + (state.promptLimit ? ' · limit ' + state.promptLimit + (state.promptLimit === 1 ? ' prompt' : ' prompts') + ' per participant' : '') : '';
   const hidden = state.participants.slice(visible.length);
-  if (hidden.length) {
-    const more = node('span', 'who more', '+' + hidden.length);
-    more.setAttribute('role', 'listitem');
-    more.title = hidden.map(person => person.name + (person.usage ? ' (' + person.usage + ')' : '')).join(', ');
-    more.setAttribute('aria-label', hidden.length + ' more: ' + more.title);
-    elements.people.append(more);
+  if (hidden.length) elements.people.append(node('span', 'who more', '+' + hidden.length));
+  const count = state.participants.length;
+  const label = plural(count, 'person', 'people') + ' in this room: ' + state.participants.map(person => person.name + (person.host ? ' (host)' : '')).join(', ');
+  elements.people.setAttribute('aria-label', label + '. Show people' + (state.mode === 'host' ? ' and roles' : ''));
+  elements.people.title = label + (state.usageSummary ? '\nThis room: ' + state.usageSummary : '');
+  if (!count) closePeople();
+  else if (!elements.peoplePanel.hidden) renderPeoplePanel();
+}
+
+// People: who is here and what each person may do. The host can change it.
+function roleSummary(person) {
+  if (person.host) return 'Host';
+  if (person.canReview) return person.canPrompt ? 'Can prompt and review' : 'Can review';
+  return person.canPrompt ? 'Can prompt' : 'Watching';
+}
+function renderPeoplePanel() {
+  const isHost = state.mode === 'host' && state.connection === 'connected';
+  const head = node('div', 'people-head');
+  head.append(node('strong', '', 'People'), node('span', '', plural(state.participants.length, 'person', 'people')));
+  const rows = [];
+  for (const person of state.participants) {
+    const row = node('div', 'person');
+    const name = node('div', 'person-name', person.name);
+    if (person.self) name.append(node('span', '', ' (you)'));
+    const disc = whoDisc(person.name, person.host ? 'is-host' : '');
+    row.append(disc, name);
+    const detail = [roleSummary(person), !person.host && !person.synced ? 'syncing' : '', person.usage || ''].filter(Boolean).join(' · ');
+    row.append(node('div', 'person-detail', detail));
+    if (isHost && !person.host) {
+      const roles = node('div', 'person-roles');
+      const toggle = (capability, text, checked, hint) => {
+        const label = node('label');
+        const box = node('input');
+        box.type = 'checkbox';
+        box.checked = checked;
+        box.title = hint;
+        box.addEventListener('change', () => post('setRole', { participantIds: person.ids, capability, grant: box.checked }));
+        label.append(box, document.createTextNode(text));
+        label.title = hint;
+        return label;
+      };
+      roles.append(
+        toggle('prompter', 'Can prompt', person.canPrompt, 'Send prompts, and edit, steer, or stop queued ones'),
+        toggle('reviewer', 'Can review', person.canReview, 'Approve commands, edits, and plans; undo and accept changes'),
+      );
+      row.append(roles);
+    }
+    rows.push(row);
   }
+  const foot = node('div', 'people-foot', isHost ? 'Changes apply right away. Everyone can watch.' : 'The host decides who can prompt and review.');
+  elements.peoplePanel.replaceChildren(head, ...rows, foot);
+}
+function openPeople() {
+  if (!state.participants.length) return;
+  closeUsage(); closeCommands(); closeMentions();
+  renderPeoplePanel();
+  elements.peoplePanel.hidden = false;
+  elements.people.setAttribute('aria-expanded', 'true');
+  elements.peoplePanel.querySelector<HTMLElement>('input')?.focus();
+}
+function closePeople() {
+  if (elements.peoplePanel.hidden) return;
+  elements.peoplePanel.hidden = true;
+  elements.people.setAttribute('aria-expanded', 'false');
+}
+elements.people.addEventListener('click', () => { if (elements.peoplePanel.hidden) openPeople(); else closePeople(); });
+document.addEventListener('mousedown', event => {
+  if (!elements.peoplePanel.hidden && !elements.peoplePanel.contains(event.target as Node) && !elements.people.contains(event.target as Node)) closePeople();
+});
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !elements.peoplePanel.hidden) { closePeople(); elements.people.focus(); } });
+
+function renderPlan() {
+  const plan = state.connection === 'connected' ? state.plan : undefined;
+  const signature = renderSignature([plan, planCollapsed]);
+  if (signature === planSignature) return;
+  planSignature = signature;
+  const tray = elements.plan;
+  if (!plan?.items?.length) { tray.className = 'plan-tray'; tray.replaceChildren(); return; }
+  const done = plan.items.filter(item => item.status === 'completed').length;
+  const current = plan.items.find(item => item.status === 'in_progress');
+  tray.className = 'plan-tray visible' + (planCollapsed ? '' : ' open');
+  const toggle = node('button', 'plan-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(!planCollapsed));
+  toggle.append(chevron(), icon('plan'), node('strong', '', 'Tasks'), node('span', 'num', done + '/' + plan.items.length));
+  // Folded, the line still says what the agent is doing now.
+  if (planCollapsed) toggle.append(node('span', 'plan-current', current ? '· ' + (current.activeText || current.text) : ''));
+  toggle.addEventListener('click', () => { planCollapsed = !planCollapsed; renderPlan(); });
+  const list = node('ul', 'plan-list');
+  list.setAttribute('aria-label', 'Tasks, ' + done + ' of ' + plan.items.length + ' done');
+  if (plan.explanation) list.append(node('li', 'plan-explanation', plan.explanation));
+  for (const item of plan.items) {
+    const step = node('li', 'plan-step ' + item.status);
+    const mark = node('span', 'plan-mark');
+    if (item.status === 'completed') mark.append(icon('check'));
+    const statusLabel = item.status === 'completed' ? 'Done: ' : item.status === 'in_progress' ? 'In progress: ' : 'To do: ';
+    step.append(mark, node('span', 'sr-only', statusLabel), node('span', 'plan-text', item.status === 'in_progress' && item.activeText ? item.activeText : item.text));
+    list.append(step);
+  }
+  tray.replaceChildren(toggle, list);
 }
 
 function renderQueue() {
@@ -1163,6 +1258,7 @@ function renderComposer() {
   elements.commandsButton.disabled = !enabled;
   if (!enabled) { closeCommands(); closeUsage(); }
   renderUsageChip();
+  renderContextChip();
   if (!elements.usagePanel.hidden) renderUsagePanel();
   updateSendButton();
 }
@@ -1203,7 +1299,7 @@ function announce() {
 }
 
 function render() {
-  renderHeader(); renderModelControls(); renderPeople(); renderQueue(); renderComposer(); renderConversation();
+  renderHeader(); renderModelControls(); renderPeople(); renderPlan(); renderQueue(); renderComposer(); renderConversation();
   elements.progress.classList.toggle('active', state.connection === 'connected' && Boolean(state.activeTurnIds?.length));
   announce();
 }
@@ -1307,11 +1403,13 @@ function roomCommands() {
   const host = state.mode === 'host';
   return [
     { id: 'usage', label: 'Usage', detail: 'Prompts, tokens, and cost per person', icon: 'gauge', run: () => openUsage() },
+    { id: 'people', label: host ? 'People and roles' : 'People', detail: host ? 'Choose who can prompt and review' : 'Who is here and what they can do', icon: 'people', run: () => openPeople() },
     host && { id: 'limit', label: 'Limit prompts', detail: state.promptLimit ? 'Now ' + state.promptLimit + ' per participant' : 'Cap prompts per participant', icon: 'limit', run: () => post('setPromptLimit') },
     host && { id: 'pr', label: 'Open pull request', detail: 'A draft with the room’s changes', icon: 'pullRequest', run: () => post('openPullRequest') },
     { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
     host && state.undoableTurnId && { id: 'undo', label: 'Undo last turn', detail: 'Put back the files it changed', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
+    canCompact() && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
     host && { id: 'invite', label: 'Copy invite', detail: 'Share the room', icon: 'link', run: () => post('copyInvite') },
     { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
@@ -1398,6 +1496,33 @@ function renderUsageChip() {
   elements.usageChip.setAttribute('aria-label', badge.title);
   elements.usageChip.classList.toggle('warn', Boolean(badge.warn));
 }
+// Context: quiet until half the window is used, then "38% context left", as Claude Code warns before auto-compacting.
+const canCompact = () => state.agentConfig?.provider === 'claude' && (state.mode === 'host' || state.canManageQueue);
+const contextDescription = context => formatTokenCount(context.usedTokens) + ' of ' + formatTokenCount(context.windowTokens) + ' tokens (' + context.percentUsed + '%)';
+function formatTokenCount(tokens) {
+  return tokens >= 1_000_000 ? (tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M' : tokens >= 1_000 ? Math.round(tokens / 1_000) + 'k' : String(tokens);
+}
+function renderContextChip() {
+  const context = state.connection === 'connected' ? state.context : undefined;
+  const show = Boolean(context && context.percentUsed >= 50);
+  elements.contextChip.hidden = !show;
+  if (!show) return;
+  const left = Math.max(0, 100 - context.percentUsed);
+  // A ring that fills as the context does, with what is left beside it: small enough for a narrow sidebar.
+  const radius = 5.25;
+  const circumference = 2 * Math.PI * radius;
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  ring.setAttribute('viewBox', '0 0 16 16');
+  ring.setAttribute('class', 'i context-ring');
+  ring.setAttribute('aria-hidden', 'true');
+  ring.innerHTML = '<circle class="track" cx="8" cy="8" r="' + radius + '"/><circle class="fill" cx="8" cy="8" r="' + radius + '" stroke-dasharray="' + circumference.toFixed(2) + '" stroke-dashoffset="' + (circumference * (1 - Math.min(100, context.percentUsed) / 100)).toFixed(2) + '" transform="rotate(-90 8 8)"/>';
+  elements.contextChip.replaceChildren(ring, node('span', '', left + '%'));
+  const description = left + '% of ' + agentName() + '’s context left: ' + contextDescription(context) + ' used' + (canCompact() ? '. Type /compact to summarize the conversation and free space.' : '.');
+  elements.contextChip.title = description;
+  elements.contextChip.setAttribute('aria-label', description);
+  elements.contextChip.classList.toggle('warn', left <= 20);
+}
+
 function renderUsagePanel() {
   const people = (state.participants || []).filter(person => person.usage);
   const head = node('div', 'usage-head');
@@ -1408,6 +1533,11 @@ function renderUsagePanel() {
     const row = node('div', 'usage-row');
     row.append(node('span', 'usage-name', person.name + (person.self ? ' (you)' : '')), node('span', 'usage-value num', person.usage));
     rows.append(row);
+  }
+  if (state.context) {
+    const context = node('div', 'usage-row total');
+    context.append(node('span', 'usage-name', 'Context'), node('span', 'usage-value num', contextDescription(state.context)));
+    rows.append(context);
   }
   if (state.usageSummary && people.length > 1) {
     const total = node('div', 'usage-row total');
@@ -1510,7 +1640,7 @@ window.addEventListener('message', event => {
     const before = elements.prompt.value.slice(0, start);
     const after = elements.prompt.value.slice(end);
     elements.prompt.focus();
-    insertPromptText(start, end, (before && !/s$/.test(before) ? ' ' : '') + '@' + event.data.file + (/^s/.test(after) ? '' : ' '));
+    insertPromptText(start, end, (before && !/\s$/.test(before) ? ' ' : '') + '@' + event.data.file + (/^\s/.test(after) ? '' : ' '));
     closeMentions();
     return;
   }

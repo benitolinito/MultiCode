@@ -71,10 +71,14 @@ Room activity appears in the MultiCode sidebar as a shared conversation with par
 From the sidebar you can also:
 
 - **Mention files with @** — the host attaches each mentioned file's current contents to the prompt. Sensitive files such as `.env` are never attached.
+- **Mention selected lines** — select code and run **MultiCode: Add Selection to Prompt** (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> on Windows and Linux, or the editor's context menu). It inserts `@path#L10-20`, and the host attaches only those lines. You can also type the `#L10-20` form yourself.
+- **Follow the agent's task list** — when Claude keeps a todo list or Codex makes a plan, a **Tasks** tray above the message box checks steps off as the agent works. Click it to fold it to the current step.
+- **Watch the context** — once the agent's context is half full, a ring by the message box shows how much is left. In Claude rooms, **/compact** in the **/** menu summarizes the conversation to free space. The **Usage** panel always shows the exact count.
+- **Choose who can prompt and review** — click the people in the header (or **People and roles** in the **/** menu). Everyone sees what each person can do; the host can tick **Can prompt** and **Can review** for each person.
 - **Undo the last turn** — puts back the files the agent changed in its most recent turn, leaving any file someone edited since then untouched. Host and reviewers only.
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
-- **See who used what** — hover a person in the header for their prompts, tokens, and estimated cost, or the header itself for the room's total.
+- **See who used what** — the People panel and the **Usage** panel show each person's prompts, tokens, and estimated cost, and the room's total.
 - **Open a pull request** — the host's **Pull request** button on the latest changes card commits the room's changes to a new `multicode/…` branch, pushes it, and opens a draft pull request with the GitHub CLI. The description lists every prompt and who wrote it, and everyone who prompted is credited with a `Co-authored-by` trailer. The commit is built off to the side, so the host's working tree, index, and current branch are not touched, and sensitive files such as `.env` are left out. Without the GitHub CLI the branch is still pushed and MultiCode links to GitHub's compare page.
 - **Get notified** — when VS Code or the sidebar is out of view, MultiCode notifies you if an approval or question is waiting for you, your queued prompt starts or a long one finishes, or someone mentions you with `@name` in a prompt. Turn this off with `multicode.notifications`.
 

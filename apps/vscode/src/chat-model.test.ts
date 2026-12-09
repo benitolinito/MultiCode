@@ -14,6 +14,48 @@ const grace: RoomParticipant = { ...participant, name: "Grace" };
 const roomWithGrace = (extra: object = {}): RoomServerMessage => ({ ...welcome(), participants: [host, grace], ...extra } as RoomServerMessage);
 
 describe("ChatModel", () => {
+  it("reports how full the agent's context is", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    expect(model.snapshot().context).toBeUndefined();
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 120_000, windowTokens: 160_000 } });
+    expect(model.snapshot().context).toEqual({ usedTokens: 120_000, windowTokens: 160_000, percentUsed: 75 });
+    model.stopped();
+    expect(model.snapshot().context).toBeUndefined();
+  });
+
+  it("gives the host each person's connections and roles so it can change them", () => {
+    const model = new ChatModel();
+    model.start("host");
+    const second: RoomParticipant = { ...grace, id: "grace-2", capabilities: ["viewer", "prompter", "reviewer"] };
+    const watcher: RoomParticipant = { ...grace, id: "lin", name: "Lin", capabilities: ["viewer"] };
+    model.handle({ ...welcome(), selfId: "host", participants: [host, grace, second, watcher] } as RoomServerMessage);
+    const people = model.snapshot().participants;
+    expect(people.find((person) => person.name === "Ada")).toMatchObject({ host: true, canPrompt: true, canReview: true, ids: ["host"] });
+    expect(people.find((person) => person.name === "Grace")).toMatchObject({ ids: ["participant", "grace-2"], canPrompt: true, canReview: true });
+    expect(people.find((person) => person.name === "Lin")).toMatchObject({ ids: ["lin"], canPrompt: false, canReview: false });
+    model.handle({ type: "participant.capabilities", participantId: "lin", capabilities: ["viewer", "prompter"] });
+    expect(model.snapshot().participants.find((person) => person.name === "Lin")).toMatchObject({ canPrompt: true, canReview: false });
+  });
+
+  it("keeps the agent's checklist while the turn runs or items remain, and drops a finished one", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const event = (value: object) => model.handle({ type: "agent.event", event: value } as RoomServerMessage);
+    event({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    event({ type: "plan.updated", threadId: "t", turnId: "turn-1", items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
+    expect(model.snapshot().plan).toEqual({ turnId: "turn-1", running: true, items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
+    event({ type: "turn.completed", threadId: "t", turnId: "turn-1" });
+    expect(model.snapshot().plan).toMatchObject({ running: false });
+    event({ type: "turn.started", threadId: "t", turnId: "turn-2" });
+    event({ type: "plan.updated", threadId: "t", turnId: "turn-2", items: [{ text: "Fix", status: "completed" }, { text: "Test", status: "completed" }] });
+    expect(model.snapshot().plan).toMatchObject({ running: true });
+    event({ type: "turn.completed", threadId: "t", turnId: "turn-2" });
+    expect(model.snapshot().plan).toBeUndefined();
+  });
+
   it("shows each person's usage and the room's total, and announces the prompt limit", () => {
     const model = new ChatModel();
     model.start("join");
@@ -81,7 +123,7 @@ describe("ChatModel", () => {
     expect(model.snapshot()).toMatchObject({
       connection: "connected",
       roomId: "ABCDE-23456",
-      participants: [{ name: "Ada", host: true, synced: true }],
+      participants: [{ name: "Ada", host: true, synced: true, ids: ["host", "participant"] }],
     });
   });
 
@@ -96,7 +138,7 @@ describe("ChatModel", () => {
     model.handle({ type: "participant.left", participantId: firstConnection.id, name: firstConnection.name });
     model.handle({ type: "participant.joined", participant: liveConnection });
 
-    expect(model.snapshot().participants).toEqual([
+    expect(model.snapshot().participants).toMatchObject([
       { name: "Ada", host: true, synced: true, self: true },
       { name: "benlin", host: false, synced: true },
     ]);

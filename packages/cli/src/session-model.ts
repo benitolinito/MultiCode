@@ -4,6 +4,7 @@ import {
   reasoningHeadline,
   type AgentConfig,
   type AgentEvent,
+  type AgentPlanItem,
   type AgentQuestion,
   type ParticipantUsage,
   type QueuedPrompt,
@@ -28,6 +29,8 @@ export type TranscriptItem = Distribute<
   | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped"; text: string }
   | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
   | { kind: "turn"; durationMs?: number; status?: string }
+  /** The agent's checklist as it stood when the turn ended. */
+  | { kind: "plan"; items: AgentPlanItem[] }
   | { kind: "event"; tone: "muted" | "warning" | "error"; text: string }
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
@@ -55,6 +58,10 @@ export interface SessionState {
   turnStartedAt?: number;
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
+  /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
+  plan?: AgentPlanItem[];
+  /** How full the agent's context window was after the last turn. */
+  context?: { usedTokens: number; windowTokens: number };
   tools: RunningTool[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -75,6 +82,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
+  { name: "/compact", description: "Summarize the conversation so far to free context" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", hostOnly: true },
   { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", hostOnly: true },
@@ -88,6 +96,8 @@ export function availableCommands(state: Pick<SessionState, "role" | "agent">): 
   return slashCommands.filter((command) => {
     if (command.hostOnly && state.role !== "host") return false;
     if (command.name === "/mode" && !state.agent?.permissionMode) return false;
+    // Claude Code runs /compact itself; Codex has no equivalent prompt.
+    if (command.name === "/compact" && state.agent?.provider !== "claude") return false;
     return true;
   });
 }
@@ -260,6 +270,10 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const durationMs = same ? now - same.startedAt : undefined;
       return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
     }
+    case "context.usage":
+      return event.windowTokens > 0 ? { ...state, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : state;
+    case "plan.updated":
+      return { ...state, plan: event.items.map((item) => ({ ...item })) };
     case "command.started":
       return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
     case "command.output":
@@ -306,9 +320,10 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
         next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
       }
       for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: event.status === "interrupted" ? "interrupted" : "completed" }, now);
-      const { thinking: _thinking, turnStartedAt, ...rest } = next;
+      const { thinking: _thinking, turnStartedAt, plan, ...rest } = next;
       const status = event.status && event.status !== "completed" ? event.status : undefined;
-      return append({ ...rest, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
+      const withPlan = plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
+      return append({ ...withPlan, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
     }
     default:
       return state;

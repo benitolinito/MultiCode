@@ -59,3 +59,15 @@ export function parseWorkspaceFileReference(href: string): WorkspaceFileReferenc
   if (!file || file.endsWith("/") || file.endsWith("\\")) return undefined;
   return { file, ...(line ? { line } : {}), ...(column ? { column } : {}) };
 }
+
+/**
+ * The `L10-20` fragment for an editor selection (1-based lines), or undefined
+ * when nothing is selected. A selection that ends at the start of a line, as
+ * a whole-line selection does, does not include that line.
+ */
+export function selectionLines(selection: { isEmpty: boolean; start: { line: number }; end: { line: number; character: number } }): string | undefined {
+  if (selection.isEmpty) return undefined;
+  const first = selection.start.line + 1;
+  const last = Math.max(first, selection.end.character === 0 && selection.end.line > selection.start.line ? selection.end.line : selection.end.line + 1);
+  return first === last ? `L${first}` : `L${first}-${last}`;
+}

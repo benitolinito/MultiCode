@@ -19,11 +19,13 @@ import type {
   AgentEvent,
   AgentInputAnswers,
   AgentModel,
+  AgentPlanItem,
   AgentPrompt,
   AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
+import { planItemStatus } from "@multicode/protocol";
 
 type JsonObject = Record<string, unknown>;
 
@@ -147,6 +149,18 @@ function toolSummary(name: string, input: JsonObject): string {
   return toolDisplayName(name);
 }
 
+/** The items of a TodoWrite call: `{ todos: [{ content, status, activeForm }] }`. */
+function claudeTodoItems(input: JsonObject): AgentPlanItem[] {
+  const todos = Array.isArray(input.todos) ? input.todos : [];
+  return todos.flatMap((raw) => {
+    const todo = object(raw);
+    const content = text(todo?.content)?.trim();
+    if (!todo || !content) return [];
+    const activeText = text(todo.activeForm)?.trim();
+    return [{ text: content, status: planItemStatus(todo.status), ...(activeText && activeText !== content ? { activeText } : {}) }];
+  }).slice(0, 50);
+}
+
 interface ToolState { name: string; displayName: string; startedAt: number; }
 
 export interface ClaudeNormalizationState {
@@ -229,7 +243,10 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
         const name = text(block.name) ?? "Tool";
         const input = object(block.input) ?? {};
         state.tools.set(itemId, { name, displayName: toolDisplayName(name), startedAt: now });
-        if (name === "Bash") {
+        if (name === "TodoWrite") {
+          // The room shows the list itself as a checklist, not a "Todo Write" step. A subagent's list is its own business.
+          if (!subagent) events.push({ type: "plan.updated", threadId, turnId, items: claudeTodoItems(input) });
+        } else if (name === "Bash") {
           const cwd = text(input.cwd);
           events.push({ type: "command.started", threadId, turnId, itemId, command: text(input.command) ?? safePreview(input), ...(cwd ? { cwd } : {}) });
         } else {
@@ -253,7 +270,9 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
       if (!tool) continue;
       const output = safePreview(block.content ?? frame.tool_use_result);
       const failed = block.is_error === true;
-      if (tool.name === "Bash") {
+      if (tool.name === "TodoWrite") {
+        // Nothing to show: the checklist was updated when the call was made.
+      } else if (tool.name === "Bash") {
         if (output) events.push({ type: "command.output", threadId, turnId, itemId, text: output });
         const result = object(frame.tool_use_result);
         const exitCode = number(result?.exitCode) ?? number(result?.exit_code) ?? (failed ? 1 : 0);
@@ -568,6 +587,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
 
+  /** The same measurement as Claude Code's /context, against the window that triggers auto-compaction. */
+  private async reportContextUsage(threadId: string): Promise<void> {
+    const query = this.query;
+    if (!query || typeof query.getContextUsage !== "function") return;
+    try {
+      const usage = await query.getContextUsage();
+      const windowTokens = usage.rawMaxTokens || usage.maxTokens;
+      if (this.stopped || !(windowTokens > 0) || !(usage.totalTokens >= 0)) return;
+      this.eventQueue.push({ type: "context.usage", threadId, usedTokens: usage.totalTokens, windowTokens });
+    } catch {
+      // Older Claude Code versions don't answer this; the meter simply stays hidden.
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -605,6 +638,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             this.cancelPending("Turn completed before the request was answered");
           }
           this.eventQueue.push(event);
+          if (event.type === "turn.completed") void this.reportContextUsage(event.threadId);
         }
       }
     } catch (error) {

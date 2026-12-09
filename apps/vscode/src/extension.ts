@@ -11,7 +11,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { MultiCodeCli, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge } from "./collaboration.js";
 import { inviteShareText } from "./invite.js";
-import { parseWorkspaceFileReference } from "./file-link.js";
+import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
@@ -57,6 +57,7 @@ class MultiCodeController implements vscode.Disposable {
       removeQueuedPrompt: (promptId) => this.removeQueuedPrompt(promptId),
       steerQueuedPrompt: (promptId) => this.steerQueuedPrompt(promptId),
       setAgentMode: (mode) => this.setAgentMode(mode),
+      setRole: (participantIds, capability, grant) => this.setRole(participantIds, capability, grant),
       interrupt: () => this.interruptTurn(),
       undoTurn: (turnId) => this.workspaceAction({ action: "undo-turn", turnId }),
       revertFile: (file) => this.workspaceAction({ action: "revert-file", path: file }),
@@ -420,8 +421,15 @@ class MultiCodeController implements vscode.Disposable {
       .map((entry) => entry.file);
   }
 
+  /** "Add Selection to Prompt": mention the selected lines as `@file#L10-20`, or the whole file when nothing is selected. */
+  async addSelectionToPrompt(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) return;
+    await this.addFileToPrompt(editor.document.uri, selectionLines(editor.selection));
+  }
+
   /** Explorer and editor "Add File to Prompt": insert an @mention into the composer. */
-  async addFileToPrompt(uri: vscode.Uri | undefined): Promise<void> {
+  async addFileToPrompt(uri: vscode.Uri | undefined, lines?: string): Promise<void> {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;
     if (!target) return;
     const root = path.resolve(this.roomWorkspace ?? this.workspaceDirectory(false));
@@ -431,7 +439,7 @@ class MultiCodeController implements vscode.Disposable {
       return;
     }
     await this.openChat();
-    this.chat.insertMention(relative);
+    this.chat.insertMention(lines ? `${relative}#${lines}` : relative);
   }
 
   async setAgentMode(mode: AgentPermissionMode): Promise<void> {
@@ -440,6 +448,19 @@ class MultiCodeController implements vscode.Disposable {
       return;
     }
     await this.cli.run(["mode", mode, "--session", this.roomSessionId], this.roomWorkspace);
+  }
+
+  /** Host only: let someone prompt or review, or take that away, on every connection they have open. */
+  async setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): Promise<void> {
+    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
+      void vscode.window.showWarningMessage("Only the host can change what people in the room can do.");
+      return;
+    }
+    try {
+      for (const participantId of participantIds) await this.cli.run([grant ? "grant" : "revoke", participantId, capability, "--session", this.roomSessionId], this.roomWorkspace);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`MultiCode could not change that role: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async selectClaudeMode(): Promise<void> {
@@ -852,6 +873,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("multicode.openChat", () => controller.openChat()),
     vscode.commands.registerCommand("multicode.sendPrompt", () => controller.sendPrompt()),
     vscode.commands.registerCommand("multicode.addFileToPrompt", (uri?: vscode.Uri) => controller.addFileToPrompt(uri)),
+    vscode.commands.registerCommand("multicode.addSelectionToPrompt", () => controller.addSelectionToPrompt()),
     vscode.commands.registerCommand("multicode.doctor", () => controller.doctor()),
     vscode.commands.registerCommand("multicode.selectClaudeAuthentication", () => controller.signIn.selectClaudeAuthentication()),
     vscode.commands.registerCommand("multicode.configureClaudeApiKey", () => controller.signIn.configureClaudeApiKey()),

@@ -1,5 +1,5 @@
 import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -44,6 +44,10 @@ export interface ParticipantView {
   name: string;
   host: boolean;
   synced: boolean;
+  /** Every connection under this name: one person can join from more than one window. */
+  ids: string[];
+  canPrompt: boolean;
+  canReview: boolean;
   /** This is you. */
   self?: boolean;
   /** "4 prompts · 120k tokens · ≈$0.31" */
@@ -74,6 +78,10 @@ export interface ChatSnapshot {
   undoneTurnIds: string[];
   /** Files accepted (staged) since the current turn began. */
   acceptedFiles: string[];
+  /** How full the agent's context window was after the last turn. */
+  context?: { usedTokens: number; windowTokens: number; percentUsed: number };
+  /** The agent's checklist, while it has unfinished items or its turn is still running. */
+  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
 }
 
 const maxTimelineItems = 300;
@@ -108,6 +116,8 @@ export class ChatModel {
   private usage: ParticipantUsage[] = [];
   private promptLimit: number | null = null;
   private activePromptStartedAt: number | undefined;
+  private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
+  private context: { usedTokens: number; windowTokens: number } | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
@@ -127,6 +137,8 @@ export class ChatModel {
     this.lastCompletedTurnId = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.timeline.splice(0);
     this.add("system", mode === "host" ? "Starting a shared agent room…" : "Joining the shared agent room…");
   }
@@ -156,6 +168,8 @@ export class ChatModel {
     this.lastCompletedTurnId = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.add("system", message);
   }
 
@@ -177,6 +191,8 @@ export class ChatModel {
     this.lastCompletedTurnId = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.timeline.splice(0);
   }
 
@@ -333,12 +349,16 @@ export class ChatModel {
         name: participant.name,
         host,
         synced: Boolean(current?.synced || participant.synced),
+        ids: [...(current?.ids ?? []), participant.id],
+        canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
+        canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
         ...(key === selfName ? { self: true } : {}),
         ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
       });
     }
     const totals = usageTotals(this.usage);
     const usageBadge = this.usageBadge(selfName, totals);
+    const plan = this.planView();
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
@@ -364,7 +384,17 @@ export class ChatModel {
       ...(this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) && this.turnStartedAt.size === 0 ? { undoableTurnId: this.lastCompletedTurnId } : {}),
       undoneTurnIds: [...this.undoneTurnIds],
       acceptedFiles: [...this.acceptedFiles],
+      ...(plan ? { plan } : {}),
+      ...(this.context ? { context: { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } } : {}),
     };
+  }
+
+  private planView(): ChatSnapshot["plan"] {
+    if (!this.plan?.items.length) return undefined;
+    const running = this.turnStartedAt.has(this.plan.turnId);
+    // A finished list is done with once its turn ends, as in Claude Code.
+    if (!running && this.plan.items.every((item) => item.status === "completed")) return undefined;
+    return { turnId: this.plan.turnId, items: this.plan.items.map((item) => ({ ...item })), ...(this.plan.explanation ? { explanation: this.plan.explanation } : {}), running };
   }
 
   private cloneAgentConfig(config: AgentConfig): AgentConfig {
@@ -464,6 +494,12 @@ export class ChatModel {
         break;
       case "agent.message.completed":
         this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
+        break;
+      case "context.usage":
+        if (event.windowTokens > 0) this.context = { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens };
+        break;
+      case "plan.updated":
+        this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
         break;
       case "command.started": {
         const startedAt = this.turnStartedAt.get(event.turnId);

@@ -88,6 +88,23 @@ export function parseApprovalRequestId(value: string): string | number {
   return value;
 }
 
+export type AgentPlanItemStatus = "pending" | "in_progress" | "completed";
+
+export interface AgentPlanItem {
+  text: string;
+  status: AgentPlanItemStatus;
+  /** Present-tense wording for the step while it runs, such as "Running the tests". */
+  activeText?: string;
+}
+
+/** Map an agent's step status (`inProgress`, `in_progress`, `done`…) onto ours; unknown values count as pending. */
+export function planItemStatus(value: unknown): AgentPlanItemStatus {
+  const normalized = typeof value === "string" ? value.replace(/[\s_-]/g, "").toLowerCase() : "";
+  if (normalized === "completed" || normalized === "complete" || normalized === "done") return "completed";
+  if (normalized === "inprogress" || normalized === "active" || normalized === "running") return "in_progress";
+  return "pending";
+}
+
 export type AgentEvent =
   | { type: "agent.started"; threadId: string }
   | { type: "turn.started"; threadId: string; turnId: string }
@@ -104,6 +121,10 @@ export type AgentEvent =
   | { type: "tool.started"; threadId: string; turnId: string; itemId: string; toolName: string; displayName: string; summary: string; preview?: unknown }
   | { type: "tool.output"; threadId: string; turnId: string; itemId: string; text: string }
   | { type: "tool.completed"; threadId: string; turnId: string; itemId: string; toolName: string; displayName: string; status: "completed" | "failed" | "interrupted"; durationMs?: number; output?: string; preview?: unknown }
+  /** How full the agent's context window is, measured after a turn. */
+  | { type: "context.usage"; threadId: string; usedTokens: number; windowTokens: number }
+  /** The agent's task checklist for this turn (Claude's todo list, Codex's plan), replaced whole on every update. */
+  | { type: "plan.updated"; threadId: string; turnId: string; items: AgentPlanItem[]; explanation?: string }
   | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown> }
   | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }

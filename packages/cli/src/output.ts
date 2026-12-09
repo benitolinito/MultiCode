@@ -68,6 +68,11 @@ export function printAgentEvent(event: AgentEvent): void {
     case "command.output":
       process.stdout.write(event.text);
       break;
+    case "plan.updated":
+      if (!event.items.length) break;
+      console.error(`\n${err.info("☰", err.label("Tasks"))}`);
+      for (const item of event.items) console.error(`  ${item.status === "completed" ? chalk.green("☒") : item.status === "in_progress" ? chalk.cyan("◼") : "☐"} ${item.status === "completed" ? chalk.dim.strikethrough(item.text) : item.text}`);
+      break;
     case "tool.started":
       console.error(`\n${err.info("◆", `${err.label(event.displayName)} ${err.muted(event.summary)}`)}`);
       break;

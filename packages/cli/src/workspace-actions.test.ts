@@ -104,4 +104,15 @@ describe("expandFileMentions", () => {
     expect(expanded).not.toContain("example.com\">");
     expect(await expandFileMentions(root, "no mentions here")).toBe("no mentions here");
   });
+
+  it("attaches only the mentioned lines for @file#L10-20, as Claude Code does", async () => {
+    const root = await repository();
+    await writeFile(path.join(root, "long.ts"), ["one", "two", "three", "four", "five"].join("\n") + "\n");
+    const expanded = await expandFileMentions(root, "Explain @long.ts#L2-3 and @long.ts#L5, then @long.ts#L4-L9.");
+    expect(expanded).toContain('<file path="long.ts" lines="2-3">\ntwo\nthree\n</file>');
+    expect(expanded).toContain('<file path="long.ts" lines="5-5">\nfive\n</file>');
+    // A range past the end is clipped to the file.
+    expect(expanded).toContain('<file path="long.ts" lines="4-5">\nfour\nfive\n</file>');
+    expect(await expandFileMentions(root, "Nothing at @long.ts#L40-50")).toBe("Nothing at @long.ts#L40-50");
+  });
 });

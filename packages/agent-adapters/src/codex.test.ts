@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
+import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
 
 describe("normalizeCodexMessage", () => {
+  it("turns Codex plan updates into a checklist", () => {
+    expect(normalizeCodexMessage({ method: "turn/plan/updated", params: { threadId: "t", turnId: "u", explanation: "Two steps", plan: [
+      { step: "Find the bug", status: "completed" },
+      { step: "Patch it", status: "inProgress" },
+      { step: "Test", status: "pending" },
+      { step: "", status: "pending" },
+    ] } })).toEqual({ type: "plan.updated", threadId: "t", turnId: "u", explanation: "Two steps", items: [
+      { text: "Find the bug", status: "completed" },
+      { text: "Patch it", status: "in_progress" },
+      { text: "Test", status: "pending" },
+    ] });
+  });
+
   it("reads the cached Codex model catalog shape used when refresh fails", () => {
     expect(codexModels({
       models: [{
@@ -160,6 +173,13 @@ describe("normalizeCodexMessage", () => {
     });
     internals.handleLine(JSON.stringify({ id: request.id, result: { turnId: "turn_1" } }));
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+  });
+});
+
+describe("codexContextUsage", () => {
+  it("measures the context from the latest call against the model's window", () => {
+    expect(codexContextUsage({ threadId: "t", tokenUsage: { total: { totalTokens: 900_000 }, last: { totalTokens: 64_000 }, modelContextWindow: 272_000 } })).toEqual({ type: "context.usage", threadId: "t", usedTokens: 64_000, windowTokens: 272_000 });
+    expect(codexContextUsage({ threadId: "t", tokenUsage: { last: { totalTokens: 10 }, modelContextWindow: null } })).toBeUndefined();
   });
 });
 

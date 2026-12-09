@@ -12,6 +12,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
+import { planItemStatus } from "@multicode/protocol";
 
 type JsonObject = Record<string, unknown>;
 
@@ -81,6 +82,16 @@ export function codexTokenUsage(params: Record<string, unknown> | undefined, tot
   totals.set(threadId, total);
   const tokens = Math.max(0, total - previous);
   return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(params?.turnId) ?? "", tokens } : undefined;
+}
+
+/** `tokenUsage.last` is the latest model call, so its total is what the context holds now. */
+export function codexContextUsage(params: Record<string, unknown> | undefined): Extract<AgentEvent, { type: "context.usage" }> | undefined {
+  const threadId = string(params?.threadId);
+  const usage = object(params?.tokenUsage);
+  const usedTokens = numberOrNull(object(usage?.last)?.totalTokens);
+  const windowTokens = numberOrNull(usage?.modelContextWindow);
+  if (!threadId || usedTokens === null || !windowTokens || windowTokens <= 0) return undefined;
+  return { type: "context.usage", threadId, usedTokens, windowTokens };
 }
 
 function numberOrNull(value: unknown): number | null {
@@ -167,6 +178,23 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
       threadId: string(params.threadId) ?? "",
       turnId: string(turn?.id) ?? "",
       ...(status ? { status } : {}),
+    };
+  }
+
+  if (message.method === "turn/plan/updated" && params) {
+    const steps = Array.isArray(params.plan) ? params.plan : [];
+    const items = steps.flatMap((raw) => {
+      const step = object(raw);
+      const label = string(step?.step)?.trim();
+      return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
+    }).slice(0, 50);
+    const explanation = string(params.explanation)?.trim();
+    return {
+      type: "plan.updated",
+      threadId: string(params.threadId) ?? "",
+      turnId: string(params.turnId) ?? "",
+      items,
+      ...(explanation ? { explanation } : {}),
     };
   }
 
@@ -441,6 +469,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
       if (usage) this.eventQueue.push(usage);
+      const context = codexContextUsage(object(message.params));
+      if (context) this.eventQueue.push(context);
       return;
     }
     const event = normalizeCodexMessage(message);

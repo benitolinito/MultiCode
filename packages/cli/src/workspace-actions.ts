@@ -95,25 +95,47 @@ const maxTotalMentionBytes = 400 * 1024;
 
 /**
  * Attach the contents of files mentioned as `@path` so the agent sees exactly
- * what the person was looking at. Mentions that are not readable text files
+ * what the person was looking at. `@path#L10-20` (or `#L10`) attaches only
+ * those lines, as in Claude Code. Mentions that are not readable text files
  * inside the workspace are left as plain text.
  */
 export async function expandFileMentions(cwd: string, text: string): Promise<string> {
-  const mentions = [...new Set([...text.matchAll(/(?:^|\s)@([\w.\-/]+[\w\-/])/g)].map((match) => match[1] as string))].slice(0, maxMentionedFiles);
+  const pattern = /(?:^|\s)@([\w.\-/]+[\w\-/])(?:#L(\d+)(?:-L?(\d+))?)?/g;
+  const seen = new Set<string>();
+  const mentions: Array<{ file: string; from?: number; to?: number }> = [];
+  for (const match of text.matchAll(pattern)) {
+    const from = match[2] ? Number(match[2]) : undefined;
+    const to = match[3] ? Number(match[3]) : from;
+    const key = `${match[1]}#${from ?? ""}-${to ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    mentions.push({ file: match[1] as string, ...(from !== undefined && to !== undefined ? { from: Math.min(from, to), to: Math.max(from, to) } : {}) });
+  }
   const attachments: string[] = [];
   let total = 0;
-  for (const mention of mentions) {
+  for (const mention of mentions.slice(0, maxMentionedFiles)) {
     try {
-      const file = assertRepositoryPath(mention);
+      const file = assertRepositoryPath(mention.file);
       if (isSensitiveWorkspacePath(file)) continue;
       const { target } = safeRoomFile(cwd, file);
       const info = await stat(target);
-      if (!info.isFile() || info.size > maxMentionBytes || total + info.size > maxTotalMentionBytes) continue;
+      if (!info.isFile() || (mention.from === undefined && info.size > maxMentionBytes)) continue;
       const contents = await readFile(target);
       if (contents.includes(0)) continue;
-      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
-      total += info.size;
-      attachments.push(`<file path="${file}">\n${decoded}${decoded.endsWith("\n") ? "" : "\n"}</file>`);
+      let decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
+      let lines = "";
+      if (mention.from !== undefined && mention.to !== undefined) {
+        const all = (decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded).split("\n");
+        const from = Math.max(1, mention.from);
+        const to = Math.min(all.length, mention.to);
+        if (from > to) continue;
+        decoded = all.slice(from - 1, to).join("\n");
+        lines = ` lines="${from}-${to}"`;
+      }
+      const bytes = Buffer.byteLength(decoded);
+      if (bytes > maxMentionBytes || total + bytes > maxTotalMentionBytes) continue;
+      total += bytes;
+      attachments.push(`<file path="${file}"${lines}>\n${decoded}${decoded.endsWith("\n") ? "" : "\n"}</file>`);
     } catch {
       // Not a readable workspace text file; keep the mention as written.
     }

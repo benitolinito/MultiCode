@@ -2,6 +2,14 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Task list.** When Claude keeps a todo list or Codex makes a plan, a **Tasks** tray above the message box shows each step and checks it off as the agent works, as in Claude Code. Fold it to a single line with the current step. The terminal UI shows the same list under the working line.
+- **Mention selected lines.** **MultiCode: Add Selection to Prompt** (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, or the editor context menu when text is selected) inserts `@path#L10-20`. The host attaches only those lines, so the agent sees exactly the code you mean.
+- **Context meter and /compact.** Once the agent's context is half full, a small ring by the message box shows how much is left, turning orange near the limit. The **Usage** panel shows the exact count. In Claude rooms, **Compact conversation** in the **/** menu (or `/compact`) summarizes the conversation to free space. The terminal UI warns the same way Claude Code does.
+- **People and roles.** Click the people in the header, or choose **People and roles** in the **/** menu, to see who is in the room and what each person can do. The host can tick **Can prompt** and **Can review** for each person, instead of using `/grant` and `/revoke`.
+- Fixed a file added from the Explorer running into the previous word when it ended in "s".
+
 ## 0.4.17
 
 - Fixed Claude's reply showing twice when it thought before answering.

@@ -36,6 +36,7 @@ export type WebviewMessage =
   | { type: "queueRemove"; promptId?: string }
   | { type: "queueSteer"; promptId?: string }
   | { type: "agentMode"; mode?: string }
+  | { type: "setRole"; participantIds?: string[]; capability?: string; grant?: boolean }
   | { type: "approval"; requestId?: string | number; decision?: ApprovalDecision }
   | { type: "input"; requestId?: string; answers?: AgentInputAnswers | null }
   | { type: "copyInvite" }

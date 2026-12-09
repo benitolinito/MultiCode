@@ -56,7 +56,7 @@ export const chatViewStyles = `
     @keyframes progress { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 
     /* Header: room, agent, people, actions on one line */
-    header { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 8px 5px var(--gutter); border-bottom: 1px solid var(--line); }
+    header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 8px 5px var(--gutter); border-bottom: 1px solid var(--line); }
     .status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--vscode-disabledForeground, var(--muted)); transition: background-color var(--medium) ease; }
     .status.connected { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
     .status.starting, .status.stopping { background: var(--vscode-charts-yellow); animation: breathe 1.4s ease-in-out infinite; }
@@ -64,8 +64,22 @@ export const chatViewStyles = `
     .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
     .room { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
     .agent-name { flex: none; color: var(--muted); font-size: 12px; }
-    #people { display: flex; align-items: center; padding-left: 4px; }
+    #people { display: flex; align-items: center; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 14px; }
     #people:empty { display: none; }
+    #people:hover, #people[aria-expanded="true"] { background: var(--hover); }
+    .people-panel { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, .25)); font-size: 12.5px; }
+    .people-panel[hidden] { display: none; }
+    .people-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+    .people-head span { color: var(--muted); font-size: 11.5px; }
+    .person { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+    .person:first-of-type { border-top: 0; }
+    .person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .person-name span { color: var(--muted); font-weight: 400; }
+    .person-detail { grid-column: 2; color: var(--muted); font-size: 11.5px; }
+    .person-roles { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+    .person-roles label { display: inline-flex; align-items: center; gap: 5px; color: var(--fg); font-size: 12px; cursor: pointer; }
+    .person-roles input { margin: 0; accent-color: var(--focus); }
+    .people-foot { margin-top: 6px; color: var(--muted); font-size: 11px; }
     .tools { display: flex; align-items: center; gap: 1px; }
 
     /* Participant identity: an initials disc in a theme chart color */
@@ -281,6 +295,27 @@ export const chatViewStyles = `
     .pending-pill.visible { display: flex; }
     .pending-pill:hover { background: var(--hover); }
     .pending-pill svg.i { color: var(--focus); }
+    /* The agent's checklist (Claude's todos, Codex's plan) */
+    .plan-tray { display: none; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+    .plan-tray.visible { display: block; animation: rise var(--medium) var(--ease-out) both; }
+    .plan-toggle { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: 6px; min-height: 28px; padding: 3px 8px; color: var(--muted); background: transparent; border: 0; border-radius: 8px; font-size: 11.5px; text-align: left; }
+    .plan-toggle:hover { background: var(--hover); }
+    .plan-toggle strong { color: var(--fg); font-weight: 600; }
+    .plan-toggle .plan-current { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .plan-toggle .chev { transition: transform var(--fast) ease; }
+    .plan-tray.open .plan-toggle .chev { transform: rotate(90deg); }
+    .plan-list { display: none; margin: 0; padding: 2px 8px 7px; list-style: none; max-height: 180px; overflow-y: auto; }
+    .plan-tray.open .plan-list { display: block; }
+    .plan-step { display: flex; align-items: flex-start; gap: 7px; padding: 2px 0; font-size: 12.5px; line-height: 1.4; }
+    .plan-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; margin-top: 2px; border: 1.25px solid var(--muted); border-radius: 4px; }
+    .plan-mark svg.i { width: 11px; height: 11px; }
+    .plan-step.completed { color: var(--muted); }
+    .plan-step.completed .plan-text { text-decoration: line-through; }
+    .plan-step.completed .plan-mark { color: var(--add); border-color: var(--add); }
+    .plan-step.in_progress .plan-text { font-weight: 600; }
+    .plan-step.in_progress .plan-mark { border-color: var(--focus); }
+    .plan-step.in_progress .plan-mark::after { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--focus); }
+    .plan-explanation { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
     #queue { display: none; margin-bottom: 8px; }
     #queue.visible { display: block; }
     .queue-head { display: flex; align-items: baseline; gap: 6px; padding: 0 4px 4px; color: var(--muted); font-size: 11.5px; }
@@ -342,6 +377,13 @@ export const chatViewStyles = `
     button.usage-chip svg.i { width: 13px; height: 13px; }
     button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
     button.usage-chip[hidden] { display: none; }
+    .context-chip { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0 3px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .context-ring { width: 13px; height: 13px; fill: none; stroke-width: 2; }
+    .context-ring .track { stroke: color-mix(in srgb, currentColor 30%, transparent); }
+    .context-ring .fill { stroke: currentColor; stroke-linecap: round; }
+    @container (max-width: 420px) { .context-chip span { display: none; } }
+    .context-chip[hidden] { display: none; }
+    .context-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
     .command-option .mention-name { max-width: none; }
     .command-option .mention-dir { margin-left: auto; padding-left: 8px; text-align: right; }
     .usage-panel { padding: 10px 12px; font-size: 12.5px; }
@@ -401,5 +443,5 @@ export const chatViewStyles = `
       .progress.active::before { width: 100%; opacity: .5; }
       *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
     }
-    body.vscode-high-contrast .bubble, body.vscode-high-contrast .decision, body.vscode-high-contrast .changes, body.vscode-high-contrast .queue-list { border-color: var(--vscode-contrastBorder); }
+    body.vscode-high-contrast .bubble, body.vscode-high-contrast .decision, body.vscode-high-contrast .changes, body.vscode-high-contrast .queue-list, body.vscode-high-contrast .plan-tray { border-color: var(--vscode-contrastBorder); }
 `;

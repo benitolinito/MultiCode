@@ -39,6 +39,7 @@ export interface ChatActions {
   removeQueuedPrompt(promptId: string): void | Promise<void>;
   steerQueuedPrompt(promptId: string): void | Promise<void>;
   setAgentMode(mode: AgentPermissionMode): void | Promise<void>;
+  setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
   approve(requestId: string | number, decision: ApprovalDecision): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
   copyInvite(): void | Promise<void>;
@@ -184,6 +185,11 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "agentMode":
         if (agentPermissionModes.includes(message.mode as AgentPermissionMode)) await this.actions.setAgentMode(message.mode as AgentPermissionMode);
         break;
+      case "setRole": {
+        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, 16) : [];
+        if (ids.length && (message.capability === "prompter" || message.capability === "reviewer") && typeof message.grant === "boolean") await this.actions.setRole(ids, message.capability, message.grant);
+        break;
+      }
     }
   }
 
@@ -238,7 +244,8 @@ ${chatViewStyles}
     <header>
       <span id="dot" class="status" role="img" aria-label="Not connected"></span>
       <div class="title"><span id="room" class="room">MultiCode</span><span id="agentName" class="agent-name"></span></div>
-      <div id="people" role="list" aria-label="People in this room"></div>
+      <button id="people" class="people-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="peoplePanel"></button>
+      <div id="peoplePanel" class="people-panel" role="dialog" aria-label="People in this room" hidden></div>
       <div class="tools">
         <button id="back" class="icon" title="Back to start" aria-label="Back to start">${icon("back")}</button>
         <button id="copy" class="icon" title="Copy invite" aria-label="Copy invite">${icon("invite")}</button>
@@ -251,6 +258,7 @@ ${chatViewStyles}
     <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
     <footer>
       <button id="pending" class="pending-pill" type="button"></button>
+      <div id="plan" class="plan-tray" aria-label="Tasks"></div>
       <div id="queue" aria-label="Up next"></div>
       <div id="composer" class="composer">
         <div id="mentions" class="mentions" role="listbox" aria-label="Files to mention" hidden></div>
@@ -265,6 +273,7 @@ ${chatViewStyles}
             <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select></label>
           </span>
           <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${icon("gauge")}<span id="usageText"></span></button>
+          <span id="contextChip" class="context-chip num" role="img" hidden></span>
           <span class="spacer"></span>
           <label class="picker mode" id="modePicker"><span id="modeIcon" class="picker-icon"></span><select id="agentMode" aria-label="Approval mode"></select></label>
           <button id="send" class="send" title="Send (Enter)" aria-label="Send prompt">${icon("send")}</button>

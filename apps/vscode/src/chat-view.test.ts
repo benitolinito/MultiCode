@@ -26,6 +26,7 @@ const actions: ChatActions = {
   removeQueuedPrompt: () => undefined,
   steerQueuedPrompt: () => undefined,
   setAgentMode: () => undefined,
+  setRole: () => undefined,
   approve: () => undefined,
   answer: () => undefined,
   copyInvite: () => undefined,
