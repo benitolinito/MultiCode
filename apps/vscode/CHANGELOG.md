@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.4.18
 
 - **Late joiners see the conversation.** Anyone who joins after the first prompt now gets the room's conversation so far, in order and with its original times, instead of an empty sidebar. A decision still waiting on you is flagged as usual.
 - **Reconnects catch up and keep your role.** After a dropped connection you get exactly what you missed, and you keep the roles the host gave you. Before, a reconnect reset a reviewer to a prompter.
