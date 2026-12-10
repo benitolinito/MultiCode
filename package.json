@@ -17,6 +17,7 @@
     "setup:cli": "npm install && npm run build && npm link --workspace @multicode/cli",
     "test": "npm run build && vitest run",
     "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false && tsc -p apps/vscode/src/webview --pretty false",
+    "lint": "tsc -b && oxlint --type-aware --deny-warnings packages apps",
     "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
     "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker"
   },
@@ -26,6 +27,8 @@
   "devDependencies": {
     "@types/node": "^26.2.0",
     "happy-dom": "^21.0.4",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   }

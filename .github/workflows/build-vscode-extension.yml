@@ -13,6 +13,7 @@ on:
       - "website/**"
       - "package.json"
       - "package-lock.json"
+      - ".oxlintrc.json"
       - "tsconfig.json"
       - "tsconfig.base.json"
       - "vitest.config.ts"
@@ -26,6 +27,7 @@ on:
       - "website/**"
       - "package.json"
       - "package-lock.json"
+      - ".oxlintrc.json"
       - "tsconfig.json"
       - "tsconfig.base.json"
       - "vitest.config.ts"
@@ -102,6 +104,12 @@ jobs:
 
       - name: Type-check
         run: npm run typecheck
+
+      # Type-aware async-safety lint (no-floating-promises). It resolves
+      # @multicode/* imports through dist/*.d.ts, which Type-check's `tsc -b`
+      # has just emitted; the script's own `tsc -b` is then an incremental no-op.
+      - name: Lint
+        run: npm run lint
 
       - name: Run tests
         run: npm test
