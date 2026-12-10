@@ -5,7 +5,6 @@ coverage/
 *.vsix
 .multicode/
 .env
-deploy/.env
 .DS_Store
 # Design-tool scratch state and review screenshots
 apps/vscode/.impeccable/review/

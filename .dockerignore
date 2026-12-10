@@ -1,9 +1,0 @@
-.git
-.gitignore
-node_modules
-**/dist
-coverage
-*.tsbuildinfo
-.env
-deploy/.env
-**/.wrangler

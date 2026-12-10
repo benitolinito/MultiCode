@@ -272,36 +272,19 @@ Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_P
 
 On the free plan, Durable Objects allow 100,000 requests a day, and each WebSocket message counts toward that. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap.
 
-### With Docker
+### On your own server
 
-The Node relay in `packages/relay` runs anywhere Docker does. The included deployment is a separate Compose project: nginx serves the website at `/` and forwards the relay routes, published only on loopback so a tunnel (for example Cloudflare Tunnel) or reverse proxy can provide TLS.
+The Node relay in [`packages/relay`](packages/relay) runs anywhere Node 22 does, for teams that would rather not use Cloudflare:
 
 ```bash
-git clone https://github.com/benitolinito/MultiCode ~/multicode-relay
-cd ~/multicode-relay
-cp deploy/.env.example deploy/.env   # optional limits
-
-docker compose -f deploy/compose.yaml up -d --build
+MULTICODE_RELAY_HOST=127.0.0.1 MULTICODE_RELAY_PORT=7337 npx multicode relay serve
 curl http://127.0.0.1:7337/health
 ```
 
-```text
-127.0.0.1:7337 -> multicode-website:80 -> multicode-relay:7337
-```
-
-Update with `git pull && docker compose -f deploy/compose.yaml up -d --build`; stop with `docker compose -f deploy/compose.yaml down`. Logs are one JSON object per line (`docker compose -f deploy/compose.yaml logs -f relay`) and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it.
-
-The relay keeps no database and stores nothing. It uses Cloudflare's `CF-Connecting-IP` header for the per-IP limit and falls back to the socket address outside Cloudflare. Optional limits in `deploy/.env`:
-
-```dotenv
-MULTICODE_MAX_ROOMS=100
-MULTICODE_ROOMS_PER_IP=5
-MULTICODE_MAX_PARTICIPANTS_PER_ROOM=32
-TZ=America/New_York
-```
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32). Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing; behind Cloudflare it uses the `CF-Connecting-IP` header for the per-IP limit.
 
 > [!IMPORTANT]
-> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode. The relay no longer uses PostgreSQL; an existing `multicode-postgres` container and volume can be removed.
+> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode.
 
 The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 
