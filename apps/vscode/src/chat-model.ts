@@ -529,12 +529,13 @@ export class ChatModel {
 
   approvalFailed(requestId: string | number, message: string): void {
     const item = this.find(`approval:${requestId}`);
-    if (item) item.status = "pending";
+    // It may have been resolved elsewhere while this submit was in flight.
+    if (item?.status === "resolving") item.status = "pending";
     this.add("error", `Approval ${requestId} was not sent: ${message}`, "Approval");
   }
 
   inputSubmitting(requestId: string): void { const item = this.find(`input:${requestId}`); if (item) item.status = "resolving"; }
-  inputFailed(requestId: string, message: string): void { const item = this.find(`input:${requestId}`); if (item) item.status = "pending"; this.add("error", `Input ${requestId} was not sent: ${message}`, "Input"); }
+  inputFailed(requestId: string, message: string): void { const item = this.find(`input:${requestId}`); if (item?.status === "resolving") item.status = "pending"; this.add("error", `Input ${requestId} was not sent: ${message}`, "Input"); }
 
   private handleAgent(event: AgentEvent): void {
     const agentName = this.agentConfig?.displayName ?? "Agent";
@@ -658,6 +659,16 @@ export class ChatModel {
         break;
       case "agent.exited":
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
+        // An agent that dies mid-turn never completes it; the host drops the prompt, so stop showing it as running.
+        this.activePrompt = undefined;
+        this.activePromptStartedAt = undefined;
+        for (const turnId of [...this.turnStartedAt.keys()]) {
+          for (const reasoning of this.reasoningItems.values()) {
+            if (reasoning.turnId === turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
+          }
+          this.renderReasoning(turnId, this.nowIso());
+        }
+        this.turnStartedAt.clear();
         break;
       case "turn.started":
         this.turnStartedAt.set(event.turnId, this.nowIso());

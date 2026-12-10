@@ -211,6 +211,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   // Content is end-to-end encrypted regardless; TLS still keeps the room code and traffic off the network.
   if (!local) remoteUrl(relayUrl, "");
   const relay = local ? undefined : new RelayTransport(relayUrl, (message) => console.error(err.warning(message)));
+  /** The relay credential a paused room was saved with; the transport only holds it once `reopen` succeeds. */
+  const savedResumeToken = saved?.transport.kind === "relay" ? saved.transport.resumeToken : "";
   const code = saved ? saved.code : relay ? (await relay.open()).code : localInviteCode();
   const direct = relay ? undefined : new DirectTransport(canonicalRoomCode(code) as string);
   const transport = relay ?? (direct as DirectTransport);
@@ -300,7 +302,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       code: canonicalCode,
       secret,
       reviewerSecret,
-      transport: relay ? { kind: "relay", url: relayUrl, resumeToken: relay.credentials.resumeToken } : { kind: "local", listen: listenHost, port: boundPort, ...(publicUrl ? { publicUrl } : {}) },
+      // Until the relay takes the room back, keep the saved token, so a failed reopen leaves the room resumable.
+      transport: relay ? { kind: "relay", url: relayUrl, resumeToken: relay.credentials.resumeToken || savedResumeToken } : { kind: "local", listen: listenHost, port: boundPort, ...(publicUrl ? { publicUrl } : {}) },
       workspace: workspacePath,
       baseCommit,
       agent: {
@@ -447,9 +450,10 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
         if (event.type === "approval.resolved" && agentModeChanged(adapter)) publishConfig();
         if (event.type === "turn.completed") {
-          await turns.turnCompleted(event.turnId);
-          await publishCheckpoint();
-          room.publishWorkspaceDiff(await readWorkspaceDiff(workspacePath, event.turnId));
+          // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
+          const warn = (error: unknown) => console.error(err.warning(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`));
+          await turns.turnCompleted(event.turnId).then(() => publishCheckpoint()).catch(warn);
+          await readWorkspaceDiff(workspacePath, event.turnId).then((diff) => room.publishWorkspaceDiff(diff)).catch(warn);
         } else if (event.type === "command.exited") previewWatcher.reconcileNow();
         room.publishAgentEvent(event);
         if (event.type === "turn.completed") publishUndoTarget();
@@ -467,7 +471,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       // Save the restored numbering before anyone sees it, so a second restart can't reuse it.
       await store.save(snapshot());
       try {
-        reconnecting = (await relay.reopen(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "")).reconnecting;
+        reconnecting = (await relay.reopen(saved.code, savedResumeToken)).reconnecting;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (/room has closed|credentials are invalid|room not found/i.test(message)) {

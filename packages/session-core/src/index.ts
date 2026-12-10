@@ -27,14 +27,18 @@ export class LocalIpcServer {
   async close(): Promise<void> { if (this.server) await new Promise<void>((resolve) => this.server?.close(() => resolve())); }
   private accept(socket: Socket): void {
     socket.setEncoding("utf8"); let buffer = "";
+    // A client that hangs up mid-response (or after timing out) makes the write fail; that must not crash the host.
+    socket.on("error", () => socket.destroy());
     socket.on("data", (data: string) => { buffer += data; const lines = buffer.split("\n"); buffer = lines.pop() ?? ""; for (const line of lines) void this.receive(socket, line); });
   }
   private async receive(socket: Socket, line: string): Promise<void> {
+    let response: string;
     try {
       const request = JSON.parse(line) as { token?: string; id?: string; payload?: unknown };
       if (request.token !== this.token) throw new Error("Unauthorized local IPC request");
-      socket.write(`${JSON.stringify({ id: request.id, ok: true, result: await this.onMessage(request.payload) })}\n`);
-    } catch (error) { socket.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`); }
+      response = JSON.stringify({ id: request.id, ok: true, result: await this.onMessage(request.payload) });
+    } catch (error) { response = JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
+    if (!socket.destroyed && socket.writable) socket.write(`${response}\n`);
   }
 }
 

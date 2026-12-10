@@ -66,6 +66,23 @@ describe("RoomTranscript", () => {
     expect(transcript.replay("epoch-1234", 23)[0]).not.toHaveProperty("truncated");
   });
 
+  it("keeps the start of a running turn past its budget, so a restarted host can end it", () => {
+    const transcript = new RoomTranscript(1_000);
+    transcript.record(agent({ type: "turn.started", threadId: "t", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.started", threadId: "t", turnId: "u2" }));
+    for (let index = 0; index < 20; index += 1) transcript.record(agent({ type: "command.output", threadId: "t", turnId: "u2", itemId: `c${index}`, text: "x".repeat(100) }));
+    expect(transcript.size).toBeLessThanOrEqual(1_000);
+    const started = (list: TranscriptEntry[]) => list.flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started" ? [entry.message.event.turnId] : []);
+    expect(started(entries(transcript))).toEqual(["u2"]);
+    const restored = RoomTranscript.restore(transcript.snapshot(), 1_000);
+    expect(started(entries(restored))).toEqual(["u2"]);
+    // Once the turn ends, its start may go like anything else.
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u2" }));
+    for (let index = 0; index < 20; index += 1) transcript.record(prompt(`p${index}`, "x".repeat(100)));
+    expect(started(entries(transcript))).toEqual([]);
+  });
+
   it("keeps streamed text when the final event has none, and folded text where it started", () => {
     const transcript = new RoomTranscript();
     transcript.record(agent({ type: "agent.reasoning.delta", threadId: "t", turnId: "u1", itemId: "r1", text: "Plan" }));

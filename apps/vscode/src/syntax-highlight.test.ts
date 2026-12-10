@@ -39,4 +39,22 @@ describe("syntax highlighting", () => {
     expect(html).toContain('class="tok-constant">true</span>');
     expect(html).toContain('class="diff-gutter">4</span>');
   });
+
+  it("keeps removed `-- ` and added `++ ` lines inside a hunk", () => {
+    const html = renderWorkspaceDiff([
+      "diff --git a/schema.sql b/schema.sql",
+      "--- a/schema.sql",
+      "+++ b/schema.sql",
+      "@@ -10,2 +10,2 @@",
+      "--- old comment",
+      "+++ counter",
+      " select 1;",
+    ].join("\n"));
+
+    expect(html).toContain("old comment");
+    expect(html).toContain("counter");
+    expect(html).not.toContain("a/schema.sql");
+    // The context line after them keeps its numbers: old 11, new 11.
+    expect(html).toMatch(/diff-context"><span class="diff-marker"><\/span><span class="diff-gutter">11<\/span><span class="diff-gutter">11<\/span>/);
+  });
 });

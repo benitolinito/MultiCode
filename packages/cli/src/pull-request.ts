@@ -44,6 +44,8 @@ function run(command: string, args: string[], cwd: string, env?: NodeJS.ProcessE
 }
 
 const git = async (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => (await run("git", args, cwd, env)).stdout.trim();
+/** Untrimmed output, for `-z` lists whose first path may begin with whitespace. */
+const gitRaw = async (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => (await run("git", args, cwd, env)).stdout;
 const gitOptional = (cwd: string, args: string[]) => git(cwd, args).catch(() => "");
 
 function oneLine(text: string, max: number): string {
@@ -129,7 +131,7 @@ export async function openPullRequest(options: PullRequestOptions): Promise<Pull
   try {
     await git(root, ["read-tree", head], env);
     await git(root, ["add", "-A", "--", "."], env);
-    const changed = (await git(root, ["diff", "--cached", "--name-only", "-z", head], env)).split("\0").filter(Boolean);
+    const changed = (await gitRaw(root, ["diff", "--cached", "--name-only", "-z", head], env)).split("\0").filter(Boolean);
     const sensitive = changed.filter(isSensitiveWorkspacePath);
     if (sensitive.length) await git(root, ["reset", "-q", head, "--", ...sensitive], env);
     const numstat = await git(root, ["diff", "--cached", "--numstat", head], env);

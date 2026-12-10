@@ -7,6 +7,7 @@ import {
   decodePipeData,
   encodePipeData,
   maxPipeFrameBytes,
+  maxSealedPayloadBytes,
   pipeOp,
   roomCodeFromPath,
   type HostControl,
@@ -149,6 +150,8 @@ class PipeRoom {
     socket.on("message", (data, isBinary) => {
       if (!isBinary) { socket.close(1003, "Room messages must be binary"); return; }
       const payload = toBytes(data);
+      // The host gets this with a pipe header in front, so anything larger would not fit in its frame limit.
+      if (payload.byteLength > maxSealedPayloadBytes) { socket.close(1009, "Message is too large"); return; }
       if (!connection.frames.take().allowed || !connection.bytes.take(Math.max(1, payload.byteLength)).allowed) {
         this.log("warn", "connection.rate_limited", { room: this.code });
         socket.close(1008, "Rate limit exceeded");
@@ -223,6 +226,7 @@ class PipeRoom {
   private receiveHostControl(raw: string): void {
     let message: HostControl;
     try { message = JSON.parse(raw) as HostControl; } catch { return; }
+    if (!message || typeof message !== "object") return;
     if (message.t === "kick" && Number.isInteger(message.conn) && typeof message.reason === "string") {
       const target = this.connections.get(message.conn);
       const reason = message.reason.slice(0, 200) || "Removed by the host";
@@ -345,6 +349,7 @@ export class RelayServer {
       clearTimeout(timer);
       let message: HostControl;
       try { message = JSON.parse(isBinary ? "" : data.toString()) as HostControl; } catch { refuse(socket, "Expected a room create or resume request", 4002); return; }
+      if (!message || typeof message !== "object") { refuse(socket, "Expected a room create or resume request", 4002); return; }
       if (message.t === "resume") {
         const code = canonicalRoomCode(String(message.code ?? ""));
         const room = code ? this.rooms.get(code) : undefined;

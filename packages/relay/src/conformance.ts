@@ -1,4 +1,4 @@
-import { decodePipeData, encodePipeData, pipeOp, type ParticipantControl, type RelayControl } from "@multicode/protocol";
+import { decodePipeData, encodePipeData, maxPipeFrameBytes, maxSealedPayloadBytes, pipeOp, type ParticipantControl, type RelayControl } from "@multicode/protocol";
 import { afterEach, expect, it } from "vitest";
 import WebSocket from "ws";
 
@@ -60,8 +60,9 @@ export function relayConformance(start: StartRelay): void {
 
   async function relay(options: RelayUnderTestOptions = {}) {
     const { base } = await start(options);
+    // Hosts and participants accept frames no larger than the relay does, like the real clients.
     const open = async (path: string) => {
-      const socket = new WebSocket(`${base}${path}`);
+      const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes });
       const peer = new Peer(socket);
       peers.push(peer);
       await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
@@ -180,6 +181,42 @@ export function relayConformance(start: StartRelay): void {
       retry.send({ t: "create" });
       return (await retry.next<{ t?: string }>((value) => "text" in value)).t;
     }, { timeout: 3_000 }).toBe("created");
+  });
+
+  it("refuses participant frames that would not fit in the host's frame once the pipe header is added", async () => {
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+
+    alice.socket.send(new Uint8Array(maxSealedPayloadBytes).fill(1));
+    const largest = decodePipeData(await host.binary());
+    expect(largest.conn).toBe(aliceConn);
+    expect(largest.payload.byteLength).toBe(maxSealedPayloadBytes);
+
+    alice.socket.send(new Uint8Array(maxSealedPayloadBytes + 1));
+    expect((await alice.closed).reason).toBe("Message is too large");
+    expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
+    // The host is still connected and still gets frames.
+    const bob = await open(`/v3/rooms/${created.code}`);
+    const bobConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    bob.socket.send(bytes(4));
+    expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: bobConn, payload: bytes(4) });
+  });
+
+  it("refuses a JSON null from a host and keeps serving rooms", async () => {
+    const { open, host: createHost } = await relay();
+    const hello = await open("/v3/host");
+    hello.socket.send("null");
+    expect(await hello.control("error")).toMatchObject({ message: "Expected a room create or resume request", fatal: true });
+    await hello.closed;
+
+    const { host, created } = await createHost();
+    host.socket.send("null");
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    alice.socket.send(bytes(2));
+    expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: aliceConn, payload: bytes(2) });
   });
 
   it("answers pings, so clients can notice a dead connection", async () => {

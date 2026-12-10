@@ -6,6 +6,11 @@ import { type ManagedRoomWorktree, type RepositoryInfo } from "./types.js";
 
 export const execFileAsync = promisify(execFile);
 export async function git(cwd: string, args: string[]): Promise<string> {
+  return (await gitRaw(cwd, args)).trim();
+}
+
+/** Like `git`, but returns stdout untouched; use it for `-z` output, where paths may begin with whitespace. */
+export async function gitRaw(cwd: string, args: string[]): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       const { stdout } = await execFileAsync("git", args, {
@@ -13,7 +18,7 @@ export async function git(cwd: string, args: string[]): Promise<string> {
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,
       });
-      return stdout.trim();
+      return stdout;
     } catch (error) {
       if (attempt >= 7 || !isGitLockContention(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(25 * (2 ** attempt), 1_000)));

@@ -16,7 +16,8 @@ export type WebviewState = Omit<ChatSnapshot, "timeline"> & { timeline: WebviewT
 export type HostToWebview =
   | { type: "state"; state: WebviewState }
   | { type: "insertMention"; file: string }
-  | { type: "fileResults"; requestId?: number; files: string[] };
+  | { type: "fileResults"; requestId?: number; files: string[] }
+  | { type: "actionFailed"; action: "agentMode" };
 
 /** Webview → extension. Fields are optional because the extension validates everything it receives. */
 export type WebviewMessage =

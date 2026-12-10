@@ -270,6 +270,21 @@ describe("ClaudeAgentAdapter", () => {
     }
   });
 
+  it("refuses new prompts once the Claude process has exited on its own", async () => {
+    const query = new FakeQuery();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query as unknown as Query });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-exit-")) });
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000005", text: "Hi" });
+    query.close();
+    const seen: AgentEvent[] = [];
+    for await (const event of adapter.events()) seen.push(event);
+    expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "turn.completed", "agent.exited"]);
+    expect(seen[2]).toMatchObject({ turnId, status: "process-exited" });
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000006", text: "Again" })).rejects.toThrow(/not started/);
+    await expect(adapter.interrupt()).resolves.toBeUndefined();
+    await adapter.stop();
+  });
+
   it("closes the SDK transport and redacts initialization failures", async () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Unable to authenticate sk-ant-startup-secret"); };
@@ -360,6 +375,23 @@ describe("Claude adapter security and factory", () => {
     await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "src/new.ts" })).resolves.toBeUndefined();
     await expect(assertToolPathsWithinWorkspace(root, "Read", { file_path: "../secret" })).rejects.toThrow(/escapes/);
     await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "escape/new.ts" })).rejects.toThrow(/escapes/);
+  });
+
+  it("follows dangling symlinks to where a write would land", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "multicode-claude-root-"));
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-outside-"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+    await symlink(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"));
+    await symlink("hop.txt", path.join(root, "chain.txt"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "hop.txt"));
+    await symlink("loop", path.join(root, "loop"));
+    await symlink("not-yet.txt", path.join(root, "pending.txt"));
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling.txt" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling-dir/new.ts" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "chain.txt" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "loop" })).rejects.toThrow();
+    // A link to a file not yet created inside the workspace is still fine.
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "pending.txt" })).resolves.toBeUndefined();
   });
 
   it("converts SDK models and validates providers through the factory", () => {

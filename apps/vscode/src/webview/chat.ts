@@ -1662,6 +1662,11 @@ window.addEventListener('message', event => {
     closeMentions();
     return;
   }
+  if (event.data?.type === 'actionFailed') {
+    // The approval mode the picker shows was not applied; put it back to the room's mode.
+    if (event.data.action === 'agentMode') { modelControlsSignature = ''; renderModelControls(); }
+    return;
+  }
   if (event.data?.type !== 'state') return;
   const nextState = event.data.state;
   if (state.timeline.length && !nextState.timeline.length) {

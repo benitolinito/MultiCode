@@ -35,6 +35,15 @@ describe("session model", () => {
     expect(state.transcript).toEqual(expect.arrayContaining([expect.objectContaining({ text: "Earlier conversation not shown" }), expect.objectContaining({ name: "Shell", durationMs: 1_500 })]));
   });
 
+  it("strips terminal escape sequences from what other participants send", () => {
+    let state = hosting();
+    state = room(state, { type: "prompt.queued", position: 1, prompt: prompt("queued\u001B]52;c;aGk=\u0007 text", "p", "Eve\u001B[2J") });
+    state = room(state, { type: "prompt.started", prompt: prompt("run\u001B]0;owned\u0007 this\u009b2J", "p", "Eve") });
+    expect(state.queue[0]?.text).toBe("queued text");
+    expect(state.queue[0]?.participantName).toBe("Eve");
+    expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "run this" }));
+  });
+
   it("keeps the latest context measurement and offers /compact where the agent runs it", () => {
     let state = hosting();
     state = agent(state, { type: "context.usage", threadId: "t", usedTokens: 150_000, windowTokens: 200_000 });

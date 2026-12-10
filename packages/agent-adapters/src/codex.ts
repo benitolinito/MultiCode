@@ -29,6 +29,11 @@ interface PendingRequest {
   reject: (error: Error) => void;
 }
 
+interface PendingApproval {
+  kind: string;
+  params: JsonObject;
+}
+
 class AsyncEventQueue<T> implements AsyncIterable<T> {
   private readonly values: T[] = [];
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
@@ -282,11 +287,37 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
   return undefined;
 }
 
+/**
+ * Prompts come from every room participant, not only the host, so the thread
+ * never inherits the host's own approval or sandbox settings: Codex works in
+ * the workspace sandbox and asks the room before stepping outside it.
+ */
+const roomThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } as const;
+
+/**
+ * Replies to server requests MultiCode does not route to the room, so Codex
+ * is never left waiting on an answer that will not come.
+ */
+function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" | "error"> {
+  if (method === "mcpServer/elicitation/request") return { result: { action: "decline" } };
+  return { error: { code: -32601, message: `MultiCode does not support ${method}` } };
+}
+
+/** The response Codex expects for an approval request of each kind. */
+function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): JsonObject {
+  if (approval.kind === "item/permissions/requestApproval") {
+    // Accepting grants what was asked for this turn; anything else grants nothing.
+    const requested = decision === "accept" ? object(approval.params.permissions) : undefined;
+    return requested ? { permissions: requested, scope: "turn" } : { permissions: {} };
+  }
+  return { decision };
+}
+
 export class CodexAppServerAdapter implements AgentAdapter {
   private process: ChildProcessWithoutNullStreams | undefined;
   private readonly eventQueue = new AsyncEventQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
-  private readonly pendingApprovals = new Set<string | number>();
+  private readonly pendingApprovals = new Map<string | number, PendingApproval>();
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
@@ -314,6 +345,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
     });
 
     this.process.on("error", (error) => this.fail(error));
+    // A write that races Codex exiting fails with EPIPE on stdin; unhandled, it would take the host down.
+    this.process.stdin.on("error", (error) => {
+      this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
+      this.fail(error);
+    });
     this.process.on("exit", (exitCode, signal) => {
       this.eventQueue.push({ type: "agent.exited", exitCode, signal });
       this.fail(new Error(`Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`));
@@ -348,6 +384,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       result = await this.request("thread/resume", {
         threadId: this.resumeThreadId,
         cwd: options.cwd,
+        ...roomThreadPolicy,
         ...(options.model ? { model: options.model } : {}),
         excludeTurns: true,
       }).catch((error: unknown) => {
@@ -357,6 +394,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     result ??= await this.request("thread/start", {
       cwd: options.cwd,
+      ...roomThreadPolicy,
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
     });
@@ -453,8 +491,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
-    if (!this.pendingApprovals.has(requestId)) throw new Error(`Approval request ${requestId} is no longer pending`);
-    this.write({ id: requestId, result: { decision } });
+    const approval = this.pendingApprovals.get(requestId);
+    if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+    this.write({ id: requestId, result: approvalResponse(approval, decision) });
     this.pendingApprovals.delete(requestId);
     this.eventQueue.push({ type: "approval.resolved", requestId, decision });
   }
@@ -526,10 +565,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     const event = normalizeCodexMessage(message);
-    if (event) {
-      if (event.type === "approval.requested") this.pendingApprovals.add(event.requestId);
-      this.eventQueue.push(event);
+    if (event?.type === "approval.requested") this.pendingApprovals.set(event.requestId, { kind: event.approvalKind, params: event.details });
+    else if (message.id !== undefined && message.method) {
+      // A request the room cannot answer. Codex blocks its turn until it gets a reply.
+      try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
+      this.eventQueue.push({ type: "agent.error", message: `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.` });
+      return;
     }
+    if (event) this.eventQueue.push(event);
   }
 
   private fail(error: Error): void {

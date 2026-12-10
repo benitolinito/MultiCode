@@ -4,6 +4,7 @@ import {
   decodePipeData,
   encodePipeData,
   maxPipeFrameBytes,
+  maxSealedPayloadBytes,
   pipeOp,
   pipeProtocolVersion,
   roomCodeFromPath,
@@ -204,7 +205,9 @@ export class Room extends DurableObject<Env> {
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = socket.deserializeAttachment() as Attachment;
     const size = typeof message === "string" ? message.length : message.byteLength;
-    if (size > maxPipeFrameBytes) {
+    // A participant's frame reaches the host with a pipe header in front, so it must leave room for one.
+    const limit = attachment.role === "participant" ? maxSealedPayloadBytes : maxPipeFrameBytes;
+    if (size > limit) {
       if (attachment.role === "participant") this.dropParticipant(socket, attachment.conn, "Message is too large", close.tooLarge);
       else refuse(socket, "Message is too large", close.tooLarge);
       return;
@@ -277,6 +280,8 @@ export class Room extends DurableObject<Env> {
       refuse(socket, "Expected a room create or resume request", close.setup);
       return;
     }
+    if (!hello || typeof hello !== "object") { refuse(socket, "Expected a room create or resume request", close.setup); return; }
+    // From here the socket is no host yet, so a close during the awaits below is not seen by `disconnected`; check before using it.
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
 
     if (hello.t === "resume") {
@@ -285,7 +290,10 @@ export class Room extends DurableObject<Env> {
         && canonicalRoomCode(String(hello.code ?? "")) === room.code
         && typeof hello.resumeToken === "string"
         && await secretMatches(room.resumeToken, hello.resumeToken);
-      if (!valid || !room) { refuse(socket, "This room has closed or the resume credentials are invalid", close.full); return; }
+      // `this.room !== room`: the room closed while the token was being checked.
+      if (!valid || !room || this.room !== room) { refuse(socket, "This room has closed or the resume credentials are invalid", close.full); return; }
+      // Closed while checking: leave the room as it was, waiting for its host.
+      if (socket.readyState !== WebSocket.OPEN) return;
       const previous = this.host();
       if (previous) {
         previous.serializeAttachment({ role: "gone" } satisfies Attachment);
@@ -308,6 +316,8 @@ export class Room extends DurableObject<Env> {
       refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, close.busy);
       return;
     }
+    // Closed while claiming: nobody will ever learn this room's code, so give the slot back.
+    if (socket.readyState !== WebSocket.OPEN) { await network.release(route.code); return; }
     this.room = { code: route.code, resumeToken: randomToken(), ownerIp: route.ip, nextConnection: 1, hostAwayUntil: null };
     await this.ctx.storage.put("room", this.room);
     socket.serializeAttachment({ role: "host" } satisfies Attachment);
@@ -346,6 +356,7 @@ export class Room extends DurableObject<Env> {
     if (typeof message === "string") {
       let request: HostControl;
       try { request = JSON.parse(message) as HostControl; } catch { return; }
+      if (!request || typeof request !== "object") return;
       if (request.t === "kick" && Number.isInteger(request.conn) && typeof request.reason === "string") {
         const target = this.participants().find((participant) => participant.conn === request.conn);
         if (target) this.dropParticipant(target.socket, target.conn, request.reason.slice(0, 200) || "Removed by the host", close.kicked, request.fatal !== false);

@@ -5,6 +5,7 @@ import {
   SessionKeyError,
   keepAlive,
   maxPipeFrameBytes,
+  maxSealedPayloadBytes,
   roomContentKeys,
   sessionKey,
   type ParsedInvite,
@@ -50,6 +51,8 @@ export interface RoomClientOptions {
   onDiagnostic?: (event: string, details: Record<string, unknown>) => void;
   reconnectDelayMs?: number;
 }
+
+export const oversizedMessage = "That message is too large to send to the room. Shorten it and try again.";
 
 export const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
 
@@ -118,12 +121,22 @@ export class RoomClient {
     this.options.onStatus?.("closed");
   }
 
-  /** Seal and send a message to the host. False until the host has admitted this connection. */
+  /**
+   * Seal and send a message to the host. False until the host has admitted this
+   * connection, or when the sealed message is too large for the relay (an
+   * `error` notice says so), since an oversized frame would cost the connection.
+   */
   send(message: RoomClientMessage): boolean {
     const socket = this.socket;
     const session = this.session;
     if (!socket || socket.readyState !== WebSocket.OPEN || !session?.accepted) return false;
-    socket.send(session.seal(this.withDigest(message)));
+    const frame = session.seal(this.withDigest(message));
+    if (frame.byteLength > maxSealedPayloadBytes) {
+      this.diagnostic("send.oversized", { type: message.type, bytes: frame.byteLength });
+      this.options.onNotice?.({ kind: "error", message: oversizedMessage });
+      return false;
+    }
+    socket.send(frame);
     return true;
   }
 

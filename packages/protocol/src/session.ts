@@ -367,14 +367,16 @@ export class ParticipantSession {
       const challenge = frame.m as Partial<SessionChallenge>;
       if (this.answered || challenge.type !== "session.challenge" || typeof challenge.challenge !== "string") return { messages: [] };
       this.answered = true;
+      // The host trims the name before checking the reviewer proof, so prove the name it will see.
+      const name = this.hello.name.trim();
       const rejoin = this.hello.rejoin ? signRejoin(this.hello.rejoin, challenge.challenge, this.sid) : undefined;
-      const reviewer = this.hello.reviewer && rejoin ? { proof: reviewerProof(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key, this.hello.name) } : undefined;
+      const reviewer = this.hello.reviewer && rejoin ? { proof: reviewerProof(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key, name) } : undefined;
       if (this.hello.reviewer && rejoin) this.channelKey = reviewerChannelKey(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key);
       const hello: SessionHello = {
         type: "session.hello",
         challenge: challenge.challenge,
         sid: this.sid,
-        name: this.hello.name,
+        name,
         ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
         ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
         ...(this.hello.author ? { author: this.hello.author } : {}),

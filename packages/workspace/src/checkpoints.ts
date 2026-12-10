@@ -211,6 +211,10 @@ export async function applyPortableWorkspaceCheckpoint(options: {
     const receivedCommitParts = receivedCommitLine.split(/\s+/);
     if (receivedCommitParts.length !== 2) throw new Error("Received workspace checkpoint does not contain a shared base snapshot");
     const receivedBaseCommit = receivedCommitParts[1] as string;
+    // The index holds only the base snapshot, so files added since then are untracked and
+    // `reset --hard` would leave them behind. The working tree was verified to equal
+    // marker.commit above; track that tree so files the new checkpoint deletes are removed.
+    if (marker) await git(workspacePath, ["read-tree", marker.commit]);
     await git(workspacePath, ["reset", "--hard", receivedCommit]);
     await git(workspacePath, ["reset", "--mixed", receivedBaseCommit]);
 

@@ -64,7 +64,8 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   });
 
   const send = (message: RoomClientMessage): void => {
-    if (!room.send(message)) console.error(err.warning("Not connected; that was not sent."));
+    // An admitted client refuses only an oversized message, and its notice already said so.
+    if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };
 
   const startPromptInput = (): void => {

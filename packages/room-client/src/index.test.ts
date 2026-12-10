@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseInvite, roomContentKeys, type RoomServerMessage } from "@multicode/protocol";
-import { RoomClient, wrongSecretMessage, type RoomClientNotice, type RoomClientStatus } from "./index.js";
+import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientNotice, type RoomClientStatus } from "./index.js";
 import { startTestHost, testRoomCode } from "./test-host.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -43,6 +43,20 @@ describe("RoomClient", () => {
 
     expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
     await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+  });
+
+  it("refuses a message too large for the relay and keeps the connection", async () => {
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    const { room, messages, notices } = client(host.url);
+    room.start();
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+    expect(room.send({ type: "prompt.submit", promptId: "big", text: "x".repeat(300_000) })).toBe(false);
+    expect(notices).toEqual([{ kind: "error", message: oversizedMessage }]);
+    expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
+    await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+    expect(host.paths).toHaveLength(1);
   });
 
   it("derives the same content keys as the host", () => {

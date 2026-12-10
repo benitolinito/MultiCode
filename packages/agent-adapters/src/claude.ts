@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -332,14 +332,32 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
 
-async function nearestExistingRealpath(target: string): Promise<string> {
+/** As many links as the kernel follows before ELOOP. */
+const maximumSymlinkHops = 40;
+
+/**
+ * The real path of `target`, or of its nearest existing ancestor when it does
+ * not exist yet. A dangling symlink is followed to where a write through it
+ * would land, so a link to a missing file outside the workspace still escapes.
+ */
+async function nearestExistingRealpath(target: string, hops = 0): Promise<string> {
   let current = target;
   while (true) {
-    try { await lstat(current); return await realpath(current); }
-    catch {
+    let entry: Awaited<ReturnType<typeof lstat>>;
+    try { entry = await lstat(current); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
       const parent = path.dirname(current);
       if (parent === current) throw new Error(`No existing parent for ${target}`);
       current = parent;
+      continue;
+    }
+    try { return await realpath(current); }
+    catch (error) {
+      if (!entry.isSymbolicLink() || hops >= maximumSymlinkHops) throw error;
+      const destination = path.resolve(await realpath(path.dirname(current)), await readlink(current));
+      return nearestExistingRealpath(destination, hops + 1);
     }
   }
 }
@@ -467,13 +485,16 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ]);
     } catch (error) {
       this.inputQueue.close();
-      this.query.close();
+      this.query?.close();
       await this.consumeTask.catch(() => undefined);
       this.query = undefined;
       throw new Error(this.redact(error instanceof Error ? error.message : String(error)));
     } finally {
       if (timeout) clearTimeout(timeout);
     }
+    // Claude can answer model discovery and then exit before startup resumes;
+    // consume() has already reported the exit and closed the event stream.
+    if (!this.query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
     const selected = models.find((model) => model.model === selectedModel);
@@ -510,6 +531,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       await this.query.applyFlagSettings({ effortLevel: prompt.effort as "low" | "medium" | "high" | "xhigh" | "max" });
       this.config.effort = prompt.effort;
     }
+    // Claude may have exited while the model or effort change was awaited.
+    if (!this.query) throw new Error("Claude adapter is not started");
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
@@ -645,15 +668,23 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const failure = new Error(this.redact(error instanceof Error ? error.message : String(error)));
       this.eventQueue.push({ type: "agent.error", message: failure.message });
     } finally {
-      if (this.threadId && !this.stopped) {
+      const exitedThreadId = this.stopped ? undefined : this.threadId;
+      if (exitedThreadId) {
         if (this.activeTurnId) {
           this.pendingSteers.length = 0;
-          this.eventQueue.push({ type: "turn.completed", threadId: this.threadId, turnId: this.activeTurnId, status: "process-exited" });
+          this.eventQueue.push({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
           this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
         }
         this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
       }
       this.cancelPending("Claude process exited");
+      if (exitedThreadId) {
+        // Claude is gone, so later prompts must fail rather than wait on a
+        // process that will never answer, and listeners see the stream end.
+        this.query = undefined;
+        this.inputQueue.close();
+        this.eventQueue.close();
+      }
     }
   }
 

@@ -91,6 +91,49 @@ describe("normalizeCodexMessage", () => {
     await expect(adapter.resolveApproval(91, "decline")).rejects.toThrow("no longer pending");
   });
 
+  it("answers a permissions request with a grant, not a decision", async () => {
+    const writes: string[] = [];
+    const adapter = new CodexAppServerAdapter();
+    const internals = adapter as unknown as {
+      process: { stdin: { writable: boolean; write: (value: string) => void } };
+      handleLine: (line: string) => void;
+    };
+    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
+    const permissions = { network: { enabled: true } };
+    const request = (id: number) => internals.handleLine(JSON.stringify({
+      id,
+      method: "item/permissions/requestApproval",
+      params: { threadId: "thr_1", turnId: "turn_1", itemId: "item_1", cwd: "/w", startedAtMs: 0, permissions },
+    }));
+    request(7);
+    request(8);
+    await adapter.resolveApproval(7, "accept");
+    await adapter.resolveApproval(8, "decline");
+    expect(writes.map((line) => JSON.parse(line))).toEqual([
+      { id: 7, result: { permissions, scope: "turn" } },
+      { id: 8, result: { permissions: {} } },
+    ]);
+  });
+
+  it("replies to server requests it cannot route instead of leaving Codex waiting", async () => {
+    const writes: string[] = [];
+    const adapter = new CodexAppServerAdapter();
+    const internals = adapter as unknown as {
+      process: { stdin: { writable: boolean; write: (value: string) => void } };
+      handleLine: (line: string) => void;
+    };
+    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
+    internals.handleLine(JSON.stringify({ id: 3, method: "mcpServer/elicitation/request", params: { threadId: "thr_1" } }));
+    internals.handleLine(JSON.stringify({ id: 4, method: "item/tool/requestUserInput", params: { threadId: "thr_1" } }));
+    expect(writes.map((line) => JSON.parse(line))).toEqual([
+      { id: 3, result: { action: "decline" } },
+      { id: 4, error: { code: -32601, message: "MultiCode does not support item/tool/requestUserInput" } },
+    ]);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: expect.stringContaining("mcpServer/elicitation/request") } });
+    await expect(adapter.resolveApproval(3, "accept")).rejects.toThrow("no longer pending");
+  });
+
   it("normalizes streamed Codex reasoning summaries", () => {
     expect(
       normalizeCodexMessage({
@@ -220,6 +263,10 @@ const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }
 lines.on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
+  // The room's policy, never whatever the host's own Codex config says.
+  if ((method === "thread/resume" || method === "thread/start") && (params.approvalPolicy !== "on-request" || params.sandbox !== "workspace-write" || params.approvalsReviewer !== "user")) {
+    return process.stdout.write(JSON.stringify({ id, error: { message: "missing room policy" } }) + "\\n");
+  }
   if (method === "thread/resume") {
     if (params.threadId !== "thr_known" || params.excludeTurns !== true) return process.stdout.write(JSON.stringify({ id, error: { message: "no rollout found" } }) + "\\n");
     return reply(id, { thread: { id: "thr_known" }, model: "gpt-x", reasoningEffort: "low" });

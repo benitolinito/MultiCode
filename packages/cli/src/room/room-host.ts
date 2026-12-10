@@ -151,8 +151,11 @@ export class RoomHost {
   private reviewer: ReviewerCredential | undefined;
   /** `decisionDigest` of each open approval and question, by request ID. */
   private readonly decisionDigests = new Map<string, string>();
+  /** Whether prompts may start. A restored room waits for `resumeQueue`, so nothing reaches an agent that hasn't started. */
+  private ready: boolean;
 
   constructor(private readonly options: RoomHostOptions) {
+    this.ready = !options.restore;
     this.session = new HostSession(options.key);
     this.reviewer = options.reviewer;
     const restore = options.restore;
@@ -201,7 +204,10 @@ export class RoomHost {
   }
 
   /** Start running prompts that were queued before the host restarted. Call once the agent is ready. */
-  resumeQueue(): void { this.dispatchNext(); }
+  resumeQueue(): void {
+    this.ready = true;
+    this.dispatchNext();
+  }
 
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
@@ -443,7 +449,7 @@ export class RoomHost {
     this.broadcast({ type: "participant.joined", participant });
     this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
-    this.sendTo(conn, {
+    this.welcome(conn, {
       type: "room.welcome",
       roomId: this.options.roomId,
       selfId: participant.id,
@@ -644,7 +650,7 @@ export class RoomHost {
   }
 
   private dispatchNext(): void {
-    if (this.closed || this.activePrompt || this.queue.length === 0) return;
+    if (!this.ready || this.closed || this.activePrompt || this.queue.length === 0) return;
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
     const prompt = this.queue.shift();
     if (!prompt) return;
@@ -687,11 +693,39 @@ export class RoomHost {
   }
 
   private sendTo(conn: number, message: RoomServerMessage): void {
+    if (!this.sendIfFits(conn, message)) this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+  }
+
+  /** Send `message` to one connection. False only when it is too large for a sealed frame (and so was not sent). */
+  private sendIfFits(conn: number, message: RoomServerMessage): boolean {
     const connection = this.connections.get(conn);
-    if (connection?.stage !== "admitted") return;
+    if (connection?.stage !== "admitted") return true;
     const frame = connection.channel.seal(message);
-    if (frame.byteLength > maxSealedPayloadBytes) { this.options.onWarning?.(`Dropped an oversized ${message.type} message`); return; }
+    if (frame.byteLength > maxSealedPayloadBytes) return false;
     this.options.transport.send(conn, frame);
+    return true;
+  }
+
+  /**
+   * Welcome a newcomer. A large workspace diff and its preview (or a long
+   * queue) can take the welcome past one sealed frame; then it goes without
+   * them, one at a time, and what it left out follows as messages of their
+   * own, which each fit. The preview stays in the welcome when it can, since
+   * a preview sent on its own reads to clients as a new one.
+   */
+  private welcome(conn: number, welcome: Extract<RoomServerMessage, { type: "room.welcome" }>): void {
+    if (this.sendIfFits(conn, welcome)) return;
+    const withoutDiff = { ...welcome, latestDiff: null };
+    const withoutPreview = { ...withoutDiff, collabHistory: [] };
+    const withoutQueue = { ...withoutPreview, queue: [] };
+    const sent = [withoutDiff, withoutPreview].find((candidate) => this.sendIfFits(conn, candidate)) ?? withoutQueue;
+    if (sent === withoutQueue) this.sendTo(conn, withoutQueue);
+    // With history, the latest diff arrives in order inside it.
+    if (welcome.latestDiff && !welcome.history) this.sendTo(conn, { type: "workspace.diff", diff: welcome.latestDiff });
+    if (sent !== withoutDiff) for (const event of welcome.collabHistory) this.sendTo(conn, { type: "collab.event", event });
+    if (sent === withoutQueue) {
+      welcome.queue.forEach((prompt, index) => this.sendTo(conn, { type: "prompt.queued", prompt, position: index + 1 + (welcome.activePrompt ? 1 : 0) }));
+    }
   }
 
   /** A turn that was running when the previous host stopped never finishes; end it for everyone, live and in replay. */

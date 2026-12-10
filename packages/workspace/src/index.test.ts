@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   applyPortableWorkspaceCheckpoint,
+  changedPathsBetween,
   closeDirectHostedWorkspace,
   cleanupLegacyHostedWorkspace,
   cleanupParticipantWorkspace,
@@ -31,6 +32,22 @@ describe("sanitizeRoomId", () => {
 
   it("rejects an empty result", () => {
     expect(() => sanitizeRoomId("///")).toThrow(/letter or number/);
+  });
+});
+
+describe("changedPathsBetween", () => {
+  it("keeps leading whitespace in the first changed path", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-changed-paths-"));
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "base"]);
+    const from = (await execFileAsync("git", ["-C", repository, "rev-parse", "HEAD"])).stdout.trim();
+    await writeFile(path.join(repository, " notes.txt"), "spaced\n");
+    await writeFile(path.join(repository, "notes.txt"), "plain\n");
+    await execFileAsync("git", ["-C", repository, "add", "-A"]);
+    await execFileAsync("git", ["-C", repository, "commit", "-qm", "files"]);
+    expect(await changedPathsBetween(repository, from, "HEAD")).toEqual([" notes.txt", "notes.txt"]);
   });
 });
 
@@ -143,6 +160,40 @@ describe("portable workspace mirrors", () => {
     const third = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, sourceCommit: thirdInternal.commit });
     await expect(applyPortableWorkspaceCheckpoint({ dataDirectory, roomId: "portable-update", checkpoint: third })).rejects.toThrow(/local changes/);
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("participant edit\n");
+  });
+
+  it("removes files a later checkpoint deletes and keeps syncing afterwards", async () => {
+    const host = await mkdtemp(path.join(tmpdir(), "multicode-portable-delete-host-"));
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-portable-delete-data-"));
+    await execFileAsync("git", ["init", "-q", host]);
+    await execFileAsync("git", ["-C", host, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", host, "config", "user.name", "MultiCode"]);
+    await writeFile(path.join(host, "file.txt"), "base\n");
+    await execFileAsync("git", ["-C", host, "add", "file.txt"]);
+    await execFileAsync("git", ["-C", host, "commit", "-qm", "base"]);
+    const baseCommit = (await execFileAsync("git", ["-C", host, "rev-parse", "HEAD"])).stdout.trim();
+    const roomId = "portable-delete";
+    let parentCommit: string | undefined;
+    const publish = async (sequence: number) => {
+      const internal = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
+      if (!internal) throw new Error(`Expected checkpoint ${sequence}`);
+      parentCommit = internal.commit;
+      return createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit });
+    };
+
+    await writeFile(path.join(host, "added.txt"), "temporary\n");
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: await publish(1) });
+    expect(await readFile(path.join(state.root, "added.txt"), "utf8")).toBe("temporary\n");
+
+    await rm(path.join(host, "added.txt"));
+    await writeFile(path.join(host, "file.txt"), "two\n");
+    await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: await publish(2) });
+    await expect(readFile(path.join(state.root, "added.txt"), "utf8")).rejects.toThrow();
+
+    await writeFile(path.join(host, "file.txt"), "three\n");
+    const third = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: await publish(3) });
+    expect(third.sequence).toBe(3);
+    expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("three\n");
   });
 
   it("rejects a checkpoint encrypted for another sequence", () => {

@@ -13,6 +13,7 @@ import {
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
 import { workspaceActionSummary } from "./output.js";
+import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
 type Distribute<T> = T extends unknown ? T & { id: number } : never;
@@ -161,7 +162,8 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       return append({ ...state, invite }, { kind: "invite", ...invite });
     }
     case "room":
-      return applyRoomMessage(state, event.message, now);
+      // Prompts, names, questions, and diffs come from other people; Ink passes OSC sequences through.
+      return applyRoomMessage(state, sanitizeTerminalValue(event.message), now);
   }
 }
 

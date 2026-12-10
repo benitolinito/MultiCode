@@ -413,6 +413,25 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("resolving");
     model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 91, decision: "accept" } });
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
+    // A send that fails after the approval was resolved elsewhere does not reopen it.
+    model.approvalFailed(91, "relay closed");
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
+  });
+
+  it("stops showing a turn as running when the agent exits mid-turn", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle({ ...welcome(), selfId: "host" } as RoomServerMessage);
+    model.handle({ type: "prompt.started", prompt });
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+    model.handle({ type: "agent.event", event: { type: "agent.reasoning.delta", threadId: "t", turnId: "turn", itemId: "r", text: "Reading" } });
+    expect(model.snapshot().activeTurnIds).toEqual(["turn"]);
+    model.handle({ type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } });
+
+    const snapshot = model.snapshot();
+    expect(snapshot.activeTurnIds).toEqual([]);
+    expect(snapshot.activePrompt).toBeUndefined();
+    expect(snapshot.timeline.find((item) => item.id === "reasoning:turn")?.status).toBe("completed");
   });
 
   it("only exposes participant approval controls after reviewer capability is granted", () => {

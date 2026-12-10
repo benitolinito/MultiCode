@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
@@ -7,6 +8,7 @@ import { canCompactAgent, describeUsage, formatCost, promptCount, formatTokens, 
 import { agentExecutable } from "./agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 import {
   append,
   applyLogLine,
@@ -67,7 +69,7 @@ const defaultAcceptPlan: AcceptPlan = (provider) => rememberPlanConsent(provider
 export function terminalAlert(alert: RoomAlert, output: NodeJS.WriteStream = process.stdout, environment: NodeJS.ProcessEnv = process.env): void {
   if (/^(0|off|false|no)$/i.test(environment.MULTICODE_NOTIFY?.trim() ?? "") || !output.isTTY) return;
   const osc9 = /^(iTerm\.app|WezTerm|ghostty)$/i.test(environment.TERM_PROGRAM ?? "");
-  const text = `MultiCode: ${alert.text}`.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
+  const text = `MultiCode: ${alert.text}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 200);
   output.write(osc9 ? `\u001B]9;${text}\u0007` : "\u0007");
 }
 
@@ -81,7 +83,22 @@ const personColors = ["cyan", "magenta", "yellow", "green", "blue", "redBright"]
 const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export function sanitizeTerminalOutput(value: string): string {
-  return stripAnsi(value).replace(/\r(?!\n)/g, "\n");
+  return sanitizeTerminalText(stripAnsi(value));
+}
+
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+
+/** The cursor position one character to the left, keeping surrogate pairs (emoji) whole. */
+export function previousCursor(text: string, cursor: number): number {
+  if (cursor <= 0) return 0;
+  return cursor >= 2 && isLowSurrogate(text.charCodeAt(cursor - 1)) && isHighSurrogate(text.charCodeAt(cursor - 2)) ? cursor - 2 : cursor - 1;
+}
+
+/** The cursor position one character to the right, keeping surrogate pairs (emoji) whole. */
+export function nextCursor(text: string, cursor: number): number {
+  if (cursor >= text.length) return text.length;
+  return isHighSurrogate(text.charCodeAt(cursor)) && isLowSurrogate(text.charCodeAt(cursor + 1)) ? cursor + 2 : cursor + 1;
 }
 
 export function maskRoomToken(value: string): string {
@@ -132,10 +149,13 @@ function childEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-function lineReader(onLines: (lines: string[]) => void): (chunk: unknown) => void {
+/** Splits one stream into lines; use one reader per stream so partial lines never mix. */
+export function lineReader(onLines: (lines: string[]) => void): (chunk: unknown) => void {
+  // A multi-byte character can be split across two reads; the decoder holds the first half.
+  const decoder = new StringDecoder("utf8");
   let buffered = "";
   return (chunk) => {
-    buffered += String(chunk);
+    buffered += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
     const lines = buffered.split("\n");
     buffered = lines.pop() ?? "";
     if (lines.length) onLines(lines);
@@ -535,8 +555,9 @@ interface Draft { text: string; cursor: number }
 
 function Composer({ draft, placeholder, active }: { draft: Draft; placeholder: string; active: boolean }): React.JSX.Element {
   const before = draft.text.slice(0, draft.cursor);
-  const at = draft.text.slice(draft.cursor, draft.cursor + 1);
-  const after = draft.text.slice(draft.cursor + 1);
+  const end = nextCursor(draft.text, draft.cursor);
+  const at = draft.text.slice(draft.cursor, end);
+  const after = draft.text.slice(end);
   return (
     <Box borderStyle="round" borderColor={active ? "gray" : "blackBright"} paddingX={1}>
       <Text color="cyan">› </Text>
@@ -702,9 +723,9 @@ export function InteractiveCli({
     setScreen("session");
     const running = spawnSession(args);
     child.current = running;
-    const logs = lineReader((lines) => setSession((current) => lines.reduce((state, line) => applyLogLine(state, sanitizeTerminalOutput(line)), current)));
-    running.stdout.on("data", logs);
-    running.stderr.on("data", logs);
+    const logs = (lines: string[]): void => setSession((current) => lines.reduce((state, line) => applyLogLine(state, sanitizeTerminalOutput(line)), current));
+    running.stdout.on("data", lineReader(logs));
+    running.stderr.on("data", lineReader(logs));
     running.events?.on("data", lineReader((lines) => setSession((current) => lines.reduce((state, line) => {
       let event: UiEvent;
       try { event = JSON.parse(line) as UiEvent; } catch { return state; }
@@ -789,8 +810,8 @@ export function InteractiveCli({
 
   const editDraft = (input: string, key: Key): boolean => {
     const { text, cursor } = draft;
-    if (key.leftArrow) { setDraft({ text, cursor: Math.max(0, cursor - 1) }); return true; }
-    if (key.rightArrow) { setDraft({ text, cursor: Math.min(text.length, cursor + 1) }); return true; }
+    if (key.leftArrow) { setDraft({ text, cursor: previousCursor(text, cursor) }); return true; }
+    if (key.rightArrow) { setDraft({ text, cursor: nextCursor(text, cursor) }); return true; }
     if (key.home || (key.ctrl && input === "a")) { setDraft({ text, cursor: 0 }); return true; }
     if (key.end || (key.ctrl && input === "e")) { setDraft({ text, cursor: text.length }); return true; }
     if (key.ctrl && input === "u") { setDraft({ text: text.slice(cursor), cursor: 0 }); return true; }
@@ -800,7 +821,8 @@ export function InteractiveCli({
       return true;
     }
     if (key.backspace || key.delete) {
-      if (cursor > 0) setDraft({ text: text.slice(0, cursor - 1) + text.slice(cursor), cursor: cursor - 1 });
+      const start = previousCursor(text, cursor);
+      if (cursor > 0) setDraft({ text: text.slice(0, start) + text.slice(cursor), cursor: start });
       return true;
     }
     if (input && !key.ctrl && !key.meta) {

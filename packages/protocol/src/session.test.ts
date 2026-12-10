@@ -171,6 +171,14 @@ describe("reviewer invites", () => {
     expect(reviewer.receive(host.broadcast({ type: "participant.left", participantId: "x", name: "X" })).messages).toHaveLength(1);
   });
 
+  it("verifies a reviewer whose display name has surrounding whitespace", () => {
+    const reviewer = new ParticipantSession(key, { name: "  Grace ", rejoin: newRejoinIdentity(), reviewer: credential });
+    const { reviewer: status, hello } = reviewerHandshake(new HostSession(key), reviewer);
+    expect(status).toBe("verified");
+    expect(hello.name).toBe("Grace");
+    expect(reviewer.reviewerStatus).toBe("granted");
+  });
+
   it("admits a wrong or replaced reviewer invite as an ordinary participant", () => {
     const reviewer = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: { secret: newReviewerSecret(), code } });
     const { reviewer: status } = reviewerHandshake(new HostSession(key), reviewer);

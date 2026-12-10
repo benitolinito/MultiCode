@@ -107,6 +107,17 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   private async receive(message: WebviewMessage): Promise<void> {
+    try {
+      await this.dispatch(message);
+    } catch (error) {
+      // Host actions run through the CLI and reject when it fails; say so rather than dropping it.
+      void vscode.window.showErrorMessage(`MultiCode: ${error instanceof Error ? error.message : String(error)}`);
+      // The webview already moved its picker to the mode that was not applied; have it show the real one.
+      if (message.type === "agentMode") this.post({ type: "actionFailed", action: "agentMode" });
+    }
+  }
+
+  private async dispatch(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case "ready":
         this.publish();
@@ -135,8 +146,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         const href = message.href?.trim();
         if (!href) break;
         try {
-          const uri = vscode.Uri.parse(href, true);
-          if (uri.scheme === "http" || uri.scheme === "https" || uri.scheme === "mailto") await vscode.env.openExternal(uri);
+          // Workspace paths have no scheme, which strict `Uri.parse` rejects, so read it directly.
+          const scheme = /^([A-Za-z][A-Za-z\d+.-]*):/.exec(href)?.[1]?.toLowerCase();
+          if (scheme === "http" || scheme === "https" || scheme === "mailto") await vscode.env.openExternal(vscode.Uri.parse(href, true));
           else await this.actions.openWorkspaceFile(href);
         } catch {
           // Ignore malformed or unsupported links from rendered chat content.

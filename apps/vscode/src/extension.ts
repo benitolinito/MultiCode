@@ -256,7 +256,7 @@ class MultiCodeController implements vscode.Disposable {
     this.roomCode = code.trim();
     this.startSession("join", args, cwd);
     const parsed = parseInvite(invite, relay || publicRelayUrl);
-    this.pendingCollaboration = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}`, name, role: "participant" };
+    this.pendingCollaboration = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}${parsed.reviewerSecret ? `.${parsed.reviewerSecret}` : ""}`, name, role: "participant" };
   }
 
   async sendPrompt(): Promise<void> {
@@ -731,7 +731,7 @@ class MultiCodeController implements vscode.Disposable {
       this.roomWorkspace ??= this.workspaceDirectory(false);
       this.roomWorkspaceReady = true;
       this.connectCollaborationWhenSafe();
-      this.status.text = `$(people) MultiCode: ${this.roomCode ?? "joined"}`;
+      this.status.text = `$(people) MultiCode: ${this.roomCode?.slice(0, 11) ?? "joined"}`;
     }
   }
 

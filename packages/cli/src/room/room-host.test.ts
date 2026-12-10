@@ -277,6 +277,27 @@ describe("RoomHost over the relay", () => {
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
   });
 
+  it("welcomes a newcomer even when the room's diff, preview, and queue are too large for one frame", async () => {
+    const { room, join } = await setUp();
+    room.publishWorkspaceDiff({ revision: "turn-1", text: "x".repeat(96_000), truncated: true, createdAt: new Date(0).toISOString(), additions: 1, deletions: 0, files: [] });
+    room.publishCollaborationEvent({ id: "preview-1", kind: "agent.preview", payload: "y".repeat(170_000), actorId: "host", committedAt: new Date(0).toISOString() });
+    const grace = await join("Grace");
+    const welcome = await grace.welcome;
+    // The diff goes apart; the preview stays, so clients don't take it for a new one.
+    expect(welcome).toMatchObject({ latestDiff: null, collabHistory: [expect.objectContaining({ id: "preview-1" })] });
+    expect((await grace.next("workspace.diff")).diff.text).toHaveLength(96_000);
+
+    // The first prompt runs; the rest wait, more than a welcome can carry.
+    for (let index = 0; index < 5; index += 1) room.submitHostPrompt(`${index}${"z".repeat(60_000)}`);
+    const lin = await join("Lin");
+    expect(await lin.welcome).toMatchObject({ latestDiff: null, collabHistory: [], queue: [] });
+    expect((await lin.welcome).activePrompt?.text.startsWith("0")).toBe(true);
+    expect((await lin.next("collab.event")).event.id).toBe("preview-1");
+    const queued = [];
+    for (let index = 1; index < 5; index += 1) queued.push(await lin.next("prompt.queued", (message) => message.prompt.text.startsWith(String(index))));
+    expect(queued.map((message) => message.position)).toEqual([2, 3, 4, 5]);
+  });
+
   it("carries a room on in a restarted host: same invite, roles, history, and queue", async () => {
     const { room, join, code, relayUrl, transport, key } = await setUp();
     const identity = newRejoinIdentity();
@@ -311,6 +332,10 @@ describe("RoomHost over the relay", () => {
     expect(history.entries.map((entry) => entry.message.type === "agent.event" ? entry.message.event : entry.message.type)).toEqual([
       expect.objectContaining({ type: "turn.completed", turnId: "turn-1", status: "interrupted" }),
     ]);
+    // Until the agent is ready, new prompts only queue.
+    back.send({ type: "prompt.submit", promptId: "p-early", text: "Before the agent starts" });
+    await back.next("prompt.queued", (message) => message.prompt.promptId === "p-early");
+    expect(prompts).toEqual([]);
     again.resumeQueue();
     await vi.waitFor(() => expect(prompts.map((prompt) => prompt.text)).toEqual(["Then the tests"]));
   });

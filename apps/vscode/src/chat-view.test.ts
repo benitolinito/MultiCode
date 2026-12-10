@@ -2,10 +2,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+const vscodeMock = vi.hoisted(() => ({ openExternal: vi.fn(), showErrorMessage: vi.fn() }));
 vi.mock("vscode", () => ({
   Uri: {
     joinPath: (_base: unknown, ...segments: string[]) => segments.join("/"),
+    parse: (value: string) => ({ value }),
   },
+  env: { openExternal: vscodeMock.openExternal },
+  window: { showErrorMessage: vscodeMock.showErrorMessage },
 }));
 
 import { MultiCodeChatView, type ChatActions } from "./chat-view.js";
@@ -49,6 +53,27 @@ describe("MultiCodeChatView", () => {
     expect(nonce).toBeDefined();
     expect(html).toContain(`<script nonce="${nonce}" src="vscode-webview:/dist/webview/chat.js"></script>`);
     expect(html).toContain('data-logo="vscode-webview:/media/multicode-square.svg"');
+  });
+
+  it("opens scheme-less workspace links in the editor and web links externally", async () => {
+    const opened: string[] = [];
+    const view = new MultiCodeChatView({} as never, { ...actions, openWorkspaceFile: (reference) => { opened.push(reference); } });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    await receive({ type: "openLink", href: "src/view.ts#L12C4" });
+    await receive({ type: "openLink", href: "/repo/src/view.ts:8" });
+    await receive({ type: "openLink", href: "package.json:12" });
+    await receive({ type: "openLink", href: "https://example.com" });
+    expect(opened).toEqual(["src/view.ts#L12C4", "/repo/src/view.ts:8", "package.json:12"]);
+    expect(vscodeMock.openExternal).toHaveBeenCalledWith({ value: "https://example.com" });
+  });
+
+  it("reports a failed host action and resets the approval-mode picker", async () => {
+    const posted: unknown[] = [];
+    const view = new MultiCodeChatView({} as never, { ...actions, setAgentMode: () => Promise.reject(new Error("mode failed")) });
+    (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: unknown) => { posted.push(message); return Promise.resolve(true); } } };
+    await (view as unknown as { receive(message: unknown): Promise<void> }).receive({ type: "agentMode", mode: "auto-edit" });
+    expect(vscodeMock.showErrorMessage).toHaveBeenCalledWith("MultiCode: mode failed");
+    expect(posted).toContainEqual({ type: "actionFailed", action: "agentMode" });
   });
 
   it("ships a syntactically valid webview bundle", () => {

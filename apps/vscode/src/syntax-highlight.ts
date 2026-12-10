@@ -98,11 +98,14 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
   let current: DiffFile | undefined;
   let oldLine = 0;
   let newLine = 0;
+  // Inside a hunk, `--- ` and `+++ ` are a removed `-- ` line and an added `++ ` line, not file headers.
+  let inHunk = false;
   for (const line of source.split(/\r?\n/)) {
     const fileMatch = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
     if (fileMatch) {
       current = { path: fileMatch[2] as string, lines: [] };
       files.push(current);
+      inHunk = false;
       continue;
     }
     if (!current) continue;
@@ -110,10 +113,11 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
     if (hunk) {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
+      inHunk = true;
       current.lines.push({ kind: "meta", text: (hunk[3] as string).trim() || line });
       continue;
     }
-    if (/^(?:index |--- |\+\+\+ |new file mode |deleted file mode |similarity index |rename (?:from|to) )/.test(line)) continue;
+    if (!inHunk && /^(?:index |--- |\+\+\+ |new file mode |deleted file mode |similarity index |rename (?:from|to) )/.test(line)) continue;
     if (line.startsWith("+")) current.lines.push({ kind: "add", newLine: newLine++, text: line.slice(1) });
     else if (line.startsWith("-")) current.lines.push({ kind: "delete", oldLine: oldLine++, text: line.slice(1) });
     else if (line.startsWith(" ")) current.lines.push({ kind: "context", oldLine: oldLine++, newLine: newLine++, text: line.slice(1) });

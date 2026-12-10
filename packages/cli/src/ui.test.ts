@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RoomAlert } from "@multicode/protocol";
 import type { AgentLogin } from "./agent-login.js";
 import type { UiEvent } from "./ui-events.js";
-import { InteractiveCli, colorFor, formatDuration, maskRoomToken, outputPreview, sanitizeTerminalOutput } from "./ui.js";
+import { InteractiveCli, colorFor, formatDuration, lineReader, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./ui.js";
 
 class FakeSessionProcess extends EventEmitter {
   readonly stdout = new PassThrough();
@@ -188,6 +188,28 @@ describe("InteractiveCli", () => {
 describe("terminal UI helpers", () => {
   it("strips child-process color codes", () => {
     expect(sanitizeTerminalOutput("\u001B[31mfailed\u001B[39m")).toBe("failed");
+  });
+
+  it("drops OSC sequences and stray control characters", () => {
+    expect(sanitizeTerminalOutput("a\u001B]0;title\u0007b\u0007\u0085c")).toBe("abc");
+  });
+
+  it("moves and deletes over an emoji as one character", () => {
+    const text = "a😀b";
+    expect(nextCursor(text, 1)).toBe(3);
+    expect(previousCursor(text, 3)).toBe(1);
+    expect(previousCursor(text, 4)).toBe(3);
+    expect(nextCursor(text, 4)).toBe(4);
+    expect(previousCursor(text, 0)).toBe(0);
+  });
+
+  it("decodes a character split across two reads", () => {
+    const lines: string[] = [];
+    const read = lineReader((chunk) => lines.push(...chunk));
+    const bytes = Buffer.from("héllo\n");
+    read(bytes.subarray(0, 2));
+    read(bytes.subarray(2));
+    expect(lines).toEqual(["héllo"]);
   });
 
   it("masks the room secret while retaining the locator", () => {

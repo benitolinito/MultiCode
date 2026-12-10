@@ -98,8 +98,11 @@ export async function updateParticipantCapability(roomId: string | undefined, pa
 
 export async function exportRoom(roomId: string, options: { format: "patch" | "branch" | "commit"; output?: string; branch?: string }): Promise<void> {
   const session = await sessionDirectoryFor(roomId);
-  const marker = JSON.parse(await readFile(path.join(session.directory, ".multicode-session.json"), "utf8")) as { repositoryRoot: string; sharedPath: string; baseCommit: string };
-  const checkpoint = await createWorkspaceCheckpoint({ cwd: marker.sharedPath, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true });
+  const marker = JSON.parse(await readFile(path.join(session.directory, ".multicode-session.json"), "utf8")) as { repositoryRoot?: unknown; workspacePath?: unknown; sharedPath?: unknown; baseCommit?: unknown };
+  // Direct rooms (version 4) record workspacePath; older worktree rooms recorded sharedPath.
+  const cwd = [marker.workspacePath, marker.sharedPath, marker.repositoryRoot].find((value): value is string => typeof value === "string" && value.length > 0);
+  if (!cwd || typeof marker.repositoryRoot !== "string" || typeof marker.baseCommit !== "string") throw new Error(`Session marker for room ${session.roomId} does not name its workspace`);
+  const checkpoint = await createWorkspaceCheckpoint({ cwd, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true });
   if (!checkpoint) throw new Error("Could not capture room workspace");
   if (options.format === "commit") { console.log(checkpoint.commit); return; }
   if (options.format === "branch") {
