@@ -348,7 +348,7 @@ export class Room extends DurableObject<Env> {
       try { request = JSON.parse(message) as HostControl; } catch { return; }
       if (request.t === "kick" && Number.isInteger(request.conn) && typeof request.reason === "string") {
         const target = this.participants().find((participant) => participant.conn === request.conn);
-        if (target) this.dropParticipant(target.socket, target.conn, request.reason.slice(0, 200) || "Removed by the host", close.kicked);
+        if (target) this.dropParticipant(target.socket, target.conn, request.reason.slice(0, 200) || "Removed by the host", close.kicked, request.fatal !== false);
       }
       return;
     }
@@ -369,10 +369,12 @@ export class Room extends DurableObject<Env> {
   }
 
   /** Close a participant's connection and tell the host now, rather than when the close handshake finishes. */
-  private dropParticipant(socket: WebSocket, conn: number, reason: string, code: number): void {
+  /** `fatal: false` closes without telling the participant the room is over, so it reconnects. */
+  private dropParticipant(socket: WebSocket, conn: number, reason: string, code: number, fatal = true): void {
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
     this.participantLimits.delete(conn);
-    refuse(socket, reason, code);
+    if (fatal) refuse(socket, reason, code);
+    else socket.close(code, reason.slice(0, 120));
     const host = this.host();
     if (host) control(host, { t: "close", conn });
   }

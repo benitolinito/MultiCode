@@ -23,6 +23,9 @@ function toBytes(data: WebSocket.RawData): Uint8Array {
 
 const maxBufferedBytes = 8 * 1024 * 1024;
 
+/** How a pausing host closes its connection. Relays end a room only on 1000; this code is otherwise unused. */
+const pauseCloseCode = 4020;
+
 interface Backlog {
   messages: Array<[WebSocket.RawData, boolean]>;
   release(): void;
@@ -67,6 +70,25 @@ export class RelayTransport implements RoomTransport {
     return { code: created.code };
   }
 
+  /**
+   * Take over a room an earlier run of the host created, with the resume token
+   * it saved. The people already in the room had sessions with the earlier
+   * run, which this one can't continue, so they are asked to reconnect (the
+   * reason starts like the one clients already treat as routine). Returns how many.
+   */
+  async reopen(code: string, resumeToken: string): Promise<{ code: string; reconnecting: number }> {
+    const socket = await this.connectOnce(code);
+    const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code, resumeToken }, "resumed");
+    this.code = resumed.code;
+    this.resumeToken = resumeToken;
+    for (const conn of resumed.conns) socket.send(JSON.stringify({ t: "kick", conn, reason: "The host reconnected after a restart; catching you up", fatal: false } satisfies HostControl));
+    this.adopt(socket, backlog);
+    return { code: resumed.code, reconnecting: resumed.conns.length };
+  }
+
+  /** What a restarted host needs to take the room over again. */
+  get credentials(): { code: string; resumeToken: string } { return { code: this.code, resumeToken: this.resumeToken }; }
+
   attach(events: RoomTransportEvents): void { this.events = events; }
 
   /** Called when the room cannot be resumed, for example after the relay restarted. */
@@ -77,15 +99,42 @@ export class RelayTransport implements RoomTransport {
 
   send(conn: number, frame: Uint8Array): void { this.write(encodePipeData(pipeOp.direct, conn, frame)); }
   broadcast(frame: Uint8Array): void { this.write(encodePipeData(pipeOp.broadcast, 0, frame)); }
-  kick(conn: number, reason: string): void { this.write(JSON.stringify({ t: "kick", conn, reason } satisfies HostControl)); }
+  kick(conn: number, reason: string, fatal = true): void { this.write(JSON.stringify({ t: "kick", conn, reason, ...(fatal ? {} : { fatal: false }) } satisfies HostControl)); }
 
-  async close(): Promise<void> {
+  /** End the room for everyone. */
+  async close(): Promise<void> { await this.disconnect(1000, "Host stopped room"); }
+
+  /**
+   * Leave without ending the room: the relay keeps it open for its away
+   * window, telling participants the host is away, so a restarted host can
+   * take it over with `reopen`.
+   */
+  async pause(): Promise<void> { await this.disconnect(pauseCloseCode, "The host is restarting"); }
+
+  /** End a room an earlier run of the host left open, so its participants hear at once that it is over. */
+  async endPausedRoom(code: string, resumeToken: string): Promise<void> {
+    const socket = await this.connectOnce(code);
+    try {
+      const { backlog } = await this.request(socket, { t: "resume", code, resumeToken }, "resumed");
+      backlog.release();
+    } catch (error) {
+      socket.terminate();
+      throw error;
+    }
+    await new Promise<void>((resolve) => {
+      socket.once("close", () => resolve());
+      socket.close(1000, "Host stopped room");
+      setTimeout(resolve, 1_000).unref();
+    });
+  }
+
+  private async disconnect(code: number, reason: string): Promise<void> {
     this.stopping = true;
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     await new Promise<void>((resolve) => {
       socket.once("close", () => resolve());
-      socket.close(1000, "Host stopped room");
+      socket.close(code, reason);
       setTimeout(resolve, 1_000).unref();
     });
   }
@@ -252,19 +301,24 @@ export class DirectTransport implements RoomTransport {
     for (const socket of this.sockets.values()) this.deliver(socket, frame);
   }
 
-  kick(conn: number, reason: string): void {
+  kick(conn: number, reason: string, fatal = true): void {
     const socket = this.sockets.get(conn);
     if (!socket) return;
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message: reason, fatal: true } satisfies ParticipantControl));
+    if (fatal && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message: reason, fatal: true } satisfies ParticipantControl));
     socket.close(4003, reason.slice(0, 120));
   }
 
-  async close(): Promise<void> {
+  async close(): Promise<void> { await this.shutDown(1001, "The host ended the room"); }
+
+  /** Stop listening without ending the room: participants keep retrying until a restarted host listens again. */
+  async pause(): Promise<void> { await this.shutDown(1012, "The host is restarting"); }
+
+  private async shutDown(code: number, reason: string): Promise<void> {
     const server = this.server;
     if (!server) return;
     this.server = undefined;
     for (const socket of this.sockets.values()) {
-      socket.close(1001, "The host ended the room");
+      socket.close(code, reason);
       setTimeout(() => socket.terminate(), 250).unref();
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));

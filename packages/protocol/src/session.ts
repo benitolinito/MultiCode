@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
 import type { ProtocolCapability, RoomClientMessage, RoomServerMessage } from "./index.js";
@@ -19,6 +19,13 @@ import type { ProtocolCapability, RoomClientMessage, RoomServerMessage } from ".
  *
  * A participant proves it holds the key by answering the challenge with a
  * sealed `session.hello`; only then does the host admit it to the room.
+ *
+ * Everyone invited shares that key, so a fellow invitee who can see the
+ * traffic (one who runs the relay, say) could forge frames on another
+ * person's channel. That is why a reviewer, who can approve commands, gets a
+ * channel of their own: a reviewer invite carries a second secret, and the
+ * reviewer's `p:` and `d:` frames are sealed with a key derived from it (see
+ * `reviewerChannelKey`).
  */
 
 const frameAad = new TextEncoder().encode("multicode/v3/frame");
@@ -62,6 +69,8 @@ export const sessionHelloSchema = z.object({
    * what came after; a newcomer sends it empty and gets everything kept.
    */
   history: z.object({ epoch: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), after: z.number().int().min(0).optional() }).optional().catch(undefined),
+  /** Proof that the participant holds the room's reviewer invite; see `reviewerProof`. */
+  reviewer: z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).optional().catch(undefined),
 });
 export type SessionHello = z.infer<typeof sessionHelloSchema>;
 
@@ -171,15 +180,29 @@ export class HostSession {
     return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }) };
   }
 
-  /** Validate a connection's answer to `challenge`. Throws `SessionKeyError` for the wrong key. */
-  acceptHello(challenge: string, bytes: Uint8Array): { hello: SessionHello; channel: HostChannel } {
+  /**
+   * Validate a connection's answer to `challenge`. Throws `SessionKeyError`
+   * for the wrong key. `reviewer` is the room's current reviewer invite: a
+   * hello that proves it gets a reviewer channel (`reviewer: "verified"`); one
+   * that tries and fails is admitted as anyone else (`reviewer: "refused"`).
+   */
+  acceptHello(challenge: string, bytes: Uint8Array, reviewer?: ReviewerCredential): { hello: SessionHello; channel: HostChannel; reviewer?: "verified" | "refused" } {
     const frame = openFrame(this.key, bytes);
     const hello = sessionHelloSchema.parse(frame.m);
     if (hello.challenge !== challenge) throw new Error("The room handshake was answered for a different challenge");
     if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
-    const channel = new HostChannel(this.key, hello.sid);
+    let channelKey = this.key;
+    let status: "verified" | "refused" | undefined;
+    if (hello.reviewer) {
+      const rejoinKey = verifiedRejoinKey(hello);
+      if (reviewer && rejoinKey && verifyReviewerProof(hello, reviewer)) {
+        channelKey = reviewerChannelKey(reviewer, hello.challenge, hello.sid, rejoinKey);
+        status = "verified";
+      } else status = "refused";
+    }
+    const channel = new HostChannel(channelKey, hello.sid);
     channel.markReceived(frame.n);
-    return { hello, channel };
+    return { hello, channel, ...(status ? { reviewer: status } : {}) };
   }
 
   /** Seal a message for every admitted participant. */
@@ -219,8 +242,44 @@ export class HostChannel {
   }
 }
 
+/** The second secret of a reviewer invite, and the room it belongs to. */
+export interface ReviewerCredential { secret: string; code: string }
+
+/**
+ * The reviewer proof: an HMAC, keyed from the reviewer secret, over the
+ * challenge and everything the host acts on in the hello (the connection, the
+ * rejoin key that will carry the role across reconnects, and the name), so a
+ * fellow invitee can't lift it onto a hello of their own.
+ */
+export function reviewerProof(credential: ReviewerCredential, challenge: string, sid: string, rejoinKey: string, name: string): string {
+  const canonical = canonicalRoomCode(credential.code);
+  if (!canonical) throw new Error("Invalid room code");
+  const macKey = Buffer.from(hkdfSync("sha256", Buffer.from(credential.secret, "base64url"), Buffer.from(canonical), Buffer.from("multicode/v3/reviewer-mac"), 32));
+  return createHmac("sha256", macKey).update(["multicode/v3/reviewer", challenge, sid, rejoinKey, name].join("\0"), "utf8").digest("base64url");
+}
+
+/** The key that seals one reviewer connection's own frames. Nobody without the reviewer secret can derive it. */
+export function reviewerChannelKey(credential: ReviewerCredential, challenge: string, sid: string, rejoinKey: string): Buffer {
+  const salt = createHash("sha256").update([challenge, sid, rejoinKey].join("\0"), "utf8").digest();
+  return Buffer.from(hkdfSync("sha256", Buffer.from(credential.secret, "base64url"), salt, Buffer.from("multicode/v3/reviewer-channel"), 32));
+}
+
+/** Whether `hello` proves the reviewer invite. It must also carry a verified rejoin key. */
+export function verifyReviewerProof(hello: SessionHello, credential: ReviewerCredential): boolean {
+  const rejoinKey = verifiedRejoinKey(hello);
+  if (!hello.reviewer || !rejoinKey) return false;
+  const expected = Buffer.from(reviewerProof(credential, hello.challenge, hello.sid, rejoinKey, hello.name), "base64url");
+  const given = Buffer.from(hello.reviewer.proof, "base64url");
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/** A new reviewer secret. */
+export function newReviewerSecret(): string { return randomBytes(32).toString("base64url"); }
+
 export interface ParticipantHelloFields {
   name: string;
+  /** Present when joining with a reviewer invite. */
+  reviewer?: ReviewerCredential;
   author?: { name: string; email: string };
   requestedRole?: "viewer" | "participant";
   protocolCapabilities?: ProtocolCapability[];
@@ -268,19 +327,49 @@ export class ParticipantSession {
   private sent = 0;
   private answered = false;
   private broadcastChannel: string | undefined;
+  /** The reviewer channel's key, once the challenge is answered with a reviewer proof. */
+  private channelKey: Buffer | undefined;
+  /** Whether the host admitted this connection on the reviewer channel. Room-key frames on `d:` are then refused. */
+  private onReviewerChannel = false;
 
   constructor(private readonly key: Buffer, private readonly hello: ParticipantHelloFields) {}
 
   /** True once the host has admitted this participant. */
   get accepted(): boolean { return this.broadcastChannel !== undefined; }
 
+  /**
+   * For a reviewer invite, once admitted: `granted` when the host opened a
+   * reviewer channel, `refused` when it admitted this connection without one
+   * (an older host, or an invite that was replaced).
+   */
+  get reviewerStatus(): "granted" | "refused" | undefined {
+    if (!this.hello.reviewer || !this.accepted) return undefined;
+    return this.onReviewerChannel ? "granted" : "refused";
+  }
+
+  /** Open a frame with the room key, or failing that the reviewer channel's key. */
+  private open(bytes: Uint8Array): { frame: SessionFrame; reviewerChannel: boolean } {
+    try {
+      return { frame: openFrame(this.key, bytes), reviewerChannel: false };
+    } catch (error) {
+      if (!(error instanceof SessionKeyError) || !this.channelKey) throw error;
+      return { frame: openFrame(this.channelKey, bytes), reviewerChannel: true };
+    }
+  }
+
   /** Throws `SessionKeyError` when the frame was sealed with a different key. */
   receive(bytes: Uint8Array): { reply?: Uint8Array; messages: RoomServerMessage[] } {
-    const frame = openFrame(this.key, bytes);
+    const { frame, reviewerChannel } = this.open(bytes);
+    if (reviewerChannel && frame.ch !== `d:${this.sid}`) return { messages: [] };
+    // Once on the reviewer channel, a room-key frame claiming to be ours is a fellow invitee's forgery.
+    if (!reviewerChannel && this.onReviewerChannel && frame.ch === `d:${this.sid}`) return { messages: [] };
     if (frame.ch === "x") {
       const challenge = frame.m as Partial<SessionChallenge>;
       if (this.answered || challenge.type !== "session.challenge" || typeof challenge.challenge !== "string") return { messages: [] };
       this.answered = true;
+      const rejoin = this.hello.rejoin ? signRejoin(this.hello.rejoin, challenge.challenge, this.sid) : undefined;
+      const reviewer = this.hello.reviewer && rejoin ? { proof: reviewerProof(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key, this.hello.name) } : undefined;
+      if (this.hello.reviewer && rejoin) this.channelKey = reviewerChannelKey(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key);
       const hello: SessionHello = {
         type: "session.hello",
         challenge: challenge.challenge,
@@ -289,8 +378,9 @@ export class ParticipantSession {
         ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
         ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
         ...(this.hello.author ? { author: this.hello.author } : {}),
-        ...(this.hello.rejoin ? { rejoin: signRejoin(this.hello.rejoin, challenge.challenge, this.sid) } : {}),
+        ...(rejoin ? { rejoin } : {}),
         ...(this.hello.history ? { history: { ...this.hello.history } } : {}),
+        ...(reviewer ? { reviewer } : {}),
       };
       return { reply: this.sealRaw(hello), messages: [] };
     }
@@ -298,7 +388,9 @@ export class ParticipantSession {
       if (!this.guard.accept(frame.ch, frame.n)) return { messages: [] };
       const message = frame.m as { type?: unknown };
       if (message.type === "session.accepted") {
+        if (this.accepted) return { messages: [] };
         const accepted = frame.m as SessionAccepted;
+        this.onReviewerChannel = reviewerChannel;
         this.broadcastChannel = accepted.broadcastChannel;
         this.guard.startAfter(accepted.broadcastChannel, accepted.broadcastAfter);
         return { messages: [] };
@@ -317,7 +409,8 @@ export class ParticipantSession {
 
   private sealRaw(message: unknown): Uint8Array {
     this.sent += 1;
-    return sealFrame(this.key, { ch: `p:${this.sid}`, n: this.sent, m: message });
+    const key = this.onReviewerChannel && this.channelKey ? this.channelKey : this.key;
+    return sealFrame(key, { ch: `p:${this.sid}`, n: this.sent, m: message });
   }
 }
 
@@ -326,6 +419,8 @@ export interface ParsedInvite {
   baseUrl: string;
   code: string;
   secret: string;
+  /** Present in a reviewer invite. */
+  reviewerSecret?: string;
   /** The URL to open for this room. */
   joinUrl: URL;
 }
@@ -333,7 +428,7 @@ export interface ParsedInvite {
 const secretPattern = /^[A-Za-z0-9_-]{40,}$/;
 
 /**
- * Accepts `CODE.secret` (joined through `defaultRelayUrl`) or a direct invite
+ * Accepts `CODE.secret` or a reviewer invite `CODE.secret.reviewerSecret` (joined through `defaultRelayUrl`), or a direct invite
  * URL such as `ws://192.168.1.5:7337/v3/rooms/CODE#token=CODE.secret`.
  */
 export function parseInvite(invite: string, defaultRelayUrl: string): ParsedInvite {
@@ -349,9 +444,13 @@ export function parseInvite(invite: string, defaultRelayUrl: string): ParsedInvi
     url.pathname = url.pathname.replace(/\/(?:v3\/)?rooms\/[^/]+\/?$/, "");
     baseUrl = url.toString();
   }
-  const [rawCode, secret] = token.split(".", 2);
+  const [rawCode, secret, reviewerSecret, ...rest] = token.split(".");
   const code = canonicalRoomCode(rawCode ?? "");
   if (!code) throw new Error("Invalid room code");
   if (!secret || !secretPattern.test(secret)) throw new Error("The room token is incomplete: it needs the secret after the dot");
-  return { baseUrl, code, secret, joinUrl: roomJoinUrl(baseUrl, code) };
+  if (rest.length || (reviewerSecret !== undefined && !secretPattern.test(reviewerSecret))) throw new Error("The reviewer invite is incomplete or damaged");
+  return { baseUrl, code, secret, ...(reviewerSecret ? { reviewerSecret } : {}), joinUrl: roomJoinUrl(baseUrl, code) };
 }
+
+/** The room token without its reviewer part: what an ordinary invite would be. */
+export function plainRoomToken(token: string): string { return token.split(".").slice(0, 2).join("."); }

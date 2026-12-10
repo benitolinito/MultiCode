@@ -105,12 +105,19 @@ export function promptInput(onLine: (line: string) => void): Interface {
   return input;
 }
 
-export function installStopHandlers(stop: () => Promise<void>): () => void {
+/**
+ * Ctrl+C (SIGINT) stops; so does SIGTERM or SIGHUP unless `pause` is given.
+ * With `pause`, SIGTERM (a VS Code window reloading or closing, `systemctl
+ * restart`) and SIGHUP (a closed terminal or a dropped SSH session) pause
+ * instead, so a restarted host can carry on. The first signal decides: a
+ * SIGTERM that follows a Ctrl+C does not turn stopping into pausing.
+ */
+export function installStopHandlers(stop: () => Promise<void>, pause?: () => Promise<void>): () => void {
   let stopping = false;
-  const handler = () => {
+  const handler = (signal: NodeJS.Signals) => {
     if (stopping) return;
     stopping = true;
-    void stop();
+    void (pause && signal !== "SIGINT" ? pause() : stop());
   };
   // SIGHUP arrives when the terminal window or tab is closed; without it the room would exit without releasing the checkout.
   const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -120,7 +127,16 @@ export function installStopHandlers(stop: () => Promise<void>): () => void {
   };
 }
 
-export interface HostRoomOptions extends AgentLaunchOptions {
+/** Once the program that started this process is gone, writing to its pipes fails; that must not crash a pausing host. */
+export function ignoreBrokenPipes(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") throw error; });
+  }
+}
+
+export interface HostRoomOptions extends Omit<AgentLaunchOptions, "agent"> {
+  /** The agent; when resuming a room, the one it was using. Codex otherwise. */
+  agent?: string;
   prompt?: string;
   model?: string;
   effort?: string;
@@ -133,4 +149,6 @@ export interface HostRoomOptions extends AgentLaunchOptions {
   includeSensitive?: boolean;
   /** Prompts each participant may run; the host and reviewers are exempt. */
   promptLimit?: string;
+  /** With `resume`: carry on the paused room or start nothing (no new room). For the VS Code extension. */
+  resumeRoomOnly?: boolean;
 }

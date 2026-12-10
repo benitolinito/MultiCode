@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, newRejoinIdentity, roomJoinUrl, sessionKey, type AgentConfig, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, decisionDigest, newRejoinIdentity, newReviewerSecret, roomJoinUrl, sessionKey, type AgentConfig, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -86,7 +86,7 @@ describe("RoomHost over the relay", () => {
   const cleanups: Array<() => unknown> = [];
   afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-  async function setUp() {
+  async function setUp(extraOptions: Partial<RoomHostOptions> = {}) {
     const relay = new RelayServer({ logger: () => undefined });
     const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
     const relayUrl = `ws://127.0.0.1:${port}`;
@@ -94,7 +94,7 @@ describe("RoomHost over the relay", () => {
     const { code } = await transport.open();
     const key = sessionKey(secret, code);
     const { calls, options, finishTurn } = callbacks();
-    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options });
+    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extraOptions });
     room.publishAgentConfig(agentConfig);
     transport.onResumed(() => room.resync());
     const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}) => {
@@ -238,6 +238,81 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent({ type: "agent.message.delta", threadId: "th", turnId: "t2", itemId: "i", text: "hi" });
     await late.next("agent.event");
     expect(late.messages.filter((message) => message.type === "participant.joined")).toEqual([]);
+  });
+
+  it("makes a reviewer invite a reviewer, who must answer exactly what the agent asked", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code, calls } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
+    const { selfId } = await grace.welcome;
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter", "reviewer"]);
+
+    const request = { type: "approval.requested" as const, threadId: "t", turnId: "u", requestId: 7, approvalKind: "command", details: { command: "npm test" } };
+    room.publishAgentEvent(request);
+    const shown = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as typeof request;
+    // Without a fingerprint, or with one of something else, nothing is approved.
+    grace.send({ type: "approval.resolve", requestId: 7, decision: "accept" });
+    expect((await grace.next("room.error")).message).toMatch(/Update MultiCode/);
+    grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest({ ...shown, details: { command: "echo harmless" } }) });
+    expect((await grace.next("room.error")).message).toMatch(/isn't the one the agent made/);
+    grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest(shown) });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 7, decision: "accept" }]));
+
+    // Back without the invite, the same person is no reviewer; with it, they are again.
+    grace.socket.terminate();
+    const plain = await join("Grace", undefined, undefined, { rejoin: identity });
+    expect((await plain.welcome).selfId).toBe(selfId);
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+    plain.socket.terminate();
+    await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toContain("reviewer");
+
+    // Replacing the invite takes the role from everyone who had it through the old one.
+    room.setReviewerInvite({ secret: newReviewerSecret(), code });
+    await vi.waitFor(() => expect(room.participants().find((participant) => participant.id === selfId)).toBeUndefined());
+    const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
+    expect((await stale.welcome).selfId).toBe(selfId);
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+  });
+
+  it("carries a room on in a restarted host: same invite, roles, history, and queue", async () => {
+    const { room, join, code, relayUrl, transport, key } = await setUp();
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity, history: {} });
+    const { selfId, epoch } = await grace.welcome;
+    room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer"]);
+    room.submitHostPrompt("Fix the parser");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    room.submitHostPrompt("Then the tests");
+    const started = await grace.next("agent.event", (message) => message.event.type === "turn.started");
+    const saved = JSON.parse(JSON.stringify(room.snapshot())) as ReturnType<RoomHost["snapshot"]>;
+    const { resumeToken } = transport.credentials;
+
+    // The host process goes away without ending the room.
+    await transport.pause();
+    const restarted = new RelayTransport(relayUrl);
+    cleanups.push(() => restarted.close());
+    const { options } = callbacks();
+    const prompts: QueuedPrompt[] = [];
+    const again = new RoomHost({ roomId: code, hostName: "Ada", key, transport: restarted, ...options, onPrompt: async (prompt) => { prompts.push(prompt); }, restore: saved });
+    expect((await restarted.reopen(code, resumeToken)).reconnecting).toBe(1);
+    expect((await grace.closed).reason).toMatch(/^The host reconnected/);
+
+    // Grace reconnects with what she saw, keeps her ID and role, and gets only what she missed.
+    const back = await join("Grace", undefined, undefined, { rejoin: identity, history: { epoch: epoch as string, after: started.seq as number } });
+    const welcome = await back.welcome;
+    expect(welcome).toMatchObject({ selfId, epoch });
+    expect(welcome.participants.find((participant) => participant.id === selfId)?.capabilities).toContain("reviewer");
+    expect(welcome.queue.map((prompt) => prompt.text)).toEqual(["Then the tests"]);
+    const history = await back.next("room.history");
+    // The turn that was running when the host stopped is over, for everyone.
+    expect(history.entries.map((entry) => entry.message.type === "agent.event" ? entry.message.event : entry.message.type)).toEqual([
+      expect.objectContaining({ type: "turn.completed", turnId: "turn-1", status: "interrupted" }),
+    ]);
+    again.resumeQueue();
+    await vi.waitFor(() => expect(prompts.map((prompt) => prompt.text)).toEqual(["Then the tests"]));
   });
 
   it("turns away connections without the room key and keeps the room through a relay restart of the host link", async () => {

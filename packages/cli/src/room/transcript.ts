@@ -27,6 +27,20 @@ export function belongsInTranscript(message: RoomServerMessage): boolean {
   }
 }
 
+/** What a restarted host needs to carry the conversation on; see `RoomTranscript.snapshot`. */
+export interface TranscriptSnapshot {
+  seq: number;
+  droppedThrough: number;
+  entries: TranscriptEntry[];
+}
+
+/**
+ * How far a restored transcript skips its numbering ahead. Messages broadcast
+ * after the last save were seen by clients but not saved; skipping past them
+ * means a client never mistakes a new message for one it already has.
+ */
+export const restoredSeqGap = 1_000_000;
+
 const isDelta = (event: AgentEvent): event is Delta => event.type === "agent.message.delta" || event.type === "agent.reasoning.delta";
 
 /**
@@ -79,6 +93,28 @@ export class RoomTranscript {
   }
 
   get size(): number { return this.bytes; }
+
+  /** The highest `seq` handed out so far. */
+  get lastSeq(): number { return this.seq; }
+
+  /** Everything needed to rebuild this transcript in a restarted host. */
+  snapshot(): TranscriptSnapshot {
+    return { seq: this.seq, droppedThrough: this.droppedThrough, entries: this.entries.map(({ bytes: _bytes, ...entry }) => entry) };
+  }
+
+  /**
+   * Rebuild a saved transcript. Numbering resumes `restoredSeqGap` past the
+   * saved position, so messages broadcast after the last save (which clients
+   * may have seen) never share a `seq` with new ones.
+   */
+  static restore(snapshot: TranscriptSnapshot, maxBytes = defaultTranscriptBytes, now: () => number = Date.now): RoomTranscript {
+    const transcript = new RoomTranscript(maxBytes, now);
+    for (const entry of snapshot.entries) transcript.push(entry.message, entry.at);
+    transcript.seq = snapshot.seq + restoredSeqGap;
+    transcript.droppedThrough = snapshot.droppedThrough;
+    transcript.trim();
+    return transcript;
+  }
 
   /** Drop a message that could not be broadcast after all, so replay doesn't show what nobody saw. */
   forget(seq: number): void {

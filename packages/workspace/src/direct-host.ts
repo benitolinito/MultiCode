@@ -80,6 +80,83 @@ export async function prepareDirectHostedWorkspace(options: {
   }
 }
 
+/**
+ * Take a room's checkout back after its host restarted. Unlike a new room the
+ * checkout may have changes (they are the room's), and the session directory
+ * already exists. The previous host process, if it is still shutting down, is
+ * given `waitMs` to exit; the room is refused while it still answers.
+ */
+export async function resumeDirectHostedWorkspace(options: {
+  cwd: string;
+  roomId: string;
+  /** The room's base commit; the checkout's HEAD must still descend from it. */
+  baseCommit: string;
+  dataDirectory?: string;
+  waitMs?: number;
+}): Promise<DirectHostedWorkspace> {
+  const repository = await inspectRepository(options.cwd);
+  if (repository.operationInProgress) throw new Error("Finish the current merge, rebase, cherry-pick, or revert before resuming the room");
+  const root = await realpath(repository.root);
+  try {
+    await git(root, ["merge-base", "--is-ancestor", options.baseCommit, "HEAD"]);
+  } catch {
+    throw new Error(`The checkout no longer contains the room's base commit ${options.baseCommit.slice(0, 12)}`);
+  }
+  const roomId = sanitizeRoomId(options.roomId);
+  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
+  const sessionDirectory = path.join(dataDirectory, roomId);
+  const markerPath = path.join(sessionDirectory, ".multicode-session.json");
+  let marker: Record<string, unknown>;
+  try {
+    marker = JSON.parse(await readFile(markerPath, "utf8")) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Room ${roomId} has no session on this machine`);
+  }
+  if (marker.version !== 4 || marker.roomId !== roomId || marker.repositoryRoot !== root || marker.baseCommit !== options.baseCommit) {
+    throw new Error(`Room ${roomId} was not hosted from this checkout`);
+  }
+
+  const commonDirectory = await realpath(path.resolve(root, await git(root, ["rev-parse", "--git-common-dir"])));
+  const leasePath = path.join(commonDirectory, "multicode", "checkout-lease.json");
+  const socketPath = path.join(sessionDirectory, "daemon.sock");
+  let existing: Record<string, unknown> | undefined;
+  try { existing = JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>; } catch { existing = undefined; }
+  if (existing) {
+    if (existing.roomId === roomId) {
+      // Our own room's lease: wait for its old host to finish pausing.
+      const deadline = Date.now() + (options.waitMs ?? 15_000);
+      const pid = typeof existing.pid === "number" ? existing.pid : undefined;
+      while (pid !== undefined && pid !== process.pid && processAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 250));
+      // A live pid that no longer answers on the room's socket is another process that reused it, after a reboot say.
+      if (pid !== undefined && pid !== process.pid && processAlive(pid) && process.platform !== "win32" && await controlSocketAnswers(socketPath)) {
+        throw new Error(`Room ${roomId} is still running (process ${pid}). Stop it first.`);
+      }
+    } else if (!await isStaleCheckoutLease(existing)) {
+      throw new Error(`Checkout is already in use by room ${String(existing.roomId)}. Stop that room first.`);
+    }
+    await rm(leasePath, { force: true });
+  }
+  // The old host's control socket outlives a crash and would block the new one.
+  if (process.platform !== "win32") await rm(socketPath, { force: true });
+
+  const lease = await acquireDirectCheckoutLease({ repository: { ...repository, root, initialTree: await git(root, ["rev-parse", "HEAD^{tree}"]) }, roomId, sessionDirectory });
+  try {
+    await writeFile(markerPath, JSON.stringify({ ...marker, leasePath: lease.path, creationNonce: lease.nonce }, null, 2), { mode: 0o600 });
+  } catch (error) {
+    await releaseDirectCheckoutLease(lease).catch(() => undefined);
+    throw error;
+  }
+  return {
+    roomId,
+    workspacePath: root,
+    baseCommit: options.baseCommit,
+    initialTree: String(marker.initialTree),
+    checkpointCommit: String(marker.checkpointCommit),
+    sessionDirectory,
+    lease,
+  };
+}
+
 export async function releaseDirectCheckoutLease(lease: DirectCheckoutLease): Promise<void> {
   let persisted: Record<string, unknown>;
   try {

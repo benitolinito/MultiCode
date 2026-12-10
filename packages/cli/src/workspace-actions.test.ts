@@ -56,6 +56,36 @@ describe("TurnHistory", () => {
     await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Aiko")).rejects.toThrow(/already undone/);
   });
 
+  it("keeps its undo history across a host restart", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await turns.beforePrompt("Grace");
+    turns.turnStarted("t1");
+    await writeFile(path.join(root, "a.txt"), "agent edit\n");
+    await turns.turnCompleted("t1");
+
+    const restarted = new TurnHistory(root);
+    await restarted.restore(JSON.parse(JSON.stringify(turns.snapshot())) as ReturnType<TurnHistory["snapshot"]>);
+    expect(restarted.undoTarget()).toEqual({ turnId: "t1", author: "Grace" });
+    const event = await restarted.apply({ action: "undo-turn", turnId: "t1" }, "Aiko");
+    expect(event.paths).toEqual(["a.txt"]);
+    expect(restarted.undoTarget()).toBeUndefined();
+  });
+
+  it("lets a turn that was running when the host stopped be undone after the restart", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await turns.beforePrompt("Grace");
+    turns.turnStarted("t1");
+    await writeFile(path.join(root, "a.txt"), "half done\n");
+
+    const restarted = new TurnHistory(root);
+    await restarted.restore(JSON.parse(JSON.stringify(turns.snapshot())) as ReturnType<TurnHistory["snapshot"]>);
+    expect(restarted.undoTarget()).toEqual({ turnId: "t1", author: "Grace" });
+    await restarted.apply({ action: "undo-turn", turnId: "t1" }, "Aiko");
+    expect(await read(root, "a.txt")).not.toBe("half done\n");
+  });
+
   it("undoes turns newest first, skipping turns that changed nothing", async () => {
     const root = await repository();
     const turns = new TurnHistory(root);

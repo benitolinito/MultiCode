@@ -159,6 +159,10 @@
         "title": "MultiCode: Show Room Usage"
       },
       {
+        "command": "multicode.copyReviewerInvite",
+        "title": "MultiCode: Copy Reviewer Invite"
+      },
+      {
         "command": "multicode.stop",
         "title": "MultiCode: Stop or Leave Room",
         "icon": "$(debug-stop)"

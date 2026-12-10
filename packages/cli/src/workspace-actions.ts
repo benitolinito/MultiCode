@@ -25,6 +25,14 @@ interface TurnRecord {
 
 const maxRememberedTurns = 20;
 
+/** The undo history a restarted host carries on with; see `TurnHistory.snapshot`. */
+export interface TurnHistorySnapshot {
+  turns: Array<[string, TurnRecord]>;
+  completed: string[];
+  /** Turns still running when the snapshot was taken. */
+  active?: string[];
+}
+
 /**
  * Remembers the workspace before and after each agent turn so turns can be
  * undone, newest first, and applies room members' per-file revert and accept
@@ -44,6 +52,33 @@ export class TurnHistory {
   async beforePrompt(author?: string): Promise<void> {
     this.pendingBefore = await captureWorkspaceTree(this.cwd).catch(() => undefined);
     this.pendingAuthor = author;
+  }
+
+  /**
+   * Completed turns and their snapshots. The snapshots are Git tree IDs in the
+   * repository's object store, so they outlive the process.
+   */
+  snapshot(): TurnHistorySnapshot {
+    const kept = (turnId: string) => this.completed.includes(turnId) || this.activeTurns.has(turnId);
+    return {
+      turns: [...this.turns].filter(([turnId]) => kept(turnId)).map(([turnId, record]) => [turnId, { ...record }]),
+      completed: [...this.completed],
+      active: [...this.activeTurns].filter((turnId) => this.turns.has(turnId)),
+    };
+  }
+
+  /**
+   * Carry on the history of an earlier run of the host. A turn that was still
+   * running when it stopped is finished with the workspace as it is now, so
+   * the work it did before the restart can still be undone.
+   */
+  async restore(snapshot: TurnHistorySnapshot): Promise<void> {
+    for (const [turnId, record] of snapshot.turns.slice(-maxRememberedTurns)) {
+      if (typeof record?.before !== "string") continue;
+      this.turns.set(turnId, { ...record });
+    }
+    for (const turnId of snapshot.completed.slice(-maxRememberedTurns)) if (this.turns.has(turnId) && !this.completed.includes(turnId)) this.completed.push(turnId);
+    for (const turnId of snapshot.active ?? []) if (this.turns.has(turnId) && !this.completed.includes(turnId)) await this.turnCompleted(turnId);
   }
 
   /** The turn an undo would revert next, if any. */

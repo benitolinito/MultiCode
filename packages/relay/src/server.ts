@@ -225,7 +225,9 @@ class PipeRoom {
     try { message = JSON.parse(raw) as HostControl; } catch { return; }
     if (message.t === "kick" && Number.isInteger(message.conn) && typeof message.reason === "string") {
       const target = this.connections.get(message.conn);
-      if (target) refuse(target.socket, message.reason.slice(0, 200) || "Removed by the host", 4003);
+      const reason = message.reason.slice(0, 200) || "Removed by the host";
+      if (target && message.fatal === false) target.socket.close(4003, reason.slice(0, 120));
+      else if (target) refuse(target.socket, reason, 4003);
     }
   }
 }

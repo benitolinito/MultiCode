@@ -4,7 +4,7 @@
  */
 export { sanitizeRoomId, inspectRepository, inspectManagedRoomWorktree } from "./git.js";
 export type { RepositoryInfo, DirectCheckoutLease, DirectHostedWorkspace, ManagedRoomWorktree, MirroredWorkspaceState } from "./types.js";
-export { inspectDirectCheckout, prepareDirectHostedWorkspace, releaseDirectCheckoutLease, isStaleCheckoutLease, closeDirectHostedWorkspace, cleanupLegacyHostedWorkspace } from "./direct-host.js";
+export { inspectDirectCheckout, prepareDirectHostedWorkspace, resumeDirectHostedWorkspace, releaseDirectCheckoutLease, isStaleCheckoutLease, closeDirectHostedWorkspace, cleanupLegacyHostedWorkspace } from "./direct-host.js";
 export { cleanupParticipantWorkspace } from "./legacy-cleanup.js";
 export { captureWorkspaceTree, createWorkspaceCheckpoint, createPortableWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint } from "./checkpoints.js";
 export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, stageFile } from "./restore.js";

@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { decisionDigest } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
 const code = "K7MNP-4XQ2R";
@@ -133,3 +134,67 @@ describe("room content keys", () => {
     expect(() => openContent(keys.checkpoint, sealed)).toThrow();
   });
 });
+
+describe("reviewer invites", () => {
+  const reviewerSecret = newReviewerSecret();
+  const credential = { secret: reviewerSecret, code };
+
+  function reviewerHandshake(host: HostSession, participant: ParticipantSession, hostCredential = credential) {
+    const { challenge, frame } = host.challenge();
+    const { reply } = participant.receive(frame);
+    const accepted = host.acceptHello(challenge, reply as Uint8Array, hostCredential);
+    participant.receive(host.accepted(accepted.channel));
+    return accepted;
+  }
+
+  it("parses a reviewer invite, and an ordinary invite is its first two parts", () => {
+    const token = `${code}.${secret}.${reviewerSecret}`;
+    expect(parseInvite(token, publicRelayUrl)).toMatchObject({ code, secret, reviewerSecret });
+    expect(parseInvite(plainRoomToken(token), publicRelayUrl).reviewerSecret).toBeUndefined();
+    expect(() => parseInvite(`${token}.extra`, publicRelayUrl)).toThrow(/reviewer invite/);
+  });
+
+  it("gives a reviewer a channel sealed with a key only the reviewer invite can derive", () => {
+    const host = new HostSession(key);
+    const reviewer = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    const { channel, reviewer: status } = reviewerHandshake(host, reviewer);
+    expect(status).toBe("verified");
+    expect(reviewer.reviewerStatus).toBe("granted");
+    expect(channel.open(reviewer.seal({ type: "agent.interrupt.request" }))).toEqual({ type: "agent.interrupt.request" });
+
+    // A fellow invitee with only the room key can't forge a frame on the reviewer's channel, in either direction.
+    const forged = sealFrame(key, { ch: `p:${channel.sid}`, n: 99, m: { type: "approval.resolve", requestId: 1, decision: "accept" } });
+    expect(() => channel.open(forged)).toThrow(SessionKeyError);
+    const fake = sealFrame(key, { ch: `d:${channel.sid}`, n: 99, m: { type: "room.error", message: "fake" } });
+    expect(reviewer.receive(fake).messages).toEqual([]);
+    // Broadcasts still use the room key.
+    expect(reviewer.receive(host.broadcast({ type: "participant.left", participantId: "x", name: "X" })).messages).toHaveLength(1);
+  });
+
+  it("admits a wrong or replaced reviewer invite as an ordinary participant", () => {
+    const reviewer = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: { secret: newReviewerSecret(), code } });
+    const { reviewer: status } = reviewerHandshake(new HostSession(key), reviewer);
+    expect(status).toBe("refused");
+    expect(reviewer.accepted).toBe(true);
+    expect(reviewer.reviewerStatus).toBe("refused");
+  });
+
+  it("binds the proof to the hello, so it can't be moved onto another name", () => {
+    const host = new HostSession(key);
+    const reviewer = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    const { challenge, frame } = host.challenge();
+    const { reply } = reviewer.receive(frame);
+    // A fellow invitee decrypts the hello, renames it, and seals it again.
+    const opened = openFrame(key, reply as Uint8Array);
+    const renamed = sealFrame(key, { ...opened, m: { ...(opened.m as object), name: "Mallory" } });
+    expect(host.acceptHello(challenge, renamed, credential).reviewer).toBe("refused");
+  });
+
+  it("fingerprints a request the same way on both ends, whatever the key order", () => {
+    const event = { type: "approval.requested" as const, requestId: 7, approvalKind: "command", details: { command: "rm -rf build", cwd: "/w" } };
+    const reordered = JSON.parse('{"details":{"cwd":"/w","command":"rm -rf build"},"approvalKind":"command","requestId":7,"type":"approval.requested"}') as typeof event;
+    expect(decisionDigest(reordered)).toBe(decisionDigest(event));
+    expect(decisionDigest({ ...event, details: { command: "ls", cwd: "/w" } })).not.toBe(decisionDigest(event));
+  });
+});
+

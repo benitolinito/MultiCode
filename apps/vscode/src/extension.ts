@@ -33,6 +33,12 @@ class MultiCodeController implements vscode.Disposable {
   private stopping = false;
   private agentProvider: AgentProvider = "codex";
   private reviewerGrantPending = false;
+  /** The host's reviewer invite, for its own client and "Copy reviewer invite". */
+  private reviewerToken: string | undefined;
+  /** Why a `--resume-room-only` host started nothing. */
+  private resumeFailure: string | undefined;
+  /** Keeps the host room's handoff marked alive, so a reload can tell a room it just paused from an old one. */
+  private aliveTimer: ReturnType<typeof setInterval> | undefined;
   readonly chat: MultiCodeChatView;
   private roomWorkspaceReady = false;
   private pendingCollaboration: { relay: string; token: string; name: string; role: "viewer" | "participant" } | undefined;
@@ -132,15 +138,7 @@ class MultiCodeController implements vscode.Disposable {
     const providerExecutable = config.get<string>(selection.provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
     const launch = await this.signIn.prepareHost(selection.provider, providerExecutable);
     if (!launch) return;
-    const name = config.get<string>("displayName")?.trim() || this.defaultName();
-    const relay = config.get<string>("relayUrl")?.trim();
-    const args = ["host", "--agent", selection.provider, "--name", name];
-    if (selection.provider === "claude") {
-      args.push("--claude-auth", launch.claudeAuth ?? "api-key");
-      const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
-      if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
-      if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
-    }
+    const args = this.hostArguments(selection.provider, launch.claudeAuth);
     if (this.context.workspaceState.get<boolean>(conversationKey(selection.provider, cwd))) {
       const agentName = selection.provider === "claude" ? "Claude" : "Codex";
       const choice = await vscode.window.showQuickPick([
@@ -152,14 +150,56 @@ class MultiCodeController implements vscode.Disposable {
       if (choice.resume) args.push(selection.provider === "claude" ? "--resume-claude" : "--resume");
     }
     await this.context.workspaceState.update(conversationKey(selection.provider, cwd), true);
-    if (providerExecutable) args.push("--agent-executable", providerExecutable);
-    if (relay) args.push("--relay", relay);
-    const promptLimit = config.get<number>("promptLimit", 0);
-    if (Number.isInteger(promptLimit) && promptLimit > 0) args.push("--prompt-limit", String(promptLimit));
     this.startSession("host", args, cwd, {
       credentials: launch.credentials,
       ...(selection.provider === "claude" ? { tooltip: `Open MultiCode output\nClaude authentication: ${claudeAuthLabel(launch.claudeAuth)}` } : {}),
     });
+  }
+
+  /** `multicode host` arguments from the settings; the caller adds any resume flags. */
+  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, name?: string): string[] {
+    const config = vscode.workspace.getConfiguration("multicode");
+    const args = ["host", "--agent", provider, "--name", name ?? (config.get<string>("displayName")?.trim() || this.defaultName())];
+    if (provider === "claude") {
+      args.push("--claude-auth", claudeAuth ?? "api-key");
+      const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
+      if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
+      if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
+    }
+    const providerExecutable = config.get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
+    if (providerExecutable) args.push("--agent-executable", providerExecutable);
+    const relay = config.get<string>("relayUrl")?.trim();
+    if (relay) args.push("--relay", relay);
+    const promptLimit = config.get<number>("promptLimit", 0);
+    if (Number.isInteger(promptLimit) && promptLimit > 0) args.push("--prompt-limit", String(promptLimit));
+    return args;
+  }
+
+  /**
+   * After a window reload (or a VS Code restart) the host process is gone, but
+   * its room is paused, not ended: the relay keeps it open for 10 minutes. A
+   * room this window was hosting moments ago comes back by itself; an older one
+   * is offered, without a dialog in the way.
+   */
+  private async resumeHostedRoom(handoff: WorkspaceHandoff, workspace: string): Promise<void> {
+    const age = Date.now() - handoff.updatedAt;
+    if (age > 11 * 60_000) { await this.forgetWorkspaceHandoff(workspace); return; }
+    if (age > 90_000) {
+      const choice = await vscode.window.showInformationMessage(`Your MultiCode room ${handoff.roomLabel} is paused. It stays open for participants for up to 10 minutes.`, "Resume Room", "End Room");
+      if (choice === "End Room") {
+        await this.forgetWorkspaceHandoff(workspace);
+        await this.cli.run(["end"], workspace).catch((error: unknown) => this.output.appendLine(`Could not end the paused room: ${error instanceof Error ? error.message : String(error)}`));
+        return;
+      }
+      if (choice !== "Resume Room" || this.process) return;
+    }
+    const provider = handoff.provider ?? "codex";
+    const executable = vscode.workspace.getConfiguration("multicode").get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
+    const launch = await this.signIn.prepareHost(provider, executable);
+    if (!launch || this.process) return;
+    this.agentProvider = provider;
+    this.roomCode = undefined;
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials });
   }
 
   async restoreWorkspaceSession(): Promise<void> {
@@ -169,6 +209,7 @@ class MultiCodeController implements vscode.Disposable {
     const handoffs = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
     const handoff = handoffs[workspaceHandoffId(workspace)];
     if (!handoff || path.resolve(handoff.workspace) !== path.resolve(workspace)) return;
+    if (handoff.mode === "host") { await this.resumeHostedRoom(handoff, workspace); return; }
     const token = await this.context.secrets.get(workspaceHandoffSecretKey(workspace));
     if (!token || !this.validRoomToken(token)) return;
 
@@ -186,7 +227,7 @@ class MultiCodeController implements vscode.Disposable {
     this.status.command = "multicode.sendPrompt";
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
     this.activeCollaboration = { relay: handoff.relay, token, name: handoff.name, role: handoff.role };
-    this.collaboration.connect(handoff.relay, token, handoff.name, handoff.role, handoff.mode === "host" ? "daemon" : "extension");
+    this.collaboration.connect(handoff.relay, token, handoff.name, handoff.role, "extension");
     this.openChat();
   }
 
@@ -485,7 +526,19 @@ class MultiCodeController implements vscode.Disposable {
   async copyInvite(): Promise<void> {
     if (!this.roomCode) return;
     await vscode.env.clipboard.writeText(inviteShareText(this.roomCode));
-    void vscode.window.showInformationMessage("MultiCode invite instructions copied.");
+    if (this.mode !== "host" || !this.reviewerToken) { void vscode.window.showInformationMessage("MultiCode invite instructions copied."); return; }
+    const choice = await vscode.window.showInformationMessage("MultiCode invite instructions copied. People who join with it can prompt.", "Copy Reviewer Invite Instead");
+    if (choice) await this.copyReviewerInvite();
+  }
+
+  /** The host's reviewer invite: whoever joins with it can also approve commands and undo turns. */
+  async copyReviewerInvite(): Promise<void> {
+    if (this.mode !== "host" || !this.reviewerToken) {
+      void vscode.window.showInformationMessage("Reviewer invites come from the room's host. Start a room to get one.");
+      return;
+    }
+    await vscode.env.clipboard.writeText(inviteShareText(this.reviewerToken));
+    void vscode.window.showWarningMessage("Reviewer invite copied. Whoever joins with it can approve commands and undo turns, so share it only with people you trust.");
   }
 
   openOutput(): void {
@@ -573,15 +626,21 @@ class MultiCodeController implements vscode.Disposable {
     this.status.text = "$(sync~spin) MultiCode: stopping";
     this.process.kill("SIGINT");
     const activeProcess = this.process;
+    // Not SIGTERM: that pauses a room for a restart, and Stop means end it.
     setTimeout(() => {
-      if (this.process === activeProcess) activeProcess.kill("SIGTERM");
+      if (this.process === activeProcess) activeProcess.kill("SIGKILL");
     }, 10_000);
   }
 
   async openPreview(): Promise<void> { await this.collaboration.showPreview(); }
 
   dispose(): void {
-    if (this.process) this.process.kill("SIGTERM");
+    // SIGTERM pauses a hosted room, which the next window resumes. Let go of the process first,
+    // so its exit doesn't forget the room's handoff on the way out.
+    const child = this.process;
+    this.process = undefined;
+    if (this.aliveTimer) clearInterval(this.aliveTimer);
+    child?.kill("SIGTERM");
     this.chat.dispose();
     this.collaboration.dispose();
     this.output.dispose();
@@ -633,9 +692,10 @@ class MultiCodeController implements vscode.Disposable {
         this.status.text = `$(people) MultiCode: ${this.roomCode?.slice(0, 11) ?? "connected"}`;
         this.status.tooltip = "Open the shared agent room";
       } else {
+        const resumeFailure = this.resumeFailure;
         void this.forgetWorkspaceHandoff();
         this.clearRoom();
-        this.chat.stopped(unexpected ? `Session ended unexpectedly (${signal ?? `code ${code ?? "unknown"}`})` : "Room closed");
+        this.chat.stopped(resumeFailure ? `The room couldn't be resumed: ${resumeFailure}.` : unexpected ? `Session ended unexpectedly (${signal ?? `code ${code ?? "unknown"}`})` : "Room closed");
       }
       if (unexpected) void vscode.window.showErrorMessage("The MultiCode session ended unexpectedly. See the MultiCode output for details.");
     });
@@ -650,14 +710,23 @@ class MultiCodeController implements vscode.Disposable {
       this.connectCollaborationWhenSafe();
     } else if (event.kind === "invite" && this.mode === "host" && event.token !== this.roomCode) {
       this.roomCode = event.token;
+      this.reviewerToken = event.reviewerToken;
       this.chat.ready(this.roomCode.slice(0, 11));
       this.status.text = `$(broadcast) MultiCode: ${this.roomCode.slice(0, 11)}`;
       this.status.tooltip = "Click to send a prompt";
-      void vscode.env.clipboard.writeText(inviteShareText(this.roomCode));
-      void vscode.window.showInformationMessage("MultiCode room is ready. Shareable install and join instructions were copied to your clipboard.");
+      if (event.resumed) {
+        // Everyone already has the invite; don't overwrite the clipboard.
+        void vscode.window.showInformationMessage(`Resumed your MultiCode room ${this.roomCode.slice(0, 11)}.`, "End Room").then((choice) => { if (choice) void this.stop(); });
+      } else {
+        void vscode.env.clipboard.writeText(inviteShareText(this.roomCode));
+        void vscode.window.showInformationMessage("MultiCode room is ready. Shareable install and join instructions were copied to your clipboard.");
+      }
       const name = vscode.workspace.getConfiguration("multicode").get<string>("displayName")?.trim() || this.defaultName();
-      this.pendingCollaboration = { relay: event.relayUrl, token: this.roomCode, name, role: "participant" };
+      // The host's own client joins as a reviewer, on a channel nobody else in the room can forge.
+      this.pendingCollaboration = { relay: event.relayUrl, token: event.reviewerToken ?? this.roomCode, name, role: "participant" };
       this.connectCollaborationWhenSafe();
+    } else if (event.kind === "resume-failed" && this.mode === "host") {
+      this.resumeFailure = event.reason;
     } else if (event.kind === "joined" && this.mode === "join") {
       this.roomWorkspace ??= this.workspaceDirectory(false);
       this.roomWorkspaceReady = true;
@@ -673,6 +742,10 @@ class MultiCodeController implements vscode.Disposable {
     this.activeCollaboration = pending;
     this.collaboration.connect(pending.relay, pending.token, pending.name, pending.role, this.mode === "host" ? "daemon" : "extension", false);
     void this.persistWorkspaceHandoff(pending);
+    if (this.mode === "host") {
+      if (this.aliveTimer) clearInterval(this.aliveTimer);
+      this.aliveTimer = setInterval(() => void this.touchWorkspaceHandoff(), 30_000);
+    }
   }
 
   private async workspaceSynchronized(workspace: MirroredWorkspaceState): Promise<void> {
@@ -743,6 +816,15 @@ class MultiCodeController implements vscode.Disposable {
     await this.context.secrets.delete(workspaceHandoffSecretKey(workspace));
   }
 
+  private async touchWorkspaceHandoff(): Promise<void> {
+    const workspace = this.roomWorkspace;
+    if (!workspace || !this.process) return;
+    const id = workspaceHandoffId(workspace);
+    const existing = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
+    const handoff = existing[id];
+    if (handoff) await this.context.globalState.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, updatedAt: Date.now() } });
+  }
+
   private async updateWorkspaceHandoffProvider(provider: AgentProvider): Promise<void> {
     const workspace = this.roomWorkspace;
     if (!workspace) return;
@@ -801,8 +883,12 @@ class MultiCodeController implements vscode.Disposable {
   /** Forget the current room and return the status bar to idle. Call forgetWorkspaceHandoff first: it needs roomWorkspace. */
   private clearRoom(): void {
     this.collaboration.disconnect();
+    if (this.aliveTimer) clearInterval(this.aliveTimer);
+    this.aliveTimer = undefined;
     this.mode = undefined;
     this.roomCode = undefined;
+    this.reviewerToken = undefined;
+    this.resumeFailure = undefined;
     this.roomWorkspace = undefined;
     this.roomSessionId = undefined;
     this.roomWorkspaceReady = false;
@@ -887,6 +973,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("multicode.forgetClaudeApiKey", () => controller.signIn.forgetClaudeApiKey()),
     vscode.commands.registerCommand("multicode.selectClaudeMode", () => controller.selectClaudeMode()),
     vscode.commands.registerCommand("multicode.stop", () => controller.stop()),
+    vscode.commands.registerCommand("multicode.copyReviewerInvite", () => controller.copyReviewerInvite()),
     vscode.commands.registerCommand("multicode.openPullRequest", () => controller.openPullRequest()),
     vscode.commands.registerCommand("multicode.setPromptLimit", () => controller.setPromptLimit()),
     vscode.commands.registerCommand("multicode.showUsage", () => controller.showUsage()),

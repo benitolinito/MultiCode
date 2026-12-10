@@ -47,6 +47,8 @@ export class Peer {
   }
 
   binary(): Promise<Uint8Array> { return this.next<Uint8Array>((value) => "binary" in value); }
+  /** Text messages received and not yet taken. */
+  texts(): Array<{ t?: string }> { return this.received.flatMap((value) => "text" in value ? [value.text as { t?: string }] : []); }
   send(value: unknown): void { this.socket.send(JSON.stringify(value)); }
 }
 
@@ -99,6 +101,14 @@ export function relayConformance(start: StartRelay): void {
     expect(await bob.control("error")).toMatchObject({ message: "Invalid room key", fatal: true });
     expect((await bob.closed).reason).toBe("Invalid room key");
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: bobConn });
+
+    // Asked to reconnect: closed with the reason, but not told the room is over.
+    const carol = await open(`/v3/rooms/${created.code}`);
+    const carolConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    host.send({ t: "kick", conn: carolConn, reason: "The host reconnected; catching you up", fatal: false });
+    expect((await carol.closed).reason).toBe("The host reconnected; catching you up");
+    expect(carol.texts().filter((message) => message.t === "error")).toEqual([]);
+    expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: carolConn });
 
     alice.socket.send("not binary");
     expect((await alice.closed).reason).toBe("Room messages must be binary");
