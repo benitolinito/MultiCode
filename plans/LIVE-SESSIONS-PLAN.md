@@ -111,7 +111,7 @@ Done:
 - Codex resume (`thread/resume`, `excludeTurns`), `--resume` for both agents (`--resume-claude` kept), VS Code offer for both.
 - Codex `/compact` (`thread/compact/start`), gated on `AgentCapabilities.compaction`.
 - Newest-first multi-turn undo with a host-announced target (`workspace.undoable`) and the prompter's name in the confirmation.
-- Open VSX and Marketplace publishing steps (skipped until `OVSX_PAT` / `VSCE_PAT` exist).
+- Open VSX publishing (skipped until `OVSX_PAT` exists) and Marketplace publishing through Trusted Publishing (GitHub OIDC, no token).
 - README positioning, server/Codespace hosting section, PRODUCT.md principles, CHANGELOG.
 
 Verified live: a Codex host on a local relay, one prompt, then a late terminal joiner printed the prompt, reply, workspace changes and turn end in order.
