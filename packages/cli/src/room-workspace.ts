@@ -118,6 +118,8 @@ export class AgentPreviewWatcher {
   private reconcileTimer: ReturnType<typeof setInterval> | undefined;
   private revision = 0;
   private turnId = "idle";
+  /** What was last published, so an unchanged workspace isn't sent again every couple of seconds. */
+  private published: string | undefined;
 
   constructor(private readonly workspacePath: string, private readonly publish: (turnId: string, revision: number, diff: WorkspaceDiff) => Promise<void> | void) {}
 
@@ -133,7 +135,7 @@ export class AgentPreviewWatcher {
     this.reconcileTimer.unref();
   }
 
-  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.schedule(); }
+  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.published = undefined; this.schedule(); }
   reconcileNow(): void { this.schedule(0); }
   close(): void { this.watcher?.close(); this.watcher = undefined; if (this.timer) clearTimeout(this.timer); if (this.reconcileTimer) clearInterval(this.reconcileTimer); }
 
@@ -147,8 +149,12 @@ export class AgentPreviewWatcher {
     const first = await readWorkspaceDiff(this.workspacePath, `${this.turnId}:${candidateRevision}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
     const second = await readWorkspaceDiff(this.workspacePath, `${this.turnId}:${candidateRevision}`);
-    if (createHash("sha256").update(first.text).digest("hex") !== createHash("sha256").update(second.text).digest("hex")) { this.schedule(); return; }
+    const hash = createHash("sha256").update(second.text).digest("hex");
+    if (createHash("sha256").update(first.text).digest("hex") !== hash) { this.schedule(); return; }
+    // Each relayed message costs the relay a request; only changes are worth one.
+    if (hash === this.published) return;
     this.revision = candidateRevision;
+    this.published = hash;
     await this.publish(this.turnId, candidateRevision, second);
   }
 }

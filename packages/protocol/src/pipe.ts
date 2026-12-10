@@ -23,8 +23,12 @@ export const maxSealedPayloadBytes = maxPipeFrameBytes - pipeDataHeaderBytes;
 export type HostControl =
   | { t: "create" }
   | { t: "resume"; code: string; resumeToken: string }
-  /** Close one connection, for example one that never proved it holds the room key. */
-  | { t: "kick"; conn: number; reason: string };
+  /**
+   * Close one connection, for example one that never proved it holds the room
+   * key. `fatal: false` asks it to reconnect instead (the host restarted, say):
+   * the relay closes it without telling it the room is over.
+   */
+  | { t: "kick"; conn: number; reason: string; fatal?: boolean };
 
 export type RelayControl =
   | { t: "created"; code: string; resumeToken: string }

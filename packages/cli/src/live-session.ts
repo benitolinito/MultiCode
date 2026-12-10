@@ -16,7 +16,8 @@ async function hasLiveDaemon(directory: string, roomId: string): Promise<boolean
   try {
     const token = (await readFile(path.join(directory, "token"), "utf8")).trim();
     const status = await requestLocalIpc<{ roomId?: unknown }>(socketPath, token, { type: "status" }, 500);
-    return status.roomId === roomId;
+    // Hosts report the room code's form (`HH5U4LJM3N`); session directories are named in lower case.
+    return typeof status.roomId === "string" && status.roomId.toLowerCase() === roomId.toLowerCase();
   } catch {
     return false;
   }

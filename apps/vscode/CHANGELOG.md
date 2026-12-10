@@ -2,6 +2,14 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Reloading the window no longer ends your room.** Reloading VS Code, quitting it, or an extension update pauses a room you're hosting instead of ending it: the relay keeps it open for 10 minutes, and the next window picks it up (by itself right after a reload, or with **Resume Room** later on), with the same invite, conversation, roles, and queue. Participants reconnect on their own. A turn that was running is marked interrupted; the agent continues the same conversation. **Stop** still ends the room at once. The same works from the terminal: closing it, `systemctl restart` or a crash pauses the room, and `multicode host --resume` carries it on.
+- **Reviewer invites.** **MultiCode: Copy Reviewer Invite** (also offered after **Copy invite**) copies an invite whose holder can also approve commands and undo turns, so a host on a server no longer has to grant reviewers from a shell. Reviewers get a channel of their own and each approval names exactly the request it answers, so another invitee can't approve in their name or show them a doctored request. `multicode reviewer-invite --new` replaces it.
+- An idle room no longer sends everyone an update every two seconds.
+- `multicode status`, `prompt`, `undo` and the other host-machine commands find a relay room from its checkout again, without `--session`.
+- A participant asked to reconnect by the host (to catch up after the host's connection dropped) no longer leaves the room instead.
+
 ## 0.4.18
 
 - **Late joiners see the conversation.** Anyone who joins after the first prompt now gets the room's conversation so far, in order and with its original times, instead of an empty sidebar. A decision still waiting on you is flagged as usual.

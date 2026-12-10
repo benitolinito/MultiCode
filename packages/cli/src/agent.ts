@@ -40,13 +40,16 @@ export interface AgentLaunchOptions {
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
   resumeClaude?: boolean;
+  /** Continue this conversation, as saved with a paused room. Takes precedence over `resume`. */
+  resumeSessionId?: string;
 }
 
 export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdapter> {
   const provider = agentProvider(options.agent);
   const executable = agentExecutable(provider, options.agentExecutable);
-  let resumeSessionId: string | undefined;
-  if (options.resume || options.resumeClaude) {
+  let resumeSessionId = options.resumeSessionId;
+  if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${provider === "claude" ? "Claude" : "Codex"} conversation`)} ${out.muted(resumeSessionId)}`));
+  else if (options.resume || options.resumeClaude) {
     const name = provider === "claude" ? "Claude" : "Codex";
     resumeSessionId = await readLastAgentSession(provider, process.cwd());
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));

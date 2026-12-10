@@ -1,6 +1,6 @@
 import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { RoomTranscript, belongsInTranscript } from "./transcript.js";
+import { RoomTranscript, belongsInTranscript, restoredSeqGap } from "./transcript.js";
 
 const agent = (event: AgentEvent): RoomServerMessage => ({ type: "agent.event", event });
 const prompt = (promptId: string, text = "Fix it"): RoomServerMessage => ({ type: "prompt.started", prompt: { promptId, participantId: "p", participantName: "Grace", text, submittedAt: new Date(0).toISOString() } });
@@ -104,5 +104,21 @@ describe("RoomTranscript", () => {
     expect(messages.length).toBeGreaterThan(2);
     expect(messages.map((message) => message.type === "room.history" && message.done)).toEqual([...messages.slice(1).map(() => false), true]);
     for (const message of messages) expect(JSON.stringify(message).length).toBeLessThan(200_000);
+  });
+
+  it("carries on after a restart without reusing a seq a client may have seen", () => {
+    const before = new RoomTranscript();
+    before.record(prompt("p1"));
+    before.record(agent({ type: "turn.started", threadId: "t", turnId: "u1" }));
+    const saved = JSON.parse(JSON.stringify(before.snapshot())) as ReturnType<RoomTranscript["snapshot"]>;
+    // Broadcast after the last save: a connected client saw seq 3, but it was never saved.
+    before.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1" }));
+
+    const after = RoomTranscript.restore(saved);
+    expect(kinds(entries(after))).toEqual(["prompt.started", "turn.started"]);
+    const next = after.record(prompt("p2"));
+    expect(next.seq).toBe(2 + restoredSeqGap + 1);
+    // The client that saw seq 3 asks for what came after it and gets the new message.
+    expect(kinds(entries(after, 3))).toEqual(["prompt.started"]);
   });
 });

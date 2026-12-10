@@ -26,9 +26,11 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 - VS Code participants receive the host's published file tree in a separate MultiCode-managed mirror; their existing folders are never overwritten.
 - The public relay sees the room locator, connection times, and encrypted frame sizes. It does not see names, roles, prompts, agent output, approvals, previews, or workspace contents.
 - Direct (`multicode room host --local`) rooms use the same encrypted session, without a relay.
-- People who join late see the conversation so far, and a dropped connection catches up on exactly what it missed. The host keeps a compacted copy of the room's conversation in memory for this; it is never written to disk and never reaches the relay unencrypted. Anyone with the invite could have watched the room from the start, so late joiners see everything since then, including command output and approval details.
+- People who join late see the conversation so far, and a dropped connection catches up on exactly what it missed. The host keeps a compacted copy of the room's conversation for this. It never reaches the relay unencrypted, and it is written to disk only so a restarted host can carry the room on (see below), then deleted when the room ends. Anyone with the invite could have watched the room from the start, so late joiners see everything since then, including command output and approval details.
 - A reconnect keeps your participant ID and roles: each client signs the handshake with a key pair it keeps for the session, so the host recognises it without anyone else being able to claim it.
-- If the host's connection drops (a closed laptop lid, a network change), the relay keeps the room open for up to 10 minutes and participants wait for the host to come back. A host that stops normally ends the room at once.
+- If the host's connection drops (a closed laptop lid, a network change), the relay keeps the room open for up to 10 minutes and participants wait for the host to come back.
+- **A host restart doesn't end the room.** Reloading the VS Code window, closing the host's terminal, `systemctl restart`, or a crash pauses the room instead: the host saves it (invite, conversation, roles, queue, undo history) to `~/.multicode`, readable only by you, and the relay keeps it open for 10 minutes. VS Code resumes it by itself after a reload; elsewhere run `multicode host --resume` in the same checkout. Participants reconnect on their own and keep their roles. A turn that was running is marked interrupted, and the agent continues the same conversation. Stopping the host (<kbd>Ctrl</kbd>+<kbd>C</kbd>, **Stop**, or `multicode end`) ends the room at once and deletes what was saved.
+- **Reviewer invites.** Besides the ordinary invite, the host has a reviewer invite: whoever joins with it can also approve commands and undo turns. A reviewer's messages travel on a channel sealed with the reviewer invite's own secret, and each approval carries a fingerprint of the request the reviewer saw, so not even another invitee who can see the traffic can approve in their name or show them a doctored request.
 
 ## Requirements
 
@@ -196,7 +198,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/reviewer-invite [new]`, `/end`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
@@ -223,7 +225,7 @@ multicode leave <room-id>
 A room lasts as long as its host process. To keep one up while people come and go, run the host on a machine that stays on: a dev server, a VM, a [GitHub Codespace](https://github.com/features/codespaces) or a dev container. MultiCode doesn't run any compute for you; the agent runs wherever the host does, against that machine's checkout.
 
 1. Install Node.js 22.5+, Git, the MultiCode CLI and the agent CLI on that machine, and sign the agent in there (`codex login`, or `ANTHROPIC_API_KEY` / `claude auth login` for Claude).
-2. Start the host somewhere that survives your SSH session. Closing a terminal sends `SIGHUP`, which stops the room, so use `tmux` (or `screen`) or a service:
+2. Start the host somewhere that survives your SSH session. Closing a terminal sends `SIGHUP`, which pauses the room until you run `multicode host --resume` again, so use `tmux` (or `screen`) or a service:
 
    ```bash
    tmux new -s multicode
@@ -233,19 +235,18 @@ A room lasts as long as its host process. To keep one up while people come and g
    ANTHROPIC_API_KEY=... multicode host --agent claude --claude-auth api-key --name "Build box"
    ```
 
-   Detach with <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>D</kbd>. For a `systemd` user service, run the same command as `ExecStart` with `WorkingDirectory` set to the repository, and read the invite from `journalctl --user -u <service>`. Anyone who can read that log can join the room, so treat it like the invite itself.
+   Detach with <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>D</kbd>. For a `systemd` user service, use `ExecStart=multicode host --resume …` with `WorkingDirectory` set to the repository, so a restart carries the same room on, and `ExecStop=multicode end` if stopping the service should end the room (otherwise it pauses for 10 minutes). Read the invite from `journalctl --user -u <service>`. Anyone who can read that log can join the room, so treat it like the invite itself.
 3. Share the printed room token. Everyone joins from VS Code or the CLI as usual.
-4. Nobody sits at the host's terminal, so give approval rights to the people who will approve commands. From a shell on that machine:
+4. Nobody sits at the host's terminal, so give the people who will approve commands the reviewer invite. It isn't written to logs; print it from a shell on that machine:
 
    ```bash
-   multicode participants --session <room-id>
-   multicode grant <name-or-id> reviewer --session <room-id>
+   multicode reviewer-invite
    ```
 
-   Roles survive reconnects, so this is needed once per person per room.
-5. After a restart, `multicode host --resume` continues the agent's previous conversation in a new room.
+   Whoever joins with it can approve commands and undo turns. To take that away from everyone who has it (say it leaked), run `multicode reviewer-invite --new` and send the new one to the people who should keep it. `multicode grant <name-or-id> reviewer` still works for one person, but only the reviewer invite's private channel protects their approvals from other invitees who can see the traffic.
+5. After a restart (or a crash), `multicode host --resume` carries on the same room within 10 minutes; after that, it continues the agent's previous conversation in a new room.
 
-The same thin-client commands (`status`, `undo`, `usage`, `pr`, `leave`) work from any shell on the host machine.
+The same thin-client commands (`status`, `undo`, `usage`, `pr`, `reviewer-invite`, `end`, `leave`) work from any shell on the host machine, without `--session` when you run them in the room's checkout.
 
 ## Run the relay
 
@@ -272,36 +273,19 @@ Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_P
 
 On the free plan, Durable Objects allow 100,000 requests a day, and each WebSocket message counts toward that. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap.
 
-### With Docker
+### On your own server
 
-The Node relay in `packages/relay` runs anywhere Docker does. The included deployment is a separate Compose project: nginx serves the website at `/` and forwards the relay routes, published only on loopback so a tunnel (for example Cloudflare Tunnel) or reverse proxy can provide TLS.
+The Node relay in [`packages/relay`](packages/relay) runs anywhere Node 22 does, for teams that would rather not use Cloudflare:
 
 ```bash
-git clone https://github.com/benitolinito/MultiCode ~/multicode-relay
-cd ~/multicode-relay
-cp deploy/.env.example deploy/.env   # optional limits
-
-docker compose -f deploy/compose.yaml up -d --build
+MULTICODE_RELAY_HOST=127.0.0.1 MULTICODE_RELAY_PORT=7337 npx multicode relay serve
 curl http://127.0.0.1:7337/health
 ```
 
-```text
-127.0.0.1:7337 -> multicode-website:80 -> multicode-relay:7337
-```
-
-Update with `git pull && docker compose -f deploy/compose.yaml up -d --build`; stop with `docker compose -f deploy/compose.yaml down`. Logs are one JSON object per line (`docker compose -f deploy/compose.yaml logs -f relay`) and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it.
-
-The relay keeps no database and stores nothing. It uses Cloudflare's `CF-Connecting-IP` header for the per-IP limit and falls back to the socket address outside Cloudflare. Optional limits in `deploy/.env`:
-
-```dotenv
-MULTICODE_MAX_ROOMS=100
-MULTICODE_ROOMS_PER_IP=5
-MULTICODE_MAX_PARTICIPANTS_PER_ROOM=32
-TZ=America/New_York
-```
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32). Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing; behind Cloudflare it uses the `CF-Connecting-IP` header for the per-IP limit.
 
 > [!IMPORTANT]
-> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode. The relay no longer uses PostgreSQL; an existing `multicode-postgres` container and volume can be removed.
+> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode.
 
 The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 

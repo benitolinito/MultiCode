@@ -11,8 +11,15 @@ export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
 export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
   z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
-  /** Host: the room is open on the relay; `token` is the complete invite (`CODE.secret`). */
-  z.object({ kind: z.literal("invite"), token: z.string().min(1), relayUrl: z.string().min(1) }),
+  /**
+   * Host: the room is open on the relay; `token` is the complete invite
+   * (`CODE.secret`). `reviewerToken` is the reviewer invite, for the host's own
+   * client. `resumed`: the room was already open before this process started
+   * (the host restarted), so people already have the invite.
+   */
+  z.object({ kind: z.literal("invite"), token: z.string().min(1), relayUrl: z.string().min(1), reviewerToken: z.string().min(1).optional(), resumed: z.boolean().optional() }),
+  /** Host started with `--resume-room-only`: there was no room it could carry on, so it started nothing. */
+  z.object({ kind: z.literal("resume-failed"), reason: z.string() }),
   /** Participant: the host admitted this connection. */
   z.object({ kind: z.literal("joined"), roomCode: z.string().min(1) }),
 ]);

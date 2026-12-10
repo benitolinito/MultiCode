@@ -5,7 +5,7 @@ import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type Capability } from "@multicode/protocol";
 import { runInteractiveCli } from "./ui.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
-import { createRoom, hostRoom, pullRequestLines, usageLines } from "./host.js";
+import { createRoom, endRoom, hostRoom, pullRequestLines, reviewerInvite, usageLines } from "./host.js";
 import type { PullRequestResult } from "./pull-request.js";
 import type { RoomHost } from "./room/room-host.js";
 import { joinRoom } from "./join.js";
@@ -59,12 +59,13 @@ room
 room
   .command("host")
   .description("Host an interactive room that other people can join")
-  .option("--agent <agent>", "agent adapter", "codex")
+  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
+  .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
+  .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")
   .option("--prompt <prompt>", "queue an initial prompt")
   .option("--model <model>", "override the configured agent model")
@@ -93,12 +94,13 @@ room
 program
   .command("host")
   .description(`Start a shared agent room through ${defaultRelayUrl}`)
-  .option("--agent <agent>", "agent adapter", "codex")
+  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
+  .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
+  .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")
   .option("--prompt <prompt>", "queue an initial prompt")
   .option("--model <model>", "override the configured agent model")
@@ -146,6 +148,8 @@ program.command("pr").description("Open a draft pull request with the room's cha
   if (options.json) { console.log(JSON.stringify(result)); return; }
   for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
 });
+program.command("end").description("End the room hosted from this checkout, whether it is running or paused").option("--session <room-id>").action(endRoom);
+program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(reviewerInvite);
 program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await liveSessionRequest(options.session, { type: "interrupt" }); console.log(out.success("Interrupt requested")); });
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => applyLiveWorkspaceAction(options.session, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
 program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "revert-file", path: file }));

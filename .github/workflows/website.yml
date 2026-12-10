@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Publish only the site itself, not the Docker and nginx files kept beside it.
+      # Publish only the site itself, not its README.
       - name: Collect site files
         run: |
           mkdir -p _site

@@ -1,5 +1,6 @@
 import {
   ParticipantSession,
+  decisionDigest,
   newRejoinIdentity,
   SessionKeyError,
   keepAlive,
@@ -55,7 +56,7 @@ export const wrongSecretMessage = "This invite's secret doesn't match the room. 
 /** Close reasons from the relay or host that retrying cannot fix. */
 const fatalCloseReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
 
-const routineCloseReason = /^(The host reconnected|Replaced by a newer connection)/;
+const routineCloseReason = /^(The host reconnected|The host restarted|Replaced by a newer connection)/;
 
 export function isFatalCloseReason(reason: string): boolean {
   return fatalCloseReason.test(reason);
@@ -80,9 +81,16 @@ export class RoomClient {
   /** The room run and the last conversation message seen, so a reconnect asks only for what it missed. */
   private historyEpoch: string | undefined;
   private historySeq = 0;
+  /** `decisionDigest` of each approval and question seen, so an answer says exactly what it answers. */
+  private readonly decisionDigests = new Map<string, string>();
 
   constructor(private readonly options: RoomClientOptions) {
-    this.hello = { ...options.hello, rejoin: options.hello.rejoin ?? newRejoinIdentity() };
+    const invite = options.invite;
+    this.hello = {
+      ...options.hello,
+      rejoin: options.hello.rejoin ?? newRejoinIdentity(),
+      ...(invite.reviewerSecret ? { reviewer: { secret: invite.reviewerSecret, code: invite.code } } : {}),
+    };
     this.key = sessionKey(options.invite.secret, options.invite.code);
     this.contentKeys = roomContentKeys(options.invite.secret, options.invite.code);
   }
@@ -115,8 +123,25 @@ export class RoomClient {
     const socket = this.socket;
     const session = this.session;
     if (!socket || socket.readyState !== WebSocket.OPEN || !session?.accepted) return false;
-    socket.send(session.seal(message));
+    socket.send(session.seal(this.withDigest(message)));
     return true;
+  }
+
+  private withDigest(message: RoomClientMessage): RoomClientMessage {
+    if ((message.type !== "approval.resolve" && message.type !== "input.resolve") || message.digest) return message;
+    const digest = this.decisionDigests.get(message.type === "approval.resolve" ? `a:${String(message.requestId)}` : `i:${message.requestId}`);
+    return digest ? { ...message, digest } : message;
+  }
+
+  private trackDecisions(message: RoomServerMessage): void {
+    const events = message.type === "agent.event" ? [message.event]
+      : message.type === "room.history" ? message.entries.flatMap((entry) => entry.message.type === "agent.event" ? [entry.message.event] : [])
+      : [];
+    for (const event of events) {
+      if (event.type === "approval.requested") this.decisionDigests.set(`a:${String(event.requestId)}`, decisionDigest(event));
+      else if (event.type === "input.requested") this.decisionDigests.set(`i:${event.requestId}`, decisionDigest(event));
+    }
+    while (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as string);
   }
 
   private open(status: "connecting" | "reconnecting"): void {
@@ -202,7 +227,8 @@ export class RoomClient {
     if (!wasAccepted && session.accepted) {
       this.lastNotice = "";
       this.options.onStatus?.("connected");
-      this.diagnostic("session.accepted", { room: this.code });
+      this.diagnostic("session.accepted", { room: this.code, ...(session.reviewerStatus ? { reviewer: session.reviewerStatus } : {}) });
+      if (session.reviewerStatus === "refused") this.notice({ kind: "error", message: "The host didn't accept this reviewer invite (it was replaced, or the host runs an older MultiCode), so you joined without reviewer rights." });
     }
     for (const message of result.messages) {
       if (this.generation !== generation) return;
@@ -211,6 +237,7 @@ export class RoomClient {
         return;
       }
       this.trackHistory(message);
+      this.trackDecisions(message);
       await this.options.onMessage(message, bytes.byteLength);
     }
   }
@@ -239,6 +266,8 @@ export class RoomClient {
       return;
     }
     if (control.t === "error") {
+      // Older relays mark every removal fatal, including the host asking this client to reconnect.
+      if (control.fatal && routineCloseReason.test(control.message)) return;
       if (control.fatal) {
         await this.fatal(control.message);
         return;

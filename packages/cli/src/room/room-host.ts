@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
+  decisionDigest,
   SessionKeyError,
   checkpointChunkBytes,
   maxSealedPayloadBytes,
@@ -14,6 +15,7 @@ import {
   type CollaborationEvent,
   type ParticipantUsage,
   type QueuedPrompt,
+  type ReviewerCredential,
   type RoomClientMessage,
   type RoomParticipant,
   type RoomServerMessage,
@@ -23,7 +25,7 @@ import {
   type WorkspaceDiff,
 } from "@multicode/protocol";
 import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
-import { RoomTranscript, belongsInTranscript } from "./transcript.js";
+import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 
 /**
  * Carries opaque frames between the host and its participants: through the
@@ -34,8 +36,8 @@ export interface RoomTransport {
   attach(events: RoomTransportEvents): void;
   send(conn: number, frame: Uint8Array): void;
   broadcast(frame: Uint8Array): void;
-  /** Close a connection; `reason` is shown to it in plain text. */
-  kick(conn: number, reason: string): void;
+  /** Close a connection; `reason` is shown to it in plain text. `fatal: false` asks it to reconnect instead of leaving. */
+  kick(conn: number, reason: string, fatal?: boolean): void;
 }
 
 export interface RoomTransportEvents {
@@ -55,6 +57,12 @@ export interface RoomHostOptions {
   promptLimit?: number | null;
   /** How much conversation to keep for late joiners, in bytes. */
   transcriptBytes?: number;
+  /** The room's reviewer invite: who proves it is admitted as a reviewer, on a channel of their own. */
+  reviewer?: ReviewerCredential;
+  /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. */
+  restore?: RoomHostSnapshot;
+  /** Something worth saving changed; `message` is what the room broadcast, when it broadcast something. */
+  onChange?: (message?: RoomServerMessage) => void;
   onPrompt: (prompt: QueuedPrompt) => Promise<void>;
   onSteer: (prompt: QueuedPrompt) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
@@ -69,9 +77,28 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string };
+
+/**
+ * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
+ * reviewer role comes from the reviewer invite, so they must prove it again on
+ * every connection. `reviewerRevoked`: the host took the role away, so the
+ * invite no longer gives it to them.
+ */
+interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
 
 export interface GitAuthor { name: string; email: string }
+
+/** The room's own state, as saved for a restarted host. Connections are not part of it: every participant reconnects. */
+export interface RoomHostSnapshot {
+  epoch: string;
+  transcript: TranscriptSnapshot;
+  returning: Array<[string, Remembered]>;
+  queue: QueuedPrompt[];
+  usage: ParticipantUsage[];
+  promptRecords: PromptRecord[];
+  promptLimit: number | null;
+}
 
 /** A prompt that ran in the room, for the pull request description and co-author credit. */
 export interface PromptRecord { name: string; text: string; author?: GitAuthor }
@@ -116,17 +143,30 @@ export class RoomHost {
   private lastPromptOwner: string | undefined;
   private promptLimit: number | null;
   private readonly promptRecords: PromptRecord[] = [];
-  /** This run of the room: transcript `seq` numbers only mean something within it. */
-  private readonly epoch = randomBytes(12).toString("base64url");
+  /** This room's transcript numbering: `seq` numbers only mean something within it. A restarted host keeps it. */
+  private readonly epoch: string;
   private readonly transcript: RoomTranscript;
   /** Participant ID and roles by verified rejoin key. */
-  private readonly returning = new Map<string, { id: string; capabilities: RoomParticipant["capabilities"] }>();
+  private readonly returning = new Map<string, Remembered>();
+  private reviewer: ReviewerCredential | undefined;
+  /** `decisionDigest` of each open approval and question, by request ID. */
+  private readonly decisionDigests = new Map<string, string>();
 
   constructor(private readonly options: RoomHostOptions) {
     this.session = new HostSession(options.key);
-    this.transcript = new RoomTranscript(options.transcriptBytes);
+    this.reviewer = options.reviewer;
+    const restore = options.restore;
+    this.epoch = restore?.epoch ?? randomBytes(12).toString("base64url");
+    this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
-    this.promptLimit = normalizeLimit(options.promptLimit);
+    this.promptLimit = normalizeLimit(restore ? restore.promptLimit : options.promptLimit);
+    if (restore) {
+      for (const [key, remembered] of restore.returning.slice(-maxReturningParticipants)) this.returning.set(key, { ...remembered, capabilities: [...remembered.capabilities] });
+      for (const entry of restore.usage) this.usage.set(entry.name.toLocaleLowerCase(), { ...entry });
+      this.promptRecords.push(...restore.promptRecords.slice(-maxPromptRecords));
+      for (const prompt of restore.queue) { this.queue.push(prompt); this.seenPromptIds.add(prompt.promptId); }
+      this.endUnfinishedTurns();
+    }
     this.host = {
       id: "host",
       name: options.hostName,
@@ -141,6 +181,27 @@ export class RoomHost {
       close: (conn) => this.disconnected(conn),
     });
   }
+
+  /** The room's state for a restarted host to carry on with. */
+  snapshot(): RoomHostSnapshot {
+    return {
+      epoch: this.epoch,
+      transcript: this.transcript.snapshot(),
+      returning: [...this.returning].map(([key, remembered]) => [key, { ...remembered, capabilities: [...remembered.capabilities] }]),
+      queue: [...this.queue],
+      usage: [...this.usage.values()].map((entry) => ({ ...entry })),
+      promptRecords: this.promptHistory(),
+      promptLimit: this.promptLimit,
+    };
+  }
+
+  /** The model and reasoning level the room has chosen, which may differ from the agent's defaults. */
+  agentSettings(): { model?: string; effort?: string } {
+    return { ...(this.agentConfig?.model ? { model: this.agentConfig.model } : {}), ...(this.agentConfig?.effort ? { effort: this.agentConfig.effort } : {}) };
+  }
+
+  /** Start running prompts that were queued before the host restarted. Call once the agent is ready. */
+  resumeQueue(): void { this.dispatchNext(); }
 
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
@@ -181,7 +242,9 @@ export class RoomHost {
       if (owner) this.turnOwners.set(event.turnId, owner);
       if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
     }
-    this.broadcast({ type: "agent.event", event: fitEvent(event) });
+    const fitted = fitEvent(event);
+    this.trackDecision(fitted);
+    this.broadcast({ type: "agent.event", event: fitted });
     if (event.type === "turn.completed" && event.status !== "pending-conflict") {
       this.activePrompt = null;
       this.dispatchNext();
@@ -236,9 +299,38 @@ export class RoomHost {
   setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): void {
     const target = this.findParticipant(participantId);
     if (!target) throw new Error("Participant is no longer connected");
+    const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
-    for (const remembered of this.returning.values()) if (remembered.id === participantId) remembered.capabilities = [...target.participant.capabilities];
+    const hasReviewer = target.participant.capabilities.includes("reviewer");
+    for (const remembered of this.returning.values()) {
+      if (remembered.id !== participantId) continue;
+      remembered.capabilities = [...target.participant.capabilities];
+      // A role the host takes away stays away, even for someone holding the reviewer invite.
+      if (hadReviewer && !hasReviewer) remembered.reviewerRevoked = true;
+      if (hasReviewer) delete remembered.reviewerRevoked;
+    }
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
+  }
+
+  /**
+   * Replace the reviewer invite (after it leaked, say). Everyone whose reviewer
+   * role came from the old invite loses it; give the new invite to the people
+   * who should keep it.
+   */
+  setReviewerInvite(reviewer: ReviewerCredential | undefined): void {
+    this.reviewer = reviewer;
+    for (const [conn, connection] of this.connections) {
+      if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
+      connection.reviewerByInvite = false;
+      // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
+      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", false);
+    }
+    for (const remembered of this.returning.values()) {
+      if (!remembered.reviewerByInvite) continue;
+      remembered.reviewerByInvite = false;
+      remembered.capabilities = remembered.capabilities.filter((capability) => capability !== "reviewer");
+    }
+    this.options.onChange?.();
   }
 
   /**
@@ -251,7 +343,7 @@ export class RoomHost {
   resync(): void {
     for (const [conn, connection] of this.connections) {
       // The relay reports the close, which announces the departure as usual.
-      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up");
+      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", false);
     }
   }
 
@@ -297,7 +389,7 @@ export class RoomHost {
     clearTimeout(connection.timer);
     let accepted: ReturnType<HostSession["acceptHello"]>;
     try {
-      accepted = this.session.acceptHello(connection.challenge, frame);
+      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer);
     } catch (error) {
       this.connections.delete(conn);
       this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake");
@@ -323,23 +415,33 @@ export class RoomHost {
       this.options.transport.kick(conn, "Room participant limit reached");
       return;
     }
+    const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;
+    let capabilities: RoomParticipant["capabilities"] = remembered ? [...remembered.capabilities] : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
+    // An invite reviewer proves the invite on every connection; without the proof, the role isn't theirs on this one.
+    if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
+    if (reviewerByInvite) capabilities = [...new Set<RoomParticipant["capabilities"][number]>([...capabilities, "viewer", "reviewer"])];
     const participant: RoomParticipant = {
       id: remembered?.id ?? randomUUID(),
       name: hello.name,
       joinedAt: new Date().toISOString(),
       host: false,
       synced: !(this.latestCheckpoint && protocolCapabilities.includes("workspace-mirror-v1")),
-      capabilities: remembered ? [...remembered.capabilities] : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"],
+      capabilities,
       protocolCapabilities,
     };
     if (rejoinKey) {
       this.returning.delete(rejoinKey);
-      this.returning.set(rejoinKey, { id: participant.id, capabilities: [...participant.capabilities] });
+      this.returning.set(rejoinKey, {
+        id: participant.id,
+        capabilities: [...participant.capabilities],
+        ...(reviewerByInvite || remembered?.reviewerByInvite ? { reviewerByInvite: true } : {}),
+        ...(remembered?.reviewerRevoked ? { reviewerRevoked: true } : {}),
+      });
       if (this.returning.size > maxReturningParticipants) this.returning.delete(this.returning.keys().next().value as string);
     }
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}) });
+    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
     this.sendTo(conn, {
       type: "room.welcome",
@@ -407,12 +509,12 @@ export class RoomHost {
         return;
       }
       case "approval.resolve": {
-        if (!can("reviewer")) return;
+        if (!can("reviewer") || !this.matchesDecision(connection, `a:${String(message.requestId)}`, message.digest, fail)) return;
         void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
         return;
       }
       case "input.resolve": {
-        if (!can("reviewer")) return;
+        if (!can("reviewer") || !this.matchesDecision(connection, `i:${message.requestId}`, message.digest, fail)) return;
         void this.options.onInput(participant, message.requestId, message.answers).catch(failWith(""));
         return;
       }
@@ -484,6 +586,29 @@ export class RoomHost {
         return;
       }
     }
+  }
+
+  /**
+   * Whether an answer is to the request the agent actually made. Clients that
+   * send a digest must match; reviewers on an invite channel must send one.
+   * Older clients, which never send one, are taken at their word.
+   */
+  private matchesDecision(connection: Extract<Connection, { stage: "admitted" }>, key: string, digest: string | undefined, fail: (text: string) => void): boolean {
+    if (digest === undefined && !connection.reviewerByInvite) return true;
+    if (digest !== undefined && this.decisionDigests.get(key) === digest) return true;
+    fail(digest === undefined
+      ? "Update MultiCode to answer requests with a reviewer invite."
+      : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
+    return false;
+  }
+
+  private trackDecision(event: AgentEvent): void {
+    if (event.type === "approval.requested") this.decisionDigests.set(`a:${String(event.requestId)}`, decisionDigest(event));
+    else if (event.type === "input.requested") this.decisionDigests.set(`i:${event.requestId}`, decisionDigest(event));
+    else if (event.type === "approval.resolved") this.decisionDigests.delete(`a:${String(event.requestId)}`);
+    else if (event.type === "input.answered" || event.type === "input.cancelled") this.decisionDigests.delete(`i:${event.requestId}`);
+    else if (event.type === "turn.completed" || event.type === "agent.exited") this.decisionDigests.clear();
+    if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as string);
   }
 
   private disconnected(conn: number): void {
@@ -569,8 +694,22 @@ export class RoomHost {
     this.options.transport.send(conn, frame);
   }
 
+  /** A turn that was running when the previous host stopped never finishes; end it for everyone, live and in replay. */
+  private endUnfinishedTurns(): void {
+    const unfinished = new Map<string, string>();
+    for (const entry of this.transcript.snapshot().entries) {
+      if (entry.message.type !== "agent.event") continue;
+      const event = entry.message.event;
+      if (event.type === "turn.started") unfinished.set(event.turnId, event.threadId);
+      else if (event.type === "turn.completed") unfinished.delete(event.turnId);
+      else if (event.type === "agent.exited") unfinished.clear();
+    }
+    for (const [turnId, threadId] of unfinished) this.broadcast({ type: "agent.event", event: { type: "turn.completed", threadId, turnId, status: "interrupted" } });
+  }
+
   private broadcast(original: RoomServerMessage): void {
     const message = belongsInTranscript(original) ? this.transcript.record(original) : original;
+    this.options.onChange?.(message);
     this.options.onRoomEvent?.(message);
     const frame = this.session.broadcast(message);
     if (frame.byteLength > maxSealedPayloadBytes) {
