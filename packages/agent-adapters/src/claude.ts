@@ -19,11 +19,13 @@ import type {
   AgentEvent,
   AgentInputAnswers,
   AgentModel,
+  AgentPlanItem,
   AgentPrompt,
   AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
+import { planItemStatus } from "@multicode/protocol";
 
 type JsonObject = Record<string, unknown>;
 
@@ -147,12 +149,26 @@ function toolSummary(name: string, input: JsonObject): string {
   return toolDisplayName(name);
 }
 
+/** The items of a TodoWrite call: `{ todos: [{ content, status, activeForm }] }`. */
+function claudeTodoItems(input: JsonObject): AgentPlanItem[] {
+  const todos = Array.isArray(input.todos) ? input.todos : [];
+  return todos.flatMap((raw) => {
+    const todo = object(raw);
+    const content = text(todo?.content)?.trim();
+    if (!todo || !content) return [];
+    const activeText = text(todo.activeForm)?.trim();
+    return [{ text: content, status: planItemStatus(todo.status), ...(activeText && activeText !== content ? { activeText } : {}) }];
+  }).slice(0, 50);
+}
+
 interface ToolState { name: string; displayName: string; startedAt: number; }
 
 export interface ClaudeNormalizationState {
   threadId: string;
   turnId: string | undefined;
   streamMessageId: string | undefined;
+  /** The streamed message's content blocks, so finished blocks reuse the ids their deltas streamed under. */
+  streamBlocks?: Array<{ index: number; type: string; claimed?: boolean }>;
   tools: Map<string, ToolState>;
   /** The session's running total_cost_usd, so each turn reports only its own share. */
   costUsd?: number;
@@ -179,7 +195,12 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
   if (type === "stream_event") {
     const event = object(frame.event);
     if (!event) return [];
-    if (event.type === "message_start") state.streamMessageId = text(object(event.message)?.id);
+    if (event.type === "message_start") { state.streamMessageId = text(object(event.message)?.id); state.streamBlocks = []; }
+    if (event.type === "content_block_start") {
+      const block = object(event.content_block);
+      const index = number(event.index);
+      if (block && index !== undefined) (state.streamBlocks ??= []).push({ index, type: text(block.type) ?? "" });
+    }
     if (event.type !== "content_block_delta") return [];
     const delta = object(event.delta);
     const index = number(event.index) ?? 0;
@@ -195,9 +216,21 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
     const messageId = text(assistant?.id) ?? text(frame.uuid) ?? "claude";
     const content = Array.isArray(assistant?.content) ? assistant.content : [];
     const events: AgentEvent[] = [];
-    content.forEach((rawBlock, index) => {
+    // Claude Code sends each content block of a message as its own assistant frame, so a block's
+    // position here can differ from the index it streamed under (a reply after thinking streams as
+    // block 1 but arrives alone as block 0). Match it to the streamed block of the same type instead,
+    // or the reply would show twice.
+    const streamed = messageId === state.streamMessageId ? state.streamBlocks : undefined;
+    const streamIndex = (type: string, fallback: number): number => {
+      const match = streamed?.find((candidate) => !candidate.claimed && candidate.type === type);
+      if (!match) return fallback;
+      match.claimed = true;
+      return match.index;
+    };
+    content.forEach((rawBlock, position) => {
       const block = object(rawBlock);
       if (!block) return;
+      const index = streamIndex(text(block.type) ?? "", position);
       // Subagent text only arrives with forwardSubagentText; never mix it
       // into the main reply if a future SDK starts forwarding it by default.
       if (subagent && (block.type === "text" || block.type === "thinking")) return;
@@ -210,7 +243,10 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
         const name = text(block.name) ?? "Tool";
         const input = object(block.input) ?? {};
         state.tools.set(itemId, { name, displayName: toolDisplayName(name), startedAt: now });
-        if (name === "Bash") {
+        if (name === "TodoWrite") {
+          // The room shows the list itself as a checklist, not a "Todo Write" step. A subagent's list is its own business.
+          if (!subagent) events.push({ type: "plan.updated", threadId, turnId, items: claudeTodoItems(input) });
+        } else if (name === "Bash") {
           const cwd = text(input.cwd);
           events.push({ type: "command.started", threadId, turnId, itemId, command: text(input.command) ?? safePreview(input), ...(cwd ? { cwd } : {}) });
         } else {
@@ -234,7 +270,9 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
       if (!tool) continue;
       const output = safePreview(block.content ?? frame.tool_use_result);
       const failed = block.is_error === true;
-      if (tool.name === "Bash") {
+      if (tool.name === "TodoWrite") {
+        // Nothing to show: the checklist was updated when the call was made.
+      } else if (tool.name === "Bash") {
         if (output) events.push({ type: "command.output", threadId, turnId, itemId, text: output });
         const result = object(frame.tool_use_result);
         const exitCode = number(result?.exitCode) ?? number(result?.exit_code) ?? (failed ? 1 : 0);
@@ -351,7 +389,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
   };
 
   constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
@@ -444,7 +482,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       provider: "claude", displayName: "Claude", models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort && selectedEffort !== "none" ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true },
+      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
@@ -549,6 +587,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
 
+  /** The same measurement as Claude Code's /context, against the window that triggers auto-compaction. */
+  private async reportContextUsage(threadId: string): Promise<void> {
+    const query = this.query;
+    if (!query || typeof query.getContextUsage !== "function") return;
+    try {
+      const usage = await query.getContextUsage();
+      const windowTokens = usage.rawMaxTokens || usage.maxTokens;
+      if (this.stopped || !(windowTokens > 0) || !(usage.totalTokens >= 0)) return;
+      this.eventQueue.push({ type: "context.usage", threadId, usedTokens: usage.totalTokens, windowTokens });
+    } catch {
+      // Older Claude Code versions don't answer this; the meter simply stays hidden.
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -586,6 +638,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             this.cancelPending("Turn completed before the request was answered");
           }
           this.eventQueue.push(event);
+          if (event.type === "turn.completed") void this.reportContextUsage(event.threadId);
         }
       }
     } catch (error) {

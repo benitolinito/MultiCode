@@ -1,0 +1,277 @@
+import {
+  ParticipantSession,
+  newRejoinIdentity,
+  SessionKeyError,
+  keepAlive,
+  maxPipeFrameBytes,
+  roomContentKeys,
+  sessionKey,
+  type ParsedInvite,
+  type ParticipantControl,
+  type ParticipantHelloFields,
+  type RoomClientMessage,
+  type RoomServerMessage,
+} from "@multicode/protocol";
+import WebSocket from "ws";
+
+/**
+ * A participant's connection to a room, shared by the terminal and VS Code
+ * clients.
+ *
+ * It opens the relay (or direct host) socket, runs the end-to-end encrypted
+ * handshake, and hands each room message to `onMessage` in order. A dropped
+ * connection is retried with a fresh session until the room is gone for good
+ * (wrong secret, room ended, relay refusal), which is reported once through
+ * `onFatal`, after which the client stays closed.
+ */
+
+export type RoomClientStatus = "connecting" | "connected" | "reconnecting" | "closed";
+
+/** Something the relay or the connection said that is not a room message. */
+export type RoomClientNotice =
+  /** `waitMs`: how long the relay keeps the room open for the host, when it says. */
+  | { kind: "host-away"; waitMs?: number }
+  | { kind: "host-back" }
+  /** A relay error or close reason that reconnecting may fix. Repeats are suppressed until the next admission. */
+  | { kind: "error"; message: string };
+
+export interface RoomClientOptions {
+  invite: ParsedInvite;
+  hello: ParticipantHelloFields;
+  /** Each room message, in order. A returned promise is awaited before the next message is handled. */
+  onMessage: (message: RoomServerMessage, frameBytes: number) => void | Promise<void>;
+  onStatus?: (status: RoomClientStatus) => void;
+  onNotice?: (notice: RoomClientNotice) => void;
+  /** The room cannot be reached again. The client has already closed. */
+  onFatal?: (message: string) => void | Promise<void>;
+  /** `onMessage` threw or rejected. The connection carries on. */
+  onError?: (error: Error) => void;
+  onDiagnostic?: (event: string, details: Record<string, unknown>) => void;
+  reconnectDelayMs?: number;
+}
+
+export const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
+
+/** Close reasons from the relay or host that retrying cannot fix. */
+const fatalCloseReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
+
+const routineCloseReason = /^(The host reconnected|Replaced by a newer connection)/;
+
+export function isFatalCloseReason(reason: string): boolean {
+  return fatalCloseReason.test(reason);
+}
+
+export class RoomClient {
+  /** Keys for previews and workspace checkpoints the host sends inside the session. */
+  readonly contentKeys: { content: Buffer; checkpoint: Buffer };
+  private readonly key: Buffer;
+  private socket: WebSocket | undefined;
+  private session: ParticipantSession | undefined;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped whenever the socket is replaced or closed, so frames from an old socket are dropped. */
+  private generation = 0;
+  private receiveTail: Promise<void> = Promise.resolve();
+  private lastNotice = "";
+  private stopped = false;
+  private started = false;
+
+  /** Kept across reconnects, so the host gives back the same participant and roles. */
+  private readonly hello: ParticipantHelloFields;
+  /** The room run and the last conversation message seen, so a reconnect asks only for what it missed. */
+  private historyEpoch: string | undefined;
+  private historySeq = 0;
+
+  constructor(private readonly options: RoomClientOptions) {
+    this.hello = { ...options.hello, rejoin: options.hello.rejoin ?? newRejoinIdentity() };
+    this.key = sessionKey(options.invite.secret, options.invite.code);
+    this.contentKeys = roomContentKeys(options.invite.secret, options.invite.code);
+  }
+
+  get code(): string { return this.options.invite.code; }
+
+  /** True once the host has admitted the current connection. */
+  get admitted(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN && Boolean(this.session?.accepted);
+  }
+
+  get closed(): boolean { return this.stopped; }
+
+  start(): void {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    this.open("connecting");
+  }
+
+  /** Leave the room. No reconnects follow, and no further callbacks are made. */
+  close(reason = "Participant left"): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.dropSocket(reason);
+    this.options.onStatus?.("closed");
+  }
+
+  /** Seal and send a message to the host. False until the host has admitted this connection. */
+  send(message: RoomClientMessage): boolean {
+    const socket = this.socket;
+    const session = this.session;
+    if (!socket || socket.readyState !== WebSocket.OPEN || !session?.accepted) return false;
+    socket.send(session.seal(message));
+    return true;
+  }
+
+  private open(status: "connecting" | "reconnecting"): void {
+    if (this.stopped) return;
+    this.options.onStatus?.(status);
+    const generation = ++this.generation;
+    const history = this.historyEpoch ? { epoch: this.historyEpoch, after: this.historySeq } : {};
+    const session = new ParticipantSession(this.key, { ...this.hello, history });
+    const socket = new WebSocket(this.options.invite.joinUrl, { maxPayload: maxPipeFrameBytes });
+    socket.binaryType = "nodebuffer";
+    this.socket = socket;
+    this.session = session;
+
+    socket.on("open", () => {
+      if (this.socket !== socket) return;
+      keepAlive(socket);
+      this.diagnostic("connection.opened", { room: this.code, role: this.options.hello.requestedRole });
+    });
+    socket.on("message", (data, isBinary) => {
+      const bytes = rawBytes(data);
+      this.receiveTail = this.receiveTail
+        .then(async () => {
+          // Frames that arrived just before the socket closed (often the reason it closed) still count.
+          if (this.generation !== generation) return;
+          if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
+          else await this.receiveControl(bytes.toString("utf8"));
+        })
+        .catch((error: unknown) => this.options.onError?.(error instanceof Error ? error : new Error(String(error))));
+    });
+    socket.on("close", (code, reasonBytes) => {
+      if (this.socket !== socket) return;
+      this.socket = undefined;
+      this.session = undefined;
+      const reason = reasonBytes.toString().slice(0, 200);
+      const fatal = Boolean(reason) && isFatalCloseReason(reason);
+      this.diagnostic("connection.closed", { code, reason, fatal, reconnecting: !this.stopped && !fatal });
+      if (this.stopped) return;
+      if (fatal) {
+        this.receiveTail = this.receiveTail.then(() => this.fatal(reason));
+        return;
+      }
+      // Reconnects the host asks for (to catch up, or because a newer connection took over) aren't errors.
+      if (reason && !routineCloseReason.test(reason)) this.notice({ kind: "error", message: reason });
+      this.options.onStatus?.("reconnecting");
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = undefined;
+        this.open("reconnecting");
+      }, this.options.reconnectDelayMs ?? 5_000);
+    });
+    socket.on("error", (error) => {
+      if (this.socket !== socket) return;
+      this.diagnostic("connection.error", { message: error.message });
+    });
+  }
+
+  private dropSocket(reason: string): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    const socket = this.socket;
+    this.generation += 1;
+    this.socket = undefined;
+    this.session = undefined;
+    if (socket && socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) socket.close(1000, reason);
+  }
+
+  /** A sealed frame from the host, by way of the relay. */
+  private async receiveFrame(socket: WebSocket, session: ParticipantSession, generation: number, bytes: Buffer): Promise<void> {
+    const wasAccepted = session.accepted;
+    let result: ReturnType<ParticipantSession["receive"]>;
+    try {
+      result = session.receive(bytes);
+    } catch (error) {
+      // Before admission a frame we cannot open means the invite holds the wrong secret.
+      // Afterwards the key is known good, so treat it as a damaged frame and drop it.
+      if (error instanceof SessionKeyError && !wasAccepted) {
+        this.diagnostic("session.key_mismatch", {});
+        await this.fatal(wrongSecretMessage);
+        return;
+      }
+      throw error;
+    }
+    if (result.reply && socket.readyState === WebSocket.OPEN) socket.send(result.reply);
+    if (!wasAccepted && session.accepted) {
+      this.lastNotice = "";
+      this.options.onStatus?.("connected");
+      this.diagnostic("session.accepted", { room: this.code });
+    }
+    for (const message of result.messages) {
+      if (this.generation !== generation) return;
+      if (message.type === "room.error" && message.fatal) {
+        await this.fatal(message.message);
+        return;
+      }
+      this.trackHistory(message);
+      await this.options.onMessage(message, bytes.byteLength);
+    }
+  }
+
+  private trackHistory(message: RoomServerMessage): void {
+    if (message.type === "room.welcome" && message.epoch && message.epoch !== this.historyEpoch) {
+      this.historyEpoch = message.epoch;
+      this.historySeq = 0;
+    }
+    const seqs = message.type === "room.history" ? message.entries.map((entry) => entry.seq) : [message.seq ?? 0];
+    this.historySeq = Math.max(this.historySeq, ...seqs);
+  }
+
+  /** A plaintext notice from the relay itself. */
+  private async receiveControl(raw: string): Promise<void> {
+    let control: ParticipantControl;
+    try {
+      control = JSON.parse(raw) as ParticipantControl;
+    } catch {
+      this.diagnostic("relay.control_invalid", { bytes: raw.length });
+      return;
+    }
+    if (control.t === "host") {
+      this.diagnostic("relay.host_status", { status: control.status });
+      this.options.onNotice?.(control.status === "away" ? { kind: "host-away", ...(typeof control.waitMs === "number" && control.waitMs > 0 ? { waitMs: control.waitMs } : {}) } : { kind: "host-back" });
+      return;
+    }
+    if (control.t === "error") {
+      if (control.fatal) {
+        await this.fatal(control.message);
+        return;
+      }
+      this.diagnostic("relay.error", { message: control.message });
+      this.notice({ kind: "error", message: control.message });
+    }
+  }
+
+  private notice(notice: Extract<RoomClientNotice, { kind: "error" }>): void {
+    if (notice.message === this.lastNotice) return;
+    this.lastNotice = notice.message;
+    this.options.onNotice?.(notice);
+  }
+
+  private async fatal(message: string): Promise<void> {
+    if (this.stopped) return;
+    this.diagnostic("connection.fatal", { message });
+    this.close("Room ended");
+    try {
+      await this.options.onFatal?.(message);
+    } catch (error) {
+      this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private diagnostic(event: string, details: Record<string, unknown>): void {
+    this.options.onDiagnostic?.(event, details);
+  }
+}
+
+function rawBytes(data: WebSocket.RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
+  return Buffer.from(data);
+}

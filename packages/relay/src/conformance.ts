@@ -112,7 +112,8 @@ export function relayConformance(start: StartRelay): void {
     const aliceConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
 
     host.socket.terminate();
-    expect(await alice.control("host")).toEqual({ t: "host", status: "away" });
+    // Participants are told how long the room will wait for its host.
+    expect(await alice.control("host")).toMatchObject({ t: "host", status: "away", waitMs: expect.any(Number) });
     alice.socket.send(bytes(1));
     expect(await alice.control("error")).toMatchObject({ message: expect.stringMatching(/reconnecting/) });
 

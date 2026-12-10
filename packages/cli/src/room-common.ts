@@ -13,7 +13,7 @@ import {
 } from "@multicode/workspace";
 import { type AgentLaunchOptions } from "./agent.js";
 import { err, out } from "./output.js";
-import { decodeUiInput, uiEventsEnabled } from "./ui-events.js";
+import { decodeUiInput, emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 
 export const execFileAsync = promisify(execFile);
 export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? publicRelayUrl;
@@ -57,6 +57,7 @@ export async function prepareHostedWorkspace(roomId: string): Promise<DirectHost
   });
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
+  emitSessionStatus({ kind: "workspace", path: room.workspacePath, sessionId: room.roomId });
   return room;
 }
 

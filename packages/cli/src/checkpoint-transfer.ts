@@ -1,20 +1,8 @@
-import { createHash, hkdfSync } from "node:crypto";
+import { createHash } from "node:crypto";
 import { checkpointChunkBytes, type WorkspaceCheckpoint, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 
-/** Keys and framing for sending workspace checkpoints and previews to participants. */
-
-export interface EncryptedContentPayload {
-  file: string;
-  nonce: string;
-  tag: string;
-  ciphertext: string;
-}
-
-/** The key participants use to decrypt workspace checkpoint bundles. */
-export function transportKey(secret: string, roomCode: string): Buffer {
-  return Buffer.from(hkdfSync("sha256", Buffer.from(secret, "base64url"), Buffer.from(roomCode.replace(/-/g, "").toUpperCase()), Buffer.from("multicode/v2/transport"), 32));
-}
+/** Framing for sending workspace checkpoints to participants. */
 
 export function encryptedWorkspaceCheckpoint(key: Buffer, checkpoint: WorkspaceCheckpoint): WorkspaceCheckpoint {
   const encrypted = encryptWorkspaceCheckpointBundle(key, checkpoint.sequence, Buffer.from(checkpoint.bundle, "base64"));

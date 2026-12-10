@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, roomJoinUrl, sessionKey, type AgentConfig, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, newRejoinIdentity, roomJoinUrl, sessionKey, type AgentConfig, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -24,8 +24,8 @@ class Client {
   closed: Promise<{ code: number; reason: string }>;
   private readonly session: ParticipantSession;
 
-  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }) {
-    this.session = new ParticipantSession(key, { name, ...(role ? { requestedRole: role } : {}), ...(author ? { author } : {}) });
+  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}) {
+    this.session = new ParticipantSession(key, { name, ...(role ? { requestedRole: role } : {}), ...(author ? { author } : {}), ...extra });
     socket.on("message", (data, isBinary) => {
       if (!isBinary) { this.notices.push(JSON.parse(data.toString()) as unknown); return; }
       const { reply, messages } = this.session.receive(new Uint8Array(data as Buffer));
@@ -35,11 +35,13 @@ class Client {
     this.closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
   }
 
-  static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }): Promise<Client> {
+  welcome!: Promise<Extract<RoomServerMessage, { type: "room.welcome" }>>;
+
+  static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}): Promise<Client> {
     const socket = new WebSocket(url);
-    const client = new Client(socket, key, name, role, author);
+    const client = new Client(socket, key, name, role, author, extra);
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
-    await client.next("room.welcome");
+    client.welcome = Promise.resolve(await client.next("room.welcome"));
     return client;
   }
 
@@ -94,14 +96,64 @@ describe("RoomHost over the relay", () => {
     const { calls, options, finishTurn } = callbacks();
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options });
     room.publishAgentConfig(agentConfig);
-    const join = async (name: string, role?: "viewer", author?: { name: string; email: string }) => {
-      const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author);
+    transport.onResumed(() => room.resync());
+    const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}) => {
+      const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author, extra);
       cleanups.push(() => client.socket.terminate());
       return client;
     };
     cleanups.push(() => relay.close(), () => transport.close());
     return { relay, relayUrl, code, key, transport, room, calls, finishTurn, join };
   }
+
+  it("gives a returning participant back its ID and roles, and retires its old connection", async () => {
+    const { room, join } = await setUp();
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity });
+    const { selfId } = await grace.welcome;
+    room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer"]);
+    await grace.next("participant.capabilities");
+
+    // A reconnect while the old socket still looks alive to the host.
+    const again = await join("Grace", undefined, undefined, { rejoin: identity });
+    expect((await again.welcome).selfId).toBe(selfId);
+    expect((await again.welcome).participants.filter((participant) => participant.name === "Grace")).toEqual([expect.objectContaining({ id: selfId, capabilities: ["viewer", "prompter", "reviewer"] })]);
+    expect((await grace.closed).reason).toBe("Replaced by a newer connection");
+    expect(room.participants().map((participant) => participant.id)).toEqual([selfId]);
+
+    // Someone else, or the same name without the key, starts from the default roles.
+    const stranger = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity() });
+    expect((await stranger.welcome).selfId).not.toBe(selfId);
+    expect(room.participants().find((participant) => participant.id === (selfId))?.capabilities).toContain("reviewer");
+    expect(room.participants().find((participant) => participant.id !== selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+  });
+
+  it("replays the conversation to a late joiner, and only the gap to a reconnect", async () => {
+    const { room, join } = await setUp();
+    room.submitHostPrompt("Fix the parser");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    room.publishAgentEvent({ type: "agent.message.delta", threadId: "t", turnId: "turn-1", itemId: "m1", text: "Look" });
+    room.publishAgentEvent({ type: "agent.message.completed", threadId: "t", turnId: "turn-1", itemId: "m1", text: "Looking now" });
+
+    // A client that predates history gets none.
+    const old = await join("Old");
+    expect((await old.welcome).history).toBeUndefined();
+
+    const grace = await join("Grace", undefined, undefined, { history: {} });
+    const welcome = await grace.welcome;
+    expect(welcome).toMatchObject({ history: true, epoch: expect.any(String) });
+    const history = await grace.next("room.history");
+    expect(history.done).toBe(true);
+    expect(history.entries.map((entry) => entry.message.type === "agent.event" ? entry.message.event.type : entry.message.type)).toEqual(["prompt.started", "turn.started", "agent.message.completed"]);
+    const lastSeen = Math.max(...history.entries.map((entry) => entry.seq));
+
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    expect((await grace.next("agent.event", (message) => message.event.type === "turn.completed")).seq).toBe(lastSeen + 1);
+    const missed = await join("Grace", undefined, undefined, { history: { epoch: welcome.epoch as string, after: lastSeen } });
+    expect((await missed.next("room.history")).entries.map((entry) => entry.seq)).toEqual([lastSeen + 1]);
+    const stale = await join("Lin", undefined, undefined, { history: { epoch: "another-run", after: lastSeen } });
+    expect((await stale.next("room.history")).entries).toHaveLength(4);
+  });
 
   it("charges each turn's usage to whoever prompted it and enforces the prompt limit", async () => {
     const { room, finishTurn, join } = await setUp();
@@ -203,12 +255,26 @@ describe("RoomHost over the relay", () => {
     expect(await outsiderClosed).toMatch(/Invalid room key/);
     expect(room.participants()).toHaveLength(0);
 
-    const grace = await join("Grace");
+    const identity = newRejoinIdentity();
+    const older = await join("Lin");
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity, history: {} });
+    const { selfId, epoch } = await grace.welcome;
+    room.submitHostPrompt("Before the drop");
+    const before = await grace.next("prompt.started");
     // Drop the host's relay link; the transport resumes and the room carries on.
     (transport as unknown as { socket: WebSocket }).socket.terminate();
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
     await vi.waitFor(() => expect(transport.connected).toBe(true), { timeout: 5_000 });
-    grace.send({ type: "prompt.submit", promptId: "p9", text: "Still here?" });
-    expect((await grace.next("prompt.started")).prompt.text).toBe("Still here?");
+    // Participants are asked to reconnect, and get back exactly what they missed while the host was away.
+    expect((await grace.closed).reason).toBe("The host reconnected; catching you up");
+    // A client that can't catch up from history stays connected and gets the backlog instead.
+    await older.next("agent.event", (message) => message.event.type === "turn.started");
+    expect(older.socket.readyState).toBe(WebSocket.OPEN);
+    const back = await join("Grace", undefined, undefined, { rejoin: identity, history: { epoch: epoch as string, after: before.seq as number } });
+    expect((await back.welcome).selfId).toBe(selfId);
+    expect((await back.next("room.history")).entries.map((entry) => entry.message.type === "agent.event" && entry.message.event.type)).toEqual(["turn.started"]);
+    back.send({ type: "prompt.submit", promptId: "p9", text: "Still here?" });
+    await back.next("prompt.queued", (message) => message.prompt.text === "Still here?");
   });
 });
 

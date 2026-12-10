@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { parseWorkspaceFileReference } from "./file-link.js";
+import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
+
+describe("selectionLines", () => {
+  const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
+  it("names the selected lines the way Claude Code mentions do", () => {
+    expect(selectionLines(at(9, 19, 4))).toBe("L10-20");
+    expect(selectionLines(at(4, 4, 7))).toBe("L5");
+    // Whole lines selected by dragging to the start of the next line.
+    expect(selectionLines(at(9, 12, 0))).toBe("L10-12");
+    expect(selectionLines(at(3, 3, 0, true))).toBeUndefined();
+  });
+});
 
 describe("parseWorkspaceFileReference", () => {
   it("accepts repository-relative paths and source locations", () => {

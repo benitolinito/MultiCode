@@ -1,4 +1,4 @@
-import { ClaudeAgentAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
+import { ClaudeAgentAdapter, CodexAppServerAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -18,7 +18,7 @@ import {
   type ClaudeAuthMode,
 } from "./claude-auth.js";
 import { uiEventsEnabled } from "./ui-events.js";
-import { readLastClaudeSession, recordClaudeSession } from "./claude-session.js";
+import { readLastAgentSession, recordAgentSession } from "./agent-session.js";
 import { err, out } from "./output.js";
 
 export function agentProvider(value: string): AgentProvider {
@@ -36,21 +36,25 @@ export interface AgentLaunchOptions {
   claudeAuth?: string;
   claudeMode?: string;
   claudeProjectSettings?: boolean;
+  /** Continue the agent's previous conversation in this workspace. */
+  resume?: boolean;
+  /** The older spelling of `resume`, from when only Claude could. */
   resumeClaude?: boolean;
 }
 
 export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdapter> {
   const provider = agentProvider(options.agent);
   const executable = agentExecutable(provider, options.agentExecutable);
-  if (provider !== "claude") {
-    if (options.claudeMode || options.claudeProjectSettings || options.resumeClaude) throw new Error("--claude-mode, --claude-project-settings, and --resume-claude require --agent claude");
-    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env } });
-  }
   let resumeSessionId: string | undefined;
-  if (options.resumeClaude) {
-    resumeSessionId = await readLastClaudeSession(process.cwd());
-    if (resumeSessionId) console.log(out.success(`${out.label("Resuming Claude conversation")} ${out.muted(resumeSessionId)}`));
-    else console.log(out.muted("No previous Claude conversation for this workspace; starting a new one."));
+  if (options.resume || options.resumeClaude) {
+    const name = provider === "claude" ? "Claude" : "Codex";
+    resumeSessionId = await readLastAgentSession(provider, process.cwd());
+    if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
+    else console.log(out.muted(`No previous ${name} conversation for this workspace; starting a new one.`));
+  }
+  if (provider !== "claude") {
+    if (options.claudeMode || options.claudeProjectSettings) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
+    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   return createAgentAdapter({
     provider,
@@ -64,11 +68,12 @@ export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdap
   });
 }
 
-/** Records a started Claude conversation so `--resume-claude` can continue it. */
+/** Records a started conversation so `--resume` can continue it. */
 export async function rememberAgentSession(adapter: AgentAdapter, threadId: string): Promise<void> {
-  if (!(adapter instanceof ClaudeAgentAdapter)) return;
-  await recordClaudeSession(process.cwd(), threadId).catch((error: unknown) => {
-    console.error(err.warning(`Could not record the Claude conversation for --resume-claude: ${error instanceof Error ? error.message : String(error)}`));
+  const provider = adapter instanceof ClaudeAgentAdapter ? "claude" : adapter instanceof CodexAppServerAdapter ? "codex" : undefined;
+  if (!provider) return;
+  await recordAgentSession(provider, process.cwd(), threadId).catch((error: unknown) => {
+    console.error(err.warning(`Could not record the conversation for --resume: ${error instanceof Error ? error.message : String(error)}`));
   });
 }
 

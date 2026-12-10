@@ -8,7 +8,10 @@
     "types": ["node", "vscode"]
   },
   "references": [
+    { "path": "../../packages/protocol" },
+    { "path": "../../packages/room-client" },
     { "path": "../../packages/workspace" }
   ],
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/webview/**"]
 }

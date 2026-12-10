@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
 import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, shellCommand, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
@@ -13,6 +13,51 @@ function hosting(): SessionState {
 }
 
 describe("session model", () => {
+  it("trusts the welcome over a replayed turn that never finished", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
+    let state = room(initialSession(), welcome, 100_000);
+    state = room(state, { type: "room.history", epoch: "epoch-1", done: true, entries: [{ seq: 1, at: 1_000, message: { type: "prompt.started", prompt: prompt("Fix the tests") } }] }, 100_000);
+    expect(state.activePrompt).toBeNull();
+    expect(state.turnStartedAt).toBeUndefined();
+  });
+
+  it("prints a late joiner's history once, timed as it happened", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: prompt("Fix the tests"), queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
+    let state = room(initialSession(), welcome, 100_000);
+    expect(state.transcript.some((item) => item.kind === "prompt")).toBe(false);
+    state = room(state, { type: "room.history", epoch: "epoch-1", done: true, truncated: true, entries: [
+      { seq: 1, at: 1_000, message: { type: "prompt.started", prompt: prompt("Fix the tests") } },
+      { seq: 2, at: 1_000, message: { type: "agent.event", event: { type: "turn.started", ...base } } },
+      { seq: 3, at: 2_000, message: { type: "agent.event", event: { type: "command.started", ...base, itemId: "c", command: "npm test" } } },
+      { seq: 4, at: 3_500, message: { type: "agent.event", event: { type: "command.exited", ...base, itemId: "c", exitCode: 0, output: "ok" } } },
+    ] }, 100_000);
+    expect(state.transcript.filter((item) => item.kind === "prompt")).toHaveLength(1);
+    expect(state.transcript).toEqual(expect.arrayContaining([expect.objectContaining({ text: "Earlier conversation not shown" }), expect.objectContaining({ name: "Shell", durationMs: 1_500 })]));
+  });
+
+  it("keeps the latest context measurement and offers /compact where the agent runs it", () => {
+    let state = hosting();
+    state = agent(state, { type: "context.usage", threadId: "t", usedTokens: 150_000, windowTokens: 200_000 });
+    expect(state.context).toEqual({ usedTokens: 150_000, windowTokens: 200_000 });
+    const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
+    expect(availableCommands({ ...state, agent: claude }).map((command) => command.name)).toContain("/compact");
+    const codex: AgentConfig = { ...claude, provider: "codex", displayName: "Codex" };
+    // A Codex room hosted by an older CLI can't compact; one that says so can.
+    expect(availableCommands({ ...state, agent: codex }).map((command) => command.name)).not.toContain("/compact");
+    expect(availableCommands({ ...state, agent: { ...codex, capabilities: { ...codex.capabilities, compaction: true } } }).map((command) => command.name)).toContain("/compact");
+  });
+
+  it("shows the agent's checklist while it works and keeps it in the transcript when the turn ends", () => {
+    let state = hosting();
+    state = agent(state, { type: "turn.started", ...base });
+    state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
+    state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }] });
+    expect(state.plan).toEqual([{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }]);
+    state = agent(state, { type: "turn.completed", ...base });
+    expect(state.plan).toBeUndefined();
+    expect(state.transcript.slice(-2)).toMatchObject([{ kind: "plan", items: [{ text: "Fix" }, { text: "Test" }] }, { kind: "turn" }]);
+  });
+
   it("turns a prompt, streamed reply, tool call, and turn end into transcript entries", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", prompt: prompt("Fix the tests"), position: 1 });

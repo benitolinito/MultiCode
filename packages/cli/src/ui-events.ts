@@ -1,5 +1,5 @@
 import { Socket } from "node:net";
-import type { AgentConfig, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import { sessionStatusFdEnv, type AgentConfig, type RoomParticipant, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 
 /**
  * The interactive terminal UI runs each room in a child process. The child
@@ -23,20 +23,34 @@ const unrendered = new Set<RoomServerMessage["type"]>([
   "participant.syncing",
 ]);
 
-let channel: Socket | null | undefined;
+/** A write-only socket on the descriptor an environment variable names, or null when there is none. */
+function descriptorChannel(variable: string): () => Socket | null {
+  let channel: Socket | null | undefined;
+  return () => {
+    if (channel !== undefined) return channel;
+    const fd = Number(process.env[variable]);
+    if (!Number.isInteger(fd) || fd <= 2) return (channel = null);
+    try {
+      channel = new Socket({ fd, readable: false, writable: true });
+      channel.on("error", () => { channel = null; });
+      channel.unref();
+    } catch {
+      channel = null;
+    }
+    return channel;
+  };
+}
 
-function eventChannel(): Socket | null {
-  if (channel !== undefined) return channel;
-  const fd = Number(process.env[uiEventsFdEnv]);
-  if (!Number.isInteger(fd) || fd <= 2) return (channel = null);
-  try {
-    channel = new Socket({ fd, readable: false, writable: true });
-    channel.on("error", () => { channel = null; });
-    channel.unref();
-  } catch {
-    channel = null;
-  }
-  return channel;
+const eventChannel = descriptorChannel(uiEventsFdEnv);
+const statusChannel = descriptorChannel(sessionStatusFdEnv);
+
+/**
+ * Report the room's state to the program that started this process (see
+ * `sessionStatusFdEnv`). Unlike UI events this changes nothing about what is
+ * printed, so the extension's output channel keeps the full text log.
+ */
+export function emitSessionStatus(event: SessionStatusEvent): void {
+  statusChannel()?.write(`${JSON.stringify(event)}\n`);
 }
 
 /** True in a room started by the interactive UI: room activity is reported as events, not printed. */

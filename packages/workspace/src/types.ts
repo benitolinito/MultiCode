@@ -7,13 +7,6 @@ export interface RepositoryInfo {
   operationInProgress: boolean;
 }
 
-export interface TaskWorktree {
-  roomId: string;
-  branch: string;
-  path: string;
-  baseCommit: string;
-}
-
 export interface RoomWorktrees {
   roomId: string;
   baseCommit: string;

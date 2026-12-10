@@ -1,5 +1,5 @@
 import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -44,6 +44,10 @@ export interface ParticipantView {
   name: string;
   host: boolean;
   synced: boolean;
+  /** Every connection under this name: one person can join from more than one window. */
+  ids: string[];
+  canPrompt: boolean;
+  canReview: boolean;
   /** This is you. */
   self?: boolean;
   /** "4 prompts · 120k tokens · ≈$0.31" */
@@ -74,9 +78,14 @@ export interface ChatSnapshot {
   undoneTurnIds: string[];
   /** Files accepted (staged) since the current turn began. */
   acceptedFiles: string[];
+  /** How full the agent's context window was after the last turn. */
+  context?: { usedTokens: number; windowTokens: number; percentUsed: number };
+  /** The agent's checklist, while it has unfinished items or its turn is still running. */
+  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
 }
 
 const maxTimelineItems = 300;
+const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
 
 function promptView(prompt: QueuedPrompt, selfId?: string) {
   return {
@@ -103,11 +112,15 @@ export class ChatModel {
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
   private readonly turnStartedAt = new Map<string, string>();
   private lastCompletedTurnId: string | undefined;
+  /** What the host says an undo would revert next; undefined when the host predates saying so. */
+  private undoTarget: { turnId: string | null; author?: string } | undefined;
   private readonly undoneTurnIds = new Set<string>();
   private readonly acceptedFiles = new Set<string>();
   private usage: ParticipantUsage[] = [];
   private promptLimit: number | null = null;
   private activePromptStartedAt: number | undefined;
+  private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
+  private context: { usedTokens: number; windowTokens: number } | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
@@ -125,10 +138,13 @@ export class ChatModel {
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
     this.lastCompletedTurnId = undefined;
+    this.undoTarget = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.timeline.splice(0);
-    this.add("system", mode === "host" ? "Starting a shared agent room…" : "Joining the shared agent room…");
+    this.add("system", startingLine[mode]);
   }
 
   ready(roomLabel: string): void {
@@ -154,8 +170,11 @@ export class ChatModel {
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
     this.lastCompletedTurnId = undefined;
+    this.undoTarget = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.add("system", message);
   }
 
@@ -175,8 +194,11 @@ export class ChatModel {
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
     this.lastCompletedTurnId = undefined;
+    this.undoTarget = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
+    this.plan = undefined;
+    this.context = undefined;
     this.timeline.splice(0);
   }
 
@@ -193,8 +215,23 @@ export class ChatModel {
     this.handleWorkspaceDiff({ ...diff, revision: `${turnId}:${revision}` }, turnId);
   }
 
+  /** While replaying history, the time the replayed message was first sent. */
+  private clock: number | undefined;
+  /** The welcome's word on what is running, which the end of a history replay must agree with. */
+  private replayAuthority: { prompt: QueuedPrompt | undefined; startedAt: number | undefined } | undefined;
+  private now(): number { return this.clock ?? Date.now(); }
+  private nowIso(): string { return new Date(this.now()).toISOString(); }
+
   handle(message: RoomServerMessage): void {
     switch (message.type) {
+      case "room.history":
+        if (message.truncated) this.add("system", "Earlier conversation not shown");
+        for (const entry of message.entries) {
+          this.clock = entry.at;
+          try { this.handle(entry.message); } finally { this.clock = undefined; }
+        }
+        if (message.done) this.settleReplay();
+        break;
       case "room.welcome":
         this.connection = "connected";
         this.roomId = message.roomId;
@@ -208,9 +245,11 @@ export class ChatModel {
         this.usage = message.usage ?? [];
         this.promptLimit = message.promptLimit ?? null;
         this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
-        if (message.activePrompt) this.addPrompt(message.activePrompt);
-        if (message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
-        this.add("system", `Connected to room ${message.roomId}`);
+        this.replayAuthority = message.history ? { prompt: message.activePrompt ?? undefined, startedAt: this.activePromptStartedAt } : undefined;
+        // With history, the prompt and diff arrive in order inside it.
+        if (message.activePrompt && !message.history) this.addPrompt(message.activePrompt);
+        if (message.latestDiff && !message.history) this.handleWorkspaceDiff(message.latestDiff);
+        this.replaceStartingLine(`Connected to room ${message.roomId}`);
         if (this.promptLimit) this.add("system", `Each participant can run ${promptCount(this.promptLimit)} in this room`);
         break;
       case "room.usage": {
@@ -270,7 +309,7 @@ export class ChatModel {
       case "prompt.started":
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
         this.activePrompt = message.prompt;
-        this.activePromptStartedAt = Date.now();
+        this.activePromptStartedAt = this.now();
         this.addPrompt(message.prompt);
         break;
       case "agent.config":
@@ -294,6 +333,32 @@ export class ChatModel {
         this.addError(message.message);
         break;
     }
+  }
+
+  /**
+   * Replayed history can leave a turn looking unfinished (a prompt that failed
+   * to start, an agent that exited mid-turn). What the host said is running
+   * wins; the replay only supplies its start time and its place in the timeline.
+   */
+  private settleReplay(): void {
+    const authority = this.replayAuthority;
+    this.replayAuthority = undefined;
+    if (!authority) return;
+    const replayedStart = this.activePrompt?.promptId === authority.prompt?.promptId ? this.activePromptStartedAt : undefined;
+    this.activePrompt = authority.prompt;
+    this.activePromptStartedAt = authority.prompt ? replayedStart ?? authority.startedAt : undefined;
+    if (authority.prompt) this.addPrompt(authority.prompt);
+    else this.turnStartedAt.clear();
+  }
+
+  private undoableTurnId(): string | undefined {
+    if (this.undoTarget) return this.undoTarget.turnId ?? undefined;
+    return this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) ? this.lastCompletedTurnId : undefined;
+  }
+
+  /** Who prompted the turn an undo would revert, when the host says. */
+  undoAuthor(turnId: string): string | undefined {
+    return this.undoTarget?.turnId === turnId ? this.undoTarget.author : undefined;
   }
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
@@ -333,12 +398,17 @@ export class ChatModel {
         name: participant.name,
         host,
         synced: Boolean(current?.synced || participant.synced),
+        ids: [...(current?.ids ?? []), participant.id],
+        canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
+        canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
         ...(key === selfName ? { self: true } : {}),
         ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
       });
     }
     const totals = usageTotals(this.usage);
     const usageBadge = this.usageBadge(selfName, totals);
+    const plan = this.planView();
+    const undoable = this.turnStartedAt.size === 0 ? this.undoableTurnId() : undefined;
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
@@ -361,10 +431,20 @@ export class ChatModel {
       canApprove: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("reviewer")),
       canManageQueue: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter")),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
-      ...(this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) && this.turnStartedAt.size === 0 ? { undoableTurnId: this.lastCompletedTurnId } : {}),
+      ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...this.undoneTurnIds],
       acceptedFiles: [...this.acceptedFiles],
+      ...(plan ? { plan } : {}),
+      ...(this.context ? { context: { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } } : {}),
     };
+  }
+
+  private planView(): ChatSnapshot["plan"] {
+    if (!this.plan?.items.length) return undefined;
+    const running = this.turnStartedAt.has(this.plan.turnId);
+    // A finished list is done with once its turn ends, as in Claude Code.
+    if (!running && this.plan.items.every((item) => item.status === "completed")) return undefined;
+    return { turnId: this.plan.turnId, items: this.plan.items.map((item) => ({ ...item })), ...(this.plan.explanation ? { explanation: this.plan.explanation } : {}), running };
   }
 
   private cloneAgentConfig(config: AgentConfig): AgentConfig {
@@ -375,6 +455,12 @@ export class ChatModel {
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
       })),
     };
+  }
+
+  /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
+  private replaceStartingLine(text: string): void {
+    const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
+    if (starting) starting.text = text; else this.add("system", text);
   }
 
   private addError(message: string): void {
@@ -400,6 +486,8 @@ export class ChatModel {
     const files = diff.files?.map((file) => ({ ...file })) ?? [];
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
+    // A report that nothing changed isn't worth an empty "Workspace changes" card.
+    if (!existed && !files.length && !diff.text?.trim()) return;
     this.upsert(
       id,
       "diff",
@@ -463,6 +551,12 @@ export class ChatModel {
       case "agent.message.completed":
         this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
         break;
+      case "context.usage":
+        if (event.windowTokens > 0) this.context = { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens };
+        break;
+      case "plan.updated":
+        this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
+        break;
       case "command.started": {
         const startedAt = this.turnStartedAt.get(event.turnId);
         this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, {
@@ -478,7 +572,7 @@ export class ChatModel {
       case "command.exited":
         {
           const current = this.find(`command:${event.itemId}`);
-          const finishedAt = new Date().toISOString();
+          const finishedAt = this.nowIso();
           this.upsert(
             `command:${event.itemId}`,
             "command",
@@ -504,7 +598,7 @@ export class ChatModel {
         this.append(`tool:${event.itemId}`, "command", event.text, undefined, "running");
         break;
       case "tool.completed": {
-        const current = this.find(`tool:${event.itemId}`); const finishedAt = new Date().toISOString();
+        const current = this.find(`tool:${event.itemId}`); const finishedAt = this.nowIso();
         this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
         break;
       }
@@ -530,13 +624,16 @@ export class ChatModel {
         break;
       }
       case "input.cancelled": { const current = this.find(`input:${event.requestId}`); if (current) current.status = "cancelled"; break; }
+      case "workspace.undoable":
+        this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
+        break;
       case "turn.completed":
         this.activePrompt = undefined;
         this.lastCompletedTurnId = event.turnId;
         for (const reasoning of this.reasoningItems.values()) {
-          if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: Date.now() });
+          if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
         }
-        this.renderReasoning(event.turnId, new Date().toISOString());
+        this.renderReasoning(event.turnId, this.nowIso());
         this.turnStartedAt.delete(event.turnId);
         break;
       case "workspace.action.applied": {
@@ -563,7 +660,7 @@ export class ChatModel {
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
         break;
       case "turn.started":
-        this.turnStartedAt.set(event.turnId, new Date().toISOString());
+        this.turnStartedAt.set(event.turnId, this.nowIso());
         this.acceptedFiles.clear();
         break;
     }
@@ -576,7 +673,7 @@ export class ChatModel {
 
   private updateReasoning(turnId: string, itemId: string, text: string, completed: boolean): void {
     const current = this.reasoningItems.get(itemId);
-    const now = Date.now();
+    const now = this.now();
     this.reasoningItems.set(itemId, {
       turnId,
       text: completed ? (text || current?.text || "") : `${current?.text ?? ""}${text}`,
@@ -614,7 +711,7 @@ export class ChatModel {
   }
 
   private add(kind: TimelineKind, text: string, title?: string): void {
-    this.upsert(`local:${Date.now()}:${Math.random()}`, kind, text, title);
+    this.upsert(`local:${this.now()}:${Math.random()}`, kind, text, title);
   }
 
   private append(id: string, kind: TimelineKind, text: string, title?: string, status?: string): void {
@@ -678,7 +775,7 @@ export class ChatModel {
       if (metadata) Object.assign(current, metadata);
       return;
     }
-    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? new Date().toISOString(), ...metadata });
+    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? this.nowIso(), ...metadata });
     if (this.timeline.length > maxTimelineItems) this.timeline.splice(0, this.timeline.length - maxTimelineItems);
   }
 }

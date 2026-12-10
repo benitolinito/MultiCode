@@ -2,7 +2,7 @@
   "name": "multicode-vscode",
   "displayName": "MultiCode — Shared Codex & Claude Sessions",
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
-  "version": "0.4.16",
+  "version": "0.4.18",
   "private": true,
   "publisher": "benitolinito1",
   "license": "MIT",
@@ -63,6 +63,7 @@
   ],
   "dependencies": {
     "@multicode/protocol": "0.1.0",
+    "@multicode/room-client": "0.1.0",
     "@multicode/workspace": "0.1.0",
     "markdown-it": "^14.3.0",
     "ws": "^8.18.0"
@@ -172,6 +173,20 @@
         "title": "Add File to Prompt",
         "category": "MultiCode",
         "icon": "$(mention)"
+      },
+      {
+        "command": "multicode.addSelectionToPrompt",
+        "title": "Add Selection to Prompt",
+        "category": "MultiCode",
+        "icon": "$(mention)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "multicode.addSelectionToPrompt",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m",
+        "when": "editorTextFocus && multicode.connected"
       }
     ],
     "menus": {
@@ -208,8 +223,13 @@
       ],
       "editor/context": [
         {
+          "command": "multicode.addSelectionToPrompt",
+          "when": "multicode.connected && editorHasSelection",
+          "group": "multicode@1"
+        },
+        {
           "command": "multicode.addFileToPrompt",
-          "when": "multicode.connected",
+          "when": "multicode.connected && !editorHasSelection",
           "group": "multicode@1"
         }
       ]
@@ -307,7 +327,8 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js && esbuild ../../packages/cli/src/index.ts --bundle --platform=node --format=esm --alias:react-devtools-core=./src/ink-devtools-shim.ts --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/multicode-cli.mjs",
+    "build:webview": "esbuild src/webview/chat.ts --bundle --format=iife --target=es2022 --outfile=dist/webview/chat.js",
+    "bundle": "npm run build:webview && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js && esbuild ../../packages/cli/src/index.ts --bundle --platform=node --format=esm --alias:react-devtools-core=./src/ink-devtools-shim.ts --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/multicode-cli.mjs",
     "package": "npm run bundle && vsce package --no-dependencies",
     "clean": "tsc -b --clean"
   },

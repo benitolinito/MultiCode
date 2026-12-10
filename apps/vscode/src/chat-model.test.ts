@@ -14,6 +14,107 @@ const grace: RoomParticipant = { ...participant, name: "Grace" };
 const roomWithGrace = (extra: object = {}): RoomServerMessage => ({ ...welcome(), participants: [host, grace], ...extra } as RoomServerMessage);
 
 describe("ChatModel", () => {
+  it("rebuilds a late joiner's conversation from history, in order and with the original times", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), activePrompt: prompt, epoch: "epoch-1", history: true } as RoomServerMessage);
+    const at = Date.parse("2026-12-09T10:00:00.000Z");
+    const entry = (seq: number, offset: number, message: object) => ({ seq, at: at + offset, message: message as RoomServerMessage });
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, truncated: true, entries: [
+      entry(4, 0, { type: "prompt.started", prompt }),
+      entry(5, 1_000, { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } }),
+      entry(6, 1_500, { type: "agent.event", event: { type: "agent.reasoning.completed", threadId: "t", turnId: "turn", itemId: "r", text: "Reading the loop" } }),
+      entry(7, 9_000, { type: "agent.event", event: { type: "agent.message.completed", threadId: "t", turnId: "turn", itemId: "m", text: "Found it" } }),
+    ] });
+    const timeline = model.snapshot().timeline;
+    expect(timeline.map((item) => item.kind)).toEqual(["system", "system", "user", "reasoning", "assistant"]);
+    expect(timeline[1]?.text).toBe("Earlier conversation not shown");
+    expect(timeline.find((item) => item.kind === "assistant")?.timestamp).toBe(new Date(at + 9_000).toISOString());
+    expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
+  });
+
+  it("trusts the welcome over a replayed turn that never finished", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), activePrompt: null, epoch: "epoch-1", history: true } as RoomServerMessage);
+    // The prompt started, then failed before the agent ran it: no turn.completed follows.
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+      { seq: 1, at: 1_000, message: { type: "prompt.started", prompt } },
+      { seq: 2, at: 1_100, message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } } },
+      { seq: 3, at: 1_200, message: { type: "room.error", message: "Could not start prompt" } },
+    ] });
+    expect(model.snapshot().activePrompt).toBeUndefined();
+    expect(model.snapshot().timeline.filter((item) => item.kind === "user")).toHaveLength(1);
+  });
+
+  it("offers undo on the turn the host names, and who prompted it", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle({ ...welcome(), selfId: "host" } as RoomServerMessage);
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t1" } });
+    model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" } });
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t2" } });
+    model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t2", status: "completed" } });
+    // A host that predates announcing it: the latest turn.
+    expect(model.snapshot().undoableTurnId).toBe("t2");
+    // t2 changed nothing, so the host names t1.
+    model.handle({ type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Grace" } });
+    expect(model.snapshot().undoableTurnId).toBe("t1");
+    expect(model.undoAuthor("t1")).toBe("Grace");
+    model.handle({ type: "agent.event", event: { type: "workspace.undoable", turnId: null } });
+    expect(model.snapshot().undoableTurnId).toBeUndefined();
+  });
+
+  it("replaces the starting line once the room says hello", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const lines = model.snapshot().timeline.filter((item) => item.kind === "system").map((item) => item.text);
+    expect(lines).toEqual(["Connected to room ABCDE-23456"]);
+  });
+
+  it("reports how full the agent's context is", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    expect(model.snapshot().context).toBeUndefined();
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 120_000, windowTokens: 160_000 } });
+    expect(model.snapshot().context).toEqual({ usedTokens: 120_000, windowTokens: 160_000, percentUsed: 75 });
+    model.stopped();
+    expect(model.snapshot().context).toBeUndefined();
+  });
+
+  it("gives the host each person's connections and roles so it can change them", () => {
+    const model = new ChatModel();
+    model.start("host");
+    const second: RoomParticipant = { ...grace, id: "grace-2", capabilities: ["viewer", "prompter", "reviewer"] };
+    const watcher: RoomParticipant = { ...grace, id: "lin", name: "Lin", capabilities: ["viewer"] };
+    model.handle({ ...welcome(), selfId: "host", participants: [host, grace, second, watcher] } as RoomServerMessage);
+    const people = model.snapshot().participants;
+    expect(people.find((person) => person.name === "Ada")).toMatchObject({ host: true, canPrompt: true, canReview: true, ids: ["host"] });
+    expect(people.find((person) => person.name === "Grace")).toMatchObject({ ids: ["participant", "grace-2"], canPrompt: true, canReview: true });
+    expect(people.find((person) => person.name === "Lin")).toMatchObject({ ids: ["lin"], canPrompt: false, canReview: false });
+    model.handle({ type: "participant.capabilities", participantId: "lin", capabilities: ["viewer", "prompter"] });
+    expect(model.snapshot().participants.find((person) => person.name === "Lin")).toMatchObject({ canPrompt: true, canReview: false });
+  });
+
+  it("keeps the agent's checklist while the turn runs or items remain, and drops a finished one", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const event = (value: object) => model.handle({ type: "agent.event", event: value } as RoomServerMessage);
+    event({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    event({ type: "plan.updated", threadId: "t", turnId: "turn-1", items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
+    expect(model.snapshot().plan).toEqual({ turnId: "turn-1", running: true, items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
+    event({ type: "turn.completed", threadId: "t", turnId: "turn-1" });
+    expect(model.snapshot().plan).toMatchObject({ running: false });
+    event({ type: "turn.started", threadId: "t", turnId: "turn-2" });
+    event({ type: "plan.updated", threadId: "t", turnId: "turn-2", items: [{ text: "Fix", status: "completed" }, { text: "Test", status: "completed" }] });
+    expect(model.snapshot().plan).toMatchObject({ running: true });
+    event({ type: "turn.completed", threadId: "t", turnId: "turn-2" });
+    expect(model.snapshot().plan).toBeUndefined();
+  });
+
   it("shows each person's usage and the room's total, and announces the prompt limit", () => {
     const model = new ChatModel();
     model.start("join");
@@ -81,7 +182,7 @@ describe("ChatModel", () => {
     expect(model.snapshot()).toMatchObject({
       connection: "connected",
       roomId: "ABCDE-23456",
-      participants: [{ name: "Ada", host: true, synced: true }],
+      participants: [{ name: "Ada", host: true, synced: true, ids: ["host", "participant"] }],
     });
   });
 
@@ -96,7 +197,7 @@ describe("ChatModel", () => {
     model.handle({ type: "participant.left", participantId: firstConnection.id, name: firstConnection.name });
     model.handle({ type: "participant.joined", participant: liveConnection });
 
-    expect(model.snapshot().participants).toEqual([
+    expect(model.snapshot().participants).toMatchObject([
       { name: "Ada", host: true, synced: true, self: true },
       { name: "benlin", host: false, synced: true },
     ]);

@@ -12,6 +12,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
+import { planItemStatus } from "@multicode/protocol";
 
 type JsonObject = Record<string, unknown>;
 
@@ -81,6 +82,16 @@ export function codexTokenUsage(params: Record<string, unknown> | undefined, tot
   totals.set(threadId, total);
   const tokens = Math.max(0, total - previous);
   return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(params?.turnId) ?? "", tokens } : undefined;
+}
+
+/** `tokenUsage.last` is the latest model call, so its total is what the context holds now. */
+export function codexContextUsage(params: Record<string, unknown> | undefined): Extract<AgentEvent, { type: "context.usage" }> | undefined {
+  const threadId = string(params?.threadId);
+  const usage = object(params?.tokenUsage);
+  const usedTokens = numberOrNull(object(usage?.last)?.totalTokens);
+  const windowTokens = numberOrNull(usage?.modelContextWindow);
+  if (!threadId || usedTokens === null || !windowTokens || windowTokens <= 0) return undefined;
+  return { type: "context.usage", threadId, usedTokens, windowTokens };
 }
 
 function numberOrNull(value: unknown): number | null {
@@ -170,6 +181,23 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
     };
   }
 
+  if (message.method === "turn/plan/updated" && params) {
+    const steps = Array.isArray(params.plan) ? params.plan : [];
+    const items = steps.flatMap((raw) => {
+      const step = object(raw);
+      const label = string(step?.step)?.trim();
+      return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
+    }).slice(0, 50);
+    const explanation = string(params.explanation)?.trim();
+    return {
+      type: "plan.updated",
+      threadId: string(params.threadId) ?? "",
+      turnId: string(params.turnId) ?? "",
+      items,
+      ...(explanation ? { explanation } : {}),
+    };
+  }
+
   if (message.method === "item/commandExecution/outputDelta" && params) {
     return {
       type: "command.output",
@@ -209,6 +237,13 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
         };
       }
       return undefined;
+    }
+
+    if (item?.type === "contextCompaction") {
+      const base = { threadId: string(params.threadId) ?? "", turnId: string(params.turnId) ?? "", itemId: string(item.id) ?? "", toolName: "compact", displayName: "Compact" };
+      return message.method === "item/started"
+        ? { type: "tool.started", ...base, summary: "Summarizing the conversation to free context" }
+        : { type: "tool.completed", ...base, status: "completed" };
     }
 
     if (item?.type === "commandExecution") {
@@ -255,16 +290,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** Waits for the turn Codex opens itself, such as a compaction. */
+  private turnStartWaiter: ((turnId: string) => void) | undefined;
   /** Each thread's running token total, so usage events carry only what is new. */
   private readonly tokenTotals = new Map<string, number>();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
     models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
   };
 
-  constructor(private readonly executable = "codex", private readonly environment?: NodeJS.ProcessEnv) {}
+  /** `resumeThreadId`: a previous room's thread to continue instead of starting a new one. */
+  constructor(private readonly executable = "codex", private readonly environment?: NodeJS.ProcessEnv, private readonly resumeThreadId?: string) {}
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
@@ -304,26 +342,40 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (!models.length) models = await cachedCodexModels();
 
-    const result = await this.request("thread/start", {
+    let result: JsonObject | undefined;
+    if (this.resumeThreadId) {
+      // The conversation's turns stay in Codex; the room only needs the thread back.
+      result = await this.request("thread/resume", {
+        threadId: this.resumeThreadId,
+        cwd: options.cwd,
+        ...(options.model ? { model: options.model } : {}),
+        excludeTurns: true,
+      }).catch((error: unknown) => {
+        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
+        return undefined;
+      });
+    }
+    result ??= await this.request("thread/start", {
       cwd: options.cwd,
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
     });
     const thread = object(result.thread);
     const threadId = string(thread?.id);
-    if (!threadId) throw new Error("Codex thread/start returned no thread ID");
+    if (!threadId) throw new Error("Codex returned no thread ID");
 
     this.threadId = threadId;
-    const selectedModel = options.model ?? string(thread?.model) ?? models.find((model) => model.isDefault)?.model;
+    // Codex reports the thread's model and effort beside the thread; older versions put them on it.
+    const selectedModel = options.model ?? string(result.model) ?? string(thread?.model) ?? models.find((model) => model.isDefault)?.model;
     const selectedDefinition = models.find((model) => model.model === selectedModel);
-    const selectedEffort = options.effort ?? string(thread?.reasoningEffort) ?? selectedDefinition?.defaultReasoningEffort;
+    const selectedEffort = options.effort ?? string(result.reasoningEffort) ?? string(thread?.reasoningEffort) ?? selectedDefinition?.defaultReasoningEffort;
     this.config = {
       provider: "codex",
       displayName: "Codex",
       models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false },
+      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
@@ -342,6 +394,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.threadId) throw new Error("Codex adapter is not started");
     if (this.activeTurnId) throw new Error("A Codex turn is already active; queue or interrupt it first");
+    if (prompt.text.trim() === "/compact") return this.compact(this.threadId);
 
     const result = await this.request("turn/start", {
       threadId: this.threadId,
@@ -356,6 +409,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
     this.activeTurnId = turnId;
     return { turnId };
+  }
+
+  /** Codex compacts in a turn of its own, which then runs through the room like any other. */
+  private async compact(threadId: string): Promise<{ turnId: string }> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = new Promise<string>((resolve, reject) => {
+      this.turnStartWaiter = resolve;
+      timer = setTimeout(() => reject(new Error("Codex did not start compacting")), 30_000);
+    });
+    // Rejects only through the await below; never let it go unhandled if the request fails first.
+    started.catch(() => undefined);
+    try {
+      await this.request("thread/compact/start", { threadId });
+      // handleLine has already marked the turn active, and cleared it again if it has finished.
+      return { turnId: await started };
+    } finally {
+      clearTimeout(timer);
+      this.turnStartWaiter = undefined;
+    }
   }
 
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
@@ -438,9 +510,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     if (message.method === "turn/completed") this.activeTurnId = undefined;
+    if (message.method === "turn/started" && this.turnStartWaiter) {
+      const turnId = string(object(object(message.params)?.turn)?.id);
+      if (turnId) {
+        this.activeTurnId = turnId;
+        this.turnStartWaiter(turnId);
+        this.turnStartWaiter = undefined;
+      }
+    }
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
       if (usage) this.eventQueue.push(usage);
+      const context = codexContextUsage(object(message.params));
+      if (context) this.eventQueue.push(context);
       return;
     }
     const event = normalizeCodexMessage(message);

@@ -94,6 +94,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # Lets vsce exchange a GitHub OIDC token for a Marketplace token
+      # (Trusted Publishing), so no Personal Access Token is stored.
+      id-token: write
 
     steps:
       - name: Download packaged VSIX
@@ -128,3 +131,19 @@ jobs:
           --title "MultiCode $RELEASE_TAG"
           --generate-notes
           --latest
+
+      # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
+      # Each store is skipped until its token is added as a repository secret.
+      - name: Publish to Open VSX
+        if: steps.release.outputs.exists == 'false'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set; skipping Open VSX."; exit 0; fi
+          npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT"
+
+      - name: Publish to the Visual Studio Marketplace
+        if: steps.release.outputs.exists == 'false'
+        # Authenticates with the Trusted Publishing policy on the benitolinito1
+        # publisher (repository benitolinito/MultiCode, this workflow file).
+        run: npx --yes @vscode/vsce@4.1.1 publish --packagePath release/*.vsix --oidc

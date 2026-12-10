@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CanUseTool, HookCallbackMatcher, ModelInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
+import type { AgentEvent } from "@multicode/protocol";
 import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
@@ -40,6 +41,23 @@ class FakeQuery extends FixtureStream<unknown> {
 }
 
 describe("normalizeClaudeMessage", () => {
+  it("turns TodoWrite into a checklist instead of a tool step", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "m", content: [{ type: "tool_use", id: "todo-1", name: "TodoWrite", input: { todos: [
+      { content: "Read the failing test", status: "completed", activeForm: "Reading the failing test" },
+      { content: "Fix the parser", status: "in_progress", activeForm: "Fixing the parser" },
+      { content: "Run the suite", status: "pending", activeForm: "Run the suite" },
+      { content: "  ", status: "pending" },
+    ] } }] } }, state)).toEqual([{ type: "plan.updated", threadId: "session-1", turnId: "turn-1", items: [
+      { text: "Read the failing test", status: "completed", activeText: "Reading the failing test" },
+      { text: "Fix the parser", status: "in_progress", activeText: "Fixing the parser" },
+      { text: "Run the suite", status: "pending" },
+    ] }]);
+    expect(normalizeClaudeMessage({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "todo-1", content: "Todos updated" }] } }, state)).toEqual([]);
+    // A subagent's own list is not the room's.
+    expect(normalizeClaudeMessage({ type: "assistant", parent_tool_use_id: "task-1", message: { id: "s", content: [{ type: "tool_use", id: "todo-2", name: "TodoWrite", input: { todos: [{ content: "x", status: "pending" }] } }] } }, state)).toEqual([]);
+  });
+
   it("uses stable item IDs so completed text replaces streamed text", () => {
     const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
     normalizeClaudeMessage({ type: "stream_event", session_id: "session-1", event: { type: "message_start", message: { id: "message-1" } } }, state);
@@ -48,6 +66,21 @@ describe("normalizeClaudeMessage", () => {
     ]);
     expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [{ type: "text", text: "Hello" }] } }, state)).toEqual([
       { type: "agent.message.completed", threadId: "session-1", turnId: "turn-1", itemId: "message-1:0", text: "Hello" },
+    ]);
+  });
+
+  it("keeps a reply after thinking as one message when Claude Code sends each block as its own frame", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    const stream = (event: object) => normalizeClaudeMessage({ type: "stream_event", event }, state);
+    stream({ type: "message_start", message: { id: "message-1" } });
+    stream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
+    expect(stream({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Plan" } })).toMatchObject([{ itemId: "message-1:0" }]);
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [{ type: "thinking", thinking: "Plan" }] } }, state)).toMatchObject([{ type: "agent.reasoning.completed", itemId: "message-1:0" }]);
+    stream({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } });
+    expect(stream({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Hi" } })).toMatchObject([{ itemId: "message-1:1" }]);
+    // The finished reply arrives alone, as block 0, but must replace the text streamed as block 1.
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "message-1", content: [{ type: "text", text: "Hi!" }] } }, state)).toEqual([
+      { type: "agent.message.completed", threadId: "session-1", turnId: "turn-1", itemId: "message-1:1", text: "Hi!" },
     ]);
   });
 
@@ -124,6 +157,22 @@ describe("ClaudeAgentAdapter", () => {
     expect(prompt?.value.message).toMatchObject({ role: "user", content: "Hello" });
     expect(first.turnId).toEqual(expect.any(String));
     query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    await adapter.stop();
+  });
+
+  it("reports how full the context is after each turn, as /context measures it", async () => {
+    const query = new FakeQuery() as FakeQuery & { getContextUsage: () => Promise<unknown> };
+    query.getContextUsage = async () => ({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000, percentage: 53, categories: [] });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query as unknown as Query });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-context-")) });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000003", text: "Hi" });
+    query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+    const seen: AgentEvent[] = [];
+    while (!seen.some((event) => event.type === "context.usage")) seen.push((await events.next()).value as AgentEvent);
+    expect(seen.map((event) => event.type)).toEqual(expect.arrayContaining(["turn.completed", "context.usage"]));
+    expect(seen.find((event) => event.type === "turn.completed")).toMatchObject({ turnId });
+    expect(seen.at(-1)).toMatchObject({ type: "context.usage", usedTokens: 84_000, windowTokens: 160_000 });
     await adapter.stop();
   });
 

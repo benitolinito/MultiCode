@@ -1,0 +1,30 @@
+import { z } from "zod";
+
+/**
+ * What a MultiCode CLI process tells the program that started it (the VS Code
+ * extension) about its room, as one JSON object per line on the file
+ * descriptor named by `MULTICODE_STATUS_FD`. Text on stdout and stderr is for
+ * people and may change; this is the contract.
+ */
+export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
+
+export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
+  /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
+  z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
+  /** Host: the room is open on the relay; `token` is the complete invite (`CODE.secret`). */
+  z.object({ kind: z.literal("invite"), token: z.string().min(1), relayUrl: z.string().min(1) }),
+  /** Participant: the host admitted this connection. */
+  z.object({ kind: z.literal("joined"), roomCode: z.string().min(1) }),
+]);
+
+export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;
+
+/** Undefined for a line that is not a status event, such as one from a newer CLI. */
+export function parseSessionStatusEvent(line: string): SessionStatusEvent | undefined {
+  try {
+    const parsed = sessionStatusEventSchema.safeParse(JSON.parse(line));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}

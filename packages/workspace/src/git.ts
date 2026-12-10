@@ -105,15 +105,4 @@ export async function inspectManagedRoomWorktree(cwd: string): Promise<ManagedRo
   return { version: value.version as 2 | 3, role, roomId: value.roomId, repositoryRoot: value.repositoryRoot, sessionDirectory };
 }
 
-export async function applyPatch(cwd: string, patchText: string, check: boolean, reverse = false): Promise<void> {
-  if (!patchText) return;
-  await new Promise<void>((resolve, reject) => {
-    const child = execFile("git", ["apply", ...(check ? ["--check"] : []), ...(reverse ? ["--reverse"] : []), "--whitespace=nowarn", "-"], { cwd }, (error, _stdout, stderr) => error ? reject(new Error(stderr || error.message)) : resolve());
-    child.stdin?.end(patchText);
-  });
-}
-
 export async function tree(cwd: string, commit: string): Promise<string> { return git(cwd, ["rev-parse", `${commit}^{tree}`]); }
-export async function gitRaw(cwd: string, args: string[]): Promise<string> {
-  return (await execFileAsync("git", args, { cwd, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 })).stdout;
-}

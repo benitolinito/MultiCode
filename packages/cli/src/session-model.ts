@@ -1,9 +1,11 @@
 import {
+  canCompactAgent,
   canonicalRoomCode,
   promptCount,
   reasoningHeadline,
   type AgentConfig,
   type AgentEvent,
+  type AgentPlanItem,
   type AgentQuestion,
   type ParticipantUsage,
   type QueuedPrompt,
@@ -28,6 +30,8 @@ export type TranscriptItem = Distribute<
   | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped"; text: string }
   | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
   | { kind: "turn"; durationMs?: number; status?: string }
+  /** The agent's checklist as it stood when the turn ended. */
+  | { kind: "plan"; items: AgentPlanItem[] }
   | { kind: "event"; tone: "muted" | "warning" | "error"; text: string }
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
@@ -53,8 +57,14 @@ export interface SessionState {
   queue: QueuedPrompt[];
   activePrompt: QueuedPrompt | null;
   turnStartedAt?: number;
+  /** The welcome's word on what is running, which the end of a history replay must agree with. */
+  replayAuthority?: { activePrompt: QueuedPrompt | null; turnStartedAt?: number };
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
+  /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
+  plan?: AgentPlanItem[];
+  /** How full the agent's context window was after the last turn. */
+  context?: { usedTokens: number; windowTokens: number };
   tools: RunningTool[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -71,10 +81,11 @@ export interface SlashCommand { name: string; args?: string; description: string
 export const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn" },
-  { name: "/undo", description: "Undo the files the agent changed in its last turn", hostOnly: true },
+  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", hostOnly: true },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
+  { name: "/compact", description: "Summarize the conversation so far to free context" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", hostOnly: true },
   { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", hostOnly: true },
@@ -88,6 +99,7 @@ export function availableCommands(state: Pick<SessionState, "role" | "agent">): 
   return slashCommands.filter((command) => {
     if (command.hostOnly && state.role !== "host") return false;
     if (command.name === "/mode" && !state.agent?.permissionMode) return false;
+    if (command.name === "/compact" && !canCompactAgent(state.agent)) return false;
     return true;
   });
 }
@@ -155,6 +167,18 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
 
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
   switch (message.type) {
+    case "room.history": {
+      // Replay at the times the messages were first sent, so durations come out right.
+      let next = message.truncated ? append(state, { kind: "event", tone: "muted", text: "Earlier conversation not shown" }) : state;
+      for (const entry of message.entries) next = applyRoomMessage(next, entry.message, entry.at);
+      if (!message.done || !next.replayAuthority) return next;
+      // A replayed turn can look unfinished (a prompt that failed to start); what the host said is running wins.
+      const { replayAuthority: authority, ...settled } = next;
+      const sameTurn = settled.activePrompt?.promptId === authority.activePrompt?.promptId;
+      const turnStartedAt = authority.activePrompt ? (sameTurn ? settled.turnStartedAt : undefined) ?? authority.turnStartedAt : undefined;
+      const { turnStartedAt: _replayed, ...rest } = settled;
+      return { ...rest, activePrompt: authority.activePrompt, ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) };
+    }
     case "room.welcome": {
       const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
       const others = message.participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name);
@@ -171,10 +195,12 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
         usage: message.usage ?? [],
         promptLimit: message.promptLimit ?? null,
         connection: "connected",
+        ...(message.history ? { replayAuthority: { activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) } } : {}),
       };
       const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
       if (message.promptLimit) items.push({ kind: "event", tone: "muted", text: `Each participant can run ${promptCount(message.promptLimit)} in this room` });
-      if (message.activePrompt) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
+      // With history, the running prompt arrives in order inside it.
+      if (message.activePrompt && !message.history) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
       return append(next, ...items);
     }
     case "participant.joined": {
@@ -260,6 +286,10 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const durationMs = same ? now - same.startedAt : undefined;
       return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
     }
+    case "context.usage":
+      return event.windowTokens > 0 ? { ...state, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : state;
+    case "plan.updated":
+      return { ...state, plan: event.items.map((item) => ({ ...item })) };
     case "command.started":
       return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
     case "command.output":
@@ -306,9 +336,10 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
         next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
       }
       for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: event.status === "interrupted" ? "interrupted" : "completed" }, now);
-      const { thinking: _thinking, turnStartedAt, ...rest } = next;
+      const { thinking: _thinking, turnStartedAt, plan, ...rest } = next;
       const status = event.status && event.status !== "completed" ? event.status : undefined;
-      return append({ ...rest, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
+      const withPlan = plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
+      return append({ ...withPlan, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
     }
     default:
       return state;

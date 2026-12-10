@@ -1,0 +1,108 @@
+import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
+import { describe, expect, it } from "vitest";
+import { RoomTranscript, belongsInTranscript } from "./transcript.js";
+
+const agent = (event: AgentEvent): RoomServerMessage => ({ type: "agent.event", event });
+const prompt = (promptId: string, text = "Fix it"): RoomServerMessage => ({ type: "prompt.started", prompt: { promptId, participantId: "p", participantName: "Grace", text, submittedAt: new Date(0).toISOString() } });
+
+function entries(transcript: RoomTranscript, after = 0): TranscriptEntry[] {
+  return transcript.replay("epoch-1234", after).flatMap((message) => message.type === "room.history" ? message.entries : []);
+}
+const kinds = (list: TranscriptEntry[]) => list.map((entry) => entry.message.type === "agent.event" ? entry.message.event.type : entry.message.type);
+
+describe("RoomTranscript", () => {
+  it("numbers conversation messages and leaves room state out", () => {
+    const transcript = new RoomTranscript();
+    expect(transcript.record(prompt("p1")).seq).toBe(1);
+    expect(transcript.record(agent({ type: "turn.started", threadId: "t", turnId: "u1" })).seq).toBe(2);
+    expect(belongsInTranscript({ type: "participant.left", participantId: "x", name: "X" })).toBe(false);
+    expect(belongsInTranscript(agent({ type: "context.usage", threadId: "t", usedTokens: 1, windowTokens: 2 }))).toBe(false);
+    expect(kinds(entries(transcript))).toEqual(["prompt.started", "turn.started"]);
+    // A reconnect that saw the first message gets only the second.
+    expect(kinds(entries(transcript, 1))).toEqual(["turn.started"]);
+  });
+
+  it("collapses streamed text and output into their final events", () => {
+    const transcript = new RoomTranscript();
+    transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u1", itemId: "m1", text: "Hel" }));
+    transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u1", itemId: "m1", text: "lo" }));
+    transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u1", itemId: "m1", text: "Hello" }));
+    transcript.record(agent({ type: "command.output", threadId: "t", turnId: "u1", itemId: "c1", text: "ok\n" }));
+    transcript.record(agent({ type: "command.exited", threadId: "t", turnId: "u1", itemId: "c1", exitCode: 0, output: "ok\n" }));
+    transcript.record({ type: "workspace.diff", diff: { files: [], additions: 1, deletions: 0 } } as unknown as RoomServerMessage);
+    transcript.record({ type: "workspace.diff", diff: { files: [], additions: 2, deletions: 0 } } as unknown as RoomServerMessage);
+    transcript.record(agent({ type: "plan.updated", threadId: "t", turnId: "u1", items: [] }));
+    transcript.record(agent({ type: "plan.updated", threadId: "t", turnId: "u1", items: [{ text: "Ship", status: "completed" }] }));
+    const kept = entries(transcript);
+    expect(kinds(kept)).toEqual(["agent.message.completed", "command.exited", "workspace.diff", "plan.updated"]);
+    expect(kept.map((entry) => entry.seq)).toEqual([3, 5, 7, 9]);
+  });
+
+  it("folds text that never completed, as when a turn is stopped", () => {
+    const transcript = new RoomTranscript();
+    transcript.record(agent({ type: "agent.reasoning.delta", threadId: "t", turnId: "u1", itemId: "r1", text: "Think" }));
+    transcript.record(agent({ type: "agent.reasoning.delta", threadId: "t", turnId: "u1", itemId: "r1", text: "ing" }));
+    const completed = transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1", status: "interrupted" }));
+    const kept = entries(transcript);
+    expect(kinds(kept)).toEqual(["agent.reasoning.completed", "turn.completed"]);
+    expect(kept[0]?.message).toMatchObject({ event: { text: "Thinking", itemId: "r1" } });
+    // The folded text sorts before the turn's end.
+    expect((kept[0]?.seq ?? 0) < (completed.seq ?? 0)).toBe(true);
+  });
+
+  it("drops the oldest messages past its budget, says so, and never drops an open decision", () => {
+    const transcript = new RoomTranscript(2_000);
+    transcript.record(agent({ type: "approval.requested", requestId: 7, approvalKind: "command", details: { command: "rm -rf build" } }));
+    transcript.record(agent({ type: "approval.requested", requestId: 8, approvalKind: "command", details: {} }));
+    transcript.record(agent({ type: "approval.resolved", requestId: 8, decision: "accept" }));
+    for (let index = 0; index < 20; index += 1) transcript.record(prompt(`p${index}`, "x".repeat(100)));
+    expect(transcript.size).toBeLessThanOrEqual(2_000);
+    const [first] = transcript.replay("epoch-1234");
+    expect(first).toMatchObject({ type: "room.history", truncated: true });
+    const kept = entries(transcript);
+    expect(kept[0]?.message).toMatchObject({ event: { type: "approval.requested", requestId: 7 } });
+    expect(kept.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "approval.requested" && entry.message.event.requestId === 8)).toBe(false);
+    // A participant that reconnects having seen everything is not told anything was dropped.
+    expect(transcript.replay("epoch-1234", 23)[0]).not.toHaveProperty("truncated");
+  });
+
+  it("keeps streamed text when the final event has none, and folded text where it started", () => {
+    const transcript = new RoomTranscript();
+    transcript.record(agent({ type: "agent.reasoning.delta", threadId: "t", turnId: "u1", itemId: "r1", text: "Plan" }));
+    transcript.record(agent({ type: "agent.reasoning.completed", threadId: "t", turnId: "u1", itemId: "r1", text: "" }));
+    transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u1", itemId: "m1", text: "Running the" }));
+    transcript.record(agent({ type: "command.started", threadId: "t", turnId: "u1", itemId: "c1", command: "npm test" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1", status: "interrupted" }));
+    const kept = entries(transcript);
+    expect(kinds(kept)).toEqual(["agent.reasoning.completed", "agent.message.completed", "command.started", "turn.completed"]);
+    expect(kept[0]?.message).toMatchObject({ event: { text: "Plan" } });
+    expect(kept[1]?.message).toMatchObject({ event: { text: "Running the" } });
+  });
+
+  it("lets a stopped turn's unanswered approval go, and forgets what couldn't be sent", () => {
+    const transcript = new RoomTranscript(1_000);
+    transcript.record(agent({ type: "approval.requested", requestId: 7, approvalKind: "command", details: {} }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1", status: "interrupted" }));
+    for (let index = 0; index < 10; index += 1) transcript.record(prompt(`p${index}`, "x".repeat(100)));
+    expect(kinds(entries(transcript))).not.toContain("approval.requested");
+    const dropped = transcript.record(prompt("huge"));
+    transcript.forget(dropped.seq as number);
+    expect(entries(transcript).some((entry) => entry.seq === dropped.seq)).toBe(false);
+  });
+
+  it("sizes history in UTF-8 bytes, so text in any script fits a frame", () => {
+    const transcript = new RoomTranscript();
+    for (let index = 0; index < 6; index += 1) transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: `m${index}`, text: "漢".repeat(40_000) }));
+    for (const message of transcript.replay("epoch-1234")) expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(250_000);
+    expect(transcript.size).toBeLessThanOrEqual(1_500_000);
+  });
+
+  it("splits a long history into messages that fit a frame", () => {
+    const transcript = new RoomTranscript();
+    for (let index = 0; index < 8; index += 1) transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: `m${index}`, text: "y".repeat(50_000) }));
+    const messages = transcript.replay("epoch-1234");
+    expect(messages.length).toBeGreaterThan(2);
+    expect(messages.map((message) => message.type === "room.history" && message.done)).toEqual([...messages.slice(1).map(() => false), true]);
+    for (const message of messages) expect(JSON.stringify(message).length).toBeLessThan(200_000);
+  });
+});

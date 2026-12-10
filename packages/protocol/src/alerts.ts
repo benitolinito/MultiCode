@@ -38,6 +38,7 @@ export function mentions(text: string, name: string | undefined): boolean {
  * finishing after a while, or someone mentioning them with @name.
  */
 export function roomAlert(message: RoomServerMessage, context: AlertContext, now = Date.now()): RoomAlert | undefined {
+  if (message.type === "room.history") return openDecisionAlert(message, context, now);
   const mine = (prompt: QueuedPrompt | null | undefined) => Boolean(prompt && context.selfId && prompt.participantId === context.selfId);
   if (message.type === "prompt.started" && mine(message.prompt)) {
     const submitted = Date.parse(message.prompt.submittedAt);
@@ -64,4 +65,29 @@ export function roomAlert(message: RoomServerMessage, context: AlertContext, now
     return { kind: "prompt-finished", text: `${stopped ? "Stopped" : failed ? "Failed" : "Done"}: ${preview(context.activePrompt?.text ?? "")}` };
   }
   return undefined;
+}
+
+/**
+ * Replayed history alerts about nothing that already happened, only about a
+ * decision still waiting: an approval or question raised before this person
+ * arrived, which they could otherwise miss.
+ */
+function openDecisionAlert(message: Extract<RoomServerMessage, { type: "room.history" }>, context: AlertContext, now: number): RoomAlert | undefined {
+  // A decision still open belongs to the running turn, which is at the end: look only at the last part,
+  // so a request answered in a later part is never mistaken for an open one.
+  if (!message.done) return undefined;
+  const open = new Map<string, RoomServerMessage>();
+  for (const { message: entry } of message.entries) {
+    if (entry.type !== "agent.event") continue;
+    const event = entry.event;
+    if (event.type === "approval.requested") open.set(`a:${String(event.requestId)}`, entry);
+    else if (event.type === "approval.resolved") open.delete(`a:${String(event.requestId)}`);
+    else if (event.type === "input.requested") open.set(`i:${event.requestId}`, entry);
+    else if (event.type === "input.answered" || event.type === "input.cancelled") open.delete(`i:${event.requestId}`);
+    // A turn that ends (stopped, steered, failed) takes its unanswered requests with it.
+    else if (event.type === "turn.completed" || event.type === "agent.exited") open.clear();
+  }
+  let alert: RoomAlert | undefined;
+  for (const entry of open.values()) alert = roomAlert(entry, context, now) ?? alert;
+  return alert;
 }

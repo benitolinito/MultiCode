@@ -308,15 +308,15 @@ A borrowed palette: semantic aliases over VS Code theme variables, so the view r
 
 ## Layout
 
-A single column in a CSS grid of four rows: header (min 38px, hairline bottom), a 2px progress track, the scrolling conversation, and a footer holding the pending pill, the Up next queue and the composer. The app is an inline-size container; below 340px the agent name hides and the header tightens its gap and left padding.
+A single column in a CSS grid of four rows: header (min 38px, hairline bottom), a 2px progress track, the scrolling conversation, and a footer holding the pending pill, the Up next queue and the composer. The app is an inline-size container, and the sidebar folds in steps instead of truncating: at 420px and below the composer's mention button and the usage chip's icon hide, Undo and Pull request become 26px icon buttons, and the Ask mode picker collapses to its icon; at 360px and below every mode picker collapses to its icon and the context meter keeps only its ring; at 340px and below Review becomes an eye icon, the agent name hides, and the header tightens its gap and left padding. A folded button keeps its words as its aria-label.
 
 The conversation pads 16px top, `{spacing.gutter}` sides and 24px bottom, and fades its last 18px with a mask so content dissolves into the footer instead of being cut. Items are separated by `{spacing.item}`; a new user turn opens with `{spacing.turn}` above it, and the agent's first response tucks 4px closer to the prompt it answers. System lines take 14px above and below. The footer pads 10px.
 
-Rows are sized for pointer and keyboard in a dense editor: 24px for activity and step lines, 26px for buttons, 28px for changed-file rows, 34px for changes heads and queue rows. Scroll regions cap their own height (steps at min(46vh, 380px), diffs at 380px, code at 320px, queue at 172px) so no single item can swallow the sidebar.
+Rows are sized for pointer and keyboard in a dense editor: 24px for activity and step lines, 26px for buttons, 28px for changed-file rows, 34px for changes heads and queue rows. Scroll regions cap their own height (steps at min(46vh, 380px), diffs at 380px, code at 320px, queue at 172px, the task list at 132px, which also starts folded when the window is shorter than 760px) so no single item can swallow the sidebar.
 
 ## Elevation & Depth
 
-Flat. There are no drop shadows anywhere. Depth is expressed with hairline borders in `{colors.line}`, the 5% `{colors.surface}` tint, and the editor background under diff previews. The only `box-shadow` uses are 1px rings: the focus-colored ring that doubles the border of a pending decision, the inset ring inside a participant disc, and a single 900ms pulse that widens the decision ring to 4px at 35% and back when a decision is jumped to.
+Flat. There are no drop shadows anywhere, popovers included: the mention list and the People panel are bordered surfaces like everything else. Depth is expressed with hairline borders in `{colors.line}`, the 5% `{colors.surface}` tint, and the editor background under diff previews. The only `box-shadow` uses are 1px rings: the focus-colored ring that doubles the border of a pending decision, the inset ring inside a participant disc, and a single 900ms pulse that widens the decision ring to 4px at 35% and back when a decision is jumped to.
 
 ### Shadow Vocabulary
 - **Pending ring** (`box-shadow: 0 0 0 1px var(--vscode-focusBorder)`): on a decision that is waiting for a person, together with a focus-colored border.
@@ -348,7 +348,7 @@ Native VS Code buttons, compact and quiet.
 - **Focus:** the border turns `{colors.focus}`; no outline is drawn on fields.
 
 ### Composer
-A rounded input-background shell (10px) with a borderless auto-growing textarea (44px to 200px) on top and a control bar underneath: model, reasoning and approval-mode pickers as ghost selects (muted 11.5px, 24px tall, a small chevron, hover wash) and the round send button at the far right. The whole shell's border turns `{colors.focus}` on focus-within; when the room can't take prompts it drops to 60% opacity.
+A rounded input-background shell (10px) with a borderless auto-growing textarea (44px to 200px) on top and a control bar underneath: model, reasoning and approval-mode pickers as ghost selects (muted 11.5px, 24px tall, a small chevron, hover wash) and the round send button at the far right. The whole shell's border turns `{colors.focus}` on focus-within; when the room can't take prompts it drops to 60% opacity. Someone with only the viewer role gets a read-only composer that says "You’re watching this room" with a default cursor, and before a room starts the composer is not drawn at all.
 
 ### Prompt Bubble
 Right-aligned. A byline sits above it: a 16px initials disc, the author's name in `{colors.fg}` at 600, and a muted tabular time, all in 11.5px label type. The bubble is `{colors.bubble}` with the 12/12/4/12 corner shape and no tint of the author's color.
@@ -363,16 +363,16 @@ One muted line per burst of agent work: a 16px glyph (spinner while running, che
 A bordered 8px block whose head is "N files changed" in 600, the +/− totals in mono add and delete colors, a chevron, and a small secondary Review button. Open, it lists files as 28px rows (directory muted, file name in fg, per-file counts), each expanding into an inline diff on the editor background with a 2px colored edge and tinted lines.
 
 ### Decision (signature)
-Approvals, plans and agent questions. Pending: `{colors.surface}` fill, 8px radius, a focus-colored border plus 1px ring, a focus-colored icon, a 13px 600 question as title ("Run this command?"), the command in a mono block, then Allow (primary), Deny (secondary), a spacer, and Stop turn (ghost). Questions render options as 6px bordered rows that take a focus border when checked. Settled: transparent, hairline only, muted 12.5px 500 title, and a right-aligned state word (Allowed in the theme's passed color; Denied and Stopped muted). Viewers without the right role see "Waiting for the host or a reviewer to decide."
+Approvals, plans and agent questions. Pending: `{colors.surface}` fill, 8px radius, a focus-colored border plus 1px ring, a focus-colored icon, a 13px 600 question as title ("Run this command?"), the command in a mono block, then Allow (primary), Deny (secondary), a spacer, and Stop turn (ghost). Questions render options as 6px bordered rows that take a focus border when checked. Settled: transparent, hairline only, muted 12.5px 500 title, and a right-aligned state word (Allowed in the theme's passed color; Denied and Stopped muted). Viewers without the right role see "Waiting for the host or a reviewer to decide." and the decision drops its focus border, ring and flash, because nothing is waiting on them.
 
 ### Participants
 The header shows up to a few 22px discs overlapping by 5px, each knocked out with a 2px `{colors.bg}` ring, then a muted "+N" disc on `{colors.surface}`. New arrivals pop in (scale 0.8 to 1 over 200ms).
 
 ### Up Next Queue
-Sits directly above the composer: a head line ("Up next", tabular count, "Runs in order" right-aligned), then a bordered 8px list of 34px rows separated by 1px hairlines. Each row shows the author's 18px disc and a one-line prompt; edit, remove and Steer appear on hover or focus-within. Editing opens a textarea in place with Cancel and Save.
+Sits directly above the composer: a head line ("Up next", tabular count, "Runs in order" right-aligned), then a bordered 8px list of 34px rows separated by 1px hairlines. Each row shows the author's 18px disc and a one-line prompt; edit, remove and Steer appear on hover or focus-within as an overlay at the row's right edge, fading in over a short gradient of `{colors.bg}`, so hidden actions never shorten the prompt text. Editing opens a textarea in place with Cancel and Save.
 
 ### Pending Pill
-When a pending decision is scrolled out of view, a full-width row appears above the queue: `{colors.surface}` with a 1px `{colors.focus}` border, a focus-colored icon and "1 decision waiting for you". Clicking it scrolls to the decision and fires the flash.
+When a pending decision is scrolled out of view, a full-width row appears above the queue: `{colors.surface}` with a 1px `{colors.focus}` border, a focus-colored icon and "1 decision waiting for you". Clicking it scrolls to the decision and fires the flash. For someone who can't decide, the pill is muted with a hairline border.
 
 ### Notices
 System events ("Aiko joined") are centered muted 11.5px text between two hairline rules. Errors are 6px blocks in the error colors with an alert icon and fg message text.
@@ -385,11 +385,12 @@ New items, steps and queue rows rise 5px and fade in over 200ms on `cubic-bezier
 ### Do:
 - **Do** reach every color through the semantic aliases (`--fg`, `--muted`, `--bg`, `--line`, `--surface`, `--bubble`, `--focus`, `--add`, `--del`) or a `--vscode-*` variable, and derive tints with `color-mix()` into `--bg` or `transparent`.
 - **Do** give a person's identity only through an initials disc tinted with a theme chart color (blue, green, orange, purple, yellow).
-- **Do** mark anything waiting on a person with the focus color: a 1px border plus a 1px ring, and the footer pill when it is off-screen.
+- **Do** mark anything waiting on *this* person with the focus color: a 1px border plus a 1px ring, and the footer pill when it is off-screen.
 - **Do** keep durations, counts and timestamps tabular and right-aligned.
 - **Do** separate with 1px hairlines and the 5% tint; keep radii between 4px and 10px, with circles only for people and the send action.
 - **Do** cap every scroll region's height so one item never takes over the sidebar.
 - **Do** honor `prefers-reduced-motion` and draw `--vscode-contrastBorder` edges in high-contrast themes.
+- **Do** set `color-scheme` from the body's theme class so native checkboxes, selects and scrollbars match light and dark themes.
 
 ### Don't:
 - **Don't** introduce hex, rgb or named colors; a value that does not change with the theme does not belong here.

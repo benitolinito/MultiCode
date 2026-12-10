@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
-import { describeUsage, formatCost, promptCount, formatTokens, reasoningHeadline, roomAlert, usageTotals, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
+import { canCompactAgent, describeUsage, formatCost, promptCount, formatTokens, reasoningHeadline, roomAlert, usageTotals, type AgentPlanItem, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
 import { agentExecutable } from "./agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
@@ -344,6 +344,13 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
           </Result>
         </Box>
       );
+    case "plan":
+      return (
+        <Box marginTop={1} flexDirection="column">
+          <Box><Gutter symbol="☰" color="cyan" /><Text bold>Tasks</Text><Text dimColor> · {item.items.filter((entry) => entry.status === "completed").length}/{item.items.length} done</Text></Box>
+          <Result><PlanList items={item.items} width={width - 6} /></Result>
+        </Box>
+      );
     case "turn":
       return (
         <Box marginTop={1}>
@@ -414,6 +421,23 @@ function ThinkingLine({ thinking }: { thinking: NonNullable<SessionState["thinki
     <Box marginTop={1}>
       <Gutter symbol="✻" dim />
       <Text dimColor italic wrap="truncate-end">{headline ? `${headline}…` : "Thinking…"} ({elapsed < 1_000 ? "0s" : formatDuration(elapsed)})</Text>
+    </Box>
+  );
+}
+
+/** Claude Code's todo list: ☒ done (struck through), ◼ in progress, ☐ to do. */
+function PlanList({ items, width }: { items: AgentPlanItem[]; width: number }): React.JSX.Element {
+  return (
+    <Box flexDirection="column">
+      {items.map((item, index) => (
+        <Text key={index} wrap="truncate-end">
+          {item.status === "completed"
+            ? <Text color="green">☒ <Text dimColor strikethrough>{truncate(item.text, width)}</Text></Text>
+            : item.status === "in_progress"
+              ? <Text color="cyan" bold>◼ {truncate(item.text, width)}</Text>
+              : <Text>☐ {truncate(item.text, width)}</Text>}
+        </Text>
+      ))}
     </Box>
   );
 }
@@ -548,12 +572,15 @@ function StatusLine({ state, notice, width }: { state: SessionState; notice?: st
     ? (totals.costUsd !== undefined ? formatCost(totals.costUsd) : totals.tokens ? `${formatTokens(totals.tokens)} tokens` : "")
     : state.promptLimit ? `${mine?.prompts ?? 0}/${state.promptLimit} prompts` : "";
   const right = [spend, people, state.roomCode].filter(Boolean).join(" · ");
+  // As in Claude Code: say nothing until the context is getting full.
+  const contextLeft = state.context ? Math.max(0, 100 - Math.round((state.context.usedTokens / state.context.windowTokens) * 100)) : undefined;
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box justifyContent="space-between" width={width - 2}>
         <Text wrap="truncate-end"><Text color={connection[0]}>●</Text> <Text dimColor>{connection[1]}{agent ? ` · ${agent}` : ""}</Text></Text>
         <Text dimColor>{right}</Text>
       </Box>
+      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(state.agent) ? " · /compact to free space" : ""}</Text> : null}
       {notice ? <Text color="yellow">{notice}</Text> : null}
     </Box>
   );
@@ -723,6 +750,10 @@ export function InteractiveCli({
       case "/usage": local({ kind: "usage", usage: session.usage, promptLimit: session.promptLimit }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite }); return;
       case "/quit": leave(); return;
+      case "/compact":
+        if (!canPrompt) { setNotice("You're following this room without permission to prompt."); return; }
+        send("/compact");
+        return;
       case "/stop":
         if (!working) { setNotice("The agent isn't running."); return; }
         send("/stop");
@@ -958,6 +989,7 @@ export function InteractiveCli({
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} width={width} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} /> : null}
+            {working && !decisionOpen && session.plan?.length ? <Box paddingLeft={2}><Result><PlanList items={session.plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />
           </Box>
           {!decisionOpen ? (

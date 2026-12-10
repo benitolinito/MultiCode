@@ -1,0 +1,88 @@
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import * as vscode from "vscode";
+
+/** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
+export interface CliCommand {
+  executable: string;
+  prefixArgs: string[];
+}
+
+/**
+ * Agent credentials for one process launch. They are passed in, used for that
+ * process's environment, and not kept anywhere else.
+ */
+export interface AgentCredentials {
+  /** Becomes ANTHROPIC_API_KEY for this process only. */
+  claudeApiKey?: string;
+  /** Hand Claude the environment unchanged: cloud providers, gateways, and the CLI's own sign-in need it. */
+  passThrough?: boolean;
+}
+
+export class MultiCodeCli {
+  constructor(private readonly extensionPath: string, private readonly output: vscode.OutputChannel) {}
+
+  command(): CliCommand {
+    const configured = vscode.workspace.getConfiguration("multicode").get<string>("executable", "multicode").trim();
+    if (configured !== "multicode") return { executable: configured, prefixArgs: [] };
+
+    const bundledCli = path.join(this.extensionPath, "dist/multicode-cli.mjs");
+    if (existsSync(bundledCli)) return { executable: "node", prefixArgs: [bundledCli] };
+    const developmentCli = path.resolve(this.extensionPath, "../../packages/cli/dist/index.js");
+    if (existsSync(developmentCli)) return { executable: "node", prefixArgs: [developmentCli] };
+    return { executable: configured, prefixArgs: [] };
+  }
+
+  /** Run a short CLI command, echoing its output to the MultiCode channel. Resolves with stdout; rejects with the error text. */
+  run(args: string[], cwd: string): Promise<string> {
+    const command = this.command();
+    return new Promise((resolve, reject) => {
+      const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.environment() });
+      let stdout = ""; let stderr = "";
+      child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; this.output.append(text); });
+      child.stderr.on("data", (data: Buffer) => { const text = data.toString(); stderr += text; this.output.append(text); });
+      child.once("error", reject);
+      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim())));
+    });
+  }
+
+  /**
+   * The environment for a CLI or agent process. Anthropic credentials from
+   * VS Code's own environment are removed unless `passThrough` is set, so a
+   * room bills only what the host chose; Codex's directory is put on PATH when
+   * it can be found.
+   */
+  environment(credentials: AgentCredentials = {}): NodeJS.ProcessEnv {
+    const env = { ...process.env };
+    if (!credentials.passThrough) {
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+      delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+    if (credentials.claudeApiKey) env.ANTHROPIC_API_KEY = credentials.claudeApiKey;
+    const codexDirectory = this.codexDirectory();
+    if (codexDirectory) {
+      const pathKey = Object.keys(env).find((key) => key.toLocaleLowerCase() === "path") ?? "PATH";
+      env[pathKey] = [codexDirectory, env[pathKey]].filter(Boolean).join(path.delimiter);
+    }
+    return env;
+  }
+
+  /** `multicode.codexExecutable`'s directory, or the Codex binary bundled with OpenAI's VS Code extension. */
+  private codexDirectory(): string | undefined {
+    const configured = vscode.workspace.getConfiguration("multicode").get<string>("codexExecutable")?.trim();
+    if (configured && path.isAbsolute(configured) && existsSync(configured)) return path.dirname(configured);
+    const codexExtension = vscode.extensions.getExtension("openai.chatgpt");
+    if (!codexExtension) return undefined;
+    const binRoot = path.join(codexExtension.extensionPath, "bin");
+    try {
+      for (const entry of readdirSync(binRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const directory = path.join(binRoot, entry.name);
+        if (existsSync(path.join(directory, process.platform === "win32" ? "codex.exe" : "codex"))) return directory;
+      }
+    } catch { /* The Codex extension may use a different installation layout. */ }
+    return undefined;
+  }
+}

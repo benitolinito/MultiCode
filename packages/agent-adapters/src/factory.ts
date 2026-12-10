@@ -7,11 +7,12 @@ export interface CreateAgentAdapterOptions {
   cwd?: string;
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
-  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings">;
+  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId">;
+  codex?: { resumeThreadId?: string };
 }
 
 export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAdapter {
-  if (options.provider === "codex") return new CodexAppServerAdapter(options.executablePath ?? "codex", options.environment);
+  if (options.provider === "codex") return new CodexAppServerAdapter(options.executablePath ?? "codex", options.environment, options.codex?.resumeThreadId);
   if (options.provider === "claude") return new ClaudeAgentAdapter({
     ...(options.executablePath ? { executablePath: options.executablePath } : {}),
     ...(options.environment ? { environment: options.environment } : {}),

@@ -18,6 +18,17 @@ describe("mentions", () => {
 });
 
 describe("room alerts", () => {
+  it("alerts about a decision still open in replayed history, and nothing else in it", () => {
+    const approval = (requestId: number) => ({ type: "agent.event" as const, event: { type: "approval.requested" as const, requestId, approvalKind: "command", details: { command: `step ${requestId}` } } });
+    const history = (entries: object[]) => ({ type: "room.history" as const, epoch: "e", done: true, entries: entries.map((message, index) => ({ seq: index + 1, at: now, message })) }) as never;
+    const resolved = { type: "agent.event" as const, event: { type: "approval.resolved" as const, requestId: 1, decision: "accept" as const } };
+    expect(roomAlert(history([{ type: "prompt.started", prompt: prompt("me", "Fix it") }, approval(1), resolved]), context({ canReview: true }), now)).toBeUndefined();
+    expect(roomAlert(history([approval(1), resolved, approval(2)]), context({ canReview: true }), now)).toEqual({ kind: "approval", text: "Approval needed to run: step 2" });
+    expect(roomAlert(history([approval(2)]), context(), now)).toBeUndefined();
+    // Stopping a turn cancels what it was waiting on, without a resolution of its own.
+    expect(roomAlert(history([approval(3), { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "u", status: "interrupted" } }]), context({ canReview: true }), now)).toBeUndefined();
+  });
+
   it("alerts reviewers about approvals and the author about their prompt", () => {
     const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { input: { command: "npm test" } } } };
     expect(roomAlert(approval, context())).toBeUndefined();

@@ -35,7 +35,8 @@ export type RelayControl =
   | { t: "error"; message: string; fatal?: boolean };
 
 export type ParticipantControl =
-  | { t: "host"; status: "away" | "back" }
+  /** `waitMs`: how much longer the relay keeps the room open for its host. */
+  | { t: "host"; status: "away" | "back"; waitMs?: number }
   | { t: "error"; message: string; fatal?: boolean };
 
 export const pipeOp = {

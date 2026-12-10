@@ -42,8 +42,18 @@ export class RelayTransport implements RoomTransport {
   private resumeToken = "";
   private stopping = false;
   private readonly lostHandlers: Array<(error: Error) => void> = [];
+  private readonly resumedHandlers: Array<() => void> = [];
 
-  constructor(private readonly relayUrl: string, private readonly onStatus: (message: string) => void = () => undefined) {}
+  /**
+   * `resumeWindowMs`: how long to keep trying to resume after the connection
+   * drops (a closed lid, a network change). Matches the relay's own window,
+   * which ends the room sooner if it is shorter.
+   */
+  constructor(
+    private readonly relayUrl: string,
+    private readonly onStatus: (message: string) => void = () => undefined,
+    private readonly resumeWindowMs = 10 * 60_000,
+  ) {}
 
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
 
@@ -61,6 +71,9 @@ export class RelayTransport implements RoomTransport {
 
   /** Called when the room cannot be resumed, for example after the relay restarted. */
   onLost(handler: (error: Error) => void): void { this.lostHandlers.push(handler); }
+
+  /** Called after a resume, before frames held during the outage are sent; see `RoomHost.resync`. */
+  onResumed(handler: () => void): void { this.resumedHandlers.push(handler); }
 
   send(conn: number, frame: Uint8Array): void { this.write(encodePipeData(pipeOp.direct, conn, frame)); }
   broadcast(frame: Uint8Array): void { this.write(encodePipeData(pipeOp.broadcast, 0, frame)); }
@@ -116,22 +129,27 @@ export class RelayTransport implements RoomTransport {
   }
 
   private async resume(): Promise<void> {
-    const deadline = Date.now() + 25_000;
+    const deadline = Date.now() + this.resumeWindowMs;
     let lastError: unknown;
-    while (Date.now() < deadline && !this.stopping) {
+    for (let attempt = 0; Date.now() < deadline && !this.stopping; attempt += 1) {
       try {
         const socket = await this.connectOnce(this.code);
         const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code: this.code, resumeToken: this.resumeToken }, "resumed");
         // Reconcile before replaying frames that arrived with the reply, so their connections are known.
         this.reconcile(resumed.conns);
         this.adopt(socket, backlog);
+        // Frames written while the connection was dying never arrived, and the backlog may have
+        // overflowed. Participants that can catch up from history are asked to reconnect first
+        // (the relay applies the kicks before the backlog); the rest get the backlog as before.
+        for (const handler of this.resumedHandlers) handler();
         while (socket.readyState === WebSocket.OPEN && this.pending.length) socket.send(this.pending.shift() as Uint8Array | string);
         this.onStatus("Room resumed.");
         return;
       } catch (error) {
         lastError = error;
-        if (error instanceof Error && /closed|invalid/i.test(error.message)) break;
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        // Only the relay's own refusal is final; a connection that drops mid-handshake is worth retrying.
+        if (error instanceof Error && /room has closed|credentials are invalid|room not found/i.test(error.message)) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 1_000 * 2 ** attempt)));
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Could not resume the room");

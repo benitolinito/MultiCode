@@ -12,11 +12,11 @@ Small development teams (roughly 2–5 people) working on the same repository at
 
 ## Product Purpose
 
-MultiCode lets several people direct and review one shared coding-agent session. Everyone sees the same streamed agent activity, submits prompts into one shared queue, and approves the agent's commands and edits. Success is a team that steers one agent together as easily as one person steers their own, while staying confident about what the agent did and who asked for it.
+MultiCode lets several people direct and review one shared coding-agent session, live: pairing, mob programming, reviewing an agent's work as a team, onboarding someone onto a codebase. It is a live-session tool, not a background agent service; the agent runs on the host's machine and the room lasts as long as the host does. Everyone sees the same streamed agent activity, submits prompts into one shared queue, and approves the agent's commands and edits. Success is a team that steers one agent together as easily as one person steers their own, while staying confident about what the agent did and who asked for it.
 
 ## Positioning
 
-Coding-agent sidebars are built for one person. MultiCode's mechanism is the shared room: a FIFO prompt queue with authorship, host-controlled roles (viewer, prompter, reviewer), room-wide approvals and structured questions, and an encrypted, read-only mirror of the host's workspace. The relay never sees prompts, output, or code.
+Coding-agent sidebars are built for one person, and async cloud agents are built for handing work off. MultiCode is for the time a team spends with an agent together. MultiCode's mechanism is the shared room: a FIFO prompt queue with authorship, host-controlled roles (viewer, prompter, reviewer), room-wide approvals and structured questions, and an encrypted, read-only mirror of the host's workspace. The relay never sees prompts, output, or code.
 
 ## Operating Context
 
@@ -48,6 +48,8 @@ No testimonials, usage numbers, or customer names exist. Do not invent any.
 2. Decisions first: anything waiting on a person (approval, question, plan) must be impossible to miss.
 3. Trust through visibility: commands, edits, and diffs stay inspectable, never hidden behind summaries.
 4. Native to the editor: it should feel like part of VS Code, not a web page inside it.
+5. Live means it survives real life: a late arrival, a dropped connection, a closed lid or a host restart should cost people as little of the conversation, and of their role, as possible.
+6. Take the engine, build the room: anything the agent's own SDK already does (tools, context, compaction, task lists, sessions) is shown in the room, not rebuilt. Effort goes into what only a shared room needs.
 
 ## Accessibility & Inclusion
 
