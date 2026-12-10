@@ -3,6 +3,7 @@ import { inspectRepository } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentProvider, claudeAuthDetail } from "./agent.js";
+import { agentLogPath } from "./agent-log.js";
 import { out } from "./output.js";
 import { execFileAsync } from "./room-common.js";
 
@@ -68,6 +69,9 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   } catch (error) {
     console.log(`${chalk.red("✗")} ${out.label("Repository")} ${error instanceof Error ? error.message : String(error)}`);
   }
+
+  // Agent stderr and failure details go here, never to the room.
+  console.log(`${out.label("Agent log")} ${out.muted(agentLogPath())}`);
 
   if (checks.some((check) => !check.ok)) process.exitCode = 1;
 }

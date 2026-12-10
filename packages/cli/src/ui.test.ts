@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { RoomAlert } from "@multicode/protocol";
 import type { AgentLogin } from "./agent-login.js";
 import type { UiEvent } from "./ui-events.js";
-import { InteractiveCli, colorFor, formatDuration, lineReader, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./ui.js";
+import { InteractiveCli } from "./tui/app.js";
+import { lineReader } from "./tui/session-process.js";
+import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./tui/text.js";
 
 class FakeSessionProcess extends EventEmitter {
   readonly stdout = new PassThrough();
@@ -83,6 +85,19 @@ describe("InteractiveCli", () => {
     expect(instance.lastFrame()).toContain("rm -rf dist");
     instance.stdin.write("y");
     await vi.waitFor(() => expect(lines).toContain("/approve 42 accept"));
+    instance.cleanup();
+  });
+
+  it("applies two arrow keys that arrive in one write to a question", async () => {
+    const { child, instance, lines } = await startHost();
+    const options = ["Red", "Green", "Blue"].map((label) => ({ label, description: "" }));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t1", questions: [{ id: "color", header: "Color", question: "Which color?", options, multiSelect: false, allowFreeform: false }] } } });
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Which color?"));
+    expect(instance.lastFrame()).toContain("❯ 1. Red");
+    instance.stdin.write("\u001B[B\u001B[B");
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Blue"));
+    instance.stdin.write("\r");
+    await vi.waitFor(() => expect(lines).toContain(`/answer q1 ${JSON.stringify({ color: "Blue" })}`));
     instance.cleanup();
   });
 

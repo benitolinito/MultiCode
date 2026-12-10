@@ -64,7 +64,7 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
   if (options.dryRun || !room.workspacePath) return;
   const hosted = await prepareHostedWorkspace(room.roomId);
 
-  const adapter = await adapterFor(options);
+  const adapter = await adapterFor(options, { roomId: room.roomId });
   try {
     const stop = installStopHandlers(async () => {
       console.error(`\n${err.info("■", "Stopping local room…")}`);
@@ -260,7 +260,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     let reviewerSecret = saved?.reviewerSecret ?? newReviewerSecret();
     const checkpointKey = roomContentKeys(secret, code).checkpoint;
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hostedWorkspace.sessionDirectory });
-    const adapter = await adapterFor(options);
+    const adapter = await adapterFor(options, { roomId });
     const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation));
     if (saved) await turns.restore(saved.turns);
     // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.

@@ -44,6 +44,15 @@
     "workspace sharing"
   ],
   "main": "./dist/extension.js",
+  "files": [
+    "dist/extension.js",
+    "dist/multicode-cli.mjs",
+    "dist/webview/chat.js",
+    "media/**",
+    "LICENSE",
+    "SUPPORT.md",
+    "CHANGELOG.md"
+  ],
   "icon": "media/multicode-square.png",
   "galleryBanner": {
     "color": "#0B1220",
@@ -331,10 +340,11 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "build:webview": "esbuild src/webview/chat.ts --bundle --format=iife --target=es2022 --outfile=dist/webview/chat.js",
-    "bundle": "npm run build:webview && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js && esbuild ../../packages/cli/src/index.ts --bundle --platform=node --format=esm --alias:react-devtools-core=./src/ink-devtools-shim.ts --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/multicode-cli.mjs",
+    "build:webview": "node scripts/bundle.mjs --only webview",
+    "bundle": "node scripts/bundle.mjs",
+    "bundle:dev": "node scripts/bundle.mjs --dev",
     "package": "npm run bundle && vsce package --no-dependencies",
-    "clean": "tsc -b --clean"
+    "clean": "tsc -b --clean && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",

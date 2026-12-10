@@ -52,7 +52,8 @@ export class CollaborationBridge implements vscode.Disposable {
   private latestPreviewRevision = 0;
   private latestPreviewTurn = "";
   private roomId = "";
-  private workspaceDiskOwner: "daemon" | "extension" = "extension";
+  /** Whether this client keeps a local mirror of the host workspace (participants); the host's own extension does not. */
+  private mirrorWorkspace = true;
   private requestedCheckpointSequence = 0;
   private checkpointTransfer: { descriptor: WorkspaceCheckpointDescriptor; chunks: Buffer[]; nextIndex: number; receivedBytes: number } | undefined;
 
@@ -75,21 +76,24 @@ export class CollaborationBridge implements vscode.Disposable {
 
   /**
    * Join a room. `relayUrl` is the relay base (or a direct host base such as
-   * `ws://192.168.1.5:7337`); `inviteToken` is `CODE.secret`.
+   * `ws://192.168.1.5:7337`); `inviteToken` is `CODE.secret`. `role`
+   * defaults to participant; `mirrorWorkspace` (default true) advertises
+   * workspace-mirror-v1 and requests workspace checkpoints.
    */
   connect(
     relayUrl: string,
     inviteToken: string,
     name: string,
-    requestedRole: "viewer" | "participant" = "participant",
-    workspaceDiskOwner: "daemon" | "extension" = "extension",
-    _captureLocalText?: boolean,
+    options: { role?: "viewer" | "participant"; mirrorWorkspace?: boolean } = {},
   ): void {
+    const requestedRole = options.role ?? "participant";
+    const mirrorWorkspace = options.mirrorWorkspace ?? true;
     if (
       this.relayUrl === relayUrl
       && this.inviteToken === inviteToken
       && this.displayName === name
       && this.requestedRole === requestedRole
+      && this.mirrorWorkspace === mirrorWorkspace
       && this.room && !this.room.closed
     ) return;
 
@@ -99,13 +103,13 @@ export class CollaborationBridge implements vscode.Disposable {
     this.inviteToken = inviteToken;
     this.displayName = name;
     this.requestedRole = requestedRole;
-    this.workspaceDiskOwner = workspaceDiskOwner;
+    this.mirrorWorkspace = mirrorWorkspace;
     this.latestPreviewRevision = 0;
     this.latestPreviewTurn = "";
     this.welcomed = false;
     this.roomId = "";
     this.resetCheckpointTransfer();
-    this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, workspaceDiskOwner });
+    this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, mirrorWorkspace });
     this.room = new RoomClient({
       invite,
       hello: {
@@ -127,9 +131,6 @@ export class CollaborationBridge implements vscode.Disposable {
   setAuthor(author: { name: string; email: string } | undefined): void {
     this.author = author;
   }
-
-  /** The host checkout remains external; participant mirrors are managed separately. */
-  setWorkspaceRoot(_root: vscode.Uri | undefined): void {}
 
   disconnect(): void {
     this.inviteToken = "";
@@ -222,7 +223,7 @@ export class CollaborationBridge implements vscode.Disposable {
       "agent-config-v1",
       "generic-tools-v1",
       "structured-input-v1",
-      ...(this.workspaceDiskOwner === "extension" && this.workspaceDataDirectory ? ["workspace-mirror-v1" as const] : []),
+      ...(this.mirrorWorkspace && this.workspaceDataDirectory ? ["workspace-mirror-v1" as const] : []),
     ];
   }
 
@@ -304,7 +305,7 @@ export class CollaborationBridge implements vscode.Disposable {
 
   private requestWorkspaceCheckpoint(checkpoint: WorkspaceCheckpointDescriptor): void {
     if (
-      this.workspaceDiskOwner !== "extension"
+      !this.mirrorWorkspace
       || !this.workspaceDataDirectory
       || checkpoint.sequence <= this.requestedCheckpointSequence
     ) return;

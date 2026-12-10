@@ -1,8 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import type {
   AgentAdapter,
   AgentEvent,
@@ -13,10 +14,12 @@ import type {
   ApprovalDecision,
 } from "@multicode/protocol";
 import { planItemStatus } from "@multicode/protocol";
+import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { redactSecrets, stripAnsi } from "./redact.js";
 
 type JsonObject = Record<string, unknown>;
 
-interface JsonRpcMessage extends JsonObject {
+export interface JsonRpcMessage extends JsonObject {
   id?: string | number;
   method?: string;
   params?: JsonObject;
@@ -133,8 +136,9 @@ export function codexModels(result: JsonObject): AgentModel[] {
   });
 }
 
-async function cachedCodexModels(): Promise<AgentModel[]> {
-  const codexDirectory = process.env.CODEX_HOME?.trim() || path.join(homedir(), ".codex");
+/** The model catalog Codex cached, read from the adapter's own environment so tests never see the developer's. */
+async function cachedCodexModels(environment: NodeJS.ProcessEnv | undefined): Promise<AgentModel[]> {
+  const codexDirectory = environment?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || path.join(environment?.HOME ?? homedir(), ".codex");
   try {
     const cache = object(JSON.parse(await readFile(path.join(codexDirectory, "models_cache.json"), "utf8")));
     return cache ? codexModels(cache) : [];
@@ -313,8 +317,65 @@ function approvalResponse(approval: PendingApproval, decision: ApprovalDecision)
   return { decision };
 }
 
+/**
+ * The running app-server, as the adapter uses it. A small callback object
+ * rather than a ChildProcess, so tests can fake it and @types/node changes to
+ * ChildProcess events cannot break production code.
+ */
+export interface CodexProcess {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+  kill(signal?: NodeJS.Signals): void;
+  onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  onError(listener: (error: Error) => void): void;
+}
+
+export type CodexSpawn = (command: string, args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => CodexProcess;
+
+export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
+  const child = spawn(command, [...args], {
+    cwd: options.cwd,
+    ...(options.env ? { env: options.env } : {}),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    kill: (signal) => { child.kill(signal); },
+    onExit: (listener) => { child.on("exit", listener); },
+    onError: (listener) => { child.on("error", listener); },
+  };
+};
+
+export interface CodexAppServerAdapterOptions {
+  /** The Codex CLI to run; `codex` on PATH by default. */
+  executable?: string;
+  environment?: NodeJS.ProcessEnv;
+  /** A previous room's thread to continue instead of starting a new one. */
+  resumeThreadId?: string;
+  /** Starts the app-server. Tests and replays substitute a scripted process. */
+  spawnProcess?: CodexSpawn;
+  /** Reported to Codex as clientInfo.version. */
+  clientVersion?: string;
+  /**
+   * The host-local log for Codex's stderr, non-JSON output and exit notices.
+   * None of it is ever sent to the room. Without one, notices go to stderr.
+   */
+  onDiagnostic?: AgentDiagnosticSink;
+}
+
+/** Lines of Codex output kept for start failures and exit notices. */
+const diagnosticTailLength = 50;
+/** How long an exit waits for stderr to drain; a grandchild can hold the pipe open forever. */
+const stderrDrainMs = 200;
+
 export class CodexAppServerAdapter implements AgentAdapter {
-  private process: ChildProcessWithoutNullStreams | undefined;
+  private process: CodexProcess | undefined;
+  /** Recent redacted Codex output, newest last. */
+  private readonly outputTail: string[] = [];
+  private stopping = false;
   private readonly eventQueue = new AsyncEventQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
   private readonly pendingApprovals = new Map<string | number, PendingApproval>();
@@ -332,39 +393,55 @@ export class CodexAppServerAdapter implements AgentAdapter {
     capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
   };
 
-  /** `resumeThreadId`: a previous room's thread to continue instead of starting a new one. */
-  constructor(private readonly executable = "codex", private readonly environment?: NodeJS.ProcessEnv, private readonly resumeThreadId?: string) {}
+  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
 
-    this.process = spawn(this.executable, ["app-server", "--stdio"], {
+    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", "--stdio"], {
       cwd: options.cwd,
-      ...(this.environment ? { env: this.environment } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
+      ...(this.options.environment ? { env: this.options.environment } : {}),
     });
+    this.process = child;
 
-    this.process.on("error", (error) => this.fail(error));
+    child.onError((error) => this.fail(error));
     // A write that races Codex exiting fails with EPIPE on stdin; unhandled, it would take the host down.
-    this.process.stdin.on("error", (error) => {
+    child.stdin.on("error", (error) => {
       this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
       this.fail(error);
     });
-    this.process.on("exit", (exitCode, signal) => {
-      this.eventQueue.push({ type: "agent.exited", exitCode, signal });
-      this.fail(new Error(`Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`));
-      this.eventQueue.close();
-    });
-    this.process.stderr.on("data", (chunk: Buffer) => {
-      const message = chunk.toString("utf8").trim();
-      if (message) this.eventQueue.push({ type: "agent.error", message });
-    });
+    // Codex's stderr is for the host alone: it can hold paths, config and
+    // credentials, and real failures already reach the room through JSON-RPC
+    // errors, turn/completed and agent.exited.
+    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    stderrLines.on("line", (line) => this.recordOutput(line));
+    const stderrClosed = new Promise<void>((resolve) => stderrLines.once("close", () => resolve()));
+    child.onExit((exitCode, signal) => { void this.handleExit(exitCode, signal, stderrClosed); });
 
-    const lines = createInterface({ input: this.process.stdout });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on("line", (line) => this.handleLine(line));
 
+    try {
+      return await this.openThread(options);
+    } catch (error) {
+      // Start errors are printed on the host only, so they may carry what Codex said before failing.
+      const message = error instanceof Error ? error.message : String(error);
+      const tail = this.stderrTail(10);
+      throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
+    }
+  }
+
+  /**
+   * The last `count` lines Codex wrote to stderr or printed outside the
+   * protocol, redacted. Host-local: never send these to the room.
+   */
+  stderrTail(count = 10): string[] {
+    return this.outputTail.slice(-count);
+  }
+
+  private async openThread(options: AgentStartOptions): Promise<{ threadId: string }> {
     await this.request("initialize", {
-      clientInfo: { name: "multicode", title: "MultiCode", version: "0.1.0" },
+      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? "0.1.0" },
       capabilities: { experimentalApi: true },
     });
     this.notify("initialized", {});
@@ -376,13 +453,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // Older app-server versions do not expose the model catalog. The
       // configured model remains usable even when picker metadata is absent.
     }
-    if (!models.length) models = await cachedCodexModels();
+    if (!models.length) models = await cachedCodexModels(this.options.environment);
 
     let result: JsonObject | undefined;
-    if (this.resumeThreadId) {
+    if (this.options.resumeThreadId) {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       result = await this.request("thread/resume", {
-        threadId: this.resumeThreadId,
+        threadId: this.options.resumeThreadId,
         cwd: options.cwd,
         ...roomThreadPolicy,
         ...(options.model ? { model: options.model } : {}),
@@ -508,8 +585,39 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     if (!this.process) return;
+    this.stopping = true;
     this.process.kill("SIGTERM");
     this.process = undefined;
+  }
+
+  private async handleExit(exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
+    // 'exit' can fire before stdio drains. Wait briefly so the last lines Codex wrote are in the tail.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
+    clearTimeout(timer);
+    const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
+    if (!this.stopping && this.threadId && (exitCode !== 0 || signal !== null)) {
+      // The room learns that Codex died, never what it printed; the host's log has the details.
+      this.eventQueue.push({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
+      const tail = this.stderrTail(10);
+      this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
+    }
+    this.eventQueue.push({ type: "agent.exited", exitCode, signal });
+    this.fail(new Error(exited));
+    this.eventQueue.close();
+  }
+
+  /** Keeps one line of Codex output for the host: ANSI stripped, redacted, capped, and never sent to the room. */
+  private recordOutput(raw: string): void {
+    const line = capDiagnosticLine(redactSecrets(stripAnsi(raw), this.options.environment ?? process.env).trimEnd());
+    if (!line.trim()) return;
+    this.outputTail.push(line);
+    if (this.outputTail.length > diagnosticTailLength) this.outputTail.shift();
+    this.diagnose({ level: "log", text: line });
+  }
+
+  private diagnose(entry: AgentDiagnostic): void {
+    deliverDiagnostic(this.options.onDiagnostic ?? terminalDiagnostics("codex"), entry);
   }
 
   private async request(method: string, params: JsonObject): Promise<JsonObject> {
@@ -535,7 +643,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       message = JSON.parse(line) as JsonRpcMessage;
     } catch {
-      this.eventQueue.push({ type: "agent.error", message: `Invalid JSON from Codex: ${line}` });
+      // Not protocol: Codex or something it ran printed to stdout. The host log gets it, the room does not.
+      if (!line.trim()) return;
+      this.diagnose({ level: "notice", text: `Invalid JSON from Codex (${Buffer.byteLength(line)} bytes)` });
+      this.recordOutput(line);
       return;
     }
 

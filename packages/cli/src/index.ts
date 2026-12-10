@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { Command } from "commander";
 import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type Capability } from "@multicode/protocol";
-import { runInteractiveCli } from "./ui.js";
+import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom, pullRequestLines, reviewerInvite, usageLines } from "./host.js";
 import type { PullRequestResult } from "./pull-request.js";

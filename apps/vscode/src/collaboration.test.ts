@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoomServerMessage } from "@multicode/protocol";
+import { HostSession, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
 
 vi.mock("vscode", () => {
@@ -48,6 +48,17 @@ function bridgeWithSpies() {
   return { bridge, messages, fatal };
 }
 
+const checkpoint = (sequence: number): WorkspaceCheckpointDescriptor => ({
+  sequence,
+  baseCommit: "base",
+  commit: `checkpoint-${sequence}`,
+  ref: "refs/multicode/checkpoints/room-1",
+  bundleBytes: 10,
+  bundleHash: "a".repeat(64),
+  chunkCount: 1,
+  createdAt: new Date().toISOString(),
+});
+
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -92,6 +103,40 @@ describe("CollaborationBridge", () => {
     await vi.waitFor(() => expect(fatal).toEqual(["Room not found"]));
     expect(messages).toContainEqual({ type: "room.error", message: "Room not found", fatal: true });
     expect(bridge.sendPrompt("after the room ended")).toBe(false);
+  });
+
+  it("mirrors the workspace only when asked to", async () => {
+    const acceptHello = vi.spyOn(HostSession.prototype, "acceptHello");
+    cleanups.push(() => acceptHello.mockRestore());
+    const helloCapabilities = (index: number) => acceptHello.mock.results[index]?.type === "return"
+      ? (acceptHello.mock.results[index].value as ReturnType<HostSession["acceptHello"]>).hello.protocolCapabilities
+      : undefined;
+    const host = await startHost();
+    const messages: RoomServerMessage[] = [];
+    const bridge = new CollaborationBridge((message) => messages.push(message), undefined, undefined, "/nonexistent/multicode-mirror");
+    cleanups.push(() => bridge.dispose(), host.close);
+
+    // The host's own extension: no mirror capability, no checkpoint request.
+    bridge.connect(host.url, `${code}.${secret}`, "Grace", { mirrorWorkspace: false });
+    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
+    expect(helloCapabilities(0)).toBeDefined();
+    expect(helloCapabilities(0)).not.toContain("workspace-mirror-v1");
+    host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(1) });
+    // Any checkpoint request is sent synchronously when the announcement is
+    // received, so once the bridge has seen it, a prompt sent now arrives after
+    // that request on the same ordered socket.
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "workspace.checkpoint.available")).toBe(true));
+    expect(bridge.sendPrompt("after the checkpoint")).toBe(true);
+    await vi.waitFor(() => expect(host.received).toHaveLength(1));
+    expect(host.received).toEqual([{ type: "prompt.submit", promptId: expect.any(String), text: "after the checkpoint" }]);
+
+    // Changing only the flag reconnects, and a mirroring participant requests the checkpoint.
+    bridge.connect(host.url, `${code}.${secret}`, "Grace", { mirrorWorkspace: true });
+    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    expect(host.paths).toHaveLength(2);
+    expect(helloCapabilities(1)).toContain("workspace-mirror-v1");
+    host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(2) });
+    await vi.waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2 }));
   });
 
   it("stops with a clear error when the invite's secret is wrong", async () => {

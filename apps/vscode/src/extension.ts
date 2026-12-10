@@ -12,6 +12,7 @@ import { MultiCodeCli, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge } from "./collaboration.js";
 import { inviteShareText } from "./invite.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
+import { hostPromptFallbackArgs } from "./host-prompt.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
@@ -219,7 +220,6 @@ class MultiCodeController implements vscode.Disposable {
     this.roomWorkspace = workspace;
     this.roomSessionId = handoff.roomId;
     this.roomWorkspaceReady = true;
-    this.collaboration.setWorkspaceRoot(vscode.Uri.file(workspace));
     this.chat.start(handoff.mode, handoff.roomLabel);
     this.chat.ready(handoff.roomLabel);
     this.status.text = `$(people) MultiCode: ${handoff.roomLabel}`;
@@ -227,7 +227,7 @@ class MultiCodeController implements vscode.Disposable {
     this.status.command = "multicode.sendPrompt";
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
     this.activeCollaboration = { relay: handoff.relay, token, name: handoff.name, role: handoff.role };
-    this.collaboration.connect(handoff.relay, token, handoff.name, handoff.role, "extension");
+    this.collaboration.connect(handoff.relay, token, handoff.name, { role: handoff.role });
     this.openChat();
   }
 
@@ -278,12 +278,18 @@ class MultiCodeController implements vscode.Disposable {
     const prompt = text.trim();
     if (!prompt) return;
     if (this.roomWorkspaceReady && this.collaboration.sendPrompt(prompt, settings)) return;
-    const stdin = this.process?.stdin;
-    if (!stdin?.writable) {
+    // Never write the prompt to the child's stdin: there it would be split into
+    // lines and read as host slash commands. The host's `multicode prompt`
+    // sends it over IPC as one prompt. Model and effort are not carried.
+    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
       void vscode.window.showWarningMessage("MultiCode is reconnecting; the prompt was not sent.");
       return;
     }
-    stdin.write(`${prompt}\n`);
+    try {
+      await this.cli.run(hostPromptFallbackArgs(this.roomSessionId, prompt), this.roomWorkspace);
+    } catch (error) {
+      void vscode.window.showWarningMessage(`MultiCode could not send the prompt: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   updateAgentSettings(model: string, effort: string): void {
@@ -705,7 +711,6 @@ class MultiCodeController implements vscode.Disposable {
     if (event.kind === "workspace" && this.mode === "host") {
       this.roomWorkspace = event.path;
       this.roomSessionId = event.sessionId;
-      this.collaboration.setWorkspaceRoot(vscode.Uri.file(event.path));
       this.roomWorkspaceReady = true;
       this.connectCollaborationWhenSafe();
     } else if (event.kind === "invite" && this.mode === "host" && event.token !== this.roomCode) {
@@ -740,7 +745,7 @@ class MultiCodeController implements vscode.Disposable {
     const pending = this.pendingCollaboration;
     this.pendingCollaboration = undefined;
     this.activeCollaboration = pending;
-    this.collaboration.connect(pending.relay, pending.token, pending.name, pending.role, this.mode === "host" ? "daemon" : "extension", false);
+    this.collaboration.connect(pending.relay, pending.token, pending.name, { role: pending.role, mirrorWorkspace: this.mode !== "host" });
     void this.persistWorkspaceHandoff(pending);
     if (this.mode === "host") {
       if (this.aliveTimer) clearInterval(this.aliveTimer);
@@ -757,7 +762,6 @@ class MultiCodeController implements vscode.Disposable {
     this.roomWorkspace = workspace.root;
     this.roomSessionId = workspace.roomId;
     this.roomWorkspaceReady = true;
-    this.collaboration.setWorkspaceRoot(vscode.Uri.file(workspace.root));
     if (this.activeCollaboration) await this.persistWorkspaceHandoff(this.activeCollaboration);
     this.status.text = `$(check) MultiCode: synced ${workspace.commit.slice(0, 8)}`;
     this.status.tooltip = `Shared workspace synchronized at version ${workspace.sequence}`;

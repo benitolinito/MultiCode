@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CanUseTool, HookCallbackMatcher, ModelInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallbackMatcher } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "@multicode/protocol";
 import {
@@ -11,34 +11,10 @@ import {
   claudePermissionMode,
   createClaudeNormalizationState,
   normalizeClaudeMessage,
-  type ClaudeQueryFactory,
 } from "./claude.js";
+import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
-
-class FixtureStream<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
-  private closed = false;
-
-  push(value: T): void { const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.values.push(value); }
-  close(): void { this.closed = true; for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true }); }
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return { next: async () => this.values.length ? { value: this.values.shift() as T, done: false } : this.closed ? { value: undefined, done: true } : new Promise((resolve) => this.waiters.push(resolve)) };
-  }
-}
-
-class FakeQuery extends FixtureStream<unknown> {
-  readonly models: ModelInfo[] = [{ value: "claude-test", displayName: "Claude Test", description: "Fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsAdaptiveThinking: false, supportsFastMode: false }];
-  readonly modelChanges: string[] = [];
-  readonly flagChanges: unknown[] = [];
-  readonly permissionModes: string[] = [];
-  interrupts = 0;
-  setPermissionMode = async (mode: string) => { this.permissionModes.push(mode); };
-  supportedModels = async () => this.models;
-  setModel = async (model: string) => { this.modelChanges.push(model); };
-  applyFlagSettings = async (settings: unknown) => { this.flagChanges.push(settings); };
-  interrupt = async () => { this.interrupts += 1; };
-}
+import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
 
 describe("normalizeClaudeMessage", () => {
   it("turns TodoWrite into a checklist instead of a tool step", () => {
@@ -139,31 +115,40 @@ describe("normalizeClaudeMessage", () => {
 
 describe("ClaudeAgentAdapter", () => {
   it("starts with a fake SDK transport, discovers models, and scrubs subprocess credentials", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
-    let promptStream: AsyncIterable<SDKUserMessage> | undefined;
-    const factory: ClaudeQueryFactory = ({ prompt, options }) => { promptStream = prompt; sdkOptions = options; return query as unknown as Query; };
-    const adapter = new ClaudeAgentAdapter({ queryFactory: factory, environment: { ANTHROPIC_API_KEY: "sk-ant-secret" } });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { ANTHROPIC_API_KEY: "sk-ant-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-adapter-"));
 
     await expect(adapter.start({ cwd })).resolves.toEqual({ threadId: expect.any(String) });
     expect(adapter.configuration()).toMatchObject({ provider: "claude", displayName: "Claude", model: "claude-test", capabilities: { steering: true, effortSelection: true } });
-    expect((sdkOptions?.env as NodeJS.ProcessEnv).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
-    expect((sdkOptions?.env as NodeJS.ProcessEnv).CLAUDE_AGENT_SDK_CLIENT_APP).toBe("multicode");
+    expect(fake.options().env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(fake.options().env?.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("multicode");
 
     const first = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000001", text: "Hello" });
     await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000002", text: "Again" })).rejects.toThrow(/already active/);
-    const prompt = await promptStream?.[Symbol.asyncIterator]().next();
-    expect(prompt?.value.message).toMatchObject({ role: "user", content: "Hello" });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value?.message).toMatchObject({ role: "user", content: "Hello" });
+    // Room prompts are human-typed; see humanOrigin in claude.ts.
+    expect(prompt.value?.origin).toEqual({ kind: "human" });
     expect(first.turnId).toEqual(expect.any(String));
-    query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    await adapter.stop();
+  });
+
+  it("stamps /compact as human-typed too", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-compact-")) });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000009", text: "/compact" });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value).toMatchObject({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, origin: { kind: "human" }, uuid: "00000000-0000-4000-8000-000000000009" });
     await adapter.stop();
   });
 
   it("reports how full the context is after each turn, as /context measures it", async () => {
-    const query = new FakeQuery() as FakeQuery & { getContextUsage: () => Promise<unknown> };
-    query.getContextUsage = async () => ({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000, percentage: 53, categories: [] });
-    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query as unknown as Query });
+    const query = new FakeQuery();
+    query.getContextUsage = async () => ({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000 });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
     await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-context-")) });
     const events = adapter.events()[Symbol.asyncIterator]();
     const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000003", text: "Hi" });
@@ -177,46 +162,45 @@ describe("ClaudeAgentAdapter", () => {
   });
 
   it("isolates repository settings, guards paths with a hook, and uses its thread ID as the Claude session", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { sdkOptions = options; return query as unknown as Query; }), permissionMode: "auto-edit" });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit" });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-settings-"));
     await writeFile(path.join(cwd, "CLAUDE.md"), "Use tabs.");
     const { threadId } = await adapter.start({ cwd });
+    const sdkOptions = fake.options();
     expect(sdkOptions).toMatchObject({ settingSources: [], permissionMode: "acceptEdits", persistSession: true, sessionId: threadId, systemPrompt: { type: "preset", preset: "claude_code" } });
-    expect((sdkOptions?.systemPrompt as { append?: string }).append).toContain("Use tabs.");
+    expect((sdkOptions.systemPrompt as { append?: string }).append).toContain("Use tabs.");
 
-    const guard = (sdkOptions?.hooks as { PreToolUse: HookCallbackMatcher[] }).PreToolUse[0]?.hooks[0];
+    const guard = (sdkOptions.hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
     const signal = new AbortController().signal;
     const base = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "../outside.txt" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, "tool-1", { signal })).resolves.toEqual({});
 
     await adapter.setPermissionMode("plan");
-    expect(query.permissionModes).toEqual(["plan"]);
+    expect(fake.query.permissionModes).toEqual(["plan"]);
     expect(adapter.currentPermissionMode()).toBe("plan");
     expect(adapter.configuration().permissionMode).toBe("plan");
 
-    const canUseTool = sdkOptions?.canUseTool as CanUseTool;
+    const canUseTool = sdkOptions.canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
-    const planApproval = canUseTool("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
+    const planApproval = canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "plan-request", details: { displayName: "Plan approval" } } });
     await adapter.resolveApproval("plan-request", "accept");
     await expect(planApproval).resolves.toMatchObject({ behavior: "allow" });
-    expect(query.permissionModes).toEqual(["plan", "default"]);
+    expect(fake.query.permissionModes).toEqual(["plan", "default"]);
     expect(adapter.currentPermissionMode()).toBe("ask");
     await adapter.stop();
   });
 
   it("resumes a previous Claude session and opts into project settings only when asked", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
+    const fake = fakeQueryFactory();
     const resumeSessionId = "00000000-0000-4000-8000-0000000000aa";
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { sdkOptions = options; return query as unknown as Query; }), resumeSessionId, loadProjectSettings: true });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, resumeSessionId, loadProjectSettings: true });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-resume-"));
     await expect(adapter.start({ cwd })).resolves.toEqual({ threadId: resumeSessionId });
-    expect(sdkOptions).toMatchObject({ resume: resumeSessionId, settingSources: ["project"] });
-    expect(sdkOptions?.sessionId).toBeUndefined();
+    expect(fake.options()).toMatchObject({ resume: resumeSessionId, settingSources: ["project"] });
+    expect(fake.options().sessionId).toBeUndefined();
     await adapter.stop();
     expect(() => new ClaudeAgentAdapter({ resumeSessionId: "../../etc" })).toThrow(/UUID/);
     expect(claudePermissionMode(undefined)).toBe("ask");
@@ -224,45 +208,41 @@ describe("ClaudeAgentAdapter", () => {
   });
 
   it("steers by interrupting the run and continuing the same turn", async () => {
-    const query = new FakeQuery();
-    let promptStream: AsyncIterable<SDKUserMessage> | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ prompt }) => { promptStream = prompt; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-steer-"));
     await adapter.start({ cwd });
-    const prompts = promptStream?.[Symbol.asyncIterator]();
+    const prompts = fake.prompts();
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
     await expect(adapter.steer({ promptId: "none", text: "nothing active" })).rejects.toThrow(/no active Claude turn/);
 
     const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000005", text: "Build it" });
     await events.next();
-    await prompts?.next();
+    await prompts.next();
     await expect(adapter.steer({ promptId: "steer-1", text: "Use SQLite instead" })).resolves.toEqual({ turnId });
     await adapter.steer({ promptId: "steer-2", text: "and add tests" });
-    expect(query.interrupts).toBe(1);
+    expect(fake.query.interrupts).toBe(1);
 
-    query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
-    const continued = await prompts?.next();
-    expect(continued?.value.message).toMatchObject({ role: "user", content: "Use SQLite instead\n\nand add tests" });
-    query.push({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "Switched." }] } });
-    query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+    fake.query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
+    const continued = await prompts.next();
+    expect(continued.value?.message).toMatchObject({ role: "user", content: "Use SQLite instead\n\nand add tests" });
+    expect(continued.value?.origin).toEqual({ kind: "human" });
+    fake.query.push({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "Switched." }] } });
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.message.completed", turnId, text: "Switched." } });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "turn.completed", turnId, status: "completed" } });
     await adapter.stop();
   });
 
   it("does not restore credentials omitted from an explicitly supplied environment", async () => {
-    const query = new FakeQuery();
-    let sdkEnvironment: NodeJS.ProcessEnv | undefined;
+    const fake = fakeQueryFactory();
     const previous = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = "sk-ant-ambient-secret";
     try {
-      const adapter = new ClaudeAgentAdapter({
-        queryFactory: (({ options }) => { sdkEnvironment = options.env as NodeJS.ProcessEnv; return query as unknown as Query; }),
-        environment: { PATH: process.env.PATH },
-      });
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH } });
       const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-environment-"));
       await adapter.start({ cwd });
-      expect(sdkEnvironment?.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(fake.options().env?.ANTHROPIC_API_KEY).toBeUndefined();
       await adapter.stop();
     } finally {
       if (previous === undefined) delete process.env.ANTHROPIC_API_KEY;
@@ -272,10 +252,10 @@ describe("ClaudeAgentAdapter", () => {
 
   it("refuses new prompts once the Claude process has exited on its own", async () => {
     const query = new FakeQuery();
-    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query as unknown as Query });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
     await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-exit-")) });
     const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000005", text: "Hi" });
-    query.close();
+    query.end();
     const seen: AgentEvent[] = [];
     for await (const event of adapter.events()) seen.push(event);
     expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "turn.completed", "agent.exited"]);
@@ -285,20 +265,49 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("keeps Claude Code's stderr tail out of the room's exit error and sends it to the host log", async () => {
+    const query = new FakeQuery();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, onDiagnostic: (entry) => diagnostics.push(entry), environment: { ANTHROPIC_API_KEY: "sk-ant-exit-secret" } });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-stderr-")) });
+    query.fail(new Error("Claude Code process exited with code 1. stderr: /Users/x/secret key sk-ant-exit-secret"));
+    const seen: AgentEvent[] = [];
+    for await (const event of adapter.events()) seen.push(event);
+    expect(seen).toContainEqual({ type: "agent.error", message: "Claude Code process exited with code 1" });
+    expect(JSON.stringify(seen)).not.toContain("/Users/x/secret");
+    expect(diagnostics).toEqual([{ level: "notice", text: "Claude Code process exited with code 1. stderr: /Users/x/secret key [REDACTED]" }]);
+  });
+
+  it("logs Claude Code's stderr lines to the host, redacted", async () => {
+    const fake = fakeQueryFactory();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => diagnostics.push(entry), environment: { ANTHROPIC_API_KEY: "sk-ant-stderr-secret" } });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-stderr-log-")) });
+    const stderr = fake.options().stderr;
+    stderr?.("first line with sk-ant-stderr-secret\nsecond ");
+    stderr?.("half\n\n");
+    expect(diagnostics).toEqual([
+      { level: "log", text: "first line with [REDACTED]" },
+      { level: "log", text: "second half" },
+    ]);
+    await adapter.stop();
+  });
+
   it("closes the SDK transport and redacts initialization failures", async () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Unable to authenticate sk-ant-startup-secret"); };
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (() => query as unknown as Query), environment: { ANTHROPIC_API_KEY: "sk-ant-startup-secret" } });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, environment: { ANTHROPIC_API_KEY: "sk-ant-startup-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-start-error-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Unable to authenticate [REDACTED]");
+    expect(query.closed).toBe(true);
   });
 
   it("keeps concurrent approvals distinct and rejects stale resolutions", async () => {
-    const query = new FakeQuery();
-    let canUseTool: CanUseTool | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { canUseTool = options.canUseTool as CanUseTool; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-approvals-"));
     await adapter.start({ cwd });
+    const canUseTool = fake.options().canUseTool;
     const eventIterator = adapter.events()[Symbol.asyncIterator]();
     await eventIterator.next();
     const first = canUseTool?.("Write", { file_path: "one.txt" }, { signal: new AbortController().signal, toolUseID: "tool-1", requestId: "request-1" });
@@ -321,7 +330,7 @@ describe("ClaudeAgentAdapter", () => {
 
   it("redacts credentials from failures and reports requested interruption without a spurious error", async () => {
     const query = new FakeQuery();
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (() => query as unknown as Query), environment: { ANTHROPIC_API_KEY: "sk-ant-super-secret" } });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, environment: { ANTHROPIC_API_KEY: "sk-ant-super-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-errors-"));
     await adapter.start({ cwd });
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
@@ -342,19 +351,30 @@ describe("ClaudeAgentAdapter", () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Tokens auth-token-secret and oauth-token-secret must stay private"); };
     const adapter = new ClaudeAgentAdapter({
-      queryFactory: (() => query as unknown as Query),
+      queryFactory: () => query,
       environment: { ANTHROPIC_AUTH_TOKEN: "auth-token-secret", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-secret" },
     });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-token-redaction-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Tokens [REDACTED] and [REDACTED] must stay private");
   });
 
+  it("validates effort levels before passing them to the SDK", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-effort-")), effort: "low" });
+    expect(fake.options().effort).toBe("low");
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000a", text: "Hi", effort: "extreme" })).rejects.toThrow(/Unsupported Claude effort/);
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000b", text: "Hi", effort: "high" });
+    expect(fake.query.flagChanges).toEqual([{ effortLevel: "high" }]);
+    await adapter.stop();
+  });
+
   it("maps structured question answers back to AskUserQuestion", async () => {
-    const query = new FakeQuery();
-    let canUseTool: CanUseTool | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { canUseTool = options.canUseTool as CanUseTool; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-input-"));
     await adapter.start({ cwd });
+    const canUseTool = fake.options().canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
     const response = canUseTool?.("AskUserQuestion", { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "Minimal" }], multiSelect: false }] }, { signal: new AbortController().signal, toolUseID: "question-tool", requestId: "question-1" });
     const requested = await events.next();

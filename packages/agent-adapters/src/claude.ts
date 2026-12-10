@@ -3,13 +3,18 @@ import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
+  EffortLevel,
   HookCallback,
   ModelInfo,
+  Options,
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
   Query,
+  query as sdkQuery,
+  SDKControlGetContextUsageResponse,
   SDKMessage,
+  SDKMessageOrigin,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -26,12 +31,61 @@ import type {
   ApprovalDecision,
 } from "@multicode/protocol";
 import { planItemStatus } from "@multicode/protocol";
+import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { redactSecrets } from "./redact.js";
 
 type JsonObject = Record<string, unknown>;
 
-export interface ClaudeQueryFactory {
-  (options: { prompt: AsyncIterable<SDKUserMessage>; options: Record<string, unknown> }): Query;
+/**
+ * The part of the SDK's Query the adapter uses. Parameter types come from the
+ * SDK; return types are only what the adapter reads, so a test fake needs no
+ * casts. The assertion below proves the real SDK still fits.
+ */
+export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
+  supportedModels(): Promise<ModelInfo[]>;
+  setModel(model?: string): Promise<void>;
+  applyFlagSettings(settings: Parameters<Query["applyFlagSettings"]>[0]): Promise<unknown>;
+  setPermissionMode(mode: PermissionMode): Promise<void>;
+  interrupt(): Promise<unknown>;
+  close(): void;
+  /** Absent from older SDKs; the context meter then stays hidden. */
+  getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
 }
+
+/**
+ * Starts a query. `options` is the SDK's own Options type, so an SDK release
+ * that renames an option MultiCode relies on (settingSources, canUseTool,
+ * pathToClaudeCodeExecutable) fails to compile instead of silently falling
+ * back to a default that could bypass room approvals.
+ */
+export type ClaudeQueryFactory = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => ClaudeQuery;
+
+/** Compile-time check that the real SDK `query` is a ClaudeQueryFactory. */
+export type SdkQueryFitsClaudeQueryFactory = typeof sdkQuery extends ClaudeQueryFactory ? true : never;
+const sdkQueryFits: SdkQueryFitsClaudeQueryFactory = true;
+void sdkQueryFits;
+
+const effortLevels: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+
+function claudeEffort(value: string): EffortLevel {
+  if ((effortLevels as readonly string[]).includes(value)) return value as EffortLevel;
+  throw new Error(`Unsupported Claude effort: ${value}. Use ${effortLevels.join(", ")}.`);
+}
+
+/**
+ * Every message the adapter pushes is text a room member typed: a prompt, a
+ * steer, or a command such as /compact. The SDK contract (SDKMessageOrigin)
+ * says a host relaying keyboard input must stamp it human, because an absent
+ * origin is treated as unattributed and fails closed at strict trust gates.
+ * 'channel' marks untrusted content from an MCP bridge and 'peer' another
+ * agent session; neither describes an invite-only room member.
+ *
+ * Room trust does not rest on this: canUseTool, the PreToolUse workspace
+ * guard and `settingSources` enforce it, and none of them reads origin. Any
+ * future synthetic or automated text must use a separate helper that does
+ * not stamp a human origin.
+ */
+const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
 
 /**
  * Host-selected approval policy. `ask` requires a room decision for every
@@ -68,6 +122,11 @@ export interface ClaudeAgentAdapterOptions {
    * session ID, so a previous room's thread ID resumes its conversation.
    */
   resumeSessionId?: string;
+  /**
+   * The host-local log for Claude Code's stderr and the full text of exit
+   * errors. None of it is ever sent to the room. Without one, notices go to stderr.
+   */
+  onDiagnostic?: AgentDiagnosticSink;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -395,7 +454,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly normalizer = createClaudeNormalizationState();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private readonly pendingInputs = new Map<string, PendingInput>();
-  private query: Query | undefined;
+  private query: ClaudeQuery | undefined;
   private consumeTask: Promise<void> | undefined;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
@@ -418,7 +477,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
-    const queryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query as ClaudeQueryFactory;
+    const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
     // hook runs for every call, so the workspace boundary also holds in
@@ -444,26 +503,27 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
       CLAUDE_AGENT_SDK_CLIENT_APP: "multicode",
     };
-    this.query = queryFactory({
-      prompt: this.inputQueue,
-      options: {
-        cwd: this.cwd,
-        env: environment,
-        includePartialMessages: true,
-        permissionMode: sdkPermissionModes[this.permissionMode],
-        canUseTool,
-        hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
-        // Without an explicit list the SDK loads user, project, and local
-        // settings, whose allow rules would skip the room's approvals.
-        settingSources: loadProjectSettings ? ["project"] : [],
-        systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
-        persistSession: true,
-        ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.effort && options.effort !== "none" ? { effort: options.effort } : {}),
-        ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
-      },
-    });
+    const effort = options.effort && options.effort !== "none" ? claudeEffort(options.effort) : undefined;
+    const sdkOptions: Options = {
+      cwd: this.cwd,
+      env: environment,
+      includePartialMessages: true,
+      permissionMode: sdkPermissionModes[this.permissionMode],
+      canUseTool,
+      hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
+      // Without an explicit list the SDK loads user, project, and local
+      // settings, whose allow rules would skip the room's approvals.
+      settingSources: loadProjectSettings ? ["project"] : [],
+      systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
+      persistSession: true,
+      ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
+      ...(options.model ? { model: options.model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
+      // Claude Code's stderr is for the host's log, never the room.
+      stderr: (data) => this.logStderr(data),
+    };
+    this.query = queryFactory({ prompt: this.inputQueue, options: sdkOptions });
 
     // The SDK does not emit its init frame until the first user message, while
     // MultiCode must finish room startup before accepting that message.
@@ -528,7 +588,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
     if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model); this.config.model = prompt.model; }
     if (prompt.effort && prompt.effort !== this.config.effort) {
-      await this.query.applyFlagSettings({ effortLevel: prompt.effort as "low" | "medium" | "high" | "xhigh" | "max" });
+      await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) });
       this.config.effort = prompt.effort;
     }
     // Claude may have exited while the model or effort change was awaited.
@@ -560,8 +620,16 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return { turnId };
   }
 
+  /** Pushes text a room member typed. See humanOrigin for why it is stamped human. */
   private pushUserMessage(text: string, uuid: string = randomUUID()): void {
-    this.inputQueue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: this.threadId ?? "", uuid: uuid as `${string}-${string}-${string}-${string}-${string}` });
+    this.inputQueue.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      origin: humanOrigin,
+      session_id: this.threadId ?? "",
+      uuid: uuid as `${string}-${string}-${string}-${string}-${string}`,
+    } satisfies SDKUserMessage);
   }
 
   async interrupt(): Promise<void> {
@@ -637,7 +705,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   private async consume(): Promise<void> {
     try {
-      for await (const message of this.query as Query) {
+      const query = this.query;
+      if (!query) return;
+      for await (const message of query) {
         const normalized = normalizeClaudeMessage(message, this.normalizer);
         for (let event of normalized) {
           if (event.type === "agent.started") continue;
@@ -665,9 +735,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         }
       }
     } catch (error) {
-      const failure = new Error(this.redact(error instanceof Error ? error.message : String(error)));
-      this.eventQueue.push({ type: "agent.error", message: failure.message });
+      // The SDK appends ". stderr: <tail>" to process-exit errors. The room
+      // gets only the head; the whole message goes to the host's log.
+      const message = this.redact(error instanceof Error ? error.message : String(error));
+      const stderrAt = message.search(/\. stderr: /);
+      this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
+      this.diagnose({ level: "notice", text: message });
     } finally {
+      // Claude Code's last stderr line may not end in a newline.
+      if (this.stderrBuffer) this.logStderr("\n");
       const exitedThreadId = this.stopped ? undefined : this.threadId;
       if (exitedThreadId) {
         if (this.activeTurnId) {
@@ -748,12 +824,23 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   private redact(message: string): string {
-    let redacted = message.replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED]");
-    const environment = this.options.environment ?? process.env;
-    const credentials = [environment.ANTHROPIC_API_KEY, environment.ANTHROPIC_AUTH_TOKEN, environment.CLAUDE_CODE_OAUTH_TOKEN]
-      .filter((credential): credential is string => Boolean(credential))
-      .sort((left, right) => right.length - left.length);
-    for (const credential of credentials) redacted = redacted.split(credential).join("[REDACTED]");
-    return redacted;
+    return redactSecrets(message, this.options.environment ?? process.env);
+  }
+
+  private diagnose(entry: { level: "log" | "notice"; text: string }): void {
+    deliverDiagnostic(this.options.onDiagnostic ?? terminalDiagnostics("claude"), entry);
+  }
+
+  /** Partial stderr line waiting for its newline. */
+  private stderrBuffer = "";
+
+  private logStderr(data: string): void {
+    const lines = (this.stderrBuffer + data).split(/\r?\n/);
+    this.stderrBuffer = lines.pop() ?? "";
+    // A line that never ends is still logged once it is long enough to matter.
+    if (this.stderrBuffer.length > 8_192) { lines.push(this.stderrBuffer); this.stderrBuffer = ""; }
+    for (const line of lines) {
+      if (line.trim()) this.diagnose({ level: "log", text: capDiagnosticLine(this.redact(line.trimEnd())) });
+    }
   }
 }

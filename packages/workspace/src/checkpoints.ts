@@ -3,21 +3,70 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeF
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { maxCheckpointBytes, type WorkspaceCheckpoint } from "@multicode/protocol";
-import { git, gitWithEnv, inspectRepository, sanitizeRoomId, tree } from "./git.js";
-import { type MirroredWorkspaceState } from "./types.js";
+import { git, gitWithEnv, inspectRepository, sanitizeRoomId } from "./git.js";
+import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
+
+/** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
+const encryptionEnvelopeBytes = 29;
 
 export async function captureWorkspaceTree(cwd: string): Promise<string> {
   const repository = await inspectRepository(cwd);
+  return captureTreeAt(repository.root, repository.head);
+}
+
+/** Write the working tree of `root` (tracked and untracked, honouring ignores) as a tree, using a throwaway index. */
+async function captureTreeAt(root: string, head: string): Promise<string> {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-tree-"));
   const indexPath = path.join(temporaryDirectory, "index");
   try {
     const environment = { GIT_INDEX_FILE: indexPath };
-    await gitWithEnv(repository.root, ["read-tree", repository.head], environment);
-    await gitWithEnv(repository.root, ["add", "-A", "--", "."], environment);
-    return await gitWithEnv(repository.root, ["write-tree"], environment);
+    await gitWithEnv(root, ["read-tree", head], environment);
+    await gitWithEnv(root, ["add", "-A", "--", "."], environment);
+    return await gitWithEnv(root, ["write-tree"], environment);
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
+}
+
+const checkpointIdentity = {
+  GIT_AUTHOR_NAME: "MultiCode",
+  GIT_AUTHOR_EMAIL: "multicode@localhost",
+  GIT_COMMITTER_NAME: "MultiCode",
+  GIT_COMMITTER_EMAIL: "multicode@localhost",
+};
+
+/**
+ * Record `tree` as the next host-chain checkpoint commit on
+ * refs/multicode/checkpoints/<room>. Returns null when the tree equals the
+ * parent's and `force` is not set. Builds no bundle and has no size limit.
+ */
+export async function commitWorkspaceTree(options: {
+  root: string;
+  roomId: string;
+  sequence: number;
+  baseCommit: string;
+  tree: string;
+  parent: string;
+  force?: boolean;
+}): Promise<WorkspaceCheckpointCommit | null> {
+  const roomId = sanitizeRoomId(options.roomId);
+  const checkpointRef = `refs/multicode/checkpoints/${roomId}`;
+  const parentTree = await git(options.root, ["rev-parse", `${options.parent}^{tree}`]);
+  if (!options.force && options.tree === parentTree) return null;
+  const commit = await gitWithEnv(
+    options.root,
+    ["commit-tree", "--no-gpg-sign", options.tree, "-p", options.parent, "-m", `MultiCode checkpoint ${options.sequence}`],
+    checkpointIdentity,
+  );
+  // The ref keeps the checkpoint chain (and the parent saved in room state) reachable through gc.
+  await git(options.root, ["update-ref", checkpointRef, commit]);
+  return {
+    sequence: options.sequence,
+    baseCommit: options.baseCommit,
+    commit,
+    ref: checkpointRef,
+    createdAt: new Date().toISOString(),
+  };
 }
 
 export async function createWorkspaceCheckpoint(options: {
@@ -27,41 +76,106 @@ export async function createWorkspaceCheckpoint(options: {
   baseCommit: string;
   parentCommit?: string;
   force?: boolean;
-}): Promise<WorkspaceCheckpoint | null> {
+}): Promise<WorkspaceCheckpointCommit | null> {
   const repository = await inspectRepository(options.cwd);
-  const roomId = sanitizeRoomId(options.roomId);
-  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-checkpoint-"));
-  const indexPath = path.join(temporaryDirectory, "index");
-  const bundlePath = path.join(temporaryDirectory, "checkpoint.bundle");
-  const checkpointRef = `refs/multicode/checkpoints/${roomId}`;
-  const gitEnvironment = { GIT_INDEX_FILE: indexPath };
+  const tree = await captureTreeAt(repository.root, repository.head);
+  return commitWorkspaceTree({
+    root: repository.root,
+    roomId: options.roomId,
+    sequence: options.sequence,
+    baseCommit: options.baseCommit,
+    tree,
+    parent: options.parentCommit ?? options.baseCommit,
+    ...(options.force ? { force: true } : {}),
+  });
+}
 
+/** Thrown when a mirror bundle would exceed what the relay accepts. */
+export class MirrorTooLargeError extends Error {
+  readonly bytes: number;
+  constructor(bytes: number) {
+    super("Portable workspace checkpoint exceeds the 32 MiB relay limit");
+    this.name = "MirrorTooLargeError";
+    this.bytes = bytes;
+  }
+}
+
+/** Thrown when an incremental mirror bundle is requested against the commit it would carry. */
+export class MirrorBundleEmptyError extends Error {
+  constructor() {
+    super("Mirror bundle would be empty: the participant already has this commit");
+    this.name = "MirrorBundleEmptyError";
+  }
+}
+
+const mirrorEnvironmentCache = new Map<string, Promise<NodeJS.ProcessEnv>>();
+const mirrorEnvironmentCacheLimit = 64;
+
+/**
+ * Fixed identity and dates for mirror commits, so the same trees always give the same
+ * hashes. Dates come from the base commit's committer time. Every variable is set
+ * explicitly, so GIT_*_DATE in the caller's environment cannot leak in.
+ */
+export function mirrorCommitEnvironment(root: string, baseCommit: string): Promise<NodeJS.ProcessEnv> {
+  const key = `${root}\0${baseCommit}`;
+  const cached = mirrorEnvironmentCache.get(key);
+  if (cached) return cached;
+  const environment = git(root, ["show", "-s", "--format=%ct", baseCommit]).then((committerTime) => {
+    if (!/^\d+$/.test(committerTime)) throw new Error(`Unable to read the commit time of ${baseCommit}`);
+    const date = `@${committerTime} +0000`;
+    return { ...checkpointIdentity, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  });
+  environment.catch(() => mirrorEnvironmentCache.delete(key));
+  if (mirrorEnvironmentCache.size >= mirrorEnvironmentCacheLimit) mirrorEnvironmentCache.clear();
+  mirrorEnvironmentCache.set(key, environment);
+  return environment;
+}
+
+const identityTreeFilter: MirrorTreeFilter = (_root, tree) => tree;
+
+/**
+ * Create the deterministic mirror pair: a parentless base commit holding the
+ * (filtered) room base tree, and a commit holding the (filtered) source tree on top
+ * of it. Writes objects only: no ref and no index, so it needs no workspace lock.
+ */
+export async function createMirrorCommit(options: {
+  root: string;
+  baseCommit: string;
+  /** A tree or commit whose tree is mirrored. */
+  sourceTree: string;
+  filterTree?: MirrorTreeFilter;
+}): Promise<{ baseTree: string; base: string; tree: string; commit: string }> {
+  const filterTree = options.filterTree ?? identityTreeFilter;
+  const [rawBaseTree, rawTree, environment] = await Promise.all([
+    git(options.root, ["rev-parse", `${options.baseCommit}^{tree}`]),
+    git(options.root, ["rev-parse", `${options.sourceTree}^{tree}`]),
+    mirrorCommitEnvironment(options.root, options.baseCommit),
+  ]);
+  const baseTree = await filterTree(options.root, rawBaseTree);
+  const tree = await filterTree(options.root, rawTree);
+  const commitTree = ["-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign"];
+  const base = await gitWithEnv(options.root, [...commitTree, baseTree, "-m", "MultiCode mirror base"], environment);
+  const commit = await gitWithEnv(options.root, [...commitTree, tree, "-p", base, "-m", "MultiCode mirror"], environment);
+  return { baseTree, base, tree, commit };
+}
+
+/**
+ * Bundle `ref` (which the caller has pointed at `commit`), either in full or
+ * incrementally against `have`. Throws MirrorBundleEmptyError when `have` is
+ * `commit`, and MirrorTooLargeError when the encrypted bundle would exceed the relay limit.
+ */
+export async function createMirrorBundle(options: { root: string; ref: string; commit: string; have?: string }): Promise<Buffer> {
+  if (options.have !== undefined && options.have === options.commit) throw new MirrorBundleEmptyError();
+  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-mirror-bundle-"));
+  const bundlePath = path.join(temporaryDirectory, "workspace.bundle");
   try {
-    await gitWithEnv(repository.root, ["read-tree", repository.head], gitEnvironment);
-    await gitWithEnv(repository.root, ["add", "-A", "--", "."], gitEnvironment);
-    const tree = await gitWithEnv(repository.root, ["write-tree"], gitEnvironment);
-    const parent = options.parentCommit ?? options.baseCommit;
-    const parentTree = await git(repository.root, ["rev-parse", `${parent}^{tree}`]);
-    if (!options.force && tree === parentTree) return null;
-    const commit = await gitWithEnv(repository.root, ["commit-tree", tree, "-p", parent, "-m", `MultiCode checkpoint ${options.sequence}`], {
-      ...gitEnvironment,
-      GIT_AUTHOR_NAME: "MultiCode",
-      GIT_AUTHOR_EMAIL: "multicode@localhost",
-      GIT_COMMITTER_NAME: "MultiCode",
-      GIT_COMMITTER_EMAIL: "multicode@localhost",
-    });
-    await git(repository.root, ["update-ref", checkpointRef, commit]);
-    await git(repository.root, ["bundle", "create", bundlePath, checkpointRef, `^${options.baseCommit}`]);
-    const bundle = (await readFile(bundlePath)).toString("base64");
-    if (bundle.length > 32 * 1024 * 1024) throw new Error("Workspace checkpoint exceeds the 32 MiB relay limit");
-    return {
-      sequence: options.sequence,
-      baseCommit: options.baseCommit,
-      commit,
-      ref: checkpointRef,
-      bundle,
-      createdAt: new Date().toISOString(),
-    };
+    await git(options.root, ["bundle", "create", bundlePath, options.ref, ...(options.have ? [`^${options.have}`] : [])]);
+    const heads = await git(options.root, ["bundle", "list-heads", bundlePath]);
+    const bundled = heads.split("\n").map((line) => line.trim().split(/\s+/)).find(([, name]) => name === options.ref)?.[0];
+    if (bundled !== options.commit) throw new Error(`Mirror bundle ref ${options.ref} does not point at ${options.commit}`);
+    const bundle = await readFile(bundlePath);
+    if (bundle.byteLength + encryptionEnvelopeBytes > maxCheckpointBytes) throw new MirrorTooLargeError(bundle.byteLength);
+    return bundle;
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
@@ -79,38 +193,27 @@ export async function createPortableWorkspaceCheckpoint(options: {
   sequence: number;
   baseCommit: string;
   sourceCommit: string;
+  filterTree?: MirrorTreeFilter;
 }): Promise<WorkspaceCheckpoint> {
   const repository = await inspectRepository(options.cwd);
   const roomId = sanitizeRoomId(options.roomId);
-  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-portable-checkpoint-"));
-  const bundlePath = path.join(temporaryDirectory, "workspace.bundle");
   const checkpointRef = `refs/multicode/mirrors/${roomId}`;
-  try {
-    const baseTree = await git(repository.root, ["rev-parse", `${options.baseCommit}^{tree}`]);
-    const tree = await git(repository.root, ["rev-parse", `${options.sourceCommit}^{tree}`]);
-    const identity = {
-      GIT_AUTHOR_NAME: "MultiCode",
-      GIT_AUTHOR_EMAIL: "multicode@localhost",
-      GIT_COMMITTER_NAME: "MultiCode",
-      GIT_COMMITTER_EMAIL: "multicode@localhost",
-    };
-    const base = await gitWithEnv(repository.root, ["commit-tree", baseTree, "-m", "MultiCode mirror base"], identity);
-    const commit = await gitWithEnv(repository.root, ["commit-tree", tree, "-p", base, "-m", `MultiCode mirror ${options.sequence}`], identity);
-    await git(repository.root, ["update-ref", checkpointRef, commit]);
-    await git(repository.root, ["bundle", "create", bundlePath, checkpointRef]);
-    const bundleBytes = await readFile(bundlePath);
-    if (bundleBytes.byteLength + 29 > maxCheckpointBytes) throw new Error("Portable workspace checkpoint exceeds the 32 MiB relay limit");
-    return {
-      sequence: options.sequence,
-      baseCommit: options.baseCommit,
-      commit,
-      ref: checkpointRef,
-      bundle: bundleBytes.toString("base64"),
-      createdAt: new Date().toISOString(),
-    };
-  } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
-  }
+  const { commit } = await createMirrorCommit({
+    root: repository.root,
+    baseCommit: options.baseCommit,
+    sourceTree: options.sourceCommit,
+    ...(options.filterTree ? { filterTree: options.filterTree } : {}),
+  });
+  await git(repository.root, ["update-ref", checkpointRef, commit]);
+  const bundle = await createMirrorBundle({ root: repository.root, ref: checkpointRef, commit });
+  return {
+    sequence: options.sequence,
+    baseCommit: options.baseCommit,
+    commit,
+    ref: checkpointRef,
+    bundle: bundle.toString("base64"),
+    createdAt: new Date().toISOString(),
+  };
 }
 
 /** AES-GCM envelope: version byte, 12-byte nonce, 16-byte tag, ciphertext. */

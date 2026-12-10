@@ -1,8 +1,18 @@
 import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { AgentEvent } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
+import type { AgentDiagnostic } from "./diagnostics.js";
+import { scriptedCodex, startScripted } from "./testing/fake-codex.js";
+
+/** Every event until the adapter's stream ends. */
+async function drain(adapter: CodexAppServerAdapter): Promise<AgentEvent[]> {
+  const seen: AgentEvent[] = [];
+  for await (const event of adapter.events()) seen.push(event);
+  return seen;
+}
 
 describe("normalizeCodexMessage", () => {
   it("turns Codex plan updates into a checklist", () => {
@@ -69,69 +79,60 @@ describe("normalizeCodexMessage", () => {
   });
 
   it("responds to a pending approval once and publishes its resolution", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.handleLine(JSON.stringify({
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
+    fake.send({
       id: 91,
       method: "item/commandExecution/requestApproval",
       params: { threadId: "thr_1", command: "npm test" },
-    }));
+    });
 
-    const events = adapter.events()[Symbol.asyncIterator]();
     await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: 91 } });
     await adapter.resolveApproval(91, "accept");
 
-    expect(JSON.parse(writes[0] as string)).toEqual({ id: 91, result: { decision: "accept" } });
+    expect(await fake.nextWrite()).toEqual({ id: 91, result: { decision: "accept" } });
     await expect(events.next()).resolves.toEqual({ value: { type: "approval.resolved", requestId: 91, decision: "accept" }, done: false });
     await expect(adapter.resolveApproval(91, "decline")).rejects.toThrow("no longer pending");
+    await adapter.stop();
   });
 
   it("answers a permissions request with a grant, not a decision", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
     const permissions = { network: { enabled: true } };
-    const request = (id: number) => internals.handleLine(JSON.stringify({
+    const request = (id: number) => fake.send({
       id,
       method: "item/permissions/requestApproval",
       params: { threadId: "thr_1", turnId: "turn_1", itemId: "item_1", cwd: "/w", startedAtMs: 0, permissions },
-    }));
+    });
     request(7);
     request(8);
+    await fake.flush();
     await adapter.resolveApproval(7, "accept");
     await adapter.resolveApproval(8, "decline");
-    expect(writes.map((line) => JSON.parse(line))).toEqual([
+    expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
       { id: 7, result: { permissions, scope: "turn" } },
       { id: 8, result: { permissions: {} } },
     ]);
+    await adapter.stop();
   });
 
   it("replies to server requests it cannot route instead of leaving Codex waiting", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.handleLine(JSON.stringify({ id: 3, method: "mcpServer/elicitation/request", params: { threadId: "thr_1" } }));
-    internals.handleLine(JSON.stringify({ id: 4, method: "item/tool/requestUserInput", params: { threadId: "thr_1" } }));
-    expect(writes.map((line) => JSON.parse(line))).toEqual([
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    fake.send({ id: 3, method: "mcpServer/elicitation/request", params: { threadId: "thr_1" } });
+    fake.send({ id: 4, method: "item/tool/requestUserInput", params: { threadId: "thr_1" } });
+    expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
       { id: 3, result: { action: "decline" } },
       { id: 4, error: { code: -32601, message: "MultiCode does not support item/tool/requestUserInput" } },
     ]);
     const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: expect.stringContaining("mcpServer/elicitation/request") } });
     await expect(adapter.resolveApproval(3, "accept")).rejects.toThrow("no longer pending");
+    await adapter.stop();
   });
 
   it("normalizes streamed Codex reasoning summaries", () => {
@@ -169,15 +170,8 @@ describe("normalizeCodexMessage", () => {
   });
 
   it("passes per-turn model and reasoning overrides to Codex", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
 
     const result = adapter.sendPrompt({
       promptId: "prompt_1",
@@ -185,30 +179,26 @@ describe("normalizeCodexMessage", () => {
       model: "gpt-5.6-terra",
       effort: "high",
     });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({
       method: "turn/start",
       params: { threadId: "thr_1", model: "gpt-5.6-terra", effort: "high" },
     });
-    internals.handleLine(JSON.stringify({ id: request.id, result: { turn: { id: "turn_1" } } }));
+    fake.send({ id: request.id as number, result: { turn: { id: "turn_1" } } });
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+    await adapter.stop();
   });
 
   it("steers the active turn without starting a new turn", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      activeTurnId: string;
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
-    internals.activeTurnId = "turn_1";
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    await expect(adapter.steer({ promptId: "prompt_0", text: "Too early" })).rejects.toThrow(/no active Codex turn/);
+    const started = adapter.sendPrompt({ promptId: "prompt_1", text: "Fix it" });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { turn: { id: "turn_1" } } });
+    await started;
 
     const result = adapter.steer({ promptId: "prompt_2", text: "Focus on the failing test" });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({
       method: "turn/steer",
       params: {
@@ -217,40 +207,47 @@ describe("normalizeCodexMessage", () => {
         input: [{ type: "text", text: "Focus on the failing test" }],
       },
     });
-    internals.handleLine(JSON.stringify({ id: request.id, result: { turnId: "turn_1" } }));
+    fake.send({ id: request.id as number, result: { turnId: "turn_1" } });
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+    await adapter.stop();
   });
 
   it("compacts with thread/compact/start and runs the turn Codex opens for it", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      activeTurnId: string | undefined;
-      handleLine: (line: string) => void;
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    // Whether a turn is active shows in whether steering is accepted.
+    const steerable = async (): Promise<string | undefined> => {
+      const steer = adapter.steer({ promptId: "probe", text: "probe" });
+      const idle = await Promise.race([steer.then(() => false, () => true), fake.flush().then(() => false)]);
+      if (idle) return undefined;
+      const request = await fake.nextWrite();
+      expect(request).toMatchObject({ method: "turn/steer" });
+      fake.send({ id: request.id as number, result: { turnId: (request.params as { expectedTurnId: string }).expectedTurnId } });
+      return (await steer).turnId;
     };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
 
     const result = adapter.sendPrompt({ promptId: "prompt_3", text: " /compact " });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({ method: "thread/compact/start", params: { threadId: "thr_1" } });
     // Codex announces the compaction turn as the request returns, in either order.
-    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_9", status: "inProgress" } } }));
-    internals.handleLine(JSON.stringify({ id: request.id, result: {} }));
+    fake.send({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_9", status: "inProgress" } } });
+    fake.send({ id: request.id as number, result: {} });
     await expect(result).resolves.toEqual({ turnId: "turn_9" });
-    expect(internals.activeTurnId).toBe("turn_9");
+    await expect(steerable()).resolves.toBe("turn_9");
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_9", status: "completed" } } });
+    await fake.flush();
+    await expect(steerable()).resolves.toBeUndefined();
 
     // A compaction that starts and finishes before the request returns leaves no turn marked active.
-    internals.activeTurnId = undefined;
     const quick = adapter.sendPrompt({ promptId: "prompt_4", text: "/compact" });
-    const second = JSON.parse(writes[1] as string);
-    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_10" } } }));
-    internals.handleLine(JSON.stringify({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_10", status: "failed" } } }));
-    internals.handleLine(JSON.stringify({ id: second.id, result: {} }));
+    const second = await fake.nextWrite();
+    expect(second).toMatchObject({ method: "thread/compact/start" });
+    fake.send({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_10" } } });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_10", status: "failed" } } });
+    fake.send({ id: second.id as number, result: {} });
     await expect(quick).resolves.toEqual({ turnId: "turn_10" });
-    expect(internals.activeTurnId).toBeUndefined();
+    await expect(steerable()).resolves.toBeUndefined();
+    await adapter.stop();
   });
 
   it("continues a previous thread, and starts a new one when Codex no longer has it", async () => {
@@ -277,12 +274,14 @@ lines.on("line", (line) => {
 `);
     await chmod(executable, 0o755);
 
-    const resumed = new CodexAppServerAdapter(executable, undefined, "thr_known");
+    // No models from the stand-in, so the adapter falls back to the cache in this CODEX_HOME, never the developer's.
+    const environment = { ...process.env, CODEX_HOME: directory };
+    const resumed = new CodexAppServerAdapter({ executable, environment, resumeThreadId: "thr_known" });
     await expect(resumed.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_known" });
     expect(resumed.configuration()).toMatchObject({ model: "gpt-x", effort: "low" });
     await resumed.stop();
 
-    const gone = new CodexAppServerAdapter(executable, undefined, "thr_gone");
+    const gone = new CodexAppServerAdapter({ executable, environment, resumeThreadId: "thr_gone" });
     await expect(gone.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_new" });
     const events = gone.events()[Symbol.asyncIterator]();
     expect((await events.next()).value).toMatchObject({ type: "agent.error", message: expect.stringMatching(/starts a new one/) });
@@ -293,6 +292,135 @@ lines.on("line", (line) => {
     const params = { threadId: "thr_1", turnId: "turn_9", item: { type: "contextCompaction", id: "c1" } };
     expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject({ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" });
     expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject({ type: "tool.completed", status: "completed" });
+  });
+});
+
+describe("CodexAppServerAdapter process seam", () => {
+  it("reports a closed stdin and rejects requests in flight", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const turn = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.nextWrite();
+    fake.stdinError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    await expect(turn).rejects.toThrow("write EPIPE");
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: "Codex input closed: write EPIPE" } });
+    await adapter.stop();
+  });
+
+  it("rejects a pending turn when Codex exits, tells the room without its output, and ends the stream", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { OPENAI_API_KEY: "sk-openai-room-secret-value" } });
+    const turn = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.nextWrite();
+    fake.stderr("panic: config at /Users/x/.codex/config.toml key sk-openai-room-secret-value\n");
+    fake.exit(1);
+    await expect(turn).rejects.toThrow("Codex exited with code 1");
+    const events = await drain(adapter);
+    expect(events).toEqual([
+      { type: "agent.started", threadId: "thr_1" },
+      { type: "agent.error", message: "Codex exited with code 1. Details are in the host's MultiCode log." },
+      { type: "agent.exited", exitCode: 1, signal: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("config.toml");
+    // The host sees why it died, redacted.
+    const notice = diagnostics.find((entry) => entry.level === "notice");
+    expect(notice?.text).toContain("panic: config at /Users/x/.codex/config.toml key [REDACTED]");
+    expect(JSON.stringify(diagnostics)).not.toContain("sk-openai-room-secret-value");
+  });
+
+  it("kills Codex once on stop and reports the exit without an error", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    await adapter.stop();
+    await adapter.stop();
+    expect(fake.killed).toEqual(["SIGTERM"]);
+    expect(await drain(adapter)).toEqual([
+      { type: "agent.started", threadId: "thr_1" },
+      { type: "agent.exited", exitCode: null, signal: "SIGTERM" },
+    ]);
+  });
+
+  it("reads the cached model catalog from the adapter's CODEX_HOME when model/list is empty", async () => {
+    const codexHome = await mkdtemp(path.join(tmpdir(), "multicode-codex-home-"));
+    await writeFile(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "cached-model", display_name: "Cached", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }] }] }));
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, environment: { CODEX_HOME: codexHome } });
+    const started = adapter.start({ cwd: codexHome });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
+    await fake.nextWrite();
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { thread: { id: "thr_c" } } });
+    await expect(started).resolves.toEqual({ threadId: "thr_c" });
+    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
+    expect(adapter.configuration().models).toMatchObject([{ model: "cached-model", displayName: "Cached" }]);
+    await adapter.stop();
+  });
+
+  it("sends Codex stderr to the host log, cleaned and redacted, and never to the room", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { OPENAI_API_KEY: "openai-env-secret-1234" } });
+    fake.stderr("\u001b[33mWARN\u001b[0m codex_core: retrying with openai-env-secret-1234\nsecond line\n");
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "log", text: "WARN codex_core: retrying with [REDACTED]" },
+      { level: "log", text: "second line" },
+    ]);
+    expect(adapter.stderrTail()).toEqual(["WARN codex_core: retrying with [REDACTED]", "second line"]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("sends non-JSON stdout to the host log instead of the room", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { CODEX_API_KEY: "codex-env-secret-5678" } });
+    fake.sendLine("debug: token codex-env-secret-5678");
+    fake.sendLine("");
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "notice", text: "Invalid JSON from Codex (34 bytes)" },
+      { level: "log", text: "debug: token [REDACTED]" },
+    ]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("includes what Codex printed when it fails before the thread starts", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: (entry) => diagnostics.push(entry) });
+    const started = adapter.start({ cwd: process.cwd() });
+    await fake.nextWrite();
+    for (let line = 1; line <= 12; line += 1) fake.stderr(`line ${line}\n`);
+    // Written just before the exit; still in the error.
+    fake.stderr("Error: unknown field `sandbox_mod` in config.toml");
+    fake.exit(1);
+    const error = await started.then(() => undefined, (reason: unknown) => reason as Error);
+    expect(error?.message).toMatch(/^Codex exited with code 1\nCodex output:\n/);
+    expect(error?.message).toContain("Error: unknown field `sandbox_mod` in config.toml");
+    expect(error?.message).toContain("line 4");
+    expect(error?.message).not.toContain("line 3\n");
+    // A start failure is the host's to print; the room gets no error for it.
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.exited"]);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+  });
+
+  it("keeps a thread/start failure host-local, with the output tail", async () => {
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: process.cwd() });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
+    await fake.nextWrite();
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.stderr("auth: not logged in\n");
+    await fake.flush();
+    fake.send({ id: (await fake.nextWrite()).id as number, error: { message: "unauthorized" } });
+    await expect(started).rejects.toThrow("unauthorized\nCodex output:\nauth: not logged in");
+    await adapter.stop();
   });
 });
 

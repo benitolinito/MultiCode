@@ -8,6 +8,7 @@ import {
   type RoomParticipant,
 } from "@multicode/protocol";
 import { createInterface } from "node:readline/promises";
+import { agentDiagnostics } from "./agent-log.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthMode,
@@ -44,9 +45,14 @@ export interface AgentLaunchOptions {
   resumeSessionId?: string;
 }
 
-export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdapter> {
+/**
+ * Starts the room's agent. `diagnostics.roomId` labels its lines in the
+ * host's agent log, where its stderr goes instead of the room.
+ */
+export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roomId?: string } = {}): Promise<AgentAdapter> {
   const provider = agentProvider(options.agent);
   const executable = agentExecutable(provider, options.agentExecutable);
+  const onDiagnostic = agentDiagnostics(provider, diagnostics.roomId ? { roomId: diagnostics.roomId } : {}).sink;
   let resumeSessionId = options.resumeSessionId;
   if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${provider === "claude" ? "Claude" : "Codex"} conversation`)} ${out.muted(resumeSessionId)}`));
   else if (options.resume || options.resumeClaude) {
@@ -57,12 +63,13 @@ export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdap
   }
   if (provider !== "claude") {
     if (options.claudeMode || options.claudeProjectSettings) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
-    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   return createAgentAdapter({
     provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
+    onDiagnostic,
     claude: {
       permissionMode: claudePermissionMode(options.claudeMode),
       ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
