@@ -1,4 +1,5 @@
 import {
+  canCompactAgent,
   canonicalRoomCode,
   promptCount,
   reasoningHeadline,
@@ -56,6 +57,8 @@ export interface SessionState {
   queue: QueuedPrompt[];
   activePrompt: QueuedPrompt | null;
   turnStartedAt?: number;
+  /** The welcome's word on what is running, which the end of a history replay must agree with. */
+  replayAuthority?: { activePrompt: QueuedPrompt | null; turnStartedAt?: number };
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
   /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
@@ -78,7 +81,7 @@ export interface SlashCommand { name: string; args?: string; description: string
 export const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn" },
-  { name: "/undo", description: "Undo the files the agent changed in its last turn", hostOnly: true },
+  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", hostOnly: true },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
@@ -96,8 +99,7 @@ export function availableCommands(state: Pick<SessionState, "role" | "agent">): 
   return slashCommands.filter((command) => {
     if (command.hostOnly && state.role !== "host") return false;
     if (command.name === "/mode" && !state.agent?.permissionMode) return false;
-    // Claude Code runs /compact itself; Codex has no equivalent prompt.
-    if (command.name === "/compact" && state.agent?.provider !== "claude") return false;
+    if (command.name === "/compact" && !canCompactAgent(state.agent)) return false;
     return true;
   });
 }
@@ -165,6 +167,18 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
 
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
   switch (message.type) {
+    case "room.history": {
+      // Replay at the times the messages were first sent, so durations come out right.
+      let next = message.truncated ? append(state, { kind: "event", tone: "muted", text: "Earlier conversation not shown" }) : state;
+      for (const entry of message.entries) next = applyRoomMessage(next, entry.message, entry.at);
+      if (!message.done || !next.replayAuthority) return next;
+      // A replayed turn can look unfinished (a prompt that failed to start); what the host said is running wins.
+      const { replayAuthority: authority, ...settled } = next;
+      const sameTurn = settled.activePrompt?.promptId === authority.activePrompt?.promptId;
+      const turnStartedAt = authority.activePrompt ? (sameTurn ? settled.turnStartedAt : undefined) ?? authority.turnStartedAt : undefined;
+      const { turnStartedAt: _replayed, ...rest } = settled;
+      return { ...rest, activePrompt: authority.activePrompt, ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) };
+    }
     case "room.welcome": {
       const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
       const others = message.participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name);
@@ -181,10 +195,12 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
         usage: message.usage ?? [],
         promptLimit: message.promptLimit ?? null,
         connection: "connected",
+        ...(message.history ? { replayAuthority: { activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) } } : {}),
       };
       const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
       if (message.promptLimit) items.push({ kind: "event", tone: "muted", text: `Each participant can run ${promptCount(message.promptLimit)} in this room` });
-      if (message.activePrompt) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
+      // With history, the running prompt arrives in order inside it.
+      if (message.activePrompt && !message.history) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
       return append(next, ...items);
     }
     case "participant.joined": {

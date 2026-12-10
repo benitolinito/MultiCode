@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
 import type { ProtocolCapability, RoomClientMessage, RoomServerMessage } from "./index.js";
@@ -47,6 +47,21 @@ export const sessionHelloSchema = z.object({
    * rather than failing the handshake.
    */
   author: z.object({ name: z.string().trim().min(1).max(128), email: z.string().trim().email().max(256) }).optional().catch(undefined),
+  /**
+   * Proof that this is the same participant as before a reconnect: an Ed25519
+   * public key the participant keeps for the life of its room connection, and
+   * its signature over this handshake. The host gives a returning key back its
+   * participant ID and roles. Only the public key travels, so another invitee
+   * who can read handshakes still cannot sign as someone else. Hosts that
+   * predate it ignore the field.
+   */
+  rejoin: z.object({ key: z.string().regex(/^[A-Za-z0-9_-]{43}$/), proof: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }).optional().catch(undefined),
+  /**
+   * Present when the participant renders `room.history`. A participant that
+   * reconnects names the room run and the last `seq` it saw, and gets only
+   * what came after; a newcomer sends it empty and gets everything kept.
+   */
+  history: z.object({ epoch: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), after: z.number().int().min(0).optional() }).optional().catch(undefined),
 });
 export type SessionHello = z.infer<typeof sessionHelloSchema>;
 
@@ -209,6 +224,37 @@ export interface ParticipantHelloFields {
   author?: { name: string; email: string };
   requestedRole?: "viewer" | "participant";
   protocolCapabilities?: ProtocolCapability[];
+  rejoin?: RejoinIdentity;
+  history?: { epoch?: string; after?: number };
+}
+
+/** The key pair a participant keeps across reconnects; see `SessionHello.rejoin`. */
+export interface RejoinIdentity { publicKey: KeyObject; privateKey: KeyObject }
+
+export function newRejoinIdentity(): RejoinIdentity { return generateKeyPairSync("ed25519"); }
+
+const ed25519SpkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
+
+function rejoinPayload(challenge: string, sid: string): Buffer {
+  return Buffer.from(`multicode/v3/rejoin\0${challenge}\0${sid}`, "utf8");
+}
+
+function signRejoin(identity: RejoinIdentity, challenge: string, sid: string): { key: string; proof: string } {
+  const raw = identity.publicKey.export({ format: "der", type: "spki" }).subarray(ed25519SpkiPrefix.length);
+  return { key: raw.toString("base64url"), proof: sign(null, rejoinPayload(challenge, sid), identity.privateKey).toString("base64url") };
+}
+
+/** The verified rejoin key of a hello, or undefined when it carries none or its proof is wrong. */
+export function verifiedRejoinKey(hello: SessionHello): string | undefined {
+  if (!hello.rejoin) return undefined;
+  try {
+    const raw = Buffer.from(hello.rejoin.key, "base64url");
+    if (raw.length !== 32) return undefined;
+    const publicKey = createPublicKey({ key: Buffer.concat([ed25519SpkiPrefix, raw]), format: "der", type: "spki" });
+    return verify(null, rejoinPayload(hello.challenge, hello.sid), publicKey, Buffer.from(hello.rejoin.proof, "base64url")) ? hello.rejoin.key : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -243,6 +289,8 @@ export class ParticipantSession {
         ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
         ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
         ...(this.hello.author ? { author: this.hello.author } : {}),
+        ...(this.hello.rejoin ? { rejoin: signRejoin(this.hello.rejoin, challenge.challenge, this.sid) } : {}),
+        ...(this.hello.history ? { history: { ...this.hello.history } } : {}),
       };
       return { reply: this.sealRaw(hello), messages: [] };
     }

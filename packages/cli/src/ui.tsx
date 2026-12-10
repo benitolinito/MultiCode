@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useAnimation, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import stripAnsi from "strip-ansi";
-import { describeUsage, formatCost, promptCount, formatTokens, reasoningHeadline, roomAlert, usageTotals, type AgentPlanItem, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
+import { canCompactAgent, describeUsage, formatCost, promptCount, formatTokens, reasoningHeadline, roomAlert, usageTotals, type AgentPlanItem, type AgentProvider, type AgentQuestion, type RoomAlert, type RoomParticipant } from "@multicode/protocol";
 import { agentExecutable } from "./agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { renderTerminalMarkdown } from "./markdown.js";
@@ -580,7 +580,7 @@ function StatusLine({ state, notice, width }: { state: SessionState; notice?: st
         <Text wrap="truncate-end"><Text color={connection[0]}>●</Text> <Text dimColor>{connection[1]}{agent ? ` · ${agent}` : ""}</Text></Text>
         <Text dimColor>{right}</Text>
       </Box>
-      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{state.agent?.provider === "claude" ? " · /compact to free space" : ""}</Text> : null}
+      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(state.agent) ? " · /compact to free space" : ""}</Text> : null}
       {notice ? <Text color="yellow">{notice}</Text> : null}
     </Box>
   );

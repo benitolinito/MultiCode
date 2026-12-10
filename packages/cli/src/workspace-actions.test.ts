@@ -56,20 +56,30 @@ describe("TurnHistory", () => {
     await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Aiko")).rejects.toThrow(/already undone/);
   });
 
-  it("only undoes the most recent finished turn", async () => {
+  it("undoes turns newest first, skipping turns that changed nothing", async () => {
     const root = await repository();
     const turns = new TurnHistory(root);
-    for (const turnId of ["t1", "t2"]) {
-      await turns.beforePrompt();
+    for (const [turnId, author, changes] of [["t1", "Ada", true], ["t2", "Ben", true], ["t3", "Ada", false]] as const) {
+      await turns.beforePrompt(author);
       turns.turnStarted(turnId);
-      await writeFile(path.join(root, `${turnId}.txt`), turnId);
+      if (changes) await writeFile(path.join(root, `${turnId}.txt`), turnId);
       await turns.turnCompleted(turnId);
     }
-    await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben")).rejects.toThrow(/most recent/);
-    await turns.beforePrompt();
-    turns.turnStarted("t3");
-    await expect(turns.apply({ action: "undo-turn", turnId: "t2" }, "Ben")).rejects.toThrow(/current turn/);
-    expect(withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toEqual({ action: "undo-turn", turnId: "t2" });
+    expect(turns.undoTarget()).toEqual({ turnId: "t2", author: "Ben" });
+    await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben")).rejects.toThrow(/newest first/);
+    await turns.apply({ action: "undo-turn", turnId: "t2" }, "Ben");
+    expect(await read(root, "t2.txt")).toBeUndefined();
+    // Undoing again walks back to the turn before.
+    expect(turns.undoTarget()).toEqual({ turnId: "t1", author: "Ada" });
+    expect(withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toEqual({ action: "undo-turn", turnId: "t1" });
+    await turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben");
+    expect(await read(root, "t1.txt")).toBeUndefined();
+    expect(turns.undoTarget()).toBeUndefined();
+    expect(() => withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toThrow(/no turn left/);
+
+    await turns.beforePrompt("Ada");
+    turns.turnStarted("t4");
+    await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben")).rejects.toThrow(/current turn/);
   });
 
   it("reverts and accepts single files", async () => {

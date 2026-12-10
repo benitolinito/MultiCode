@@ -15,7 +15,10 @@ import type {
 } from "@multicode/protocol";
 import { applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
 
-const hostAwayMessage = "Host connection interrupted; waiting for it to resume";
+/** Starts with "Host connection interrupted", which `receive` watches for. */
+const hostAwayMessage = (waitMs?: number) => waitMs
+  ? `Host connection interrupted; the room waits up to ${Math.max(1, Math.round(waitMs / 60_000))} min for the host to come back`
+  : "Host connection interrupted; waiting for it to resume";
 
 /**
  * Thin room client for shared agent sessions.
@@ -235,7 +238,7 @@ export class CollaborationBridge implements vscode.Disposable {
   private connectionNotice(notice: RoomClientNotice): void {
     if (notice.kind === "host-away") {
       this.resetCheckpointTransfer();
-      this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage });
+      this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage(notice.waitMs) });
     } else if (notice.kind === "error") {
       this.notifyRoomMessage({ type: "room.error", message: notice.message });
     }

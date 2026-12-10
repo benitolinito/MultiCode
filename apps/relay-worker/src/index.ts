@@ -184,7 +184,7 @@ export class Room extends DurableObject<Env> {
 
   private get maxParticipants(): number { return Math.max(1, numberVar(this.env.MAX_PARTICIPANTS_PER_ROOM, 32)); }
   private get maxRoomsPerIp(): number { return numberVar(this.env.MAX_ROOMS_PER_IP, 5); }
-  private get hostResumeWindowMs(): number { return numberVar(this.env.HOST_RESUME_WINDOW_MS, 30_000); }
+  private get hostResumeWindowMs(): number { return numberVar(this.env.HOST_RESUME_WINDOW_MS, 600_000); }
 
   override async fetch(request: Request): Promise<Response> {
     const route = JSON.parse(request.headers.get(routeHeader) ?? "null") as Route | null;
@@ -323,7 +323,7 @@ export class Room extends DurableObject<Env> {
     socket.serializeAttachment({ role: "participant", conn } satisfies Attachment);
     const host = this.host();
     if (host) control(host, { t: "open", conn });
-    else control(socket, { t: "host", status: "away" });
+    else control(socket, { t: "host", status: "away", ...(room.hostAwayUntil ? { waitMs: Math.max(0, room.hostAwayUntil - Date.now()) } : {}) });
   }
 
   private fromParticipant(socket: WebSocket, conn: number, message: string | ArrayBuffer): void {
@@ -396,7 +396,7 @@ export class Room extends DurableObject<Env> {
     if (!room || this.host()) return;
     room.hostAwayUntil = Date.now() + this.hostResumeWindowMs;
     await this.ctx.storage.put("room", room);
-    for (const participant of this.participants()) control(participant.socket, { t: "host", status: "away" });
+    for (const participant of this.participants()) control(participant.socket, { t: "host", status: "away", waitMs: this.hostResumeWindowMs });
     await this.wakeAt(room.hostAwayUntil);
   }
 

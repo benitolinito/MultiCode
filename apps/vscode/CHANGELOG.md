@@ -4,6 +4,12 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
+- **Late joiners see the conversation.** Anyone who joins after the first prompt now gets the room's conversation so far, in order and with its original times, instead of an empty sidebar. A decision still waiting on you is flagged as usual.
+- **Reconnects catch up and keep your role.** After a dropped connection you get exactly what you missed, and you keep the roles the host gave you. Before, a reconnect reset a reviewer to a prompter.
+- **Rooms survive a closed lid.** If the host's connection drops, the room now waits up to 10 minutes for them (it was 30 seconds) and says so. A host that stops normally still ends the room at once.
+- **Undo more than one turn.** Undo walks back one turn at a time, newest first, skipping turns that changed nothing. The confirmation says whose prompt you're undoing.
+- **Codex rooms can continue and compact.** "Continue previous conversation" now works for Codex as well as Claude (`multicode host --resume`), and **/compact** works in Codex rooms.
+- **Host from a server or Codespace.** The README explains keeping a room up on a machine that stays on.
 - **Task list.** When Claude keeps a todo list or Codex makes a plan, a **Tasks** tray above the message box shows each step and checks it off as the agent works, as in Claude Code. Fold it to a single line with the current step. The terminal UI shows the same list under the working line.
 - **Mention selected lines.** **MultiCode: Add Selection to Prompt** (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, or the editor context menu when text is selected) inserts `@path#L10-20`. The host attaches only those lines, so the agent sees exactly the code you mean.
 - **Context meter and /compact.** Once the agent's context is half full, a small ring by the message box shows how much is left, turning orange near the limit. The **Usage** panel shows the exact count. In Claude rooms, **Compact conversation** in the **/** menu (or `/compact`) summarizes the conversation to free space. The terminal UI warns the same way Claude Code does.

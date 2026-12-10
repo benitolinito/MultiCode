@@ -86,6 +86,8 @@ describe("CollaborationBridge", () => {
 
     host.sockets[0]?.send(JSON.stringify({ t: "host", status: "away" }));
     await vi.waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; waiting for it to resume" }));
+    host.sockets[0]?.send(JSON.stringify({ t: "host", status: "away", waitMs: 600_000 }));
+    await vi.waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; the room waits up to 10 min for the host to come back" }));
     host.sockets[0]?.send(JSON.stringify({ t: "error", message: "Room not found", fatal: true }));
     await vi.waitFor(() => expect(fatal).toEqual(["Room not found"]));
     expect(messages).toContainEqual({ type: "room.error", message: "Room not found", fatal: true });

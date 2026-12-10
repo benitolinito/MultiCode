@@ -125,11 +125,16 @@ export function printRoomMessage(message: RoomServerMessage, includeAgent = true
     case "room.welcome":
       console.log(out.success(`${out.label("Joined room")} ${out.value(canonicalRoomCode(message.roomId) ?? message.roomId)}`));
       console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participant.name).join(", ")}`);
-      if (message.activePrompt) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
+      // With history, the running prompt and latest diff print in order inside it.
+      if (message.activePrompt && !message.history) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
-      if (message.latestDiff) printWorkspaceDiff(message.latestDiff);
+      if (message.latestDiff && !message.history) printWorkspaceDiff(message.latestDiff);
       announcedPromptLimit = message.promptLimit ?? null;
       if (announcedPromptLimit) console.log(`  ${out.muted("Prompt limit")} ${announcedPromptLimit === 1 ? "1 prompt" : `${announcedPromptLimit} prompts`} ${out.muted("per participant")}`);
+      break;
+    case "room.history":
+      if (message.truncated) console.error(`\n${err.muted("Earlier conversation not shown")}`);
+      for (const entry of message.entries) printRoomMessage(entry.message, includeAgent);
       break;
     case "room.usage":
       // Usage is shown on request (/usage); only a change to the limit is announced.

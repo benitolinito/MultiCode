@@ -1,6 +1,8 @@
 # MultiCode
 
-MultiCode lets a team co-prompt one Codex or Claude session running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
+Pair and mob program with one coding agent, live. MultiCode lets a small team steer one Codex or Claude session together, at the same time, running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
+
+It's built for sessions where people are present together: pairing, mob programming, reviewing an agent's work as a team, or bringing someone up to speed on a codebase. It is not a background agent service. The agent runs on the host's machine, and the room lasts as long as the host does. To keep a room up longer than a laptop, host it from a machine that stays on (see [Host from a server or Codespace](#host-from-a-server-or-codespace)).
 
 Website: <https://benitolinito.github.io/MultiCode/>
 
@@ -24,6 +26,9 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 - VS Code participants receive the host's published file tree in a separate MultiCode-managed mirror; their existing folders are never overwritten.
 - The public relay sees the room locator, connection times, and encrypted frame sizes. It does not see names, roles, prompts, agent output, approvals, previews, or workspace contents.
 - Direct (`multicode room host --local`) rooms use the same encrypted session, without a relay.
+- People who join late see the conversation so far, and a dropped connection catches up on exactly what it missed. The host keeps a compacted copy of the room's conversation in memory for this; it is never written to disk and never reaches the relay unencrypted. Anyone with the invite could have watched the room from the start, so late joiners see everything since then, including command output and approval details.
+- A reconnect keeps your participant ID and roles: each client signs the handshake with a key pair it keeps for the session, so the host recognises it without anyone else being able to claim it.
+- If the host's connection drops (a closed laptop lid, a network change), the relay keeps the room open for up to 10 minutes and participants wait for the host to come back. A host that stops normally ends the room at once.
 
 ## Requirements
 
@@ -75,7 +80,7 @@ From the sidebar you can also:
 - **Follow the agent's task list** — when Claude keeps a todo list or Codex makes a plan, a **Tasks** tray above the message box checks steps off as the agent works. Click it to fold it to the current step.
 - **Watch the context** — once the agent's context is half full, a ring by the message box shows how much is left. In Claude rooms, **/compact** in the **/** menu summarizes the conversation to free space. The **Usage** panel always shows the exact count.
 - **Choose who can prompt and review** — click the people in the header (or **People and roles** in the **/** menu). Everyone sees what each person can do; the host can tick **Can prompt** and **Can review** for each person.
-- **Undo the last turn** — puts back the files the agent changed in its most recent turn, leaving any file someone edited since then untouched. Host and reviewers only.
+- **Undo turns** — puts back the files the agent changed in its latest turn, leaving any file someone edited since then untouched. Undo again to go further back, one turn at a time; turns that changed nothing are skipped, and the confirmation says whose prompt you're undoing. The conversation itself is not rewound. Host and reviewers only.
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
 - **See who used what** — the People panel and the **Usage** panel show each person's prompts, tokens, and estimated cost, and the room's total.
@@ -106,7 +111,6 @@ Claude rooms:
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
 - **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
 - **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
-- **Continuing a conversation** — when a workspace has hosted Claude before, MultiCode offers to continue the previous conversation.
 
 Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [`apps/vscode`](apps/vscode) for extension development details.
 
@@ -159,7 +163,7 @@ multicode
 multicode host
 ANTHROPIC_API_KEY=... multicode host --agent claude
 multicode host --agent claude --claude-mode plan     # start read-only until a plan is approved
-multicode host --agent claude --resume-claude        # continue this workspace's previous Claude conversation
+multicode host --agent claude --resume              # continue this workspace's previous Claude or Codex conversation
 ```
 
 Without `--claude-auth`, MultiCode detects how Claude is signed in, as described above; in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` or run `multicode mode <mode>` from another terminal.
@@ -202,7 +206,7 @@ The same controls are available as authenticated thin-client commands:
 multicode status [room-id]
 multicode prompt "implement the next step" --session <room-id>
 multicode interrupt --session <room-id>
-multicode undo --session <room-id>             # put back the files the last turn changed
+multicode undo --session <room-id>             # put back the files the latest turn changed; repeat to go further back
 multicode revert <path> --session <room-id>    # discard one file's uncommitted changes
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
@@ -213,6 +217,35 @@ multicode pr --title "Fix the parser" --session <room-id>   # draft pull request
 multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>
 ```
+
+## Host from a server or Codespace
+
+A room lasts as long as its host process. To keep one up while people come and go, run the host on a machine that stays on: a dev server, a VM, a [GitHub Codespace](https://github.com/features/codespaces) or a dev container. MultiCode doesn't run any compute for you; the agent runs wherever the host does, against that machine's checkout.
+
+1. Install Node.js 22.5+, Git, the MultiCode CLI and the agent CLI on that machine, and sign the agent in there (`codex login`, or `ANTHROPIC_API_KEY` / `claude auth login` for Claude).
+2. Start the host somewhere that survives your SSH session. Closing a terminal sends `SIGHUP`, which stops the room, so use `tmux` (or `screen`) or a service:
+
+   ```bash
+   tmux new -s multicode
+   cd ~/src/your-repo
+   multicode host --agent codex --name "Build box"
+   # Claude without a terminal to answer questions: say how to bill up front.
+   ANTHROPIC_API_KEY=... multicode host --agent claude --claude-auth api-key --name "Build box"
+   ```
+
+   Detach with <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>D</kbd>. For a `systemd` user service, run the same command as `ExecStart` with `WorkingDirectory` set to the repository, and read the invite from `journalctl --user -u <service>`. Anyone who can read that log can join the room, so treat it like the invite itself.
+3. Share the printed room token. Everyone joins from VS Code or the CLI as usual.
+4. Nobody sits at the host's terminal, so give approval rights to the people who will approve commands. From a shell on that machine:
+
+   ```bash
+   multicode participants --session <room-id>
+   multicode grant <name-or-id> reviewer --session <room-id>
+   ```
+
+   Roles survive reconnects, so this is needed once per person per room.
+5. After a restart, `multicode host --resume` continues the agent's previous conversation in a new room.
+
+The same thin-client commands (`status`, `undo`, `usage`, `pr`, `leave`) work from any shell on the host machine.
 
 ## Run the relay
 
@@ -235,7 +268,7 @@ Run it locally with `npm run relay:dev`, then point a host at it with `--relay w
 Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_PARTICIPANTS_PER_ROOM`, `HOST_RESUME_WINDOW_MS`). Logs are in the Cloudflare dashboard under the Worker's **Observability** tab, or live with `npx wrangler tail`.
 
 > [!NOTE]
-> Deploying a new version drops every open connection. Hosts resume their rooms within 30 seconds and VS Code participants reconnect automatically; participants using the CLI rejoin with the same token.
+> Deploying a new version drops every open connection. Hosts resume their rooms within 10 minutes (`HOST_RESUME_WINDOW_MS`), and participants reconnect automatically and catch up on what they missed.
 
 On the free plan, Durable Objects allow 100,000 requests a day, and each WebSocket message counts toward that. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap.
 
@@ -338,8 +371,8 @@ the same version only produce temporary Actions artifacts.
 - Hosting on a Claude.ai plan needs Anthropic's approval for third-party tools; MultiCode asks before using one, and API keys, cloud providers, or a company gateway avoid the question.
 - Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.
 - Only one agent turn runs at a time; other prompts wait in the queue.
-- The host device must remain online. A transient host relay connection can resume, but rooms do not survive the host device being offline.
+- The host device must remain online. A host that drops off for up to 10 minutes (sleep, a network change) resumes its room; after that the room closes. Restart with `--resume` to continue the agent's conversation in a new room, or host from a machine that stays on.
 - Participant mirrors are view-oriented; edits made inside a mirror are preserved locally but pause further synchronization instead of changing the host.
 - Encrypted workspace mirrors are limited to 32 MiB per checkpoint and do not materialize ignored dependency directories or nested submodule checkouts.
-- A relay restart drops every connection. Hosts resume their rooms within 30 seconds; a room whose host does not return closes.
+- A relay restart drops every connection. Hosts resume their rooms within 10 minutes; a room whose host does not return closes. Rooms waiting for a host that crashed still count toward the relay's per-network room limit until then.
 - The invitation secret is the room's only key: anyone holding the complete token can join until the room ends, and there is no forward secrecy if a token leaks later. Start a new room to revoke access.

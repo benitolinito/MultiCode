@@ -389,7 +389,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
   };
 
   constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
@@ -482,7 +482,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       provider: "claude", displayName: "Claude", models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort && selectedEffort !== "none" ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true },
+      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };

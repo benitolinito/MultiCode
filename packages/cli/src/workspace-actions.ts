@@ -16,36 +16,60 @@ type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
 interface TurnRecord {
   before: string;
   after?: string;
+  /** Whether the turn changed any files; only those can be undone. */
+  changed?: boolean;
   undone?: boolean;
+  /** Who prompted it. */
+  author?: string;
 }
 
 const maxRememberedTurns = 20;
 
 /**
- * Remembers the workspace before and after each agent turn so a turn can be
- * undone, and applies room members' per-file revert and accept requests.
+ * Remembers the workspace before and after each agent turn so turns can be
+ * undone, newest first, and applies room members' per-file revert and accept
+ * requests.
  */
 export class TurnHistory {
   private pendingBefore: string | undefined;
+  private pendingAuthor: string | undefined;
   private readonly turns = new Map<string, TurnRecord>();
   private readonly activeTurns = new Set<string>();
-  private lastCompletedTurnId: string | undefined;
+  /** Completed turns with snapshots, oldest first. */
+  private readonly completed: string[] = [];
 
   constructor(private readonly cwd: string, private readonly lock: WorkspaceLock = (operation) => operation()) {}
 
   /** Call right before a prompt is handed to the agent. */
-  async beforePrompt(): Promise<void> {
+  async beforePrompt(author?: string): Promise<void> {
     this.pendingBefore = await captureWorkspaceTree(this.cwd).catch(() => undefined);
+    this.pendingAuthor = author;
   }
 
-  /** The turn an undo would revert, if any. */
-  get lastTurnId(): string | undefined { return this.lastCompletedTurnId; }
+  /** The turn an undo would revert next, if any. */
+  get lastTurnId(): string | undefined { return this.undoTarget()?.turnId; }
+
+  /**
+   * The newest turn that changed files and is not yet undone. Turns that
+   * changed nothing are skipped, so undoing again walks back past them.
+   */
+  undoTarget(): { turnId: string; author?: string } | undefined {
+    for (let index = this.completed.length - 1; index >= 0; index -= 1) {
+      const turnId = this.completed[index] as string;
+      const record = this.turns.get(turnId);
+      if (!record) return undefined;
+      if (record.undone || !record.changed) continue;
+      return { turnId, ...(record.author ? { author: record.author } : {}) };
+    }
+    return undefined;
+  }
 
   turnStarted(turnId: string): void {
     this.activeTurns.add(turnId);
     if (this.turns.has(turnId) || !this.pendingBefore) return;
-    this.turns.set(turnId, { before: this.pendingBefore });
+    this.turns.set(turnId, { before: this.pendingBefore, ...(this.pendingAuthor ? { author: this.pendingAuthor } : {}) });
     this.pendingBefore = undefined;
+    this.pendingAuthor = undefined;
     while (this.turns.size > maxRememberedTurns) this.turns.delete(this.turns.keys().next().value as string);
   }
 
@@ -54,8 +78,12 @@ export class TurnHistory {
     const record = this.turns.get(turnId);
     if (!record) return;
     const after = await captureWorkspaceTree(this.cwd).catch(() => undefined);
-    if (after) record.after = after;
-    this.lastCompletedTurnId = turnId;
+    if (after) {
+      record.after = after;
+      record.changed = (await changedPathsBetween(this.cwd, record.before, after).catch(() => [])).length > 0;
+    }
+    if (!this.completed.includes(turnId)) this.completed.push(turnId);
+    while (this.completed.length > maxRememberedTurns) this.completed.shift();
   }
 
   async apply(action: WorkspaceAction, actorName: string): Promise<WorkspaceActionAppliedEvent> {
@@ -74,8 +102,8 @@ export class TurnHistory {
     if (this.activeTurns.size) throw new Error("Wait for the current turn to finish before undoing.");
     const record = this.turns.get(turnId);
     if (!record?.after) throw new Error("This turn can't be undone: the host has no snapshot of it.");
-    if (turnId !== this.lastCompletedTurnId) throw new Error("Only the most recent turn can be undone.");
     if (record.undone) throw new Error("This turn was already undone.");
+    if (turnId !== this.undoTarget()?.turnId) throw new Error("Undo turns in order, newest first.");
     const changed = await changedPathsBetween(this.cwd, record.before, record.after);
     if (!changed.length) throw new Error("This turn didn't change any files.");
     // Leave alone any file someone edited after the turn ended.
@@ -144,9 +172,9 @@ export async function expandFileMentions(cwd: string, text: string): Promise<str
   return `${text}\n\nFiles mentioned with @ (current contents from the host workspace):\n${attachments.join("\n")}`;
 }
 
-/** Fill in the most recent turn when an undo request from the host's own CLI or terminal names none. */
+/** Fill in the next turn to undo when a request from the host's own CLI or terminal names none. */
 export function withLastTurn(action: unknown, lastTurnId: string | undefined): unknown {
   if (!action || typeof action !== "object" || (action as { action?: unknown }).action !== "undo-turn" || (action as { turnId?: unknown }).turnId) return action;
-  if (!lastTurnId) throw new Error("There is no completed turn to undo yet.");
+  if (!lastTurnId) throw new Error("There is no turn left to undo.");
   return { ...action, turnId: lastTurnId };
 }

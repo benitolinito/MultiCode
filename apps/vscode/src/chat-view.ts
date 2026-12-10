@@ -90,6 +90,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 
   /** Whether a room message needs the person using this window. Call before `handle`. */
   alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
+  undoAuthor(turnId: string): string | undefined { return this.model.undoAuthor(turnId); }
 
   /** True while the MultiCode sidebar is on screen. */
   get visible(): boolean { return Boolean(this.view?.visible); }

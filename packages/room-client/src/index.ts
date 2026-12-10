@@ -1,5 +1,6 @@
 import {
   ParticipantSession,
+  newRejoinIdentity,
   SessionKeyError,
   keepAlive,
   maxPipeFrameBytes,
@@ -28,7 +29,8 @@ export type RoomClientStatus = "connecting" | "connected" | "reconnecting" | "cl
 
 /** Something the relay or the connection said that is not a room message. */
 export type RoomClientNotice =
-  | { kind: "host-away" }
+  /** `waitMs`: how long the relay keeps the room open for the host, when it says. */
+  | { kind: "host-away"; waitMs?: number }
   | { kind: "host-back" }
   /** A relay error or close reason that reconnecting may fix. Repeats are suppressed until the next admission. */
   | { kind: "error"; message: string };
@@ -53,6 +55,8 @@ export const wrongSecretMessage = "This invite's secret doesn't match the room. 
 /** Close reasons from the relay or host that retrying cannot fix. */
 const fatalCloseReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
 
+const routineCloseReason = /^(The host reconnected|Replaced by a newer connection)/;
+
 export function isFatalCloseReason(reason: string): boolean {
   return fatalCloseReason.test(reason);
 }
@@ -71,7 +75,14 @@ export class RoomClient {
   private stopped = false;
   private started = false;
 
+  /** Kept across reconnects, so the host gives back the same participant and roles. */
+  private readonly hello: ParticipantHelloFields;
+  /** The room run and the last conversation message seen, so a reconnect asks only for what it missed. */
+  private historyEpoch: string | undefined;
+  private historySeq = 0;
+
   constructor(private readonly options: RoomClientOptions) {
+    this.hello = { ...options.hello, rejoin: options.hello.rejoin ?? newRejoinIdentity() };
     this.key = sessionKey(options.invite.secret, options.invite.code);
     this.contentKeys = roomContentKeys(options.invite.secret, options.invite.code);
   }
@@ -112,7 +123,8 @@ export class RoomClient {
     if (this.stopped) return;
     this.options.onStatus?.(status);
     const generation = ++this.generation;
-    const session = new ParticipantSession(this.key, this.options.hello);
+    const history = this.historyEpoch ? { epoch: this.historyEpoch, after: this.historySeq } : {};
+    const session = new ParticipantSession(this.key, { ...this.hello, history });
     const socket = new WebSocket(this.options.invite.joinUrl, { maxPayload: maxPipeFrameBytes });
     socket.binaryType = "nodebuffer";
     this.socket = socket;
@@ -146,7 +158,8 @@ export class RoomClient {
         this.receiveTail = this.receiveTail.then(() => this.fatal(reason));
         return;
       }
-      if (reason) this.notice({ kind: "error", message: reason });
+      // Reconnects the host asks for (to catch up, or because a newer connection took over) aren't errors.
+      if (reason && !routineCloseReason.test(reason)) this.notice({ kind: "error", message: reason });
       this.options.onStatus?.("reconnecting");
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = undefined;
@@ -197,8 +210,18 @@ export class RoomClient {
         await this.fatal(message.message);
         return;
       }
+      this.trackHistory(message);
       await this.options.onMessage(message, bytes.byteLength);
     }
+  }
+
+  private trackHistory(message: RoomServerMessage): void {
+    if (message.type === "room.welcome" && message.epoch && message.epoch !== this.historyEpoch) {
+      this.historyEpoch = message.epoch;
+      this.historySeq = 0;
+    }
+    const seqs = message.type === "room.history" ? message.entries.map((entry) => entry.seq) : [message.seq ?? 0];
+    this.historySeq = Math.max(this.historySeq, ...seqs);
   }
 
   /** A plaintext notice from the relay itself. */
@@ -212,7 +235,7 @@ export class RoomClient {
     }
     if (control.t === "host") {
       this.diagnostic("relay.host_status", { status: control.status });
-      this.options.onNotice?.({ kind: control.status === "away" ? "host-away" : "host-back" });
+      this.options.onNotice?.(control.status === "away" ? { kind: "host-away", ...(typeof control.waitMs === "number" && control.waitMs > 0 ? { waitMs: control.waitMs } : {}) } : { kind: "host-back" });
       return;
     }
     if (control.t === "error") {

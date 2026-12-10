@@ -128,3 +128,21 @@ jobs:
           --title "MultiCode $RELEASE_TAG"
           --generate-notes
           --latest
+
+      # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
+      # Each store is skipped until its token is added as a repository secret.
+      - name: Publish to Open VSX
+        if: steps.release.outputs.exists == 'false'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set; skipping Open VSX."; exit 0; fi
+          npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT"
+
+      - name: Publish to the Visual Studio Marketplace
+        if: steps.release.outputs.exists == 'false'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "VSCE_PAT is not set; skipping the Marketplace."; exit 0; fi
+          npx --yes @vscode/vsce@3.6.2 publish --packagePath release/*.vsix --pat "$VSCE_PAT"

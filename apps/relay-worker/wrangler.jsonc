@@ -14,7 +14,7 @@
   "vars": {
     "MAX_ROOMS_PER_IP": "5",
     "MAX_PARTICIPANTS_PER_ROOM": "32",
-    "HOST_RESUME_WINDOW_MS": "30000",
+    "HOST_RESUME_WINDOW_MS": "600000",
     // People who open the relay's address in a browser are sent to the website.
     "WEBSITE_URL": "https://benitolinito.github.io/MultiCode/"
   },

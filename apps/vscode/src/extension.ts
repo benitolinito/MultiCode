@@ -21,7 +21,7 @@ import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceSt
 
 type SessionMode = "host" | "join";
 const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
-const claudeConversationKey = (workspace: string) => `multicode.claude-conversation.${workspaceHandoffId(workspace)}`;
+const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
 class MultiCodeController implements vscode.Disposable {
   private readonly output = vscode.window.createOutputChannel("MultiCode");
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 25);
@@ -140,16 +140,18 @@ class MultiCodeController implements vscode.Disposable {
       const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
       if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
-      if (this.context.workspaceState.get<boolean>(claudeConversationKey(cwd))) {
-        const choice = await vscode.window.showQuickPick([
-          { label: "Continue previous Claude conversation", resume: true },
-          { label: "Start a new conversation", resume: false },
-        ], { placeHolder: "This workspace hosted a Claude room before", ignoreFocusOut: true });
-        if (!choice) return;
-        if (choice.resume) args.push("--resume-claude");
-      }
-      await this.context.workspaceState.update(claudeConversationKey(cwd), true);
     }
+    if (this.context.workspaceState.get<boolean>(conversationKey(selection.provider, cwd))) {
+      const agentName = selection.provider === "claude" ? "Claude" : "Codex";
+      const choice = await vscode.window.showQuickPick([
+        { label: `Continue previous ${agentName} conversation`, resume: true },
+        { label: "Start a new conversation", resume: false },
+      ], { placeHolder: `This workspace hosted a ${agentName} room before`, ignoreFocusOut: true });
+      if (!choice) return;
+      // --resume-claude also works with a custom MultiCode executable that predates --resume.
+      if (choice.resume) args.push(selection.provider === "claude" ? "--resume-claude" : "--resume");
+    }
+    await this.context.workspaceState.update(conversationKey(selection.provider, cwd), true);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (relay) args.push("--relay", relay);
     const promptLimit = config.get<number>("promptLimit", 0);
@@ -292,8 +294,13 @@ class MultiCodeController implements vscode.Disposable {
   /** Undo, revert, or accept on the host workspace, confirming first when files would be overwritten. */
   async workspaceAction(action: WorkspaceAction): Promise<void> {
     const agent = this.agentProvider === "claude" ? "Claude" : "Codex";
+    const undoAuthor = action.action === "undo-turn" ? this.chat.undoAuthor(action.turnId) : undefined;
     const confirmations: Partial<Record<WorkspaceAction["action"], { message: string; detail: string; button: string }>> = {
-      "undo-turn": { message: `Undo ${agent}'s last turn?`, detail: `Files ${agent} changed in that turn go back to how they were before it. Files someone edited after the turn are left alone. The conversation itself is not rewound.`, button: "Undo turn" },
+      "undo-turn": {
+        message: undoAuthor ? `Undo the turn ${undoAuthor} prompted?` : `Undo ${agent}'s latest turn?`,
+        detail: `Files ${agent} changed in that turn go back to how they were before it. Files someone edited after the turn are left alone, and the conversation itself is not rewound. To go further back, undo again.`,
+        button: "Undo turn",
+      },
       "revert-file": { message: `Discard all changes to ${"path" in action ? action.path : "this file"}?`, detail: "The file goes back to its last committed version on the host, including any uncommitted edits that are not from the agent. This cannot be undone.", button: "Discard changes" },
     };
     const confirmation = confirmations[action.action];

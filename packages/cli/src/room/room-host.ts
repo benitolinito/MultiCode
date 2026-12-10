@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
@@ -6,6 +6,7 @@ import {
   checkpointChunkBytes,
   maxSealedPayloadBytes,
   roomClientMessageSchema,
+  verifiedRejoinKey,
   type AgentConfig,
   type AgentEvent,
   type AgentInputAnswers,
@@ -22,6 +23,7 @@ import {
   type WorkspaceDiff,
 } from "@multicode/protocol";
 import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
+import { RoomTranscript, belongsInTranscript } from "./transcript.js";
 
 /**
  * Carries opaque frames between the host and its participants: through the
@@ -51,6 +53,8 @@ export interface RoomHostOptions {
   handshakeTimeoutMs?: number;
   /** Prompts each person may run; the host and reviewers are exempt. */
   promptLimit?: number | null;
+  /** How much conversation to keep for late joiners, in bytes. */
+  transcriptBytes?: number;
   onPrompt: (prompt: QueuedPrompt) => Promise<void>;
   onSteer: (prompt: QueuedPrompt) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
@@ -65,7 +69,7 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean };
 
 export interface GitAuthor { name: string; email: string }
 
@@ -73,6 +77,9 @@ export interface GitAuthor { name: string; email: string }
 export interface PromptRecord { name: string; text: string; author?: GitAuthor }
 
 const maxPromptRecords = 500;
+
+/** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
+const maxReturningParticipants = 256;
 
 const maxEventText = 60_000;
 
@@ -109,9 +116,15 @@ export class RoomHost {
   private lastPromptOwner: string | undefined;
   private promptLimit: number | null;
   private readonly promptRecords: PromptRecord[] = [];
+  /** This run of the room: transcript `seq` numbers only mean something within it. */
+  private readonly epoch = randomBytes(12).toString("base64url");
+  private readonly transcript: RoomTranscript;
+  /** Participant ID and roles by verified rejoin key. */
+  private readonly returning = new Map<string, { id: string; capabilities: RoomParticipant["capabilities"] }>();
 
   constructor(private readonly options: RoomHostOptions) {
     this.session = new HostSession(options.key);
+    this.transcript = new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
     this.promptLimit = normalizeLimit(options.promptLimit);
     this.host = {
@@ -224,7 +237,22 @@ export class RoomHost {
     const target = this.findParticipant(participantId);
     if (!target) throw new Error("Participant is no longer connected");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
+    for (const remembered of this.returning.values()) if (remembered.id === participantId) remembered.capabilities = [...target.participant.capabilities];
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
+  }
+
+  /**
+   * After the host's own connection to the relay was down, frames it sent in
+   * the meantime may never have arrived. Ask every participant that can catch
+   * up from history to reconnect, so each gets exactly what it missed. Call
+   * this before the transport flushes its backlog, so those participants don't
+   * receive part of it first. Older clients stay and get the backlog.
+   */
+  resync(): void {
+    for (const [conn, connection] of this.connections) {
+      // The relay reports the close, which announces the departure as usual.
+      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up");
+    }
   }
 
   close(): void {
@@ -277,25 +305,41 @@ export class RoomHost {
     }
     const { hello, channel } = accepted;
     const author = hello.author ? { name: hello.author.name, email: hello.author.email } : undefined;
+    const protocolCapabilities = hello.protocolCapabilities ?? [];
+    const rejoinKey = verifiedRejoinKey(hello);
+    const remembered = rejoinKey ? this.returning.get(rejoinKey) : undefined;
+    if (remembered) {
+      // The same person on a new connection: retire the old one, which is usually already dead.
+      const previous = this.findParticipant(remembered.id);
+      if (previous) {
+        this.connections.delete(previous.conn);
+        this.options.transport.kick(previous.conn, "Replaced by a newer connection");
+        this.broadcast({ type: "participant.left", participantId: remembered.id, name: previous.participant.name });
+      }
+    }
     if (this.participants().length >= this.maxParticipants) {
       this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true }));
       this.connections.delete(conn);
       this.options.transport.kick(conn, "Room participant limit reached");
       return;
     }
-    const protocolCapabilities = hello.protocolCapabilities ?? [];
     const participant: RoomParticipant = {
-      id: randomUUID(),
+      id: remembered?.id ?? randomUUID(),
       name: hello.name,
       joinedAt: new Date().toISOString(),
       host: false,
       synced: !(this.latestCheckpoint && protocolCapabilities.includes("workspace-mirror-v1")),
-      capabilities: hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"],
+      capabilities: remembered ? [...remembered.capabilities] : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"],
       protocolCapabilities,
     };
+    if (rejoinKey) {
+      this.returning.delete(rejoinKey);
+      this.returning.set(rejoinKey, { id: participant.id, capabilities: [...participant.capabilities] });
+      if (this.returning.size > maxReturningParticipants) this.returning.delete(this.returning.keys().next().value as string);
+    }
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}) });
+    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
     this.sendTo(conn, {
       type: "room.welcome",
@@ -309,7 +353,14 @@ export class RoomHost {
       collabHistory: this.latestPreview ? [this.latestPreview] : [],
       ...(this.agentConfig ? { agentConfig: this.agentConfig } : {}),
       ...this.usageReport(),
+      epoch: this.epoch,
+      ...(hello.history ? { history: true } : {}),
     });
+    // Sent before anything else can be broadcast, so the replay and the live conversation join up exactly.
+    if (hello.history) {
+      const after = hello.history.epoch === this.epoch ? hello.history.after ?? 0 : 0;
+      for (const message of this.transcript.replay(this.epoch, after)) this.sendTo(conn, message);
+    }
   }
 
   private handle(conn: number, connection: Extract<Connection, { stage: "admitted" }>, message: RoomClientMessage): void {
@@ -518,10 +569,15 @@ export class RoomHost {
     this.options.transport.send(conn, frame);
   }
 
-  private broadcast(message: RoomServerMessage): void {
+  private broadcast(original: RoomServerMessage): void {
+    const message = belongsInTranscript(original) ? this.transcript.record(original) : original;
     this.options.onRoomEvent?.(message);
     const frame = this.session.broadcast(message);
-    if (frame.byteLength > maxSealedPayloadBytes) { this.options.onWarning?.(`Dropped an oversized ${message.type} message`); return; }
+    if (frame.byteLength > maxSealedPayloadBytes) {
+      if (message.seq !== undefined) this.transcript.forget(message.seq);
+      this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+      return;
+    }
     this.options.transport.broadcast(frame);
   }
 }

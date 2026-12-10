@@ -14,6 +14,57 @@ const grace: RoomParticipant = { ...participant, name: "Grace" };
 const roomWithGrace = (extra: object = {}): RoomServerMessage => ({ ...welcome(), participants: [host, grace], ...extra } as RoomServerMessage);
 
 describe("ChatModel", () => {
+  it("rebuilds a late joiner's conversation from history, in order and with the original times", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), activePrompt: prompt, epoch: "epoch-1", history: true } as RoomServerMessage);
+    const at = Date.parse("2026-12-09T10:00:00.000Z");
+    const entry = (seq: number, offset: number, message: object) => ({ seq, at: at + offset, message: message as RoomServerMessage });
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, truncated: true, entries: [
+      entry(4, 0, { type: "prompt.started", prompt }),
+      entry(5, 1_000, { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } }),
+      entry(6, 1_500, { type: "agent.event", event: { type: "agent.reasoning.completed", threadId: "t", turnId: "turn", itemId: "r", text: "Reading the loop" } }),
+      entry(7, 9_000, { type: "agent.event", event: { type: "agent.message.completed", threadId: "t", turnId: "turn", itemId: "m", text: "Found it" } }),
+    ] });
+    const timeline = model.snapshot().timeline;
+    expect(timeline.map((item) => item.kind)).toEqual(["system", "system", "user", "reasoning", "assistant"]);
+    expect(timeline[1]?.text).toBe("Earlier conversation not shown");
+    expect(timeline.find((item) => item.kind === "assistant")?.timestamp).toBe(new Date(at + 9_000).toISOString());
+    expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
+  });
+
+  it("trusts the welcome over a replayed turn that never finished", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), activePrompt: null, epoch: "epoch-1", history: true } as RoomServerMessage);
+    // The prompt started, then failed before the agent ran it: no turn.completed follows.
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+      { seq: 1, at: 1_000, message: { type: "prompt.started", prompt } },
+      { seq: 2, at: 1_100, message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } } },
+      { seq: 3, at: 1_200, message: { type: "room.error", message: "Could not start prompt" } },
+    ] });
+    expect(model.snapshot().activePrompt).toBeUndefined();
+    expect(model.snapshot().timeline.filter((item) => item.kind === "user")).toHaveLength(1);
+  });
+
+  it("offers undo on the turn the host names, and who prompted it", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle({ ...welcome(), selfId: "host" } as RoomServerMessage);
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t1" } });
+    model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" } });
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t2" } });
+    model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t2", status: "completed" } });
+    // A host that predates announcing it: the latest turn.
+    expect(model.snapshot().undoableTurnId).toBe("t2");
+    // t2 changed nothing, so the host names t1.
+    model.handle({ type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Grace" } });
+    expect(model.snapshot().undoableTurnId).toBe("t1");
+    expect(model.undoAuthor("t1")).toBe("Grace");
+    model.handle({ type: "agent.event", event: { type: "workspace.undoable", turnId: null } });
+    expect(model.snapshot().undoableTurnId).toBeUndefined();
+  });
+
   it("replaces the starting line once the room says hello", () => {
     const model = new ChatModel();
     model.start("join");

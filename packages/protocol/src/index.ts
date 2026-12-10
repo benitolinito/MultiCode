@@ -46,6 +46,13 @@ export interface AgentCapabilities {
   interruption: boolean;
   approvals: boolean;
   structuredQuestions: boolean;
+  /** The adapter runs `/compact` itself. Absent from hosts that predate it, where only Claude could. */
+  compaction?: boolean;
+}
+
+/** Whether `/compact` works in a room with this agent. */
+export function canCompactAgent(config: Pick<AgentConfig, "provider" | "capabilities"> | undefined): boolean {
+  return Boolean(config && (config.capabilities.compaction ?? config.provider === "claude"));
 }
 
 export interface AgentConfig {
@@ -132,6 +139,8 @@ export type AgentEvent =
   | { type: "input.cancelled"; requestId: string; reason?: string }
   | { type: "agent.error"; message: string }
   | { type: "agent.exited"; exitCode: number | null; signal: string | null }
+  /** The turn an undo would revert next (newest first), and whose prompt it ran; null when there is none. */
+  | { type: "workspace.undoable"; turnId: string | null; author?: string }
   | WorkspaceActionAppliedEvent;
 
 /** A room member's request to change the host's workspace, sent end-to-end encrypted. */
@@ -353,8 +362,21 @@ export interface CollaborationEvent {
   partCount?: number | undefined;
 }
 
-/** What the host sends participants, inside the encrypted session. */
-export type RoomServerMessage =
+/** A conversation message the host kept, so late joiners and reconnecting participants see it. */
+export interface TranscriptEntry {
+  /** The `seq` the message carried when it was broadcast. */
+  seq: number;
+  /** When it was broadcast, in milliseconds. */
+  at: number;
+  message: RoomServerMessage;
+}
+
+/**
+ * What the host sends participants, inside the encrypted session. Messages
+ * that belong to the conversation carry a `seq`, increasing within the room's
+ * `epoch`, so a reconnecting participant can ask for only what it missed.
+ */
+export type RoomServerMessage = { seq?: number } & (
   | {
       type: "room.welcome";
       roomId: string;
@@ -370,6 +392,19 @@ export type RoomServerMessage =
       usage?: ParticipantUsage[];
       /** Prompts each person may run; the host and reviewers are exempt. */
       promptLimit?: number | null;
+      /** Identifies this run of the room; `seq` numbers are only comparable within it. */
+      epoch?: string;
+      /** True when `room.history` follows, carrying the conversation so far (or what this participant missed). */
+      history?: boolean;
+    }
+  | {
+      type: "room.history";
+      epoch: string;
+      entries: TranscriptEntry[];
+      /** False while more `room.history` messages follow. */
+      done: boolean;
+      /** Older conversation was dropped to keep the room's history small. */
+      truncated?: boolean;
     }
   | { type: "room.usage"; usage: ParticipantUsage[]; promptLimit: number | null }
   | { type: "participant.joined"; participant: RoomParticipant }
@@ -391,7 +426,8 @@ export type RoomServerMessage =
   | { type: "agent.interrupt.requested"; participantId: string; name: string }
   | { type: "collab.event"; event: CollaborationEvent }
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
-  | { type: "room.error"; message: string; fatal?: boolean };
+  | { type: "room.error"; message: string; fatal?: boolean }
+);
 
 export * from "./alerts.js";
 export * from "./pipe.js";

@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
 
@@ -173,6 +176,76 @@ describe("normalizeCodexMessage", () => {
     });
     internals.handleLine(JSON.stringify({ id: request.id, result: { turnId: "turn_1" } }));
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+  });
+
+  it("compacts with thread/compact/start and runs the turn Codex opens for it", async () => {
+    const writes: string[] = [];
+    const adapter = new CodexAppServerAdapter();
+    const internals = adapter as unknown as {
+      process: { stdin: { writable: boolean; write: (value: string) => void } };
+      threadId: string;
+      activeTurnId: string | undefined;
+      handleLine: (line: string) => void;
+    };
+    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
+    internals.threadId = "thr_1";
+
+    const result = adapter.sendPrompt({ promptId: "prompt_3", text: " /compact " });
+    const request = JSON.parse(writes[0] as string);
+    expect(request).toMatchObject({ method: "thread/compact/start", params: { threadId: "thr_1" } });
+    // Codex announces the compaction turn as the request returns, in either order.
+    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_9", status: "inProgress" } } }));
+    internals.handleLine(JSON.stringify({ id: request.id, result: {} }));
+    await expect(result).resolves.toEqual({ turnId: "turn_9" });
+    expect(internals.activeTurnId).toBe("turn_9");
+
+    // A compaction that starts and finishes before the request returns leaves no turn marked active.
+    internals.activeTurnId = undefined;
+    const quick = adapter.sendPrompt({ promptId: "prompt_4", text: "/compact" });
+    const second = JSON.parse(writes[1] as string);
+    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_10" } } }));
+    internals.handleLine(JSON.stringify({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_10", status: "failed" } } }));
+    internals.handleLine(JSON.stringify({ id: second.id, result: {} }));
+    await expect(quick).resolves.toEqual({ turnId: "turn_10" });
+    expect(internals.activeTurnId).toBeUndefined();
+  });
+
+  it("continues a previous thread, and starts a new one when Codex no longer has it", async () => {
+    // A stand-in app-server that knows one thread.
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-fake-codex-"));
+    const executable = path.join(directory, "codex");
+    await writeFile(executable, `#!/usr/bin/env node
+const lines = require("node:readline").createInterface({ input: process.stdin });
+const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+lines.on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "thread/resume") {
+    if (params.threadId !== "thr_known" || params.excludeTurns !== true) return process.stdout.write(JSON.stringify({ id, error: { message: "no rollout found" } }) + "\\n");
+    return reply(id, { thread: { id: "thr_known" }, model: "gpt-x", reasoningEffort: "low" });
+  }
+  if (method === "thread/start") return reply(id, { thread: { id: "thr_new" }, model: "gpt-x", reasoningEffort: "high" });
+  reply(id, {});
+});
+`);
+    await chmod(executable, 0o755);
+
+    const resumed = new CodexAppServerAdapter(executable, undefined, "thr_known");
+    await expect(resumed.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_known" });
+    expect(resumed.configuration()).toMatchObject({ model: "gpt-x", effort: "low" });
+    await resumed.stop();
+
+    const gone = new CodexAppServerAdapter(executable, undefined, "thr_gone");
+    await expect(gone.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_new" });
+    const events = gone.events()[Symbol.asyncIterator]();
+    expect((await events.next()).value).toMatchObject({ type: "agent.error", message: expect.stringMatching(/starts a new one/) });
+    await gone.stop();
+  });
+
+  it("shows a Codex compaction as a step", () => {
+    const params = { threadId: "thr_1", turnId: "turn_9", item: { type: "contextCompaction", id: "c1" } };
+    expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject({ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" });
+    expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject({ type: "tool.completed", status: "completed" });
   });
 });
 

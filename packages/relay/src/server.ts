@@ -26,6 +26,9 @@ import { TokenBucket } from "./rate-limit.js";
  * limits, frame size, per-connection rate limits, and backpressure.
  */
 
+/** Long enough to close a laptop lid or change networks without ending the room for everyone. */
+export const defaultHostResumeWindowMs = 10 * 60_000;
+
 export interface RelayServerOptions {
   maxRooms?: number;
   maxRoomsPerIp?: number;
@@ -106,6 +109,7 @@ class PipeRoom {
   private nextConnection = 1;
   private hostSocket: WebSocket | undefined;
   private hostAwayTimer: ReturnType<typeof setTimeout> | undefined;
+  private hostAwayUntil = 0;
   private hostBytes = new TokenBucket({ capacity: 96 * 1024 * 1024, refillPerSecond: 16 * 1024 * 1024 });
   private closed = false;
 
@@ -163,7 +167,7 @@ class PipeRoom {
     };
     socket.once("close", gone);
     socket.once("error", gone);
-    if (!this.hostSocket) control(socket, { t: "host", status: "away" });
+    if (!this.hostSocket) control(socket, { t: "host", status: "away", waitMs: Math.max(0, this.hostAwayUntil - Date.now()) });
     else control(this.hostSocket, { t: "open", conn });
   }
 
@@ -191,7 +195,8 @@ class PipeRoom {
       this.hostSocket = undefined;
       if (code === 1000) { this.close("The host ended the room", 1000); return; }
       this.log("warn", "room.host_disconnected", { room: this.code, code, resumeWindowMs: this.hostResumeWindowMs });
-      for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "away" });
+      this.hostAwayUntil = Date.now() + this.hostResumeWindowMs;
+      for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "away", waitMs: this.hostResumeWindowMs });
       this.hostAwayTimer = setTimeout(() => this.close("The host did not reconnect"), this.hostResumeWindowMs);
       this.hostAwayTimer.unref();
     };
@@ -244,7 +249,7 @@ export class RelayServer {
     this.maxRoomsPerIp = options.maxRoomsPerIp ?? 5;
     this.maxParticipantsPerRoom = Math.max(1, options.maxParticipantsPerRoom ?? 32);
     this.authenticationTimeoutMs = options.authenticationTimeoutMs ?? 5_000;
-    this.hostResumeWindowMs = options.hostResumeWindowMs ?? 30_000;
+    this.hostResumeWindowMs = options.hostResumeWindowMs ?? defaultHostResumeWindowMs;
     this.log = options.logger ?? defaultLogger;
   }
 

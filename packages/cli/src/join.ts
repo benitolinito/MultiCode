@@ -52,7 +52,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       }
     },
     onNotice: (notice) => {
-      if (notice.kind === "host-away") console.error(err.warning("The host's connection dropped; waiting for it to resume…"));
+      if (notice.kind === "host-away") console.error(err.warning(`The host's connection dropped; the room waits${notice.waitMs ? ` up to ${Math.max(1, Math.round(notice.waitMs / 60_000))} min` : ""} for them to come back…`));
       else if (notice.kind === "host-back") console.error(err.success("The host is back."));
       else console.error(err.error(notice.message));
     },

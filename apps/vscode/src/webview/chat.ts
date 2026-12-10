@@ -1424,7 +1424,7 @@ function roomCommands() {
     host && { id: 'limit', label: 'Limit prompts', detail: state.promptLimit ? 'Now ' + state.promptLimit + ' per participant' : 'Cap prompts per participant', icon: 'limit', run: () => post('setPromptLimit') },
     host && { id: 'pr', label: 'Open pull request', detail: 'A draft with the room’s changes', icon: 'pullRequest', run: () => post('openPullRequest') },
     { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
-    host && state.undoableTurnId && { id: 'undo', label: 'Undo last turn', detail: 'Put back the files it changed', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
+    host && state.undoableTurnId && { id: 'undo', label: 'Undo turn', detail: 'Put back the files the latest turn changed; undo again to go further back', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
     canCompact() && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
@@ -1514,7 +1514,8 @@ function renderUsageChip() {
   elements.usageChip.classList.toggle('warn', Boolean(badge.warn));
 }
 // Context: quiet until half the window is used, then "38% context left", as Claude Code warns before auto-compacting.
-const canCompact = () => state.agentConfig?.provider === 'claude' && (state.mode === 'host' || state.canManageQueue);
+// Older hosts don't say; then only Claude runs /compact itself.
+const canCompact = () => Boolean(state.agentConfig && (state.agentConfig.capabilities?.compaction ?? state.agentConfig.provider === 'claude')) && (state.mode === 'host' || state.canManageQueue);
 const contextDescription = context => formatTokenCount(context.usedTokens) + ' of ' + formatTokenCount(context.windowTokens) + ' tokens (' + context.percentUsed + '%)';
 function formatTokenCount(tokens) {
   return tokens >= 1_000_000 ? (tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M' : tokens >= 1_000 ? Math.round(tokens / 1_000) + 'k' : String(tokens);

@@ -141,9 +141,14 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     let latestSharedCheckpoint: WorkspaceCheckpoint | undefined;
     let publishCheckpoint: (force?: boolean, targetParticipantId?: string) => Promise<void> = async () => { throw new Error("Workspace checkpoints are not ready yet"); };
 
+    const publishUndoTarget = () => {
+      const target = turns.undoTarget();
+      room.publishAgentEvent({ type: "workspace.undoable", turnId: target?.turnId ?? null, ...(target?.author ? { author: target.author } : {}) });
+    };
     const applyWorkspaceAction = async (action: unknown, actorName: string) => {
       const event = await turns.apply(workspaceActionSchema.parse(action), actorName);
       room.publishAgentEvent(event);
+      if (event.action === "undo-turn") publishUndoTarget();
       printAgentEvent(event);
       void publishCheckpoint().catch(() => undefined);
       return event;
@@ -158,7 +163,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       onPrompt: async (prompt) => {
         await publishCheckpoint();
         const text = await expandFileMentions(workspacePath, prompt.text);
-        await turns.beforePrompt();
+        await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}) });
       },
       onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await expandFileMentions(workspacePath, prompt.text) }); },
@@ -250,9 +255,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
           room.publishWorkspaceDiff(await readWorkspaceDiff(workspacePath, event.turnId));
         } else if (event.type === "command.exited") previewWatcher.reconcileNow();
         room.publishAgentEvent(event);
+        if (event.type === "turn.completed") publishUndoTarget();
       }
       await new Promise<void>(() => undefined);
     })();
+    relay?.onResumed(() => room.resync());
     const roomLost = new Promise<void>((resolve) => relay?.onLost((error) => {
       console.error(err.error(`The room could not be resumed: ${error.message}`));
       resolve();

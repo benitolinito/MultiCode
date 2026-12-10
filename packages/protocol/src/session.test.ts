@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 
 const secret = randomBytes(32).toString("base64url");
 const code = "K7MNP-4XQ2R";
@@ -27,6 +27,21 @@ describe("room session", () => {
     expect(channel.open(participant.seal({ type: "agent.interrupt.request" }))).toEqual({ type: "agent.interrupt.request" });
     expect(participant.receive(channel.seal({ type: "prompt.removed", promptId: "p1" })).messages).toEqual([{ type: "prompt.removed", promptId: "p1" }]);
     expect(participant.receive(host.broadcast({ type: "participant.left", participantId: "x", name: "X" })).messages).toHaveLength(1);
+  });
+
+  it("proves a rejoin key by signature, so a copied key or a replayed proof is refused", () => {
+    const identity = newRejoinIdentity();
+    const first = handshake(new HostSession(key), new ParticipantSession(key, { name: "Grace", rejoin: identity })).hello;
+    const second = handshake(new HostSession(key), new ParticipantSession(key, { name: "Grace", rejoin: identity })).hello;
+    expect(verifiedRejoinKey(first)).toBeDefined();
+    expect(verifiedRejoinKey(second)).toBe(verifiedRejoinKey(first));
+
+    const other = handshake(new HostSession(key), new ParticipantSession(key, { name: "Mallory", rejoin: newRejoinIdentity() })).hello;
+    // Someone who read Grace's handshake can copy her public key, but not sign this handshake with it.
+    expect(verifiedRejoinKey({ ...other, rejoin: { key: first.rejoin!.key, proof: other.rejoin!.proof } })).toBeUndefined();
+    // Nor reuse her signature, which covers another challenge and session.
+    expect(verifiedRejoinKey({ ...other, rejoin: first.rejoin! })).toBeUndefined();
+    expect(verifiedRejoinKey(handshake(new HostSession(key), new ParticipantSession(key, { name: "Lin" })).hello)).toBeUndefined();
   });
 
   it("rejects the wrong key, replays, redirected frames, and stale handshakes", () => {
