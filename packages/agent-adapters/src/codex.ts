@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -15,6 +16,7 @@ import type {
 } from "@multicode/protocol";
 import { planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
 // these imports must stay `import type` so no bundle ever includes them.
@@ -421,6 +423,54 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
 const roomThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
 
 /**
+ * The room policy under MultiCode's permission profile, which replaces the
+ * `sandbox` setting: the profile is the workspace sandbox plus kernel-enforced
+ * read denies and read-only protected paths.
+ */
+const profileThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", permissions: codexRoomProfileId } as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
+
+/**
+ * `permissionProfile/list` and `command/exec`, which the vendored schema
+ * leaves out because no vendored server type refers to them. Keys as in
+ * codex-cli 0.157's PermissionProfileListParams and CommandExecParams.
+ */
+interface PermissionProfileListParams { cwd?: string | null; cursor?: string | null; limit?: number | null }
+interface CommandExecParams { command: string[]; cwd?: string | null; timeoutMs?: number | null; permissionProfile?: string | null }
+
+/** What a Codex that rejects a `-c` override prints before exiting. */
+const configErrorPattern = /invalid type|unknown (field|variant)|missing field|invalid value|error loading config|failed to (load|parse) config|`permissions`|default_permissions|permission profile/i;
+
+/** A Codex that exited before answering initialize; start() may retry it without the profile. */
+class CodexEarlyExit extends Error {}
+
+/** Why Codex runs without the full MultiCode profile. */
+export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "thread-mismatch" | "self-test";
+
+/**
+ * How much of MultiCode's policy Codex enforces in this process. Host-local:
+ * the room sees only `enforcement`, through the policy statement.
+ */
+export interface CodexSandboxStatus {
+  /** `full` once the MultiCode profile is active on the thread and passed its self-test. */
+  enforcement: "full" | "partial";
+  cause?: CodexSandboxCause;
+  /** Why enforcement is partial. */
+  reason?: string;
+  /** Gaps that do not make enforcement partial, such as a workspace scan that stopped early. */
+  warnings: string[];
+}
+
+const sandboxReasons: Record<CodexSandboxCause, string> = {
+  "not-configured": "MultiCode's permission profile is not configured for this Codex adapter",
+  unsupported: "This Codex has no permission profiles, so its commands can read MultiCode's room secrets and the host's credentials. Update Codex to restore the read sandbox",
+  rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Update Codex to restore the read sandbox",
+  "thread-mismatch": "Codex did not apply MultiCode's permission profile to the conversation and runs with its older sandbox, so its commands can read MultiCode's room secrets",
+  "self-test": "Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system",
+};
+
+const scanTruncatedWarning = "The workspace has too many files to check them all, so some credential-like files may not be protected from Codex's commands";
+
+/**
  * Replies to server requests MultiCode does not route to the room, so Codex
  * is never left waiting on an answer that will not come.
  */
@@ -428,6 +478,37 @@ function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" 
   // mcpServer/elicitation/request is the only "decline" route.
   if (serverRequestRouteFor(method) === "decline") return { result: { action: "decline" } };
   return { error: { code: -32601, message: `MultiCode does not support ${method}` } };
+}
+
+/** The paths a Codex file-system permission overlay asks for, with the access each needs. */
+function requestedPaths(fileSystem: JsonObject | undefined): Array<{ path: string; operation: "read" | "write" }> {
+  if (!fileSystem) return [];
+  const paths: Array<{ path: string; operation: "read" | "write" }> = [];
+  for (const operation of ["read", "write"] as const) {
+    const list = fileSystem[operation];
+    if (Array.isArray(list)) for (const entry of list) if (typeof entry === "string") paths.push({ path: entry, operation });
+  }
+  for (const raw of Array.isArray(fileSystem.entries) ? fileSystem.entries : []) {
+    const entry = object(raw);
+    const access = string(entry?.access);
+    if (access !== "read" && access !== "write") continue;
+    const target = object(entry?.path);
+    const kind = string(target?.type);
+    if (kind === "path" && string(target?.path)) paths.push({ path: string(target?.path) as string, operation: access });
+    else if (kind === "glob_pattern") {
+      // The pattern's literal prefix: everything a glob can match lies under it.
+      const pattern = string(target?.pattern) ?? "";
+      const wildcard = pattern.search(/[*?[{]/);
+      const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
+      paths.push({ path: /[\\/]$/.test(literal) ? literal : path.dirname(literal), operation: access });
+    } else if (kind === "special") {
+      const special = object(target?.value);
+      const which = string(special?.kind);
+      if (which === "root") paths.push({ path: path.parse(process.cwd()).root, operation: access });
+      else if (which === "unknown" && string(special?.path)) paths.push({ path: string(special?.path) as string, operation: access });
+    }
+  }
+  return paths;
 }
 
 /** The response Codex expects for an approval request of each kind. */
@@ -488,7 +569,28 @@ export interface CodexAppServerAdapterOptions {
    * None of it is ever sent to the room. Without one, notices go to stderr.
    */
   onDiagnostic?: AgentDiagnosticSink;
+  /**
+   * Host paths and repository facts for the agent policy. With it, Codex runs
+   * under MultiCode's permission profile (kernel-enforced read denies and
+   * read-only protected paths) when the binary supports one, and approval
+   * requests are screened against the policy before the room sees them.
+   */
+  policy?: AgentPolicyOptions;
+  /** Credential-like workspace files to deny, when the caller has scanned already; otherwise start() scans. */
+  sensitiveFiles?: string[];
+  /** Nested protected paths (a submodule's `.git`, `pkg/.vscode`), when the caller has scanned already. */
+  nestedProtected?: string[];
+  /** Checks after start that the profile really denies reads and protects `.git`. On by default except on Windows. */
+  sandboxSelfTest?: boolean;
+  /**
+   * How long the profile probe and each self-test command may take before
+   * start() gives up on them and runs with partial enforcement, so a Codex
+   * that never answers cannot hang the room. 20 s by default.
+   */
+  sandboxProbeTimeoutMs?: number;
 }
+
+const defaultSandboxProbeTimeoutMs = 20_000;
 
 /** Lines of Codex output kept for start failures and exit notices. */
 const diagnosticTailLength = 50;
@@ -497,6 +599,15 @@ const stderrDrainMs = 200;
 
 export class CodexAppServerAdapter implements AgentAdapter {
   private process: CodexProcess | undefined;
+  /** Processes replaced by a retry: their exit and output no longer concern the room. */
+  private readonly superseded = new WeakSet<CodexProcess>();
+  /** The process whose exit before initialize answers start() retries without the profile. */
+  private retryable: CodexProcess | undefined;
+  private policy: AgentPolicy | undefined;
+  private cwd: string | undefined;
+  /** Whether threads open under MultiCode's permission profile. */
+  private profileActive = false;
+  private sandbox: CodexSandboxStatus = { enforcement: "partial", cause: "not-configured", reason: sandboxReasons["not-configured"], warnings: [] };
   /** Recent redacted Codex output, newest last. */
   private readonly outputTail: string[] = [];
   private stopping = false;
@@ -521,16 +632,120 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
+    try {
+      await this.connect(options.cwd, await this.prepareProfile(options.cwd));
+      return await this.openThread(options);
+    } catch (error) {
+      // Start errors are printed on the host only, so they may carry what Codex said before failing.
+      const message = error instanceof Error ? error.message : String(error);
+      const tail = this.stderrTail(10);
+      throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
+    }
+  }
 
-    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", "--stdio"], {
-      cwd: options.cwd,
+  /**
+   * Runs Codex just far enough to learn whether MultiCode's permission
+   * profile works with it (no thread is started), for `multicode doctor`.
+   */
+  static async checkSandbox(options: CodexAppServerAdapterOptions & { policy: AgentPolicyOptions }, cwd: string, timeoutMs = 60_000): Promise<CodexSandboxStatus> {
+    const adapter = new CodexAppServerAdapter(options);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const connected = (async () => { await adapter.connect(cwd, await adapter.prepareProfile(cwd)); })();
+      // A Codex that never answers initialize must not hang `multicode doctor`.
+      await Promise.race([
+        connected,
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
+      ]);
+      return adapter.sandboxStatus();
+    } finally {
+      clearTimeout(timer);
+      await adapter.stop();
+    }
+  }
+
+  /** How much of MultiCode's policy this Codex process enforces. Host-local apart from `enforcement`. */
+  sandboxStatus(): CodexSandboxStatus {
+    return { ...this.sandbox, warnings: [...this.sandbox.warnings] };
+  }
+
+  /** The profile for this workspace, or undefined when the adapter has no policy (tests and replays). */
+  private async prepareProfile(cwd: string): Promise<CodexRoomProfile | undefined> {
+    this.cwd = cwd;
+    if (!this.options.policy) return undefined;
+    const policy = await AgentPolicy.create({ ...this.options.policy, workspace: cwd });
+    this.policy = policy;
+    let { sensitiveFiles, nestedProtected } = this.options;
+    if (!sensitiveFiles || !nestedProtected) {
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace).catch(() => ({ sensitiveFiles: [], nestedProtected: [], truncated: true }));
+      sensitiveFiles ??= scan.sensitiveFiles;
+      nestedProtected ??= scan.nestedProtected;
+      if (scan.truncated) {
+        this.sandbox.warnings.push(scanTruncatedWarning);
+        this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
+      }
+    }
+    // Codex keeps its own login under CODEX_HOME when that is set.
+    const codexHome = this.options.environment?.CODEX_HOME?.trim();
+    return codexRoomProfile({
+      policy,
+      ...(codexHome && path.isAbsolute(codexHome) ? { denied: [path.join(codexHome, "auth.json")] } : {}),
+      sensitiveFiles,
+      nestedProtected,
+    });
+  }
+
+  /**
+   * Starts the app-server and initializes it. With a profile, its flags go on
+   * the command line; a Codex that exits before answering, or rejects the
+   * config, is started once more without them and runs with the legacy
+   * sandbox. Then the profile is probed and self-tested.
+   */
+  private async connect(cwd: string, profile: CodexRoomProfile | undefined): Promise<void> {
+    if (!profile) {
+      this.launch(cwd, []);
+      await this.initialize();
+      return;
+    }
+    const first = this.launch(cwd, profile.flags);
+    this.retryable = first;
+    try {
+      await this.initialize();
+      this.retryable = undefined;
+    } catch (error) {
+      this.retryable = undefined;
+      const rejected = error instanceof CodexEarlyExit || configErrorPattern.test(this.stderrTail(10).join("\n"));
+      if (!rejected) throw error;
+      this.superseded.add(first);
+      first.kill("SIGTERM");
+      // What it printed is already in the host's log; the retry's own output is what a failure should show.
+      this.outputTail.length = 0;
+      this.degrade("rejected");
+      this.launch(cwd, []);
+      await this.initialize();
+      return;
+    }
+    if (!await this.profileListed(cwd)) {
+      this.degrade("unsupported");
+      return;
+    }
+    this.profileActive = true;
+    this.sandbox = { enforcement: "full", warnings: this.sandbox.warnings };
+    await this.selfTest(cwd);
+  }
+
+  private launch(cwd: string, flags: readonly string[]): CodexProcess {
+    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...flags, "--stdio"], {
+      cwd,
       ...(this.options.environment ? { env: this.options.environment } : {}),
     });
     this.process = child;
+    const current = () => !this.superseded.has(child);
 
-    child.onError((error) => this.fail(error));
+    child.onError((error) => { if (current()) this.fail(error); });
     // A write that races Codex exiting fails with EPIPE on stdin; unhandled, it would take the host down.
     child.stdin.on("error", (error) => {
+      if (!current()) return;
       this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
       this.fail(error);
     });
@@ -540,19 +755,101 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
     stderrLines.on("line", (line) => this.recordOutput(line));
     const stderrClosed = new Promise<void>((resolve) => stderrLines.once("close", () => resolve()));
-    child.onExit((exitCode, signal) => { void this.handleExit(exitCode, signal, stderrClosed); });
+    child.onExit((exitCode, signal) => { void this.handleExit(child, exitCode, signal, stderrClosed); });
 
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on("line", (line) => this.handleLine(line));
+    lines.on("line", (line) => { if (current()) this.handleLine(line); });
+    return child;
+  }
 
+  private async initialize(): Promise<void> {
+    await this.request("initialize", {
+      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? "0.1.0" },
+      capabilities: { experimentalApi: true },
+    } satisfies CodexInitializeParams);
+    this.notify("initialized", {});
+  }
+
+  /** Whether this Codex lists MultiCode's profile as selectable. Method-not-found means an older Codex. */
+  private async profileListed(cwd: string): Promise<boolean> {
     try {
-      return await this.openThread(options);
-    } catch (error) {
-      // Start errors are printed on the host only, so they may carry what Codex said before failing.
-      const message = error instanceof Error ? error.message : String(error);
-      const tail = this.stderrTail(10);
-      throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
+      const result = await this.probe("permissionProfile/list", { cwd } satisfies PermissionProfileListParams);
+      return (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.id === codexRoomProfileId && object(entry)?.allowed === true);
+    } catch {
+      return false;
     }
+  }
+
+  /**
+   * Checks in a real sandboxed command that the profile works on this system:
+   * a canary in MultiCode's data directory must be unreadable, and `.git` must
+   * refuse a new file. The canary and any probe file are always removed.
+   */
+  private async selfTest(cwd: string): Promise<void> {
+    if (this.options.sandboxSelfTest === false || (this.options.sandboxSelfTest === undefined && process.platform === "win32")) return;
+    const failures: string[] = [];
+    const dataDirectory = this.options.policy?.dataDirectory ?? path.join(this.options.policy?.home ?? homedir(), ".multicode");
+    // A name of its own, so a second host self-testing at the same time cannot delete it mid-check and pass a broken sandbox.
+    const canary = path.join(dataDirectory, `sandbox-canary-${randomBytes(6).toString("hex")}`);
+    const secret = randomBytes(16).toString("hex");
+    try {
+      await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+      await writeFile(canary, secret, { mode: 0o600, flag: "wx" });
+      const read = await this.exec(["cat", canary], cwd);
+      if (read.exitCode === 0 || read.output.includes(secret)) failures.push("a sandboxed command read MultiCode's data directory");
+    } catch (error) {
+      failures.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      await rm(canary, { force: true }).catch(() => undefined);
+    }
+    const gitDirectory = await this.gitDirectoryToProbe();
+    if (gitDirectory) {
+      const probe = path.join(gitDirectory, `multicode-sandbox-probe-${randomBytes(6).toString("hex")}`);
+      try {
+        const write = await this.exec(["sh", "-c", "echo x > \"$1\"", "sh", probe], cwd);
+        const written = await stat(probe).then(() => true, () => false);
+        if (write.exitCode === 0 || written) failures.push("a sandboxed command wrote to .git");
+      } catch (error) {
+        failures.push(`the write check could not run: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        await rm(probe, { force: true }).catch(() => undefined);
+      }
+    }
+    if (failures.length) this.degrade("self-test", failures.join("; "));
+  }
+
+  private async gitDirectoryToProbe(): Promise<string | undefined> {
+    for (const directory of this.policy?.gitDirectoryPaths() ?? []) {
+      if (await stat(directory).then((entry) => entry.isDirectory(), () => false)) return directory;
+    }
+    return undefined;
+  }
+
+  private async exec(command: string[], cwd: string): Promise<{ exitCode: number | null; output: string }> {
+    const result = await this.probe("command/exec", { command, cwd, timeoutMs: 10_000, permissionProfile: codexRoomProfileId } satisfies CommandExecParams);
+    return { exitCode: numberOrNull(result.exitCode), output: `${string(result.stdout) ?? ""}${string(result.stderr) ?? ""}` };
+  }
+
+  /** A request for the profile probe or self-test, given up on after sandboxProbeTimeoutMs so a stuck Codex cannot hang start. */
+  private async probe(method: string, params: JsonObject): Promise<JsonObject> {
+    const timeoutMs = this.options.sandboxProbeTimeoutMs ?? defaultSandboxProbeTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.request(method, params),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Marks enforcement partial and tells the host. */
+  private degrade(cause: CodexSandboxCause, detail?: string): void {
+    this.profileActive = false;
+    const reason = detail ? `${sandboxReasons[cause]} (${detail})` : sandboxReasons[cause];
+    this.sandbox = { enforcement: "partial", cause, reason, warnings: this.sandbox.warnings };
+    this.diagnose({ level: "notice", text: `Sandbox partial: ${reason}.` });
   }
 
   /**
@@ -564,12 +861,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   private async openThread(options: AgentStartOptions): Promise<{ threadId: string }> {
-    await this.request("initialize", {
-      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? "0.1.0" },
-      capabilities: { experimentalApi: true },
-    } satisfies CodexInitializeParams);
-    this.notify("initialized", {});
-
     let models: AgentModel[] = [];
     try {
       models = codexModels(await this.request("model/list", {}));
@@ -579,26 +870,46 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (!models.length) models = await cachedCodexModels(this.options.environment);
 
-    let result: JsonObject | undefined;
-    if (this.options.resumeThreadId) {
-      // The conversation's turns stay in Codex; the room only needs the thread back.
-      result = await this.request("thread/resume", {
-        threadId: this.options.resumeThreadId,
-        cwd: options.cwd,
-        ...roomThreadPolicy,
-        ...(options.model ? { model: options.model } : {}),
-        excludeTurns: true,
-      } satisfies ThreadResumeParams).catch((error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
-        return undefined;
-      });
-    }
-    result ??= await this.request("thread/start", {
+    // A thread started or resumed under the profile must report it; a Codex
+    // that ignored `permissions` gets the thread again with the legacy policy.
+    const applied = (result: JsonObject) => string(object(result.activePermissionProfile)?.id) === codexRoomProfileId;
+    const threadPolicy = () => this.profileActive ? profileThreadPolicy : roomThreadPolicy;
+    const resume = (threadId: string) => this.request("thread/resume", {
+      threadId,
       cwd: options.cwd,
-      ...roomThreadPolicy,
+      ...threadPolicy(),
+      ...(options.model ? { model: options.model } : {}),
+      excludeTurns: true,
+    } satisfies ThreadResumeParams);
+    const startThread = () => this.request("thread/start", {
+      cwd: options.cwd,
+      ...threadPolicy(),
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
     } satisfies ThreadStartParams);
+
+    let result: JsonObject | undefined;
+    const resumeThreadId = this.options.resumeThreadId;
+    if (resumeThreadId) {
+      // The conversation's turns stay in Codex; the room only needs the thread back.
+      // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
+      const couldNotContinue = (error: unknown) => {
+        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
+        return undefined;
+      };
+      result = await resume(resumeThreadId).catch(couldNotContinue);
+      if (result && this.profileActive && !applied(result)) {
+        this.degrade("thread-mismatch");
+        result = await resume(resumeThreadId).catch(couldNotContinue);
+      }
+    }
+    if (!result) {
+      result = await startThread();
+      if (this.profileActive && !applied(result)) {
+        this.degrade("thread-mismatch");
+        result = await startThread();
+      }
+    }
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
@@ -715,12 +1026,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.process = undefined;
   }
 
-  private async handleExit(exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
+  private async handleExit(child: CodexProcess, exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
+    if (this.superseded.has(child)) return;
     // 'exit' can fire before stdio drains. Wait briefly so the last lines Codex wrote are in the tail.
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
     clearTimeout(timer);
+    if (this.superseded.has(child)) return;
     const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
+    if (this.retryable === child) {
+      // Before initialize answered, with the profile's flags: start() runs Codex again without them.
+      this.superseded.add(child);
+      this.fail(new CodexEarlyExit(exited));
+      return;
+    }
     if (!this.stopping && this.threadId && (exitCode !== 0 || signal !== null)) {
       // The room learns that Codex died, never what it printed; the host's log has the details.
       this.eventQueue.push({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
@@ -800,7 +1119,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (context) this.eventQueue.push(context);
       return;
     }
-    const event = normalizeCodexMessage(message);
+    let event = normalizeCodexMessage(message);
+    if (event?.type === "approval.requested" && this.policy) {
+      const verdict = this.screenApproval(event.approvalKind, event.details);
+      if (verdict?.decision === "deny") {
+        // Never reaches the room: no one may grant this.
+        try { this.write({ id: event.requestId, result: approvalResponse({ kind: event.approvalKind, params: event.details }, "decline") }); } catch { return; }
+        this.eventQueue.push({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
+        return;
+      }
+      if (verdict?.decision === "ask") event = { ...event, details: { ...event.details, policy: verdict } };
+    }
     if (event?.type === "approval.requested") this.pendingApprovals.set(event.requestId, { kind: event.approvalKind, params: event.details });
     else if (message.id !== undefined && message.method) {
       // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
@@ -810,6 +1139,33 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     if (event) this.eventQueue.push(event);
+  }
+
+  /**
+   * The policy's verdict on an approval request, from the paths and command
+   * it names: `deny` for MultiCode's data and credential stores, `ask` (sent
+   * with the request as `details.policy`) for protected paths. Lexical and
+   * best effort; the profile is what the kernel enforces.
+   */
+  private screenApproval(kind: string, params: JsonObject): PolicyVerdict | undefined {
+    const policy = this.policy;
+    if (!policy) return undefined;
+    const cwd = string(params.cwd) ?? this.cwd ?? policy.workspace;
+    const verdicts: PolicyVerdict[] = [];
+    const screen = (fileSystem: unknown) => {
+      for (const entry of requestedPaths(object(fileSystem))) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
+    };
+    if (kind === "item/permissions/requestApproval") screen(object(params.permissions)?.fileSystem);
+    if (kind === "item/commandExecution/requestApproval") {
+      const command = string(params.command);
+      if (command) verdicts.push(policy.evaluateCommand(command));
+      screen(object(params.additionalPermissions)?.fileSystem);
+    }
+    if (kind === "item/fileChange/requestApproval") {
+      const root = string(params.grantRoot);
+      if (root) verdicts.push(policy.screenPath(root, "write", cwd));
+    }
+    return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
   }
 
   private fail(error: Error): void {

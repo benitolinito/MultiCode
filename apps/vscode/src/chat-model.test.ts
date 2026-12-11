@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import type { AgentConfig, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: new Date(0).toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
@@ -84,6 +84,39 @@ describe("ChatModel", () => {
     expect(model.snapshot().context).toEqual({ usedTokens: 120_000, windowTokens: 160_000, percentUsed: 75 });
     model.stopped();
     expect(model.snapshot().context).toBeUndefined();
+  });
+
+  it("formats the context it reports the way the CLI does", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    expect(model.snapshot().contextSummary).toBeUndefined();
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 1_500, windowTokens: 200_000 } });
+    expect(model.snapshot().contextSummary).toBe("1.5k of 200k tokens (1%)");
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 12_500_000, windowTokens: 10_000_000 } });
+    expect(model.snapshot().contextSummary).toBe("12.5M of 10M tokens (100%)");
+    model.stopped();
+    expect(model.snapshot().contextSummary).toBeUndefined();
+  });
+
+  it("offers /compact to whoever can manage the queue, when the agent can compact", () => {
+    const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: false, effortSelection: false, steering: false, interruption: true, approvals: true, structuredQuestions: true } };
+    const codex: AgentConfig = { ...claude, provider: "codex", displayName: "Codex" };
+    const viewer: RoomParticipant = { ...participant, capabilities: ["viewer"] };
+    const canCompact = (mode: "host" | "join", self: RoomParticipant, config?: AgentConfig) => {
+      const model = new ChatModel();
+      model.start(mode);
+      model.handle({ ...welcome(), selfId: self.id, participants: self.host ? [self] : [host, self] } as RoomServerMessage);
+      if (config) model.handle({ type: "agent.config", config });
+      return model.snapshot().canCompact;
+    };
+    expect(canCompact("host", host, claude)).toBe(true);
+    expect(canCompact("join", participant, claude)).toBe(true);
+    expect(canCompact("join", viewer, claude)).toBe(false);
+    expect(canCompact("host", host, codex)).toBe(false);
+    expect(canCompact("host", host, { ...codex, capabilities: { ...codex.capabilities, compaction: true } })).toBe(true);
+    expect(canCompact("host", host, { ...claude, capabilities: { ...claude.capabilities, compaction: false } })).toBe(false);
+    expect(canCompact("host", host)).toBe(false);
   });
 
   it("gives the host each person's connections and roles so it can change them", () => {

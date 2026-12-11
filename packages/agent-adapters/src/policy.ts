@@ -1,4 +1,5 @@
-import { lstat, readlink, realpath, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -6,6 +7,7 @@ import {
   type AgentProvider,
   type PolicyVerdict,
   isSensitiveReadPath,
+  isSensitiveWorkspacePath,
   normalizePolicyPath,
   protectedWorkspaceRule,
 } from "@multicode/protocol";
@@ -158,6 +160,7 @@ export class AgentPolicy {
     private readonly credentials: readonly Anchor[],
     private readonly gitDirectories: readonly Anchor[],
     private readonly extraProtected: readonly string[][],
+    private readonly extraProtectedSources: readonly string[],
   ) {}
 
   static async create(options: AgentPolicyOptions & { workspace: string }): Promise<AgentPolicy> {
@@ -170,10 +173,9 @@ export class AgentPolicy {
       Promise.all(credentialPathNames.map((name) => anchor(path.join(home, name)))),
       Promise.all([path.join(workspace, ".git"), ...(options.gitDirectories ?? [])].map(anchor)),
     ]);
-    const extraProtected = (options.extraProtected ?? [])
-      .map((file) => normalizePolicyPath(file, platform))
-      .filter((segments) => segments.length > 0);
-    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected);
+    const sources = (options.extraProtected ?? []).filter((file) => normalizePolicyPath(file, platform).length > 0);
+    const extraProtected = sources.map((file) => normalizePolicyPath(file, platform));
+    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources);
   }
 
   /** MultiCode's data directory and the other host-control directories, as real paths. */
@@ -187,6 +189,12 @@ export class AgentPolicy {
 
   /** The workspace-relative paths protected beyond the built-in rules, normalized. */
   extraProtectedPaths(): string[] { return this.extraProtected.map((segments) => segments.join("/")); }
+
+  /** The extra protected paths as configured (case kept), relative to the workspace. */
+  extraProtectedFiles(): string[] { return [...this.extraProtectedSources]; }
+
+  /** Whether `target` is `parent` or lies under it, compared as this platform's filesystem would. */
+  isWithin(parent: string, target: string): boolean { return this.within(parent, target); }
 
   private comparable(target: string): string {
     const normalized = path.resolve(target).normalize("NFC");
@@ -308,8 +316,33 @@ export class AgentPolicy {
     return path.resolve(this.workspace, expanded);
   }
 
-  summary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full"): AgentPolicySummary {
-    return agentPolicySummary(provider, mode, enforcement);
+  /**
+   * A lexical, synchronous check of a path a provider asks the room to open
+   * up, such as a Codex permissions request. Refused when it lies in, or
+   * contains, MultiCode's data, a host-control path or a credential path;
+   * asks for writes to protected paths; anything else is `default`.
+   * `base` resolves a relative path (the request's cwd; the workspace by default).
+   */
+  screenPath(file: string, operation: "read" | "write", base: string = this.workspace): PolicyVerdict {
+    const expanded = file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => this.home);
+    const target = path.resolve(base, expanded);
+    const relative = this.workspaceRelative(target);
+    const touches = [...this.hostControl, ...this.credentials].some((entry) => {
+      if (relative !== undefined && (this.within(entry.real, this.workspace) || this.within(entry.configured, this.workspace))) return false;
+      return this.within(entry.real, target) || this.within(entry.configured, target)
+        || this.within(target, entry.real) || this.within(target, entry.configured);
+    });
+    if (touches) return verdict({ decision: "deny", rule: "host-control", path: file, message: hostControlMessage, why: hostControlWhy, bestEffort: true });
+    if (operation !== "write") return verdict({ decision: "default", bestEffort: true });
+    const inGitDirectory = this.gitDirectories.some((directory) => this.within(directory.real, target) || this.within(directory.configured, target));
+    const why = (relative ? this.protectedWhy(relative) : undefined) ?? (inGitDirectory ? gitDirectoryWhy : undefined);
+    return why
+      ? verdict({ decision: "ask", rule: "protected-write", path: file, why, bestEffort: true })
+      : verdict({ decision: "default", bestEffort: true });
+  }
+
+  summary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", warnings: readonly string[] = []): AgentPolicySummary {
+    return agentPolicySummary(provider, mode, enforcement, warnings);
   }
 }
 
@@ -320,9 +353,10 @@ const neverAllowed = ["File tools outside the workspace", "File tools on MultiCo
  * What runs without approval for a provider and mode, as host-rendered
  * strings. The policy-statement work refines and publishes this.
  */
-export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full"): AgentPolicySummary {
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = []): AgentPolicySummary {
   if (provider === "codex") {
     const partial = enforcement === "partial";
+    const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
     return {
       version: 1,
       enforcement,
@@ -334,7 +368,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       ],
       alwaysAsks: ["Commands that need network or files outside the sandbox", "Edits to protected paths"],
       neverAllowed: [...neverAllowed],
-      ...(partial ? { warnings: ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] } : {}),
+      ...(warnings.length ? { warnings } : {}),
     };
   }
   const reading = "Reading and searching workspace files (not credential-like files or .git/config)";
@@ -351,5 +385,190 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       "Reading credential-like files",
     ],
     neverAllowed: [...neverAllowed],
+    ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
+}
+
+/** The id of the Codex permission profile MultiCode defines for a room. */
+export const codexRoomProfileId = "multicode-room";
+
+/**
+ * Workspace paths the Codex profile makes read-only, by absolute path: a
+ * project-relative entry loses to the write grant `:workspace` gives /tmp.
+ */
+export const codexProtectedPaths: readonly string[] = [
+  ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".github/workflows",
+];
+
+/**
+ * Credential-like names that are never templates, denied under every project
+ * root. Codex cannot carve an exact file out of a glob deny, so `.env.*` is
+ * not here: it would take `.env.example` with it.
+ */
+export const codexSensitiveGlobs: readonly string[] = [
+  "**/.env", "**/.env.local", "**/.env.*.local", "**/.env.production", "**/.env.prod", "**/.env.development", "**/.env.dev", "**/.env.staging", "**/.env.test",
+  "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
+];
+
+const globbedNames = new Set([".env", ".env.local", ".env.production", ".env.prod", ".env.development", ".env.dev", ".env.staging", ".env.test", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]);
+
+/** Whether one of codexSensitiveGlobs already denies a file of this name (globs match case-sensitively). */
+export function coveredBySensitiveGlob(name: string): boolean {
+  return globbedNames.has(name) || /^\.env\..+\.local$/.test(name) || /\.(pem|key|p12|pfx)$/.test(name);
+}
+
+/** A TOML basic string: quotes, backslashes and control characters escaped; other Unicode kept. */
+export function tomlString(value: string): string {
+  let quoted = "\"";
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (character === "\"") quoted += "\\\"";
+    else if (character === "\\") quoted += "\\\\";
+    else if (character === "\n") quoted += "\\n";
+    else if (character === "\t") quoted += "\\t";
+    else if (character === "\r") quoted += "\\r";
+    else if (code < 0x20 || code === 0x7f) quoted += `\\u${code.toString(16).toUpperCase().padStart(4, "0")}`;
+    else quoted += character;
+  }
+  return `${quoted}"`;
+}
+
+export type CodexFilesystemAccess = "none" | "read";
+
+export interface CodexRoomProfileInput {
+  /** The room's approval mode. `ask` and `plan` extend `:read-only`; anything else `:workspace`. */
+  mode?: string | undefined;
+  policy: AgentPolicy;
+  /** More absolute paths commands may never read, such as `$CODEX_HOME/auth.json`. */
+  denied?: readonly string[];
+  /** Absolute credential-like files found in the workspace (scanWorkspaceSensitivePaths). */
+  sensitiveFiles?: readonly string[];
+  /** Absolute nested protected directories and files found in the workspace. */
+  nestedProtected?: readonly string[];
+}
+
+export interface CodexRoomProfile {
+  id: string;
+  extends: string;
+  /** Absolute path entries, in flag order. */
+  filesystem: Array<[path: string, access: CodexFilesystemAccess]>;
+  /** `:project_roots` globs, all `none`. */
+  globs: string[];
+  /** `-c` overrides for `codex app-server`; they touch only that process, never config.toml. */
+  flags: string[];
+}
+
+async function realAndConfigured(target: string): Promise<string[]> {
+  const configured = path.resolve(target);
+  const real = await resolveRealTarget(configured).catch(() => configured);
+  return real === configured ? [configured] : [real, configured];
+}
+
+/**
+ * MultiCode's Codex permission profile for one room: reads of MultiCode's
+ * data, host-control paths, credential stores and credential-like workspace
+ * files are denied, and protected workspace paths are read-only, all by
+ * absolute path so a write root such as /tmp cannot override them. A path
+ * that contains the workspace is never denied, or the workspace would go too.
+ */
+export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<CodexRoomProfile> {
+  const { policy } = input;
+  const workspace = policy.workspace;
+  const entries = new Map<string, CodexFilesystemAccess>();
+  const add = (target: string, access: CodexFilesystemAccess) => {
+    if (access === "none" && policy.isWithin(target, workspace)) return;
+    if (entries.get(target) === "none") return;
+    entries.set(target, access);
+  };
+  const denied = [...policy.hostControlPaths(), ...policy.credentialPaths(), ...(input.denied ?? [])];
+  for (const target of denied) for (const resolved of await realAndConfigured(target)) add(resolved, "none");
+  for (const file of input.sensitiveFiles ?? []) {
+    if (!coveredBySensitiveGlob(path.basename(file))) add(path.resolve(workspace, file), "none");
+  }
+  const protectedPaths = [
+    ...codexProtectedPaths.map((name) => path.join(workspace, ...name.split("/"))),
+    ...policy.gitDirectoryPaths(),
+    ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
+    ...(input.nestedProtected ?? []).map((file) => path.resolve(workspace, file)),
+  ];
+  for (const target of protectedPaths) for (const resolved of await realAndConfigured(target)) add(resolved, "read");
+
+  const id = codexRoomProfileId;
+  const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";
+  const filesystem = [...entries];
+  const globs = [...codexSensitiveGlobs];
+  const table = [
+    ...filesystem.map(([target, access]) => `${tomlString(target)} = ${tomlString(access)}`),
+    `${tomlString(":project_roots")} = { ${globs.map((glob) => `${tomlString(glob)} = "none"`).join(", ")} }`,
+  ].join(", ");
+  return {
+    id,
+    extends: parent,
+    filesystem,
+    globs,
+    flags: [
+      "-c", `default_permissions=${tomlString(id)}`,
+      "-c", `permissions.${id}.extends=${tomlString(parent)}`,
+      "-c", `permissions.${id}.filesystem={ ${table} }`,
+    ],
+  };
+}
+
+export interface WorkspaceSensitiveScan {
+  /** Absolute credential-like files and directories (templates excluded). */
+  sensitiveFiles: string[];
+  /** Absolute protected directories and files below the workspace root, such as a nested `.git` or `.vscode`. */
+  nestedProtected: string[];
+  /** True when the walk stopped at a cap, so some files may be missing. */
+  truncated: boolean;
+}
+
+export interface WorkspaceScanLimits {
+  maxEntries?: number;
+  timeMs?: number;
+  maxResults?: number;
+  now?: () => number;
+}
+
+/** Directories the walk never enters. */
+const unscannedDirectories = new Set([".git", "node_modules", "dist"]);
+/** Protected names a walk records when found below the root. */
+const nestedProtectedNames = new Set([".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json"]);
+
+/**
+ * A bounded walk of the workspace for credential-like files and nested
+ * protected paths. A filesystem walk, not `git ls-files`, which collapses
+ * ignored directories and so misses `config/.env.production` inside one.
+ * Symlinks are reported by name and never followed. Stops at 50k entries,
+ * 2 s or 512 results, and says so.
+ */
+export async function scanWorkspaceSensitivePaths(workspace: string, limits: WorkspaceScanLimits = {}): Promise<WorkspaceSensitiveScan> {
+  const maxEntries = limits.maxEntries ?? 50_000;
+  const maxResults = limits.maxResults ?? 512;
+  const now = limits.now ?? Date.now;
+  const deadline = now() + (limits.timeMs ?? 2_000);
+  const root = await realpath(workspace);
+  const sensitiveFiles: string[] = [];
+  const nestedProtected: string[] = [];
+  const queue: string[] = [root];
+  let seen = 0;
+  let truncated = false;
+  const full = () => sensitiveFiles.length + nestedProtected.length >= maxResults;
+  while (queue.length && !truncated) {
+    if (now() > deadline) { truncated = true; break; }
+    const directory = queue.shift() as string;
+    let children: Dirent[];
+    try { children = await readdir(directory, { withFileTypes: true }); } catch { continue; }
+    for (const child of children) {
+      seen += 1;
+      if (seen > maxEntries || full()) { truncated = true; break; }
+      const name = child.name;
+      const absolute = path.join(directory, name);
+      const nested = directory !== root;
+      if (nested && nestedProtectedNames.has(name.toLowerCase())) nestedProtected.push(absolute);
+      if (isSensitiveWorkspacePath(name)) { sensitiveFiles.push(absolute); continue; }
+      if (child.isDirectory() && !unscannedDirectories.has(name.toLowerCase())) queue.push(absolute);
+    }
+  }
+  return { sensitiveFiles, nestedProtected, truncated };
 }

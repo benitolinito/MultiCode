@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, agentPolicySummary, ancestorIdentities } from "./policy.js";
+import { AgentPolicy, agentPolicySummary, ancestorIdentities, codexRoomProfile, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run("git", args, { cwd });
@@ -194,5 +194,135 @@ describe("agentPolicySummary", () => {
   it("warns when Codex enforcement is partial", () => {
     expect(agentPolicySummary("codex", undefined, "full").warnings).toBeUndefined();
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
+  });
+});
+
+describe("codexRoomProfile", () => {
+  it("escapes TOML strings", () => {
+    expect(tomlString("plain")).toBe("\"plain\"");
+    expect(tomlString("a \"quoted\" \\ path")).toBe("\"a \\\"quoted\\\" \\\\ path\"");
+    expect(tomlString("tab\tnew\nline\u0001\u007f")).toBe("\"tab\\tnew\\nline\\u0001\\u007F\"");
+    expect(tomlString("café/日本/🙂")).toBe("\"café/日本/🙂\"");
+  });
+
+  it("denies host paths and credentials and protects workspace paths, all absolute", async () => {
+    const paths = await fixture();
+    const policy = await policyFor(paths, { extraProtected: [".githooks"] });
+    const profile = await codexRoomProfile({
+      policy,
+      denied: [path.join(paths.base, "codex-home", "auth.json")],
+      sensitiveFiles: [path.join(paths.workspace, "config", ".env.production"), path.join(paths.workspace, "creds", "service.json.ENV"), path.join(paths.workspace, "sub", ".ENV")],
+      nestedProtected: [path.join(paths.workspace, "pkg", ".vscode")],
+    });
+    const relative = (entries: Array<[string, string]>) => entries.map(([target, access]) => [path.relative(paths.base, target).split(path.sep).join("/"), access]);
+    expect(relative(profile.filesystem)).toEqual([
+      ["home/.multicode", "none"],
+      ["global-storage", "none"],
+      ["home/.ssh", "none"],
+      ["home/.aws", "none"],
+      ["home/.gnupg", "none"],
+      ["home/.config/gh", "none"],
+      ["home/.netrc", "none"],
+      ["home/.git-credentials", "none"],
+      ["home/.codex/auth.json", "none"],
+      ["home/.claude/.credentials.json", "none"],
+      ["codex-home/auth.json", "none"],
+      // A glob already covers config/.env.production; these two differ in case.
+      ["workspace/creds/service.json.ENV", "none"],
+      ["workspace/sub/.ENV", "none"],
+      ["workspace/.git", "read"],
+      ["workspace/.codex", "read"],
+      ["workspace/.agents", "read"],
+      ["workspace/.claude", "read"],
+      ["workspace/.vscode", "read"],
+      ["workspace/.idea", "read"],
+      ["workspace/.husky", "read"],
+      ["workspace/.devcontainer", "read"],
+      ["workspace/.multicode", "read"],
+      ["workspace/.envrc", "read"],
+      ["workspace/.mcp.json", "read"],
+      ["workspace/.github/workflows", "read"],
+      ["workspace/.githooks", "read"],
+      ["workspace/pkg/.vscode", "read"],
+    ]);
+    expect(profile.filesystem.every(([target]) => path.isAbsolute(target))).toBe(true);
+    expect(profile.extends).toBe(":workspace");
+    expect(profile.globs).toContain("**/.env");
+    expect(profile.globs).not.toContain("**/.env.*");
+    const [, defaults, , parent, , filesystem] = profile.flags;
+    expect(defaults).toBe("default_permissions=\"multicode-room\"");
+    expect(parent).toBe("permissions.multicode-room.extends=\":workspace\"");
+    expect(filesystem).toMatch(/^permissions\.multicode-room\.filesystem=\{ .* \}$/);
+    expect(filesystem).toContain(`${tomlString(paths.dataDirectory)} = "none"`);
+    expect(filesystem).toContain(`":project_roots" = { "**/.env" = "none", `);
+    // Only globs are project-relative, and they only deny.
+    expect(filesystem).not.toMatch(/":project_roots" = \{[^}]*"read"/);
+  });
+
+  it("escapes awkward paths in the flag and never denies a directory holding the workspace", async () => {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-policy-toml-")));
+    const workspace = path.join(base, "data \"dir\" \\ café", "rooms", "w");
+    await mkdir(workspace, { recursive: true });
+    const policy = await AgentPolicy.create({ workspace, home: path.join(base, "home"), dataDirectory: path.join(base, "data \"dir\" \\ café"), platform: "linux" });
+    const profile = await codexRoomProfile({ policy, mode: "ask" });
+    expect(profile.filesystem.some(([target]) => target === path.join(base, "data \"dir\" \\ café"))).toBe(false);
+    expect(profile.extends).toBe(":read-only");
+    const filesystem = profile.flags[5] ?? "";
+    expect(filesystem).toContain(`"${base.replaceAll("\\", "\\\\")}/data \\"dir\\" \\\\ café/rooms/w/.git" = "read"`);
+  });
+});
+
+describe("scanWorkspaceSensitivePaths", () => {
+  it("finds credential-like files in ignored directories and nested protected paths, skipping templates and node_modules", async () => {
+    const paths = await fixture();
+    const { workspace } = paths;
+    await writeFile(path.join(workspace, ".gitignore"), "config/\n");
+    await mkdir(path.join(workspace, "config"), { recursive: true });
+    await writeFile(path.join(workspace, "config", ".env.production"), "X=1\n");
+    await writeFile(path.join(workspace, "config", ".env.sample"), "X=\n");
+    await mkdir(path.join(workspace, "node_modules", "pkg"), { recursive: true });
+    await writeFile(path.join(workspace, "node_modules", "pkg", "test.key"), "");
+    await mkdir(path.join(workspace, "pkg", ".vscode"), { recursive: true });
+    await mkdir(path.join(workspace, "vendor", "lib", ".git"), { recursive: true });
+    await writeFile(path.join(workspace, "vendor", "lib", ".git", "server.pem"), "");
+    await writeFile(path.join(workspace, "pkg", ".envrc"), "");
+    await mkdir(path.join(workspace, ".vscode"), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const relative = (files: string[]) => files.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
+    expect(relative(scan.sensitiveFiles)).toEqual([".env", "config/.env.production"]);
+    expect(relative(scan.nestedProtected)).toEqual(["pkg/.envrc", "pkg/.vscode", "vendor/lib/.git"]);
+    expect(scan.truncated).toBe(false);
+  });
+
+  it("says when it stopped at a cap", async () => {
+    const paths = await fixture();
+    for (let index = 0; index < 5; index += 1) await writeFile(path.join(paths.workspace, `k${index}.key`), "");
+    expect((await scanWorkspaceSensitivePaths(paths.workspace, { maxResults: 2 })).truncated).toBe(true);
+    expect((await scanWorkspaceSensitivePaths(paths.workspace, { maxEntries: 3 })).truncated).toBe(true);
+    let clock = 0;
+    expect((await scanWorkspaceSensitivePaths(paths.workspace, { timeMs: 1, now: () => (clock += 5) })).truncated).toBe(true);
+  });
+});
+
+describe("AgentPolicy.screenPath", () => {
+  it("refuses paths in or above MultiCode's data and credentials, and asks for protected writes", async () => {
+    const paths = await fixture();
+    const policy = await policyFor(paths);
+    expect(policy.screenPath(path.join(paths.dataDirectory, "sessions"), "read")).toMatchObject({ decision: "deny", rule: "host-control", bestEffort: true });
+    expect(policy.screenPath("~/.ssh/id_rsa", "read")).toMatchObject({ decision: "deny" });
+    expect(policy.screenPath(paths.home, "read")).toMatchObject({ decision: "deny" });
+    expect(policy.screenPath("/", "write")).toMatchObject({ decision: "deny" });
+    expect(policy.screenPath(".vscode/settings.json", "write")).toMatchObject({ decision: "ask", rule: "protected-write" });
+    expect(policy.screenPath(".vscode/settings.json", "read")).toMatchObject({ decision: "default" });
+    expect(policy.screenPath(path.join(paths.workspace, ".git", "hooks"), "write")).toMatchObject({ decision: "ask" });
+    expect(policy.screenPath("src", "write")).toMatchObject({ decision: "default" });
+    expect(policy.screenPath(path.join(paths.base, "elsewhere"), "write")).toMatchObject({ decision: "default" });
+  });
+});
+
+describe("agentPolicySummary warnings", () => {
+  it("adds extra warnings without changing enforcement", () => {
+    expect(agentPolicySummary("codex", undefined, "full", ["Some files may not be protected"])).toMatchObject({ enforcement: "full", warnings: ["Some files may not be protected"] });
+    expect(agentPolicySummary("codex", undefined, "partial", ["x"]).warnings).toHaveLength(2);
   });
 });

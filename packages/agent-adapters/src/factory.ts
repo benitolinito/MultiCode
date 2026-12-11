@@ -13,11 +13,12 @@ export interface CreateAgentAdapterOptions {
   onDiagnostic?: AgentDiagnosticSink;
   /**
    * Host paths and repository facts for the agent policy, built once by the
-   * CLI. Claude enforces them now; Codex takes them when its adapter does.
+   * CLI. Claude checks file tools against them; Codex runs under MultiCode's
+   * permission profile built from them and screens approvals with them.
    */
   policy?: AgentPolicyOptions;
   claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId">;
-  codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion">;
+  codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion" | "sensitiveFiles" | "nestedProtected" | "sandboxSelfTest">;
 }
 
 export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAdapter {
@@ -28,6 +29,7 @@ export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAda
   if (options.provider === "codex") return new CodexAppServerAdapter({
     executable: options.executablePath ?? "codex",
     ...shared,
+    ...(options.policy ? { policy: options.policy } : {}),
     ...options.codex,
   });
   if (options.provider === "claude") return new ClaudeAgentAdapter({

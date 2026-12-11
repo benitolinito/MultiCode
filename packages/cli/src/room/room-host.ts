@@ -85,7 +85,7 @@ type Connection =
  * every connection. `reviewerRevoked`: the host took the role away, so the
  * invite no longer gives it to them.
  */
-interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
+export interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
 
 export interface GitAuthor { name: string; email: string }
 

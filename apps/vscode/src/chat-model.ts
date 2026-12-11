@@ -1,4 +1,4 @@
-import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 import type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
@@ -332,6 +332,8 @@ export class ChatModel {
     const usageBadge = this.usageBadge(selfName, totals);
     const plan = this.planView();
     const undoable = this.turnStartedAt.size === 0 ? this.undoableTurnId() : undefined;
+    const canManageQueue = this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter"));
+    const context = this.context ? { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } : undefined;
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
@@ -352,13 +354,14 @@ export class ChatModel {
         ...(item.changes ? { changes: { ...item.changes, files: item.changes.files.map((file) => ({ ...file })) } } : {}),
       })),
       canApprove: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("reviewer")),
-      canManageQueue: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter")),
+      canManageQueue,
+      canCompact: canCompactAgent(this.agentConfig) && canManageQueue,
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...this.undoneTurnIds],
       acceptedFiles: [...this.acceptedFiles],
       ...(plan ? { plan } : {}),
-      ...(this.context ? { context: { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } } : {}),
+      ...(context ? { context, contextSummary: `${formatTokens(context.usedTokens)} of ${formatTokens(context.windowTokens)} tokens (${context.percentUsed}%)` } : {}),
     };
   }
 

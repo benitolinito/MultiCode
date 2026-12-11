@@ -19,7 +19,8 @@
     "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false && tsc -p apps/vscode/src/webview --pretty false",
     "lint": "tsc -b && oxlint --type-aware --deny-warnings packages apps",
     "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
-    "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker"
+    "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker",
+    "compat:capture": "node packages/e2e/dist/compat/capture-wire.js"
   },
   "engines": {
     "node": ">=22.5"

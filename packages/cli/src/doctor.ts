@@ -1,8 +1,9 @@
 import chalk from "chalk";
+import { CodexAppServerAdapter } from "@multicode/agent-adapters";
 import { inspectRepository } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
-import { agentExecutable, agentProvider, claudeAuthDetail } from "./agent.js";
+import { agentExecutable, agentPolicyOptions, agentProvider, claudeAuthDetail } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { out } from "./output.js";
 import { execFileAsync } from "./room-common.js";
@@ -16,6 +17,39 @@ export async function versionOf(command: string, args: string[]): Promise<string
   }
 }
 
+interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  /** Works, but less safely than it could: shown with a warning sign, and doctor still passes. */
+  warn?: boolean;
+  detail: string;
+}
+
+/**
+ * Whether this Codex runs commands under MultiCode's permission profile
+ * (kernel-enforced read denies and read-only protected paths), from a real
+ * app-server started in this workspace. No conversation is started.
+ */
+export async function codexSandboxCheck(executable: string, version: string, cwd: string = process.cwd()): Promise<DoctorCheck> {
+  const name = "Codex sandbox";
+  try {
+    const status = await CodexAppServerAdapter.checkSandbox({
+      executable,
+      environment: { ...process.env },
+      policy: await agentPolicyOptions(cwd),
+      onDiagnostic: () => undefined,
+    }, cwd);
+    if (status.enforcement === "full") {
+      const gaps = status.warnings.length ? ` · ${status.warnings.join("; ")}` : "";
+      return { name, ok: true, ...(gaps ? { warn: true } : {}), detail: `MultiCode profile enforced${gaps}` };
+    }
+    if (status.cause === "unsupported" || status.cause === "rejected") return { name, ok: true, warn: true, detail: `not available (${version}); update Codex to restore the read sandbox` };
+    return { name, ok: true, warn: true, detail: `partial (${status.reason ?? status.cause ?? "unknown"})` };
+  } catch (error) {
+    return { name, ok: true, warn: true, detail: `could not be checked: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}` };
+  }
+}
+
 export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string } = {}): Promise<void> {
   const provider = agentProvider(options.agent ?? "codex");
   const executable = agentExecutable(provider, options.agentExecutable);
@@ -25,7 +59,7 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   ]);
 
   const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split(".").map(Number);
-  let loginCheck: { name: string; ok: boolean; detail: string } | undefined;
+  let loginCheck: DoctorCheck | undefined;
   const loginName = `${provider === "claude" ? "Claude" : "Codex"} sign-in`;
   const mode = provider === "claude" ? explicitClaudeAuthMode(options.claudeAuth) : undefined;
   try {
@@ -50,15 +84,18 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
     loginCheck = { name: loginName, ok: false, detail: error instanceof Error ? error.message : String(error) };
   }
 
-  const checks = [
+  const sandboxCheck = provider === "codex" && agentVersion ? await codexSandboxCheck(executable, agentVersion) : undefined;
+
+  const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
     { name: "Git", ok: Boolean(gitVersion), detail: gitVersion ?? "not found" },
     { name: `${provider === "claude" ? "Claude" : "Codex"} CLI`, ok: Boolean(agentVersion), detail: agentVersion ?? `not found (${executable})` },
     ...(loginCheck ? [loginCheck] : []),
+    ...(sandboxCheck ? [sandboxCheck] : []),
   ];
 
   for (const check of checks) {
-    const icon = check.ok ? chalk.green("✓") : chalk.red("✗");
+    const icon = !check.ok ? chalk.red("✗") : check.warn ? chalk.yellow("!") : chalk.green("✓");
     console.log(`${icon} ${out.label(check.name)} ${out.muted(check.detail)}`);
   }
 

@@ -862,15 +862,15 @@ describe("usage and context", () => {
     expect(chip.title.endsWith(". Type /compact to summarize the conversation and free space.")).toBe(true);
   });
 
-  // webview-derived-flags changes this text on purpose ("2k" becomes "1.5k", as the CLI shows it);
-  // it is the only test that pins the token wording.
+  // webview-derived-flags changed this text on purpose ("2k" became "1.5k", as the CLI shows it):
+  // the extension now formats it with protocol formatTokens. It is the only test that pins the token wording.
   it("context token text (changes with webview-derived-flags)", async () => {
     const m = await mountRoom();
     await m.room(contextUsage(1_500, 2_000));
-    expect(byId("contextChip").title).toContain("2k of 2k tokens (75%) used");
+    expect(byId("contextChip").title).toContain("1.5k of 2k tokens (75%) used");
     await type("/usage");
     await key(byId("prompt"), "Enter");
     const context = $$(".usage-row.total", byId("usagePanel")).find((row) => text($(".usage-name", row)) === "Context")!;
-    expect(text($(".usage-value", context))).toBe("2k of 2k tokens (75%)");
+    expect(text($(".usage-value", context))).toBe("1.5k of 2k tokens (75%)");
   });
 });

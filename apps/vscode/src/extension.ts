@@ -14,14 +14,13 @@ import { inviteShareText } from "./invite.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
 import { hostPromptFallbackArgs } from "./host-prompt.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
-import { workspaceHandoffId, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
+import { buildWorkspaceHandoff, readWorkspaceHandoffs, withWorkspaceHandoff, workspaceHandoffId, workspaceHandoffsKey, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { describeUsage, parseInvite, parseSessionStatusEvent, promptCount, publicRelayUrl, sessionStatusFdEnv, usageTotals } from "@multicode/protocol";
 import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, ParticipantUsage, RoomAlert, SessionStatusEvent, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
-const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
 const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
 class MultiCodeController implements vscode.Disposable {
   private readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -207,7 +206,7 @@ class MultiCodeController implements vscode.Disposable {
     if (this.process || this.roomWorkspaceReady) return;
     const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (!workspace) return;
-    const handoffs = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
+    const handoffs = this.storedWorkspaceHandoffs();
     const handoff = handoffs[workspaceHandoffId(workspace)];
     if (!handoff || path.resolve(handoff.workspace) !== path.resolve(workspace)) return;
     if (handoff.mode === "host") { await this.resumeHostedRoom(handoff, workspace); return; }
@@ -226,8 +225,9 @@ class MultiCodeController implements vscode.Disposable {
     this.status.tooltip = "Click to send a prompt";
     this.status.command = "multicode.sendPrompt";
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
-    this.activeCollaboration = { relay: handoff.relay, token, name: handoff.name, role: handoff.role };
-    this.collaboration.connect(handoff.relay, token, handoff.name, { role: handoff.role });
+    const name = handoff.name ?? (vscode.workspace.getConfiguration("multicode").get<string>("displayName")?.trim() || this.defaultName());
+    this.activeCollaboration = { relay: handoff.relay, token, name, role: handoff.role };
+    this.collaboration.connect(handoff.relay, token, name, { role: handoff.role });
     this.openChat();
   }
 
@@ -779,27 +779,10 @@ class MultiCodeController implements vscode.Disposable {
   private async persistWorkspaceHandoff(connection: { relay: string; token: string; name: string; role: "viewer" | "participant" }): Promise<void> {
     const workspace = this.roomWorkspace;
     if (!workspace) return;
-    const id = workspaceHandoffId(workspace);
-    const handoff: WorkspaceHandoff = {
-      workspace,
-      relay: connection.relay,
-      name: connection.name,
-      role: connection.role,
-      mode: this.mode ?? "join",
-      provider: this.agentProvider,
-      roomLabel: connection.token.slice(0, 11),
-      ...(this.roomSessionId ? { roomId: this.roomSessionId } : {}),
-      updatedAt: Date.now(),
-    };
+    const handoff = buildWorkspaceHandoff({ workspace, connection, mode: this.mode, provider: this.agentProvider, roomId: this.roomSessionId, now: Date.now() });
     try {
       await this.context.secrets.store(workspaceHandoffSecretKey(workspace), connection.token);
-      const existing = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
-      const recent = Object.fromEntries(
-        Object.entries({ ...existing, [id]: handoff })
-          .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
-          .slice(0, 20),
-      );
-      await this.context.globalState.update(workspaceHandoffsKey, recent);
+      await this.context.globalState.update(workspaceHandoffsKey, withWorkspaceHandoff(this.storedWorkspaceHandoffs(), handoff));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`\nUnable to save the room handoff: ${message}`);
@@ -807,11 +790,16 @@ class MultiCodeController implements vscode.Disposable {
     }
   }
 
+  /** The saved handoffs, validated: whatever an older or newer extension wrote, invalid records read as absent. */
+  private storedWorkspaceHandoffs(): Record<string, WorkspaceHandoff> {
+    return readWorkspaceHandoffs(this.context.globalState.get<unknown>(workspaceHandoffsKey));
+  }
+
   private async forgetWorkspaceHandoff(workspaceOverride?: string): Promise<void> {
     const workspace = workspaceOverride ?? this.roomWorkspace;
     if (!workspace) return;
     const id = workspaceHandoffId(workspace);
-    const existing = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
+    const existing = this.storedWorkspaceHandoffs();
     if (existing[id]) {
       const remaining = { ...existing };
       delete remaining[id];
@@ -824,7 +812,7 @@ class MultiCodeController implements vscode.Disposable {
     const workspace = this.roomWorkspace;
     if (!workspace || !this.process) return;
     const id = workspaceHandoffId(workspace);
-    const existing = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
+    const existing = this.storedWorkspaceHandoffs();
     const handoff = existing[id];
     if (handoff) await this.context.globalState.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, updatedAt: Date.now() } });
   }
@@ -833,7 +821,7 @@ class MultiCodeController implements vscode.Disposable {
     const workspace = this.roomWorkspace;
     if (!workspace) return;
     const id = workspaceHandoffId(workspace);
-    const existing = this.context.globalState.get<Record<string, WorkspaceHandoff>>(workspaceHandoffsKey, {});
+    const existing = this.storedWorkspaceHandoffs();
     const handoff = existing[id];
     if (!handoff || handoff.provider === provider) return;
     await this.context.globalState.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, provider, updatedAt: Date.now() } });

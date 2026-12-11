@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
@@ -10,10 +9,9 @@ import type {
   RoomClientMessage,
   RoomServerMessage,
   WorkspaceAction,
-  WorkspaceCheckpointDescriptor,
   WorkspaceDiff,
 } from "@multicode/protocol";
-import { applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
+import { MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
 
 /** Starts with "Host connection interrupted", which `receive` watches for. */
 const hostAwayMessage = (waitMs?: number) => waitMs
@@ -54,8 +52,8 @@ export class CollaborationBridge implements vscode.Disposable {
   private roomId = "";
   /** Whether this client keeps a local mirror of the host workspace (participants); the host's own extension does not. */
   private mirrorWorkspace = true;
-  private requestedCheckpointSequence = 0;
-  private checkpointTransfer: { descriptor: WorkspaceCheckpointDescriptor; chunks: Buffer[]; nextIndex: number; receivedBytes: number } | undefined;
+  /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
+  private readonly mirror: MirrorReceiver | undefined;
 
   constructor(
     private readonly onRoomMessage?: (message: RoomServerMessage) => void,
@@ -65,6 +63,16 @@ export class CollaborationBridge implements vscode.Disposable {
     private readonly onDiagnostic?: (event: string, details: Record<string, unknown>) => void,
     private readonly onFatalRoomError?: (message: string) => void | Promise<void>,
   ) {
+    this.mirror = workspaceDataDirectory
+      ? new MirrorReceiver({
+        dataDirectory: workspaceDataDirectory,
+        roomId: () => this.roomId || undefined,
+        checkpointKey: () => this.room?.contentKeys.checkpoint,
+        send: (message) => this.send(message),
+        onApplied: (workspace) => this.onWorkspaceSynchronized?.(workspace),
+        onDiagnostic: (event, details) => this.diagnostic(event, details),
+      })
+      : undefined;
     this.disposables = [
       this.previewChanged,
       vscode.workspace.registerTextDocumentContentProvider("multicode-preview", {
@@ -240,6 +248,8 @@ export class CollaborationBridge implements vscode.Disposable {
     if (notice.kind === "host-away") {
       this.resetCheckpointTransfer();
       this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage(notice.waitMs) });
+    } else if (notice.kind === "host-back") {
+      this.mirror?.hostBack();
     } else if (notice.kind === "error") {
       this.notifyRoomMessage({ type: "room.error", message: notice.message });
     }
@@ -255,8 +265,13 @@ export class CollaborationBridge implements vscode.Disposable {
   }
 
   private resetCheckpointTransfer(): void {
-    this.requestedCheckpointSequence = 0;
-    this.checkpointTransfer = undefined;
+    this.mirror?.reset();
+  }
+
+  /** The mirror receiver for an incoming transfer; without one, no checkpoint was ever requested. */
+  private checkpointReceiver(): MirrorReceiver {
+    if (!this.mirror) throw new Error("Received an unexpected workspace checkpoint");
+    return this.mirror;
   }
 
   private async receive(message: RoomServerMessage, bytes: number): Promise<void> {
@@ -269,23 +284,23 @@ export class CollaborationBridge implements vscode.Disposable {
       this.roomId = message.roomId;
       this.diagnostic("room.welcomed", { roomId: message.roomId, selfId: message.selfId, participants: message.participants.length, queuedPrompts: message.queue.length, hasActivePrompt: Boolean(message.activePrompt), checkpointSequence: message.latestCheckpoint?.sequence });
       for (const event of message.collabHistory) await this.applyReadOnlyEvent(event, false);
-      if (message.latestCheckpoint) this.requestWorkspaceCheckpoint(message.latestCheckpoint);
+      if (message.latestCheckpoint && this.mirrorWorkspace) await this.mirror?.announced(message.latestCheckpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.available") {
-      this.requestWorkspaceCheckpoint(message.checkpoint);
+      if (this.mirrorWorkspace) await this.mirror?.announced(message.checkpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.start") {
-      this.beginWorkspaceCheckpoint(message.checkpoint);
+      this.checkpointReceiver().start(message.checkpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.chunk") {
-      this.acceptWorkspaceCheckpointChunk(message.chunk);
+      this.checkpointReceiver().chunk(message.chunk);
       return;
     }
     if (message.type === "workspace.checkpoint.complete") {
-      await this.completeWorkspaceCheckpoint(message.sequence);
+      await this.checkpointReceiver().complete(message.sequence);
       return;
     }
     if (message.type === "room.error" && /host connection interrupted/i.test(message.message)) {
@@ -301,62 +316,6 @@ export class CollaborationBridge implements vscode.Disposable {
     this.notifyRoomMessage({ type: "room.error", message, fatal: true });
     this.disconnect();
     await this.onFatalRoomError?.(message);
-  }
-
-  private requestWorkspaceCheckpoint(checkpoint: WorkspaceCheckpointDescriptor): void {
-    if (
-      !this.mirrorWorkspace
-      || !this.workspaceDataDirectory
-      || checkpoint.sequence <= this.requestedCheckpointSequence
-    ) return;
-    if (!this.send({ type: "workspace.checkpoint.request", sequence: checkpoint.sequence })) return;
-    this.requestedCheckpointSequence = checkpoint.sequence;
-    this.diagnostic("workspace.checkpoint_requested", { sequence: checkpoint.sequence, commit: checkpoint.commit.slice(0, 12), bundleBytes: checkpoint.bundleBytes, chunkCount: checkpoint.chunkCount });
-  }
-
-  private beginWorkspaceCheckpoint(descriptor: WorkspaceCheckpointDescriptor): void {
-    if (descriptor.sequence !== this.requestedCheckpointSequence) throw new Error("Received an unexpected workspace checkpoint");
-    this.checkpointTransfer = { descriptor, chunks: [], nextIndex: 0, receivedBytes: 0 };
-  }
-
-  private acceptWorkspaceCheckpointChunk(chunk: { sequence: number; index: number; data: string }): void {
-    const transfer = this.checkpointTransfer;
-    if (!transfer || chunk.sequence !== transfer.descriptor.sequence || chunk.index !== transfer.nextIndex) throw new Error("Workspace checkpoint chunks arrived out of order");
-    const decoded = Buffer.from(chunk.data, "base64");
-    if (decoded.toString("base64") !== chunk.data) throw new Error("Workspace checkpoint chunk encoding is invalid");
-    transfer.chunks.push(decoded);
-    transfer.nextIndex += 1;
-    transfer.receivedBytes += decoded.byteLength;
-    if (transfer.receivedBytes > transfer.descriptor.bundleBytes) throw new Error("Workspace checkpoint exceeds its declared size");
-  }
-
-  private async completeWorkspaceCheckpoint(sequence: number): Promise<void> {
-    const transfer = this.checkpointTransfer;
-    this.checkpointTransfer = undefined;
-    if (!transfer || sequence !== transfer.descriptor.sequence) throw new Error("Workspace checkpoint completion is invalid");
-    const encrypted = Buffer.concat(transfer.chunks);
-    if (
-      transfer.nextIndex !== transfer.descriptor.chunkCount
-      || encrypted.byteLength !== transfer.descriptor.bundleBytes
-      || createHash("sha256").update(encrypted).digest("hex") !== transfer.descriptor.bundleHash
-    ) throw new Error("Workspace checkpoint failed integrity validation");
-    if (!this.room || !this.workspaceDataDirectory || !this.roomId) throw new Error("Workspace checkpoint arrived before the room was ready");
-    const bundle = decryptWorkspaceCheckpointBundle(this.room.contentKeys.checkpoint, sequence, encrypted);
-    const workspace = await applyPortableWorkspaceCheckpoint({
-      dataDirectory: this.workspaceDataDirectory,
-      roomId: this.roomId,
-      checkpoint: {
-        sequence,
-        baseCommit: transfer.descriptor.baseCommit,
-        commit: transfer.descriptor.commit,
-        ref: transfer.descriptor.ref,
-        bundle: bundle.toString("base64"),
-        createdAt: transfer.descriptor.createdAt,
-      },
-    });
-    this.send({ type: "workspace.ack", sequence, commit: transfer.descriptor.commit });
-    this.diagnostic("workspace.checkpoint_applied", { sequence, commit: transfer.descriptor.commit.slice(0, 12), bundleBytes: encrypted.byteLength, chunks: transfer.nextIndex });
-    await this.onWorkspaceSynchronized?.(workspace);
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {

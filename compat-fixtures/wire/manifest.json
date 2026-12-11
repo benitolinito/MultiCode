@@ -1,0 +1,36 @@
+{
+  "floor": "0.4.18",
+  "captures": [
+    {
+      "label": "0.4.18",
+      "appVersion": "0.4.18",
+      "gitSha": "a7aacab9d5718fcfda6a9e4bcd527fad39a96f7d",
+      "mode": "process",
+      "features": [],
+      "expect": "accepted"
+    },
+    {
+      "label": "0.4.18-client-head-host",
+      "appVersion": "0.4.18",
+      "gitSha": "a7aacab9d5718fcfda6a9e4bcd527fad39a96f7d",
+      "mode": "process",
+      "features": [
+        "pause-resume"
+      ],
+      "expect": "accepted",
+      "hostVersion": "0.4.18",
+      "hostGitSha": "7bbf0a92f526954adb0d3ee348695514c9ac4e8e"
+    },
+    {
+      "label": "head",
+      "appVersion": "0.4.18",
+      "gitSha": "7bbf0a92f526954adb0d3ee348695514c9ac4e8e",
+      "mode": "in-process",
+      "features": [
+        "reviewer-invite",
+        "digest"
+      ],
+      "expect": "accepted"
+    }
+  ]
+}

@@ -26,7 +26,8 @@ import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentProvider, c
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
-import { RoomStateStore, resumableForMs, type SavedRoom } from "./room/room-state.js";
+import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
+import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
 import { liveSessionRequest } from "./session-commands.js";
 import { DirectTransport, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
@@ -119,7 +120,12 @@ export async function waitForExit(pid: number, options: { timeoutMs: number; int
   return true;
 }
 
-type LoadedRoom = Awaited<ReturnType<RoomStateStore["load"]>>;
+/** The frozen part of whatever was found, which is enough to end its room: every result but none and expired has one. */
+function envelopeOf(loaded: LoadedRoom): SavedRoomEnvelope | undefined {
+  if (loaded.status === "ok") return loaded.room;
+  if (loaded.status === "newer" || loaded.status === "unreadable") return loaded.envelope;
+  return undefined;
+}
 
 /**
  * Load this checkout's saved room once the host that saved it has exited. A
@@ -129,13 +135,20 @@ type LoadedRoom = Awaited<ReturnType<RoomStateStore["load"]>>;
  * running after the wait, the first result stands and the lease check reports it.
  */
 export async function loadAfterPausingHost(load: () => Promise<LoadedRoom>, options: { timeoutMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; selfPid?: number } = {}): Promise<LoadedRoom> {
-  const first = await load().catch(() => undefined);
-  const pid = first?.room.pid;
+  const none: LoadedRoom = { status: "none" };
+  const first = await load().catch(() => none);
+  const pid = envelopeOf(first)?.pid;
   const isAlive = options.isAlive ?? processAlive;
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid === (options.selfPid ?? process.pid) || !isAlive(pid)) return first;
   const exited = await waitForExit(pid, { timeoutMs: options.timeoutMs ?? pausingHostWaitMs, isAlive, ...(options.sleep ? { sleep: options.sleep } : {}) });
   if (!exited) return first;
-  return load().catch(() => undefined);
+  return load().catch(() => none);
+}
+
+/** Why a newer build's room can't be resumed here. */
+function newerRoomReason(loaded: Extract<LoadedRoom, { status: "newer" }>): string {
+  const writer = loaded.envelope.writer?.version ? `version ${loaded.envelope.writer.version}` : `format v${loaded.version}`;
+  return `the paused room was saved by a newer MultiCode (${writer}); update MultiCode or run \`multicode end\``;
 }
 
 /** Why `saved` can't be carried on with these options, if it can't. */
@@ -149,10 +162,12 @@ function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): string | 
 /**
  * End a room an earlier host left paused, so its participants hear at once that
  * it is over instead of waiting out the relay's window, and forget it. A room
- * whose host is still running is left alone.
+ * whose host is still running is left alone; one saved without a usable pid
+ * counts as not running. Only the envelope is needed, so this also ends rooms
+ * whose state is unreadable or from a newer build.
  */
-async function endPausedRoom(store: RoomStateStore, saved: SavedRoom): Promise<boolean> {
-  if (processAlive(saved.pid)) return false;
+export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvelope, isAlive: (pid: number) => boolean = processAlive): Promise<boolean> {
+  if (saved.pid !== undefined && isAlive(saved.pid)) return false;
   await store.delete(saved.workspace, saved.roomId);
   if (saved.transport.kind === "relay") {
     await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken).catch(() => undefined);
@@ -171,9 +186,33 @@ export async function endRoom(options: { session?: string }): Promise<void> {
   }
   const store = new RoomStateStore();
   const found = await loadAfterPausingHost(() => store.load(process.cwd()));
-  if (!found) { console.log(out.muted("No running or paused room for this checkout.")); return; }
-  if (!await endPausedRoom(store, found.room)) throw new Error(`Room ${found.room.code} is still running (process ${found.room.pid}), but did not answer. Stop it with Ctrl+C in its terminal.`);
-  console.log(out.success(`Ended paused room ${found.room.code}`));
+  if (found.status === "unreadable" && !found.envelope) {
+    await store.delete(process.cwd(), found.roomId);
+    console.log(out.success(`Deleted the unreadable paused room ${found.roomId} (${found.reason})`));
+    return;
+  }
+  const envelope = envelopeOf(found);
+  if (!envelope) { console.log(out.muted("No running or paused room for this checkout.")); return; }
+  if (!await endPausedRoom(store, envelope)) throw new Error(`Room ${envelope.code} is still running (process ${String(envelope.pid)}), but did not answer. Stop it with Ctrl+C in its terminal.`);
+  console.log(out.success(`Ended paused room ${envelope.code}`));
+}
+
+/**
+ * Run a step that restores a paused room (rebuilding the room or its undo
+ * history). If it throws, the saved state can never be carried on, and leaving
+ * it would keep the room paused with every retry failing the same way, so the
+ * room is ended and the failure reported.
+ */
+export async function restoringPausedRoom<T>(store: RoomStateStore, saved: SavedRoom | undefined, step: () => T | Promise<T>): Promise<T> {
+  if (!saved) return step();
+  try {
+    return await step();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    emitSessionStatus({ kind: "resume-failed", reason: `the paused room could not be restored (${message})` });
+    await endPausedRoom(store, saved).catch(() => false);
+    throw new Error(`Could not restore paused room ${saved.code} (${message}), so it was ended. Run multicode host to start a new room.`);
+  }
 }
 
 /** `multicode reviewer-invite`: print the running room's reviewer invite, or replace it with `--new`. */
@@ -200,8 +239,31 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   const store = new RoomStateStore();
   await store.prune().catch(() => undefined);
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
-  let saved = (await loadAfterPausingHost(() => store.load(process.cwd())))?.room;
+  const loaded = await loadAfterPausingHost(() => store.load(process.cwd()));
+  let saved = loaded.status === "ok" ? loaded.room : undefined;
   let notResumed: string | undefined = wantsResume && !saved ? "there is no paused room for this checkout" : undefined;
+  if (loaded.status === "ok") for (const warning of loaded.warnings) console.error(err.warning(`Paused room ${loaded.room.code}: ${warning}.`));
+  if (loaded.status === "newer") {
+    if (wantsResume || requested.resumeRoomOnly) {
+      // Never replace or delete it: the newer build that saved it can still carry it on.
+      const reason = newerRoomReason(loaded);
+      emitSessionStatus({ kind: "resume-failed", reason });
+      if (requested.resumeRoomOnly) { console.error(err.warning(`Not resuming a room: ${reason}.`)); return; }
+      throw new Error(`Could not resume the room: ${reason}.`);
+    }
+    notResumed = "a new room was asked for";
+    const ended = await endPausedRoom(store, loaded.envelope);
+    if (ended && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${loaded.envelope.code}: ${notResumed}.`));
+  } else if (loaded.status === "unreadable") {
+    notResumed = `the paused room's saved state is unreadable (${loaded.reason})`;
+    if (loaded.envelope) {
+      const ended = await endPausedRoom(store, loaded.envelope);
+      if (ended && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${loaded.envelope.code}: ${notResumed}.`));
+    } else {
+      await store.delete(process.cwd(), loaded.roomId).catch(() => undefined);
+      if (!uiEventsEnabled()) console.error(err.warning(`Deleted the paused room ${loaded.roomId}: ${notResumed}.`));
+    }
+  }
   if (saved) {
     const conflict = wantsResume ? resumeConflict(saved, requested) : "a new room was asked for";
     if (conflict) {
@@ -301,7 +363,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hostedWorkspace.sessionDirectory });
     const adapter = await adapterFor(options, { roomId });
     const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation));
-    if (saved) await turns.restore(saved.turns);
+    if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.
     let checkpointSequence = saved ? saved.checkpoint.sequence + 1_000 : 0;
     let checkpointParent = saved?.checkpoint.parent ?? baseCommit;
@@ -373,7 +435,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       saveTimer.unref();
     };
 
-    const room = new RoomHost({
+    const room = await restoringPausedRoom(store, saved, () => new RoomHost({
       roomId,
       hostName: options.name,
       key: sessionKey(secret, code),
@@ -401,7 +463,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       onCheckpointRequest: (participantId) => publishCheckpoint(false, participantId),
       onRoomEvent: (message) => printRoomMessage(message, false),
       onWarning: (message) => console.error(err.warning(message)),
-    });
+    }));
     roomReady = true;
     const participants = () => new Map<string, RoomParticipant>(room.participants().map((participant) => [participant.id, participant]));
     const publishConfig = () => room.publishAgentConfig(adapter.configuration());

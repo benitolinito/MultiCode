@@ -2,7 +2,7 @@
   "name": "@multicode/agent-adapters",
   "version": "0.1.0",
   "license": "MIT",
-  "files": ["dist", "!dist/**/*.test.*", "!dist/**/*.tsbuildinfo", "!dist/test-support/**"],
+  "files": ["dist", "!dist/**/*.test.*", "!dist/**/*.tsbuildinfo", "!dist/test-support/**", "!dist/testing/**"],
   "publishConfig": { "access": "public" },
   "engines": { "node": ">=22.5" },
   "type": "module",

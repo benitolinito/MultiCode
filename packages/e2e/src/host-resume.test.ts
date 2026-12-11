@@ -12,6 +12,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import type { RoomServerMessage } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -80,6 +81,26 @@ async function savedRoomOnDisk(machine: Machine): Promise<void> {
 
 async function noSavedRoom(machine: Machine): Promise<void> {
   await expect.poll(async () => savedRoomFiles(machine), poll).toEqual({ states: [], pointers: [] });
+}
+
+/** Host a room with Alice in it, then pause it (SIGTERM) and wait for the host to exit. */
+async function pausedRoom() {
+  const hosted = await hostedRoom();
+  const alice = await join(hosted.invite.token, "Alice", hosted.relay);
+  await savedRoomOnDisk(hosted.machine);
+  hosted.host.signal("SIGTERM");
+  await expect(hosted.host.exited).resolves.toEqual({ code: 0, signal: null });
+  await alice.who.notices.waitFor((notice) => notice.kind === "host-away", { what: "the host to be away" });
+  const [file] = (await savedRoomFiles(hosted.machine)).states;
+  expect(file).toBeDefined();
+  return { ...hosted, alice, file: file as string };
+}
+
+/** Rewrite the paused room's saved state on disk. */
+async function editSavedRoom(file: string, edit: (raw: Record<string, any>) => void): Promise<void> {
+  const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, any>;
+  edit(raw);
+  await writeFile(file, JSON.stringify(raw));
 }
 
 function submit(who: Participant, text: string): string {
@@ -297,8 +318,60 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     expect(await relay.rooms()).toBe(0);
   });
 
-  // Owned by compat-harness:room-state-schema, which replaces this with real cases.
-  it.todo("9. unreadable and newer saved states are reported, and a newer one is left alone");
+  it("9a. an unreadable saved state ends the relay room at once and reports resume-failed", async () => {
+    const { relay, machine, repo, alice, file } = await pausedRoom();
+    // A critical field is damaged, but the envelope (code, relay credential) survives.
+    await editSavedRoom(file, (raw) => { raw.secret = "damaged"; });
+
+    const late = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
+    const failed = await late.status.waitFor((event) => event.kind === "resume-failed", { what: "resume-failed" });
+    expect(failed).toMatchObject({ kind: "resume-failed", reason: expect.stringMatching(/unreadable \(secret: /) });
+    await expect(alice.who.fatal.waitFor(() => true, { what: "the room to end" })).resolves.toMatch(/The host ended the room/);
+    await expect(late.exited).resolves.toEqual({ code: 0, signal: null });
+    expect(late.status.items.some((event) => event.kind === "invite")).toBe(false);
+    await noSavedRoom(machine);
+    await expect.poll(() => relay.rooms(), poll).toBe(0);
+  });
+
+  it("9b. a saved state from a newer build is refused under --resume-room-only and left paused", async () => {
+    const { relay, machine, repo, invite, alice, file } = await pausedRoom();
+    await editSavedRoom(file, (raw) => { raw.version = 2; raw.writer = { version: "9.9.9" }; });
+
+    const old = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
+    await expect(old.status.waitFor((event) => event.kind === "resume-failed", { what: "resume-failed" })).resolves.toMatchObject({
+      kind: "resume-failed",
+      reason: "the paused room was saved by a newer MultiCode (version 9.9.9); update MultiCode or run `multicode end`",
+    });
+    await expect(old.exited).resolves.toEqual({ code: 0, signal: null });
+    expect(old.status.items.map((event) => event.kind)).toEqual(["resume-failed"]);
+    // Neither deleted nor overwritten, and the room is still paused on the relay.
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, writer: { version: "9.9.9" } });
+    expect(alice.who.fatal.items).toEqual([]);
+    expect(await relay.rooms()).toBe(1);
+
+    // The build that can read it (here: the same file back at v1) still resumes it with the saved relay credential.
+    await editSavedRoom(file, (raw) => { raw.version = 1; });
+    const from = alice.who.messages.items.length;
+    const newer = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
+    await expect(newer.invite()).resolves.toMatchObject({ token: invite.token, resumed: true });
+    expect((await alice.who.welcome(from)).selfId).toBe(alice.welcome.selfId);
+    expect(alice.who.fatal.items).toEqual([]);
+  });
+
+  it("9c. `multicode end` ends a paused room whose saved state is unreadable", async () => {
+    const { relay, machine, repo, alice, file } = await pausedRoom();
+    await editSavedRoom(file, (raw) => { raw.room.epoch = "not an epoch!"; });
+
+    const end = spawnHost(["end"], { machine, cwd: repo });
+    await expect(end.exited).resolves.toEqual({ code: 0, signal: null });
+    expect(end.stdout()).toContain("Ended paused room");
+    await expect(alice.who.fatal.waitFor(() => true, { what: "the room to end" })).resolves.toMatch(/The host ended the room/);
+    await noSavedRoom(machine);
+    await expect.poll(() => relay.rooms(), poll).toBe(0);
+  });
+
+  // 9d (a RoomHost or undo-history restore that throws ends the room) has no input that passes the schema and
+  // still throws, so it is covered by the restoringPausedRoom unit tests in packages/cli/src/host.test.ts.
 
   // Owned by the approvals cluster.
   it.todo("10. no approval is left pending after a resume, in ChatModel or the session model");

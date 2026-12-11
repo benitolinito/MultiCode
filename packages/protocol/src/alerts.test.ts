@@ -64,6 +64,16 @@ describe("usage", () => {
     expect(usageTotals([{ name: "A", prompts: 1, tokens: 10 }])).toEqual({ prompts: 1, tokens: 10 });
   });
 
+  it("formats tokens at the unit boundaries", () => {
+    expect(formatTokens(999.4)).toBe("999");
+    expect(formatTokens(999.6)).toBe("1k");
+    expect(formatTokens(1_500)).toBe("1.5k");
+    expect(formatTokens(9_960)).toBe("10k");
+    expect(formatTokens(999_499)).toBe("999k");
+    expect(formatTokens(999_999)).toBe("1M");
+    expect(formatTokens(12_500_000)).toBe("12.5M");
+  });
+
   it("parses prompt limits", () => {
     expect(parsePromptLimit("10")).toBe(10);
     expect(parsePromptLimit("off")).toBeNull();

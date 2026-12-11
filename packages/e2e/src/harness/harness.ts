@@ -21,8 +21,8 @@ import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multi
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 
-/** The fake Codex CLI; see the comment at its top. */
-export const fakeCodexPath = path.join(import.meta.dirname, "fake-codex.mjs");
+/** The fake Codex CLI; see the comment at its top. tsc does not copy it to dist, so it is always the source file. */
+export const fakeCodexPath = path.join(repositoryRoot, "packages/e2e/src/harness/fake-codex.mjs");
 
 /** The CLI under test: MULTICODE_E2E_CLI (e.g. apps/vscode/dist/multicode-cli.mjs), or the tsc output. */
 export function cliPath(): string {
@@ -288,13 +288,22 @@ export interface HostProcess {
  * MULTICODE_STATUS_FD=3 and a pipe on fd 3. The environment comes only from
  * the machine's allowlist, never from the developer's.
  */
-export function spawnHost(args: string[], options: { machine: Machine; cwd: string; script?: unknown }): HostProcess {
+export function spawnHost(
+  args: string[],
+  options: {
+    machine: Machine;
+    cwd: string;
+    script?: unknown;
+    /** Another checkout's CLI, for compatibility runs; defaults to `cliPath()`. */
+    cli?: string;
+  },
+): HostProcess {
   const env: Record<string, string> = {
     ...options.machine.env,
     MULTICODE_STATUS_FD: "3",
     ...(options.script ? { FAKE_CODEX_SCRIPT: JSON.stringify(options.script) } : {}),
   };
-  const child = spawn(process.execPath, [cliPath(), ...args], { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [options.cli ?? cliPath(), ...args], { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe", "pipe"] });
   children.add(child);
   let stdout = "";
   let stderr = "";

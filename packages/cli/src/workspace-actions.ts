@@ -13,7 +13,7 @@ import { safeRoomFile } from "./room-workspace.js";
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
 
-interface TurnRecord {
+export interface TurnRecord {
   before: string;
   after?: string;
   /** Whether the turn changed any files; only those can be undone. */

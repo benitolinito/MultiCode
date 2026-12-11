@@ -9,3 +9,4 @@ export { cleanupParticipantWorkspace } from "./legacy-cleanup.js";
 export { repositoryControlFiles, repositoryGitDirectories } from "./control-files.js";
 export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, createMirrorCommit, createMirrorBundle, MirrorBundleEmptyError, MirrorTooLargeError, createPortableWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint } from "./checkpoints.js";
 export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, stageFile } from "./restore.js";
+export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";

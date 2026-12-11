@@ -58,6 +58,7 @@ let state: WebviewState = {
   timeline: [],
   canApprove: false,
   canManageQueue: false,
+  canCompact: false,
   canReturnToStart: false,
   undoneTurnIds: [],
   acceptedFiles: [],
@@ -1426,7 +1427,7 @@ function roomCommands() {
     { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
     host && state.undoableTurnId && { id: 'undo', label: 'Undo turn', detail: 'Put back the files the latest turn changed; undo again to go further back', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
-    canCompact() && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
+    state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
     host && { id: 'invite', label: 'Copy invite', detail: 'Share the room', icon: 'link', run: () => post('copyInvite') },
     { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
@@ -1514,17 +1515,14 @@ function renderUsageChip() {
   elements.usageChip.classList.toggle('warn', Boolean(badge.warn));
 }
 // Context: quiet until half the window is used, then "38% context left", as Claude Code warns before auto-compacting.
-// Older hosts don't say; then only Claude runs /compact itself.
-const canCompact = () => Boolean(state.agentConfig && (state.agentConfig.capabilities?.compaction ?? state.agentConfig.provider === 'claude')) && (state.mode === 'host' || state.canManageQueue);
-const contextDescription = context => formatTokenCount(context.usedTokens) + ' of ' + formatTokenCount(context.windowTokens) + ' tokens (' + context.percentUsed + '%)';
-function formatTokenCount(tokens) {
-  return tokens >= 1_000_000 ? (tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M' : tokens >= 1_000 ? Math.round(tokens / 1_000) + 'k' : String(tokens);
-}
+// The extension works out canCompact and the token text (contextSummary) in its snapshot.
 function renderContextChip() {
   const context = state.connection === 'connected' ? state.context : undefined;
-  const show = Boolean(context && context.percentUsed >= 50);
-  elements.contextChip.hidden = !show;
-  if (!show) return;
+  if (!context || context.percentUsed < 50) {
+    elements.contextChip.hidden = true;
+    return;
+  }
+  elements.contextChip.hidden = false;
   const left = Math.max(0, 100 - context.percentUsed);
   // A ring that fills as the context does, with what is left beside it: small enough for a narrow sidebar.
   const radius = 5.25;
@@ -1535,7 +1533,7 @@ function renderContextChip() {
   ring.setAttribute('aria-hidden', 'true');
   ring.innerHTML = '<circle class="track" cx="8" cy="8" r="' + radius + '"/><circle class="fill" cx="8" cy="8" r="' + radius + '" stroke-dasharray="' + circumference.toFixed(2) + '" stroke-dashoffset="' + (circumference * (1 - Math.min(100, context.percentUsed) / 100)).toFixed(2) + '" transform="rotate(-90 8 8)"/>';
   elements.contextChip.replaceChildren(ring, node('span', '', left + '%'));
-  const description = left + '% of ' + agentName() + '’s context left: ' + contextDescription(context) + ' used' + (canCompact() ? '. Type /compact to summarize the conversation and free space.' : '.');
+  const description = left + '% of ' + agentName() + '’s context left: ' + state.contextSummary + ' used' + (state.canCompact ? '. Type /compact to summarize the conversation and free space.' : '.');
   elements.contextChip.title = description;
   elements.contextChip.setAttribute('aria-label', description);
   elements.contextChip.classList.toggle('warn', left <= 20);
@@ -1552,9 +1550,9 @@ function renderUsagePanel() {
     row.append(node('span', 'usage-name', person.name + (person.self ? ' (you)' : '')), node('span', 'usage-value num', person.usage));
     rows.append(row);
   }
-  if (state.context) {
+  if (state.contextSummary) {
     const context = node('div', 'usage-row total');
-    context.append(node('span', 'usage-name', 'Context'), node('span', 'usage-value num', contextDescription(state.context)));
+    context.append(node('span', 'usage-name', 'Context'), node('span', 'usage-value num', state.contextSummary));
     rows.append(context);
   }
   if (state.usageSummary && people.length > 1) {

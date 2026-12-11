@@ -1,11 +1,11 @@
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentEvent } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { CodexAppServerAdapter, type CodexSpawn, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
-import { scriptedCodex, startScripted } from "./testing/fake-codex.js";
+import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
 /** Every event until the adapter's stream ends. */
 async function drain(adapter: CodexAppServerAdapter): Promise<AgentEvent[]> {
@@ -464,5 +464,306 @@ describe("codexTokenUsage", () => {
     expect(update(52_000, 2_000)).toBeUndefined();
     expect(update(53_000, 1_000, "u2")).toMatchObject({ turnId: "u2", tokens: 1_000 });
     expect(codexTokenUsage({ threadId: "t" }, totals)).toBeUndefined();
+  });
+});
+
+describe("CodexAppServerAdapter permission profile", () => {
+  interface ProfileFixture {
+    workspace: string;
+    home: string;
+    dataDirectory: string;
+    policy: { dataDirectory: string; home: string };
+  }
+
+  async function profileFixture(): Promise<ProfileFixture> {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-codex-profile-")));
+    const workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    const dataDirectory = path.join(home, ".multicode");
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    await mkdir(path.join(dataDirectory, "sessions"), { recursive: true });
+    return { workspace, home, dataDirectory, policy: { dataDirectory, home } };
+  }
+
+  type Reply = { result: Record<string, unknown> } | { error: { code?: number; message: string } } | null;
+  type Handlers = Record<string, (params: Record<string, unknown>) => Reply | Promise<Reply>>;
+
+  const profileListed = { result: { data: [{ id: ":workspace", description: null, allowed: true }, { id: "multicode-room", description: null, allowed: true }], nextCursor: null } };
+  const applied = { id: "multicode-room", extends: ":workspace" };
+  const defaultHandlers: Handlers = {
+    initialize: () => ({ result: {} }),
+    "permissionProfile/list": () => profileListed,
+    "command/exec": () => ({ result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } }),
+    "model/list": () => ({ result: { data: scriptedCodexModels } }),
+    "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", activePermissionProfile: applied } }),
+    "thread/resume": (params) => ({ result: { thread: { id: params.threadId }, model: "gpt-test", activePermissionProfile: applied } }),
+  };
+
+  /** Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are answered. */
+  async function answer(fake: ScriptedCodex, handlers: Handlers, threads = 1): Promise<void> {
+    let answered = 0;
+    while (answered < threads) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      const handler = handlers[message.method] ?? defaultHandlers[message.method];
+      const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : { result: {} };
+      if (reply) fake.send({ id: message.id, ...reply });
+      if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
+    }
+  }
+
+  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number } = {}) {
+    const fake = options.fake ?? scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new CodexAppServerAdapter({
+      spawnProcess: options.spawnProcess ?? fake.spawn,
+      policy: paths.policy,
+      onDiagnostic: (entry) => diagnostics.push(entry),
+      ...(options.probeTimeoutMs ? { sandboxProbeTimeoutMs: options.probeTimeoutMs } : {}),
+      ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}),
+    });
+    const started = adapter.start({ cwd: paths.workspace });
+    await answer(fake, options.handlers ?? {}, options.threads);
+    await started;
+    return { adapter, fake, diagnostics };
+  }
+
+  const sent = (fake: ScriptedCodex, method: string) => fake.written().filter((message) => message.method === method);
+
+  it("runs Codex under the MultiCode profile when the probe lists it", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const args = fake.spawned[0]?.args ?? [];
+    expect(args[0]).toBe("app-server");
+    expect(args.at(-1)).toBe("--stdio");
+    expect(args).toContain("default_permissions=\"multicode-room\"");
+    expect(args).toContain("permissions.multicode-room.extends=\":workspace\"");
+    const filesystem = args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem="));
+    expect(filesystem).toContain(`${JSON.stringify(paths.dataDirectory)} = "none"`);
+    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, ".git"))} = "read"`);
+    expect(sent(fake, "permissionProfile/list")[0]?.params).toEqual({ cwd: paths.workspace });
+    const [start] = sent(fake, "thread/start");
+    expect(start?.params).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "user", permissions: "multicode-room" });
+    expect(start?.params).not.toHaveProperty("sandbox");
+    // The self-test ran under the profile and left nothing behind.
+    const execs = sent(fake, "command/exec");
+    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room"]);
+    const [cat, canary] = (execs[0]?.params?.command ?? []) as string[];
+    expect(cat).toBe("cat");
+    expect(path.dirname(canary ?? "")).toBe(paths.dataDirectory);
+    expect(path.basename(canary ?? "")).toMatch(/^sandbox-canary-[0-9a-f]{12}$/);
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
+    await adapter.stop();
+  });
+
+  it("falls back to the legacy policy, partial, when the thread does not report the profile", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths, {
+      handlers: { "thread/start": () => ({ result: { thread: { id: "thr_old" }, activePermissionProfile: { id: ":workspace", extends: null } } }) },
+      threads: 2,
+    });
+    const [first, second] = sent(fake, "thread/start");
+    expect(first?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(second?.params).toMatchObject({ sandbox: "workspace-write", approvalPolicy: "on-request" });
+    expect(second?.params).not.toHaveProperty("permissions");
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "thread-mismatch" });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.startsWith("Sandbox partial:"))).toBe(true);
+    await adapter.stop();
+  });
+
+  it("uses the legacy policy when Codex has no permissionProfile/list", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, {
+      handlers: { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) },
+    });
+    expect(sent(fake, "command/exec")).toEqual([]);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    await adapter.stop();
+  });
+
+  it("uses the legacy policy when the profile is listed but not allowed", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: { "permissionProfile/list": () => ({ result: { data: [{ id: "multicode-room", description: null, allowed: false }], nextCursor: null } }) },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    await adapter.stop();
+  });
+
+  it("starts Codex again without the flags when it exits before initialize answers", async () => {
+    const paths = await profileFixture();
+    const first = scriptedCodex();
+    const second = scriptedCodex();
+    const spawned: Array<readonly string[]> = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      spawned.push(args);
+      return (spawned.length === 1 ? first : second).spawn(command, args, options);
+    };
+    const rejecting = answer(first, {
+      initialize: () => {
+        first.stderr("Error: unknown field `default_permissions`\n");
+        first.exit(1);
+        return null;
+      },
+    }).catch(() => undefined);
+    const { adapter, diagnostics } = await startProfiled(paths, { fake: second, spawnProcess });
+    void rejecting;
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]).toContain("default_permissions=\"multicode-room\"");
+    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(sent(second, "permissionProfile/list")).toEqual([]);
+    expect(sent(second, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
+    expect(diagnostics).toContainEqual({ level: "log", text: "Error: unknown field `default_permissions`" });
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: Codex did not start with MultiCode's permission profile/)]);
+    await adapter.stop();
+    // The first process's exit is not the room's business.
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("starts Codex again without the flags when initialize fails on a config error", async () => {
+    const paths = await profileFixture();
+    const first = scriptedCodex();
+    const second = scriptedCodex();
+    let spawns = 0;
+    const spawnProcess: CodexSpawn = (command, args, options) => (++spawns === 1 ? first : second).spawn(command, args, options);
+    void answer(first, {
+      initialize: () => {
+        first.stderr("Error: invalid type: string \"oops\", expected struct FilesystemPermissionsToml\nin `permissions`\n");
+        return { error: { message: "config error" } };
+      },
+    }).catch(() => undefined);
+    const { adapter } = await startProfiled(paths, { fake: second, spawnProcess });
+    expect(first.killed).toEqual(["SIGTERM"]);
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
+    await adapter.stop();
+  });
+
+  it("resumes a thread under the profile", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
+    const [resume] = sent(fake, "thread/resume");
+    expect(resume?.params).toMatchObject({ threadId: "thr_saved", permissions: "multicode-room", excludeTurns: true });
+    expect(resume?.params).not.toHaveProperty("sandbox");
+    expect(adapter.sandboxStatus().enforcement).toBe("full");
+    await adapter.stop();
+  });
+
+  it("reports partial when the self-test can read the canary", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: {
+        "command/exec": async (params) => {
+          const command = params.command as string[];
+          if (command[0] === "cat") return { result: { exitCode: 0, stdout: await readFile(command[1] as string, "utf8"), stderr: "" } };
+          return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+        },
+      },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringMatching(/^Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system \(a sandboxed command read MultiCode's data directory\)$/) });
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    await adapter.stop();
+  });
+
+  it("reports partial and removes the probe when the self-test can write to .git", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: {
+        "command/exec": async (params) => {
+          const command = params.command as string[];
+          if (command[0] === "sh") { await writeFile(command[4] as string, "x\n"); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
+          return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+        },
+      },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("wrote to .git") });
+    expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("does not hang start on a Codex that never answers the profile probe", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, { handlers: { "permissionProfile/list": () => null }, probeTimeoutMs: 50 });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    await adapter.stop();
+  });
+
+  it("reports partial when a self-test command never answers, and removes the canary", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { handlers: { "command/exec": () => null }, probeTimeoutMs: 50 });
+    expect(sent(fake, "thread/start")[0]?.params).not.toHaveProperty("permissions");
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("did not answer command/exec") });
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    await adapter.stop();
+  });
+
+  it("declines a permissions request for MultiCode's data without asking the room", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const base = { threadId: "thr_p", turnId: "turn_1", itemId: "item_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null };
+    fake.send({ id: 50, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: [path.join(paths.dataDirectory, "sessions")], write: null } } } });
+    fake.send({ id: 51, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: { kind: "root" } }, access: "read" }] } } } });
+    fake.send({ id: 52, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "glob_pattern", pattern: `${paths.home}/**` }, access: "read" }] } } } });
+    await fake.flush();
+    const replies = fake.written().filter((message) => typeof message.id === "number" && message.id >= 50);
+    expect(replies).toEqual([
+      { id: 50, result: { permissions: {} } },
+      { id: 51, result: { permissions: {} } },
+      { id: 52, result: { permissions: {} } },
+    ]);
+    await expect(adapter.resolveApproval(50, "accept")).rejects.toThrow("no longer pending");
+    await adapter.stop();
+    const events = await drain(adapter);
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    expect(events.filter((event) => event.type === "agent.error")).toHaveLength(3);
+    expect(JSON.stringify(events)).not.toContain(paths.dataDirectory);
+  });
+
+  it("declines an escalated command that reads MultiCode's data", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    fake.send({ id: 60, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "cat ~/.multicode/sessions/a/room-state.json", cwd: paths.workspace } });
+    await fake.flush();
+    expect(fake.written().find((message) => message.id === 60)).toEqual({ id: 60, result: { decision: "decline" } });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "approval.requested")).toBe(false);
+  });
+
+  it("forwards a protected-path request with the policy's reason", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send({ id: 70, method: "item/permissions/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "item_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null, permissions: { network: null, fileSystem: { read: null, write: [path.join(paths.workspace, ".vscode")] } } } });
+    const next = await events.next();
+    expect(next.value).toMatchObject({
+      type: "approval.requested",
+      requestId: 70,
+      details: { policy: { decision: "ask", rule: "protected-write", sessionGrantable: false, why: expect.stringContaining("Editor settings") } },
+    });
+    // An ordinary command is forwarded untouched.
+    fake.send({ id: 71, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_2", startedAtMs: 0, environmentId: null, command: "npm install", cwd: paths.workspace } });
+    const plain = await events.next();
+    expect(plain.value).toMatchObject({ type: "approval.requested", requestId: 71 });
+    expect((plain.value as { details: Record<string, unknown> }).details).not.toHaveProperty("policy");
+    await adapter.stop();
+  });
+
+  it("reports the sandbox without starting a thread", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: paths.policy, onDiagnostic: () => undefined }, paths.workspace);
+    for (let index = 0; index < 4; index += 1) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined) { index -= 1; continue; }
+      const reply = await defaultHandlers[message.method ?? ""]?.((message.params ?? {}) as Record<string, unknown>);
+      if (reply) fake.send({ id: message.id, ...reply });
+    }
+    await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
+    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec"]);
+    expect(fake.killed).toEqual(["SIGTERM"]);
   });
 });

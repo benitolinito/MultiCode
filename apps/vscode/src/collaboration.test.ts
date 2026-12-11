@@ -1,7 +1,15 @@
-import { randomBytes } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostSession, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostSession, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
+import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
+
+const { showErrorMessage } = vi.hoisted(() => ({ showErrorMessage: vi.fn((..._args: unknown[]) => Promise.resolve(undefined)) }));
 
 vi.mock("vscode", () => {
   class EventEmitter<T> {
@@ -20,7 +28,7 @@ vi.mock("vscode", () => {
     ViewColumn: { Beside: -2 },
     window: {
       createOutputChannel: () => ({ append: () => undefined, clear: () => undefined, dispose: () => undefined }),
-      showErrorMessage: () => Promise.resolve(undefined),
+      showErrorMessage,
       showTextDocument: () => Promise.resolve(undefined),
     },
     workspace: { registerTextDocumentContentProvider: () => disposable },
@@ -60,6 +68,7 @@ const checkpoint = (sequence: number): WorkspaceCheckpointDescriptor => ({
 });
 
 const cleanups: (() => unknown)[] = [];
+beforeEach(() => { showErrorMessage.mockClear(); });
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
@@ -146,5 +155,170 @@ describe("CollaborationBridge", () => {
     bridge.connect(host.url, `${code}.${secret}`, "Mallory");
     await vi.waitFor(() => expect(fatal).toEqual(["This invite's secret doesn't match the room. Ask the host for a new invite."]));
     expect(host.paths).toHaveLength(1);
+  });
+});
+
+const execFileAsync = promisify(execFile);
+const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args])).stdout.trim();
+
+/**
+ * A real encrypted checkpoint from a temporary host repository, framed the way
+ * the CLI host frames it, split into `parts` chunks so ordering can be tested.
+ */
+async function hostCheckpoint(sequence = 1, parts = 3) {
+  const repository = await mkdtemp(path.join(tmpdir(), "multicode-bridge-host-"));
+  cleanups.push(() => rm(repository, { recursive: true, force: true }));
+  await execFileAsync("git", ["init", "-q", repository]);
+  await git(repository, "config", "user.email", "multicode@example.invalid");
+  await git(repository, "config", "user.name", "MultiCode");
+  await writeFile(path.join(repository, "file.txt"), "base\n");
+  await git(repository, "add", "file.txt");
+  await git(repository, "commit", "-qm", "base");
+  const baseCommit = await git(repository, "rev-parse", "HEAD");
+  await writeFile(path.join(repository, "file.txt"), `host version ${sequence}\n`);
+  const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit });
+  if (!internal) throw new Error("Expected a checkpoint");
+  const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, sourceCommit: internal.commit });
+  const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, Buffer.from(portable.bundle, "base64"));
+  const size = Math.ceil(encrypted.byteLength / parts);
+  const chunks = Array.from({ length: parts }, (_, index) => encrypted.subarray(index * size, (index + 1) * size).toString("base64"));
+  const descriptor: WorkspaceCheckpointDescriptor = {
+    sequence,
+    baseCommit,
+    commit: portable.commit,
+    ref: portable.ref,
+    bundleBytes: encrypted.byteLength,
+    bundleHash: createHash("sha256").update(encrypted).digest("hex"),
+    chunkCount: parts,
+    createdAt: portable.createdAt,
+  };
+  return { descriptor, chunks };
+}
+
+async function mirroringBridge() {
+  const host = await startHost();
+  const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-bridge-data-"));
+  const messages: RoomServerMessage[] = [];
+  const synchronized: MirroredWorkspaceState[] = [];
+  const diagnostics: string[] = [];
+  const bridge = new CollaborationBridge(
+    (message) => messages.push(message),
+    undefined,
+    (workspace) => { synchronized.push(workspace); },
+    dataDirectory,
+    (event) => diagnostics.push(event),
+  );
+  cleanups.push(() => bridge.dispose(), host.close, () => rm(dataDirectory, { recursive: true, force: true }));
+  bridge.connect(host.url, `${code}.${secret}`, "Grace");
+  await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+  const requests = () => host.received.filter((message) => (message as { type: string }).type === "workspace.checkpoint.request");
+  const acks = () => host.received.filter((message) => (message as { type: string }).type === "workspace.ack");
+  const announce = (descriptor: WorkspaceCheckpointDescriptor) => host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: descriptor });
+  const transfer = (descriptor: WorkspaceCheckpointDescriptor, chunks: string[], order = chunks.map((_, index) => index)) => {
+    host.sendToLatest({ type: "workspace.checkpoint.start", checkpoint: descriptor });
+    for (const index of order) host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: descriptor.sequence, index, data: chunks[index] as string } });
+    host.sendToLatest({ type: "workspace.checkpoint.complete", sequence: descriptor.sequence });
+  };
+  const toasts = () => showErrorMessage.mock.calls.map(([message]) => message);
+  return { host, bridge, dataDirectory, messages, synchronized, diagnostics, requests, acks, announce, transfer, toasts };
+}
+
+describe("CollaborationBridge workspace checkpoints", () => {
+  it("requests an announced checkpoint, applies it to the mirror, and acknowledges it", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { synchronized, diagnostics, requests, acks, announce, transfer, toasts, host } = await mirroringBridge();
+
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    // An announcement of a sequence already requested is not requested again.
+    announce(descriptor);
+    transfer(descriptor, chunks);
+    await vi.waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
+    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    expect(requests()).toHaveLength(1);
+    expect(synchronized[0]).toMatchObject({ roomId: "room-1", sequence: 1, commit: descriptor.commit });
+    expect(await readFile(path.join(synchronized[0]?.root as string, "file.txt"), "utf8")).toBe("host version 1\n");
+    expect(diagnostics).toEqual(expect.arrayContaining(["workspace.checkpoint_requested", "workspace.checkpoint_applied"]));
+    expect(toasts()).toEqual([]);
+    expect(host.received.map((message) => (message as { type: string }).type)).toEqual(["workspace.checkpoint.request", "workspace.ack"]);
+  });
+
+  it("requests the checkpoint named in the welcome", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { host, messages, requests, acks, transfer } = await mirroringBridge();
+    // A second welcome (the same connection re-admitted) carries the latest checkpoint.
+    host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
+    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    await vi.waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    transfer(descriptor, chunks);
+    await vi.waitFor(() => expect(acks()).toHaveLength(1));
+  });
+
+  it("resets and shows an error when chunks arrive out of order, then syncs on the next announcement", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
+
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(descriptor, chunks, [1, 0, 2]);
+    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
+    expect(acks()).toEqual([]);
+    expect(synchronized).toEqual([]);
+
+    // The reset forgot the request, so the same sequence is requested again and now applies.
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(descriptor, chunks);
+    await vi.waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
+  });
+
+  it("rejects a checkpoint whose hash does not match its descriptor", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const tampered = { ...descriptor, bundleHash: "0".repeat(64) };
+    const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
+
+    announce(tampered);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(tampered, chunks);
+    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint failed integrity validation"));
+    expect(acks()).toEqual([]);
+    expect(synchronized).toEqual([]);
+  });
+
+  it("rejects a start for a sequence it did not request", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { requests, acks, announce, transfer, toasts } = await mirroringBridge();
+
+    transfer(descriptor, chunks);
+    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
+    showErrorMessage.mockClear();
+
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer({ ...descriptor, sequence: 2 }, chunks);
+    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
+    expect(acks()).toEqual([]);
+  });
+
+  it.each([
+    ["the relay says the host is away", (host: Awaited<ReturnType<typeof startHost>>) => host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }))],
+    ["the host says its connection was interrupted", (host: Awaited<ReturnType<typeof startHost>>) => host.sendToLatest({ type: "room.error", message: "Host connection interrupted; waiting for it to resume" })],
+  ])("drops a transfer in progress when %s", async (_label, interrupt) => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { host, messages, requests, acks, announce, toasts } = await mirroringBridge();
+
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    host.sendToLatest({ type: "workspace.checkpoint.start", checkpoint: descriptor });
+    host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 0, data: chunks[0] as string } });
+    interrupt(host);
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 1, data: chunks[1] as string } });
+    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
+    expect(acks()).toEqual([]);
+
+    // The request was forgotten too, so the host's next announcement is requested again.
+    announce(descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
   });
 });

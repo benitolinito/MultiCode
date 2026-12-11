@@ -9,6 +9,7 @@
   },
   "type": "module",
   "dependencies": {
+    "@multicode/cli": "0.1.0",
     "@multicode/protocol": "0.1.0",
     "@multicode/relay": "0.1.0",
     "@multicode/room-client": "0.1.0",

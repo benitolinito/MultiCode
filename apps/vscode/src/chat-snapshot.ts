@@ -74,6 +74,8 @@ export interface ChatSnapshot {
   timeline: TimelineItem[];
   canApprove: boolean;
   canManageQueue: boolean;
+  /** Whether /compact is offered: the agent can compact and you can manage the queue. */
+  canCompact: boolean;
   canReturnToStart: boolean;
   /** The most recent finished turn, while it can still be undone. */
   undoableTurnId?: string;
@@ -82,6 +84,8 @@ export interface ChatSnapshot {
   acceptedFiles: string[];
   /** How full the agent's context window was after the last turn. */
   context?: { usedTokens: number; windowTokens: number; percentUsed: number };
+  /** Set with context: "1.5k of 200k tokens (1%)". */
+  contextSummary?: string;
   /** The agent's checklist, while it has unfinished items or its turn is still running. */
   plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
 }
