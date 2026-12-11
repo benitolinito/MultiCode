@@ -1,0 +1,21 @@
+# Gate wave 3 (W03 Resume e2e, adapter replay foundations, policy core)
+
+- `npm run build && npm run typecheck`: pass
+- `npx vitest run` (full suite): 57 files passed, 2 skipped (opt-in binary tests); 584 tests passed, 5 skipped, 2 todo
+- `npm run lint`: exit 0, no findings
+- Net non-test source lines (excluding vendored Codex types and test-support): +1885 -258, net +1627
+- Follow-ups handled here:
+  - apps/vscode/src/extension.ts now passes `context.globalStorageUri.fsPath` to MultiCodeCli, so MULTICODE_HOST_CONTROL_PATHS is set (policy-core follow-up).
+  - packages/agent-adapters/package.json `files` excludes `dist/test-support/**` (fake-model-binary-harness follow-up).
+  - packages/e2e/src/harness/fake-codex.mjs recorded as 100755 by `git add`.
+  - Removed the empty leftover /tmp/mc-home-mhkUw5.
+  - Rebuilt, typechecked, linted; apps/vscode and cli agent tests pass (100).
+- Follow-ups left for their owning tasks:
+  - Codex adapter does not take `policy` / call AgentPolicy.create yet (codex-permission-profile, wave 4).
+  - VERSION === agentVersionContracts.codex.testedThrough test and the `--probe` run for the minimum Codex version (version-contract, wave 8; probe needs an npx download the auto-mode check blocked).
+  - thread/start sends `effort`, absent from ThreadStartParams in 0.157.0 (codex-parity-status).
+  - pipe.test.ts local `checkpointWindowChunks = 12` should use the exported constant (paced-windowed-transfer, wave 23).
+  - apps/vscode/dist/multicode-cli.mjs (gitignored) is stale; rebuild the bundle before the MULTICODE_E2E_CLI bundle leg.
+  - Worker close-reason fix takes effect only after a deploy through ci-release (not done).
+- git status checked: no build output, .vsix, .env or secrets staged; plan files (DECISIONS.md, plan.json, waves.json, implement-waves.workflow.js, RUNS.md) are owner plan updates and are included.
+- status: committed

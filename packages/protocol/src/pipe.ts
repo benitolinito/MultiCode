@@ -19,6 +19,35 @@ export const maxPipeFrameBytes = 256 * 1024;
 export const pipeDataHeaderBytes = 5;
 /** Largest sealed payload that fits in one frame on every hop. */
 export const maxSealedPayloadBytes = maxPipeFrameBytes - pipeDataHeaderBytes;
+/**
+ * The most a host may keep in flight (sent and not yet acknowledged) to one
+ * reader. Relays may close a reader whose backlog grows past 4 MiB (the Node
+ * relay does, with 1013); staying under this budget leaves room for the
+ * room's broadcasts to the same reader. A host must treat such a close as
+ * non-fatal: the reader reconnects and catches up.
+ */
+export const relayReaderInFlightBudgetBytes = 2.5 * 1024 * 1024;
+/** The WebSocket limit on a close reason, in UTF-8 bytes. */
+export const maxCloseReasonBytes = 123;
+
+/**
+ * `text` cut to at most `maxBytes` UTF-8 bytes on a code-point boundary, so it
+ * is always a valid WebSocket close reason. A longer reason makes `close()`
+ * throw, in `ws` and in the Workers runtime alike.
+ */
+export function closeReason(text: string, maxBytes = maxCloseReasonBytes): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0) as number;
+    // A lone surrogate is encoded as U+FFFD, three bytes.
+    const size = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += char.length;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
 
 export type HostControl =
   | { t: "create" }

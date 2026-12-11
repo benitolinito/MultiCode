@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   canonicalRoomCode,
+  closeReason,
   decodePipeData,
   encodePipeData,
   maxPipeFrameBytes,
@@ -93,7 +94,7 @@ function control(socket: WebSocket, message: RelayControl | ParticipantControl):
 
 function refuse(socket: WebSocket, message: string, code: number): void {
   control(socket, { t: "error", message, fatal: true });
-  try { socket.close(code, message.slice(0, 120)); } catch { /* already closing */ }
+  try { socket.close(code, closeReason(message)); } catch { /* already closing */ }
 }
 
 /** Refuse a connection the Worker itself answers, without involving a room. */
@@ -385,7 +386,7 @@ export class Room extends DurableObject<Env> {
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
     this.participantLimits.delete(conn);
     if (fatal) refuse(socket, reason, code);
-    else socket.close(code, reason.slice(0, 120));
+    else { try { socket.close(code, closeReason(reason)); } catch { /* already closing */ } }
     const host = this.host();
     if (host) control(host, { t: "close", conn });
   }
@@ -421,7 +422,7 @@ export class Room extends DurableObject<Env> {
       const attachment = socket.deserializeAttachment() as Attachment;
       socket.serializeAttachment({ role: "gone" } satisfies Attachment);
       if (attachment.role === "participant") refuse(socket, reason, close.ended);
-      else if (attachment.role === "host") { try { socket.close(close.ended, reason.slice(0, 120)); } catch { /* already closing */ } }
+      else if (attachment.role === "host") { try { socket.close(close.ended, closeReason(reason)); } catch { /* already closing */ } }
     }
     this.participantLimits.clear();
     await this.ctx.storage.deleteAlarm();

@@ -49,7 +49,7 @@ class MultiCodeController implements vscode.Disposable {
   readonly signIn: AgentSignIn;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.cli = new MultiCodeCli(context.extensionPath, this.output);
+    this.cli = new MultiCodeCli(context.extensionPath, this.output, [context.globalStorageUri.fsPath]);
     this.signIn = new AgentSignIn(context, this.cli, this.output, () => this.workspaceDirectory(false));
     this.chat = new MultiCodeChatView(context.extensionUri, {
       back: () => this.backToStart(),

@@ -20,8 +20,20 @@ export interface AgentCredentials {
   passThrough?: boolean;
 }
 
+/** Directories agents must never touch beyond `~/.multicode`; the CLI reads it into its agent policy. */
+export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
+
 export class MultiCodeCli {
-  constructor(private readonly extensionPath: string, private readonly output: vscode.OutputChannel) {}
+  /**
+   * `hostControlPaths` are directories no agent may use, such as the
+   * extension's global storage, which holds other rooms' mirrors. Older CLIs
+   * ignore them.
+   */
+  constructor(
+    private readonly extensionPath: string,
+    private readonly output: vscode.OutputChannel,
+    private readonly hostControlPaths: readonly string[] = [],
+  ) {}
 
   command(): CliCommand {
     const configured = vscode.workspace.getConfiguration("multicode").get<string>("executable", "multicode").trim();
@@ -61,6 +73,8 @@ export class MultiCodeCli {
       delete env.CLAUDE_CODE_OAUTH_TOKEN;
     }
     if (credentials.claudeApiKey) env.ANTHROPIC_API_KEY = credentials.claudeApiKey;
+    const hostControl = [...(env[hostControlPathsVariable] ?? "").split(path.delimiter), ...this.hostControlPaths].filter(Boolean);
+    if (hostControl.length) env[hostControlPathsVariable] = [...new Set(hostControl)].join(path.delimiter);
     const codexDirectory = this.codexDirectory();
     if (codexDirectory) {
       const pathKey = Object.keys(env).find((key) => key.toLocaleLowerCase() === "path") ?? "PATH";

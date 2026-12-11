@@ -1,0 +1,1589 @@
+[
+ {
+  "n": 1,
+  "name": "W01 Safety nets and low-risk groundwork",
+  "tasks": [
+   {
+    "key": "ci-workflow-lint-and-release-notes",
+    "files": [
+     ".github/workflows/build-vscode-extension.yml",
+     ".github/workflows/website.yml",
+     "vitest.config.ts",
+     ".gitignore",
+     "scripts/changelog.mjs",
+     "scripts/changelog.test.mjs"
+    ]
+   },
+   {
+    "key": "vsix-allowlist",
+    "files": [
+     "apps/vscode/tsconfig.json",
+     "apps/vscode/package.json",
+     "apps/vscode/scripts/bundle.mjs",
+     "apps/vscode/.vscodeignore"
+    ]
+   },
+   {
+    "key": "webview-dom-harness",
+    "files": [
+     "apps/vscode/src/chat-webview.dom.test.ts",
+     "apps/vscode/src/test-fixtures/**",
+     "package.json",
+     "package-lock.json"
+    ]
+   },
+   {
+    "key": "cli-tui-split",
+    "files": [
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts"
+    ]
+   },
+   {
+    "key": "adapter-seams-origin-stderr",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/factory.ts",
+     "packages/agent-adapters/src/index.ts",
+     "packages/agent-adapters/src/testing/fake-codex.ts",
+     "packages/agent-adapters/src/testing/fake-claude.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/doctor.ts",
+     "packages/agent-adapters/src/redact.ts",
+     "packages/agent-adapters/src/redact.test.ts",
+     "packages/cli/src/agent-log.ts",
+     "packages/cli/src/agent-log.test.ts"
+    ]
+   },
+   {
+    "key": "checkpoint-no-bundle-deterministic-mirror",
+    "files": [
+     "packages/workspace/src/checkpoints.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "packages/workspace/src/types.ts"
+    ]
+   },
+   {
+    "key": "vscode-host-prompt-and-yjs-cleanup",
+    "files": [
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/host-prompt.ts",
+     "apps/vscode/src/host-prompt.test.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 2,
+  "name": "W02 Async-safety lint",
+  "tasks": [
+   {
+    "key": "async-safety-lint",
+    "files": [
+     "package.json",
+     "package-lock.json",
+     ".github/workflows/build-vscode-extension.yml",
+     ".oxlintrc.json",
+     "packages/**/*.ts",
+     "apps/**/*.ts",
+     "packages/**/*.tsx"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 3,
+  "name": "W03 Resume e2e, adapter replay foundations, policy core",
+  "tasks": [
+   {
+    "key": "resume-wait-and-e2e",
+    "files": [
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/e2e/package.json",
+     "packages/e2e/tsconfig.json",
+     "packages/e2e/vitest.config.ts",
+     "packages/e2e/src/harness/**",
+     "packages/e2e/src/host-resume.test.ts",
+     "vitest.config.ts",
+     "tsconfig.json",
+     "package-lock.json"
+    ]
+   },
+   {
+    "key": "chat-snapshot-types",
+    "files": [
+     "apps/vscode/src/chat-snapshot.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview-protocol.ts"
+    ]
+   },
+   {
+    "key": "vendored-codex-types",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/package.json",
+     "packages/agent-adapters/scripts/codex-types.mjs",
+     "packages/agent-adapters/src/generated/**",
+     "packages/agent-adapters/src/generated-types.test.ts",
+     ".gitattributes"
+    ]
+   },
+   {
+    "key": "replay-core",
+    "files": [
+     "packages/agent-adapters/src/testing/timeline.ts",
+     "packages/agent-adapters/src/testing/codex-player.ts",
+     "packages/agent-adapters/src/testing/claude-player.ts",
+     "packages/agent-adapters/src/testing/scenarios.ts",
+     "packages/agent-adapters/src/testing/invariants.ts",
+     "packages/agent-adapters/src/testing/testing.test.ts"
+    ]
+   },
+   {
+    "key": "policy-core",
+    "files": [
+     "packages/protocol/src/policy.ts",
+     "packages/protocol/src/policy.test.ts",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/package.json",
+     "packages/workspace/src/control-files.ts",
+     "packages/workspace/src/control-files.test.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "packages/agent-adapters/src/policy.ts",
+     "packages/agent-adapters/src/policy.test.ts",
+     "packages/agent-adapters/src/index.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/factory.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "apps/vscode/src/cli.ts",
+     "packages/protocol/src/file-policy.test.ts"
+    ]
+   },
+   {
+    "key": "relay-close-reason-and-conformance",
+    "files": [
+     "packages/protocol/src/pipe.ts",
+     "packages/protocol/src/pipe.test.ts",
+     "packages/relay/src/server.ts",
+     "packages/relay/src/server.test.ts",
+     "apps/relay-worker/src/index.ts",
+     "apps/relay-worker/test/worker.test.ts",
+     "packages/relay/src/conformance.ts"
+    ]
+   },
+   {
+    "key": "fake-model-binary-harness",
+    "files": [
+     "packages/agent-adapters/src/test-support/**",
+     "packages/agent-adapters/src/codex.binary.test.ts",
+     "packages/agent-adapters/src/claude.binary.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 4,
+  "name": "W04 Compat fixtures and contract suite",
+  "tasks": [
+   {
+    "key": "room-state-schema",
+    "files": [
+     "packages/cli/src/room/room-state-schema.ts",
+     "packages/cli/src/room/room-state.ts",
+     "packages/cli/src/room/room-state.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/workspace-actions.ts",
+     "packages/cli/src/workspace-actions.test.ts",
+     "packages/cli/package.json",
+     "package-lock.json",
+     "packages/e2e/src/host-resume.test.ts"
+    ]
+   },
+   {
+    "key": "wire-golden-fixtures",
+    "files": [
+     "compat-fixtures/wire/**",
+     "packages/e2e/package.json",
+     "packages/e2e/tsconfig.json",
+     "packages/e2e/vitest.config.ts",
+     "packages/e2e/src/harness/**",
+     "package.json",
+     "compat-fixtures/README.md",
+     "packages/e2e/src/compat/capture-wire.ts",
+     "packages/e2e/src/compat/recording-proxy.ts",
+     "packages/e2e/src/compat/scenario.ts",
+     "packages/e2e/src/compat/old-client.ts",
+     "packages/e2e/src/compat/wire-freshness.test.ts",
+     "packages/protocol/src/compat.test.ts",
+     "packages/cli/src/room/room-host.compat.test.ts",
+     "packages/cli/src/session-model.compat.test.ts",
+     "apps/vscode/src/chat-model.compat.test.ts",
+     "packages/room-client/src/compat.test.ts"
+    ]
+   },
+   {
+    "key": "webview-derived-flags",
+    "files": [
+     "apps/vscode/src/chat-snapshot.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/webview-bundle.test.ts",
+     "apps/vscode/src/chat-webview.dom.test.ts",
+     "apps/vscode/src/test-fixtures/**",
+     "packages/protocol/src/usage.ts",
+     "packages/protocol/src/alerts.ts",
+     "packages/protocol/src/alerts.test.ts"
+    ]
+   },
+   {
+    "key": "contract-suite",
+    "files": [
+     "packages/agent-adapters/src/testing/contract.ts",
+     "packages/agent-adapters/src/testing/synthetic/**",
+     "packages/agent-adapters/src/contract.test.ts"
+    ]
+   },
+   {
+    "key": "codex-permission-profile",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/src/policy.ts",
+     "packages/agent-adapters/src/policy.test.ts",
+     "packages/agent-adapters/src/factory.ts",
+     "packages/workspace/src/control-files.ts",
+     "packages/workspace/src/control-files.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/doctor.ts",
+     "packages/agent-adapters/src/codex-sandbox.live.test.ts"
+    ]
+   },
+   {
+    "key": "vscode-handoff-validation",
+    "files": [
+     "apps/vscode/src/workspace-handoff.ts",
+     "apps/vscode/src/workspace-handoff.test.ts",
+     "apps/vscode/src/extension.ts",
+     "compat-fixtures/vscode-handoff/**"
+    ]
+   },
+   {
+    "key": "mirror-receiver-extraction",
+    "files": [
+     "packages/workspace/src/mirror-receiver.ts",
+     "packages/workspace/src/mirror-receiver.test.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "packages/cli/src/room/mirror-sync.test.ts"
+    ],
+    "consolidate": true
+   }
+  ]
+ },
+ {
+  "n": 5,
+  "name": "W05 Fixtures, strict webview types, first behaviour fixes",
+  "tasks": [
+   {
+    "key": "room-state-fixtures",
+    "files": [
+     "compat-fixtures/room-state/**",
+     "compat-fixtures/README.md",
+     "packages/e2e/src/saved-room-resume.test.ts",
+     "package.json",
+     "packages/cli/src/room/compat-fixtures.ts",
+     "packages/cli/src/room/room-state.compat.test.ts",
+     "packages/e2e/src/compat/capture-room-state.ts"
+    ]
+   },
+   {
+    "key": "webview-strict-types",
+    "files": [
+     "apps/vscode/src/webview/**"
+    ]
+   },
+   {
+    "key": "adapter-self-cancel",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/output.ts",
+     "packages/cli/src/room/room-host.self-cancel.test.ts",
+     "packages/cli/src/room/transcript.self-cancel.test.ts"
+    ]
+   },
+   {
+    "key": "close-code-registry",
+    "files": [
+     "packages/protocol/src/pipe.ts",
+     "packages/protocol/src/pipe.test.ts"
+    ]
+   },
+   {
+    "key": "vscode-machine-scoped-executables",
+    "files": [
+     "apps/vscode/package.json",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/cli.ts"
+    ]
+   },
+   {
+    "key": "git-hardening-and-egress-policy",
+    "files": [
+     "packages/workspace/src/git.ts",
+     "packages/workspace/src/checkpoints.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "packages/cli/src/room-workspace.ts",
+     "packages/cli/src/room-workspace.test.ts",
+     "packages/cli/src/room-common.ts",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "packages/cli/src/pull-request.ts",
+     "packages/cli/src/pull-request.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/doctor.ts",
+     "packages/protocol/src/policy.ts",
+     "packages/protocol/src/policy.test.ts",
+     "packages/cli/src/workspace-actions.ts",
+     "packages/cli/src/workspace-actions.test.ts",
+     "packages/workspace/src/config-guard.ts",
+     "packages/workspace/src/config-guard.test.ts"
+    ]
+   },
+   {
+    "key": "recorder-and-fixture-hygiene",
+    "files": [
+     "packages/agent-adapters/package.json",
+     "packages/agent-adapters/src/testing/recorders.ts",
+     "packages/agent-adapters/src/testing/scrub.ts",
+     "packages/agent-adapters/src/testing/record.ts",
+     "packages/agent-adapters/src/testing/testing.test.ts",
+     "packages/agent-adapters/src/replay.test.ts",
+     "packages/agent-adapters/src/fixtures.test.ts",
+     "packages/agent-adapters/fixtures/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 6,
+  "name": "W06 Webview split and close handling",
+  "tasks": [
+   {
+    "key": "webview-split",
+    "files": [
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/webview-bundle.test.ts",
+     "apps/vscode/src/chat-webview.dom.test.ts",
+     "apps/vscode/src/test-fixtures/**",
+     "apps/vscode/src/webview-protocol.ts",
+     "apps/vscode/package.json",
+     "package.json",
+     "apps/vscode/scripts/bundle.mjs"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "client-close-handling",
+    "files": [
+     "packages/room-client/src/index.ts",
+     "packages/room-client/src/index.test.ts",
+     "packages/room-client/src/test-host.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts"
+    ]
+   },
+   {
+    "key": "host-close-handling",
+    "files": [
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room/transports.ts",
+     "packages/cli/src/room/transports.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts"
+    ]
+   },
+   {
+    "key": "claude-enforcement",
+    "files": [
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/claude.live.test.ts"
+    ]
+   },
+   {
+    "key": "host-command-schema",
+    "files": [
+     "packages/protocol/src/host-command.ts",
+     "packages/protocol/src/host-command.test.ts",
+     "packages/protocol/src/fixtures/host-commands-v1.json",
+     "packages/protocol/src/usage.ts",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/cli/src/pull-request.ts",
+     "packages/cli/src/pull-request.test.ts"
+    ]
+   },
+   {
+    "key": "host-engine-design-doc",
+    "files": [
+     "plans/HOST-ENGINE.md"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 7,
+  "name": "W07 Version and workspace performance",
+  "tasks": [
+   {
+    "key": "webview-base-strictness",
+    "files": [
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/webview-protocol.ts"
+    ]
+   },
+   {
+    "key": "single-product-version",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/package.json",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/cli/src/doctor.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "package.json",
+     "package-lock.json",
+     "packages/agent-adapters/package.json",
+     "packages/cli/package.json",
+     "packages/protocol/src/version.ts",
+     "scripts/release-metadata.test.mjs",
+     "scripts/prepare-release.mjs",
+     "scripts/prepare-release.test.mjs",
+     "packages/relay/package.json",
+     "packages/room-client/package.json",
+     "packages/session-core/package.json",
+     "packages/workspace/package.json"
+    ]
+   },
+   {
+    "key": "vscode-untrusted-workspaces",
+    "files": [
+     "apps/vscode/package.json",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "apps/vscode/src/workspace-trust.ts",
+     "apps/vscode/src/workspace-trust.test.ts",
+     "README.md"
+    ]
+   },
+   {
+    "key": "snapshot-index-and-watcher",
+    "files": [
+     "packages/workspace/src/snapshotter.ts",
+     "packages/workspace/src/snapshotter.test.ts",
+     "packages/workspace/src/checkpoints.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "packages/cli/src/workspace-actions.ts",
+     "packages/cli/src/workspace-actions.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room-workspace.ts",
+     "packages/cli/src/room-workspace.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 8,
+  "name": "W08 Shipped-artifact smoke test and version contract",
+  "tasks": [
+   {
+    "key": "bundle-smoke-test",
+    "files": [
+     "apps/vscode/package.json",
+     ".github/workflows/build-vscode-extension.yml",
+     "scripts/smoke-vsix.mjs",
+     "scripts/smoke/**"
+    ]
+   },
+   {
+    "key": "version-contract",
+    "files": [
+     "packages/agent-adapters/src/index.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/doctor.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/protocol/src/session-status.ts",
+     "packages/protocol/src/session-status.test.ts",
+     "apps/vscode/src/extension.ts",
+     "packages/agent-adapters/src/versions.ts",
+     "packages/agent-adapters/src/versions.test.ts"
+    ]
+   },
+   {
+    "key": "server-message-validation",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/room-client/src/index.ts",
+     "packages/room-client/src/index.test.ts",
+     "packages/room-client/src/test-host.ts",
+     "packages/protocol/src/server-messages.ts",
+     "packages/protocol/src/server-messages.test.ts",
+     "apps/vscode/src/chat-model.validation.test.ts",
+     "packages/cli/src/session-model.validation.test.ts"
+    ]
+   },
+   {
+    "key": "relay-deploy-guard",
+    "files": [
+     "package.json",
+     "apps/relay-worker/src/index.ts",
+     "README.md",
+     "scripts/deploy-relay.mjs",
+     "scripts/deploy-relay.test.mjs",
+     "apps/relay-worker/package.json",
+     "apps/relay-worker/README.md"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 9,
+  "name": "W09 Reducer scaffold, IPC client, relay codes, cross-version CI",
+  "tasks": [
+   {
+    "key": "reducer-subpath-scaffold",
+    "files": [
+     "packages/protocol/package.json",
+     "packages/protocol/src/room-reducer/**",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/src/agent-config.ts",
+     "apps/vscode/src/protocol-browser-bundle.test.ts"
+    ]
+   },
+   {
+    "key": "codex-tool-items",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/tools.ts",
+     "packages/agent-adapters/src/index.ts",
+     "apps/vscode/src/webview/**"
+    ]
+   },
+   {
+    "key": "session-core-ipc-client",
+    "files": [
+     "packages/session-core/**",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/workspace/src/git.ts",
+     "packages/cli/src/live-session.ts",
+     "packages/cli/src/live-session.test.ts",
+     "packages/workspace/src/direct-host.ts",
+     "packages/workspace/src/legacy-cleanup.ts",
+     "packages/workspace/src/legacy-fixtures.ts",
+     "packages/workspace/package.json",
+     "packages/workspace/tsconfig.json"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "relay-close-codes",
+    "files": [
+     "packages/relay/src/server.ts",
+     "packages/relay/src/server.test.ts",
+     "packages/relay/src/conformance.ts",
+     "apps/relay-worker/src/index.ts"
+    ]
+   },
+   {
+    "key": "agent-drift-job",
+    "files": [
+     ".github/workflows/agent-drift.yml"
+    ]
+   },
+   {
+    "key": "cross-version-e2e",
+    "files": [
+     "apps/relay-worker/test/worker.test.ts",
+     ".github/workflows/build-vscode-extension.yml",
+     "package.json",
+     "packages/e2e/src/compat/cross-version.test.ts",
+     "packages/e2e/src/harness/worker.ts"
+    ]
+   },
+   {
+    "key": "release-and-dev-docs",
+    "files": [
+     "README.md",
+     "RELEASING.md",
+     ".vscode/launch.json",
+     ".vscode/tasks.json"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 10,
+  "name": "W10 Approval view and shared relay pieces",
+  "tasks": [
+   {
+    "key": "approval-view-and-decision-lifecycle",
+    "files": [
+     "packages/protocol/src/approval-view.ts",
+     "packages/protocol/src/approval-view.test.ts",
+     "packages/protocol/src/decisions.ts",
+     "packages/protocol/src/decisions.test.ts",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/src/alerts.ts",
+     "packages/protocol/src/alerts.test.ts",
+     "packages/cli/src/room/transcript.ts",
+     "packages/cli/src/room/transcript.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/output.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "packages/protocol/src/room-reducer/**"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "claude-steering-priority",
+    "files": [
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/claude.binary.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts"
+    ]
+   },
+   {
+    "key": "relay-shared-room-code-limits",
+    "files": [
+     "packages/protocol/src/pipe.ts",
+     "packages/protocol/src/pipe.test.ts",
+     "packages/relay/src/server.ts",
+     "packages/relay/src/server.test.ts",
+     "apps/relay-worker/src/index.ts",
+     "packages/cli/src/room-common.ts",
+     "packages/protocol/src/limits.ts",
+     "packages/protocol/src/limits.test.ts",
+     "packages/protocol/package.json",
+     "packages/relay/src/index.ts",
+     "packages/relay/src/rate-limit.ts",
+     "packages/relay/src/rate-limit.test.ts",
+     "packages/cli/src/room/transports.ts",
+     "packages/cli/src/room/transports.test.ts",
+     "packages/cli/src/room/room-state.ts",
+     "packages/cli/src/room/room-state.test.ts",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "vscode-activation-e2e",
+    "files": [
+     "apps/vscode/package.json",
+     "package-lock.json",
+     ".gitignore",
+     ".github/workflows/build-vscode-extension.yml",
+     "apps/vscode/e2e/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 11,
+  "name": "W11 Coordinated wire release",
+  "tasks": [
+   {
+    "key": "feature-negotiation-and-security-floor",
+    "files": [
+     "packages/protocol/src/features.ts",
+     "packages/protocol/src/session.ts",
+     "packages/protocol/src/session.test.ts",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/room-client/src/index.ts",
+     "packages/room-client/src/index.test.ts",
+     "packages/room-client/src/test-host.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts"
+    ]
+   },
+   {
+    "key": "client-settle-backstop",
+    "files": [
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/chat-view-styles.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**"
+    ]
+   },
+   {
+    "key": "relay-trust-proxy-ipv6",
+    "files": [
+     "packages/relay/src/client-ip.ts",
+     "packages/relay/src/client-ip.test.ts",
+     "packages/relay/src/server.ts",
+     "packages/relay/src/server.test.ts",
+     "packages/relay/src/index.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "README.md",
+     "packages/protocol/src/limits.ts",
+     "packages/protocol/src/limits.test.ts",
+     "apps/relay-worker/src/index.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 12,
+  "name": "W12 agent.status event",
+  "tasks": [
+   {
+    "key": "agent-status-event",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/room/transcript.ts",
+     "packages/cli/src/room/transcript.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "packages/cli/src/output.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/chat-view-styles.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 13,
+  "name": "W13 Provider-neutral adapter modes",
+  "tasks": [
+   {
+    "key": "adapter-provider-and-modes",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/src/factory.ts",
+     "packages/agent-adapters/src/index.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/room-state.ts",
+     "packages/cli/src/room/room-state.test.ts",
+     "packages/cli/src/room/room-state-schema.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "compat-fixtures/room-state/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 14,
+  "name": "W14 Byte-fit and truncated approvals; Codex questions",
+  "tasks": [
+   {
+    "key": "byte-fit-and-truncated-approvals",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room/transcript.ts",
+     "packages/cli/src/room/transcript.test.ts",
+     "packages/cli/src/room-workspace.ts",
+     "packages/cli/src/room-workspace.test.ts",
+     "packages/protocol/src/alerts.ts",
+     "packages/protocol/src/alerts.test.ts",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/chat-view-styles.ts",
+     "apps/vscode/src/webview-protocol.ts",
+     "apps/vscode/src/chat-view.ts",
+     "apps/vscode/src/chat-view.test.ts",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "packages/protocol/src/fit.ts",
+     "packages/protocol/src/fit.test.ts"
+    ]
+   },
+   {
+    "key": "codex-request-user-input",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 15,
+  "name": "W15 Typed approval requests and attribution",
+  "tasks": [
+   {
+    "key": "typed-approval-request-and-attribution",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/src/approval-view.ts",
+     "packages/protocol/src/approval-view.test.ts",
+     "packages/protocol/src/decisions.ts",
+     "packages/protocol/src/decisions.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/output.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/chat-view.ts",
+     "apps/vscode/src/chat-view.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/chat-view-styles.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 16,
+  "name": "W16 Policy statement",
+  "tasks": [
+   {
+    "key": "policy-statement",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/agent-adapters/src/policy.ts",
+     "packages/agent-adapters/src/policy.test.ts",
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**",
+     "README.md",
+     "packages/agent-adapters/src/policy-readme.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 17,
+  "name": "W17 Reducer family 1 and executeHostCommand",
+  "tasks": [
+   {
+    "key": "reducer-identity-replay-membership-usage",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "packages/cli/src/output.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "execute-host-command",
+    "files": [
+     "packages/cli/src/host-commands.ts",
+     "packages/cli/src/host-commands.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts"
+    ],
+    "consolidate": true
+   }
+  ]
+ },
+ {
+  "n": 18,
+  "name": "W18 Reducer family 2, HostedRoom phase A, VS Code host control",
+  "tasks": [
+   {
+    "key": "reducer-queue-turn-lifecycle",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "hosted-room-phase-a",
+    "files": [
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room-common.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "vscode-host-control",
+    "files": [
+     "apps/vscode/src/host-control.ts",
+     "apps/vscode/src/host-control.test.ts",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/approval.ts",
+     "apps/vscode/src/approval.test.ts",
+     "apps/vscode/src/host-prompt.ts",
+     "apps/vscode/src/host-prompt.test.ts",
+     "apps/vscode/package.json",
+     "apps/vscode/tsconfig.json"
+    ],
+    "consolidate": true
+   }
+  ]
+ },
+ {
+  "n": 19,
+  "name": "W19 Reducer family 3, HostedRoom phase B, extension split",
+  "tasks": [
+   {
+    "key": "reducer-pending-decisions",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "apps/vscode/src/webview/**"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "hosted-room-phase-b",
+    "files": [
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "extension-split",
+    "files": [
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/room-process.ts",
+     "apps/vscode/src/room-process.test.ts",
+     "apps/vscode/src/room-actions.ts",
+     "apps/vscode/src/room-actions.test.ts",
+     "apps/vscode/src/commands.ts",
+     "apps/vscode/src/workspace-handoff.ts",
+     "apps/vscode/src/workspace-handoff.test.ts"
+    ],
+    "consolidate": true
+   }
+  ]
+ },
+ {
+  "n": 20,
+  "name": "W20 Reducer family 4 and Claude bash sandbox",
+  "tasks": [
+   {
+    "key": "reducer-plan-undo-workspace-actions",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/protocol/src/workspace-text.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/output.ts",
+     "packages/cli/src/workspace-actions.ts",
+     "packages/cli/src/workspace-actions.test.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "claude-bash-sandbox",
+    "files": [
+     "packages/agent-adapters/src/claude.ts",
+     "packages/agent-adapters/src/claude.test.ts",
+     "packages/agent-adapters/src/policy.ts",
+     "packages/agent-adapters/src/policy.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/index.ts",
+     "packages/cli/src/index.test.ts",
+     "apps/vscode/package.json",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/room-process.ts",
+     "apps/vscode/src/room-process.test.ts",
+     "apps/vscode/src/room-actions.ts",
+     "apps/vscode/src/room-actions.test.ts",
+     "apps/vscode/src/commands.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 21,
+  "name": "W21 Reducer family 5 and superseded host",
+  "tasks": [
+   {
+    "key": "reducer-streams-and-tools",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/protocol/src/workspace-text.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "superseded-host",
+    "files": [
+     "packages/cli/src/room/transports.ts",
+     "packages/cli/src/room/transports.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/room/room-host.superseded.test.ts"
+    ],
+    "consolidate": true
+   }
+  ]
+ },
+ {
+  "n": 22,
+  "name": "W22 Reducer selectors, loopback transport, compat matrix",
+  "tasks": [
+   {
+    "key": "reducer-selectors-and-tests",
+    "files": [
+     "packages/protocol/src/room-reducer/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts"
+    ],
+    "consolidate": true
+   },
+   {
+    "key": "loopback-transport",
+    "files": [
+     "packages/cli/src/room/transports.ts",
+     "packages/cli/src/room/transports.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/protocol/src/session-status.ts",
+     "packages/protocol/src/session-status.test.ts",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/room-process.ts",
+     "apps/vscode/src/room-process.test.ts",
+     "apps/vscode/src/room-actions.ts",
+     "apps/vscode/src/room-actions.test.ts",
+     "apps/vscode/src/commands.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "apps/vscode/src/host-connection.ts",
+     "apps/vscode/src/host-connection.test.ts",
+     "packages/cli/src/session-status.test.ts"
+    ]
+   },
+   {
+    "key": "compat-matrix-tests",
+    "files": [
+     "packages/relay/src/conformance.ts",
+     "packages/protocol/src/compat.matrix.test.ts",
+     "packages/room-client/src/compat.matrix.test.ts",
+     "packages/cli/src/room/compat.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 23,
+  "name": "W23 Codex permission modes",
+  "tasks": [
+   {
+    "key": "codex-permission-modes",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/agent-adapters/src/factory.ts",
+     "packages/agent-adapters/src/codex.binary.test.ts",
+     "packages/cli/src/agent.ts",
+     "packages/cli/src/agent.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/room-process.ts",
+     "apps/vscode/src/room-process.test.ts",
+     "apps/vscode/src/room-actions.ts",
+     "apps/vscode/src/room-actions.test.ts",
+     "apps/vscode/src/commands.ts",
+     "apps/vscode/package.json",
+     "README.md",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "apps/vscode/src/webview/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 24,
+  "name": "W24 Codex plan approval and paced transfer",
+  "tasks": [
+   {
+    "key": "codex-plan-approval",
+    "files": [
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts",
+     "packages/cli/src/room/room-host.codex-plan.test.ts"
+    ]
+   },
+   {
+    "key": "paced-windowed-transfer",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room/transports.ts",
+     "packages/cli/src/room/transports.test.ts",
+     "packages/cli/src/room/mirror-sync.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/workspace/src/mirror-receiver.ts",
+     "packages/workspace/src/mirror-receiver.test.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "packages/cli/src/room/checkpoint-sender.ts",
+     "packages/cli/src/room/checkpoint-sender.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 25,
+  "name": "W25 Demand-gated bundles",
+  "tasks": [
+   {
+    "key": "demand-gated-lazy-bundles",
+    "files": [
+     "packages/cli/src/room/mirror-publisher.ts",
+     "packages/cli/src/room/mirror-publisher.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room/mirror-sync.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/cli/src/checkpoint-transfer.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 26,
+  "name": "W26 Thin bundles and asymmetric reviewer invites",
+  "tasks": [
+   {
+    "key": "thin-bundles-have",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/workspace/src/checkpoints.ts",
+     "packages/workspace/src/index.ts",
+     "packages/workspace/src/index.test.ts",
+     "packages/workspace/src/mirror-receiver.ts",
+     "packages/workspace/src/mirror-receiver.test.ts",
+     "packages/cli/src/room/mirror-publisher.ts",
+     "packages/cli/src/room/mirror-publisher.test.ts",
+     "packages/cli/src/room/mirror-sync.test.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts"
+    ]
+   },
+   {
+    "key": "asymmetric-reviewer-invite",
+    "files": [
+     "packages/protocol/src/session.ts",
+     "packages/protocol/src/session.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/room/room-state.ts",
+     "packages/cli/src/room/room-state.test.ts",
+     "packages/room-client/src/index.ts",
+     "packages/room-client/src/index.test.ts",
+     "packages/room-client/src/test-host.ts",
+     "apps/vscode/src/invite.ts",
+     "README.md",
+     "compat-fixtures/room-state/**"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 27,
+  "name": "W27 Command permission table",
+  "tasks": [
+   {
+    "key": "command-permission-table",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts",
+     "apps/vscode/src/webview/**",
+     "packages/protocol/src/room-commands.ts",
+     "packages/protocol/src/room-commands.test.ts",
+     "packages/cli/src/room/room-host.permissions.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 28,
+  "name": "W28 Session grants",
+  "tasks": [
+   {
+    "key": "accept-session",
+    "files": [
+     "packages/protocol/src/index.ts",
+     "packages/protocol/src/index.test.ts",
+     "packages/protocol/src/approval-view.ts",
+     "packages/protocol/src/approval-view.test.ts",
+     "packages/protocol/src/decisions.ts",
+     "packages/protocol/src/decisions.test.ts",
+     "packages/cli/src/session-grants.ts",
+     "packages/cli/src/session-grants.test.ts",
+     "packages/cli/src/room/room-host.ts",
+     "packages/cli/src/room/room-host.test.ts",
+     "packages/cli/src/host.ts",
+     "packages/cli/src/host.test.ts",
+     "packages/cli/src/room/hosted-room.ts",
+     "packages/cli/src/room/hosted-room.test.ts",
+     "packages/cli/src/room/resume.ts",
+     "packages/cli/src/room/resume.test.ts",
+     "packages/cli/src/room/room-saver.ts",
+     "packages/cli/src/room/room-saver.test.ts",
+     "packages/cli/src/room/checkpoint-publisher.ts",
+     "packages/cli/src/room/checkpoint-publisher.test.ts",
+     "packages/cli/src/room/host-reporter.ts",
+     "packages/cli/src/session-commands.ts",
+     "packages/cli/src/session-commands.test.ts",
+     "packages/cli/src/join.ts",
+     "packages/cli/src/join.test.ts",
+     "packages/cli/src/ui.tsx",
+     "packages/cli/src/ui.test.ts",
+     "packages/cli/src/tui/**",
+     "packages/cli/src/session-model.ts",
+     "packages/cli/src/session-model.test.ts",
+     "apps/vscode/src/approval.ts",
+     "apps/vscode/src/approval.test.ts",
+     "apps/vscode/src/webview/**",
+     "apps/vscode/src/webview-protocol.ts",
+     "apps/vscode/src/chat-view.ts",
+     "apps/vscode/src/chat-view.test.ts",
+     "apps/vscode/src/extension.ts",
+     "apps/vscode/src/room-process.ts",
+     "apps/vscode/src/room-process.test.ts",
+     "apps/vscode/src/room-actions.ts",
+     "apps/vscode/src/room-actions.test.ts",
+     "apps/vscode/src/commands.ts",
+     "apps/vscode/src/collaboration.ts",
+     "apps/vscode/src/collaboration.test.ts",
+     "apps/vscode/src/chat-model.ts",
+     "apps/vscode/src/chat-model.test.ts",
+     "README.md",
+     "packages/cli/src/host-commands.ts",
+     "packages/cli/src/host-commands.test.ts",
+     "packages/protocol/src/host-command.ts",
+     "packages/protocol/src/host-command.test.ts",
+     "packages/protocol/src/fixtures/host-commands-v1.json",
+     "packages/agent-adapters/src/codex.ts",
+     "packages/agent-adapters/src/codex.test.ts"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 29,
+  "name": "W29 Dependency automation and release notes",
+  "tasks": [
+   {
+    "key": "dependabot-and-action-pinning",
+    "files": [
+     ".github/workflows/build-vscode-extension.yml",
+     ".github/workflows/website.yml",
+     ".github/workflows/agent-drift.yml",
+     ".github/dependabot.yml"
+    ]
+   },
+   {
+    "key": "changelog-consolidation",
+    "files": [
+     "apps/vscode/CHANGELOG.md"
+    ]
+   }
+  ]
+ },
+ {
+  "n": 30,
+  "name": "W30 Cleanup: fold tiny files and remove leftover duplicates",
+  "tasks": [
+   {
+    "key": "final-cleanup",
+    "consolidate": true,
+    "files": [
+     "packages/**",
+     "apps/**",
+     "scripts/**"
+    ]
+   }
+  ]
+ }
+]

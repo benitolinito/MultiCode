@@ -1,5 +1,5 @@
 import type { AgentInputAnswers, ApprovalDecision } from "@multicode/protocol";
-import type { ChatSnapshot, TimelineItem } from "./chat-model.js";
+import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
 
 /**
  * The messages between the extension and the chat webview (`webview/chat.ts`).

@@ -1,0 +1,355 @@
+import { lstat, readlink, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import {
+  type AgentPolicySummary,
+  type AgentProvider,
+  type PolicyVerdict,
+  isSensitiveReadPath,
+  normalizePolicyPath,
+  protectedWorkspaceRule,
+} from "@multicode/protocol";
+
+export type { AgentPolicySummary, PolicyRule, PolicyVerdict } from "@multicode/protocol";
+
+/** Host facts the CLI knows and the adapters do not. Every field is optional. */
+export interface AgentPolicyOptions {
+  /** MultiCode's data directory, which holds room secrets. Defaults to `~/.multicode`. */
+  dataDirectory?: string;
+  /** The host user's home directory, for credential paths. Defaults to `os.homedir()`. */
+  home?: string;
+  /**
+   * More workspace-relative files and directories treated like `.vscode`,
+   * such as files the repository's git config includes or a hooks path.
+   */
+  extraProtected?: string[];
+  /** More directories file tools must never touch, such as VS Code's storage of other rooms' mirrors. */
+  hostControlPaths?: string[];
+  /** The repository's absolute git directory and common directory, which a linked worktree keeps outside the workspace. */
+  gitDirectories?: string[];
+  /** Defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
+}
+
+export type PolicyOperation = "read" | "write" | "search" | "list";
+
+export interface PolicyAccess {
+  operation: PolicyOperation;
+  /** Absolute, or relative to the workspace. A leading `~` is the home directory. */
+  path: string;
+}
+
+/** Credential stores under the home directory that agents may never use. */
+export const credentialPathNames: readonly string[] = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".config/gh",
+  ".netrc",
+  ".git-credentials",
+  ".codex/auth.json",
+  ".claude/.credentials.json",
+];
+
+/** Whether a `path.relative` result leaves its base; a name like `..foo` does not. */
+const escapes = (relative: string): boolean =>
+  relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+
+/** As many links as the kernel follows before ELOOP. */
+const maximumSymlinkHops = 40;
+
+/**
+ * Where an access to `target` lands: the real path of its nearest existing
+ * ancestor with the missing part of the path appended. A dangling symlink is
+ * followed to where a write through it would land, so a link to a missing
+ * file outside the workspace still escapes. (This replaces claude.ts's
+ * nearestExistingRealpath, which returned only the ancestor.)
+ */
+export async function resolveRealTarget(target: string, hops = 0): Promise<string> {
+  const missing: string[] = [];
+  let current = target;
+  while (true) {
+    let entry: Awaited<ReturnType<typeof lstat>>;
+    try { entry = await lstat(current); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw new Error(`No existing parent for ${target}`);
+      missing.unshift(path.basename(current));
+      current = parent;
+      continue;
+    }
+    try { return path.join(await realpath(current), ...missing); }
+    catch (error) {
+      if (!entry.isSymbolicLink() || hops >= maximumSymlinkHops) throw error;
+      const destination = path.resolve(await realpath(path.dirname(current)), await readlink(current));
+      return resolveRealTarget(path.join(destination, ...missing), hops + 1);
+    }
+  }
+}
+
+async function identity(target: string): Promise<string | undefined> {
+  try {
+    const entry = await stat(target, { bigint: true });
+    return `${entry.dev}:${entry.ino}`;
+  } catch { return undefined; }
+}
+
+/**
+ * `dev:ino` of `target` and of each existing ancestor, nearest first. File
+ * identity sees through case, Unicode and 8.3 aliases and through symlinks,
+ * which name matching alone cannot.
+ */
+export async function ancestorIdentities(target: string): Promise<string[]> {
+  return (await ancestorEntries(target)).map((entry) => entry.identity);
+}
+
+async function ancestorEntries(target: string): Promise<Array<{ path: string; identity: string }>> {
+  const entries: Array<{ path: string; identity: string }> = [];
+  let current = path.resolve(target);
+  while (true) {
+    const id = await identity(current);
+    if (id) entries.push({ path: current, identity: id });
+    const parent = path.dirname(current);
+    if (parent === current) return entries;
+    current = parent;
+  }
+}
+
+interface Anchor {
+  /** The absolute path as configured. */
+  configured: string;
+  /** Its real path, as far as it exists. */
+  real: string;
+  identity?: string;
+}
+
+async function anchor(target: string): Promise<Anchor> {
+  const configured = path.resolve(target);
+  const real = await resolveRealTarget(configured).catch(() => configured);
+  const id = await identity(real);
+  return { configured, real, ...(id ? { identity: id } : {}) };
+}
+
+const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict => ({ ...fields, sessionGrantable: false });
+
+const hostControlPlace = "MultiCode's data directory or a credential store, which agents may not use";
+const hostControlMessage = `path is in ${hostControlPlace}`;
+const hostControlWhy = "MultiCode's room secrets and the host's credentials never go to an agent.";
+const outsideMessage = "path escapes the agent worktree";
+const gitDirectoryWhy = "Git's own data: hooks and config here run code on the host's next git command.";
+const extraProtectedWhy = "The repository's git config reads this file, so changing it changes what git runs.";
+const sensitiveReadWhy = "Credential-like files and git config can hold secrets.";
+
+/**
+ * MultiCode's provider-neutral agent policy for one workspace: which file
+ * accesses are refused, which need a room decision, and which are fine.
+ * Pure name rules come from `@multicode/protocol`; this class adds file
+ * identity, symlinks and the host's own paths.
+ */
+export class AgentPolicy {
+  private constructor(
+    /** The workspace's real path. */
+    readonly workspace: string,
+    readonly platform: NodeJS.Platform,
+    readonly home: string,
+    private readonly hostControl: readonly Anchor[],
+    private readonly credentials: readonly Anchor[],
+    private readonly gitDirectories: readonly Anchor[],
+    private readonly extraProtected: readonly string[][],
+  ) {}
+
+  static async create(options: AgentPolicyOptions & { workspace: string }): Promise<AgentPolicy> {
+    const platform = options.platform ?? process.platform;
+    const home = path.resolve(options.home ?? homedir());
+    const workspace = await realpath(options.workspace);
+    const dataDirectory = options.dataDirectory ?? path.join(home, ".multicode");
+    const [hostControl, credentials, gitDirectories] = await Promise.all([
+      Promise.all([dataDirectory, ...(options.hostControlPaths ?? [])].filter(Boolean).map(anchor)),
+      Promise.all(credentialPathNames.map((name) => anchor(path.join(home, name)))),
+      Promise.all([path.join(workspace, ".git"), ...(options.gitDirectories ?? [])].map(anchor)),
+    ]);
+    const extraProtected = (options.extraProtected ?? [])
+      .map((file) => normalizePolicyPath(file, platform))
+      .filter((segments) => segments.length > 0);
+    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected);
+  }
+
+  /** MultiCode's data directory and the other host-control directories, as real paths. */
+  hostControlPaths(): string[] { return this.hostControl.map((entry) => entry.real); }
+
+  /** The credential paths agents may never use, as real paths. */
+  credentialPaths(): string[] { return this.credentials.map((entry) => entry.real); }
+
+  /** The repository's git directories, as real paths. */
+  gitDirectoryPaths(): string[] { return this.gitDirectories.map((entry) => entry.real); }
+
+  /** The workspace-relative paths protected beyond the built-in rules, normalized. */
+  extraProtectedPaths(): string[] { return this.extraProtected.map((segments) => segments.join("/")); }
+
+  private comparable(target: string): string {
+    const normalized = path.resolve(target).normalize("NFC");
+    return this.platform === "darwin" || this.platform === "win32" ? normalized.toLowerCase() : normalized;
+  }
+
+  private within(parent: string, target: string): boolean {
+    const relative = path.relative(this.comparable(parent), this.comparable(target));
+    return !escapes(relative);
+  }
+
+  private workspaceRelative(target: string): string | undefined {
+    const relative = path.relative(this.workspace, target);
+    if (escapes(relative)) return undefined;
+    return relative.split(path.sep).join("/");
+  }
+
+  private expand(file: string): string {
+    if (file === "~" || file.startsWith("~/") || (this.platform === "win32" && file.startsWith("~\\"))) return path.join(this.home, file.slice(1));
+    return path.resolve(this.workspace, file);
+  }
+
+  /**
+   * A host-control or credential anchor that `target` lies under, by name or
+   * by file identity. An anchor that contains the workspace only applies
+   * outside it, so a workspace kept under such a directory still works.
+   */
+  private hostControlHit(target: string, identities: ReadonlyArray<{ identity: string }>, insideWorkspace: boolean): boolean {
+    return [...this.hostControl, ...this.credentials].some((entry) => {
+      if (insideWorkspace && (this.within(entry.real, this.workspace) || this.within(entry.configured, this.workspace))) return false;
+      if (this.within(entry.real, target) || this.within(entry.configured, target)) return true;
+      return entry.identity !== undefined && identities.some((ancestor) => ancestor.identity === entry.identity);
+    });
+  }
+
+  private isExtraProtected(relative: string): boolean {
+    const segments = normalizePolicyPath(relative, this.platform);
+    return this.extraProtected.some((protectedPath) => protectedPath.length <= segments.length
+      && protectedPath.every((segment, index) => segments[index] === segment));
+  }
+
+  /** Why a workspace-relative path is protected, or undefined when it is not. */
+  private protectedWhy(relative: string): string | undefined {
+    return protectedWorkspaceRule(relative, this.platform)?.why ?? (this.isExtraProtected(relative) ? extraProtectedWhy : undefined);
+  }
+
+  /**
+   * The verdict for one file-tool access. In order: MultiCode's data, other
+   * host-control paths and credential paths are refused; paths outside the
+   * workspace are refused; writes to protected paths (including the git
+   * directory by identity) ask; reads of credential-like files and git
+   * config ask; everything else is allowed.
+   */
+  async evaluate(access: PolicyAccess): Promise<PolicyVerdict> {
+    const requested = this.expand(access.path);
+    let real: string;
+    try { real = await resolveRealTarget(requested); }
+    catch (error) {
+      return verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: `path could not be resolved: ${error instanceof Error ? error.message : String(error)}` });
+    }
+    const ancestors = await ancestorEntries(real);
+    const realRelative = this.workspaceRelative(real);
+    if (this.hostControlHit(real, ancestors, realRelative !== undefined)) {
+      return verdict({ decision: "deny", rule: "host-control", path: access.path, message: hostControlMessage, why: hostControlWhy });
+    }
+    if (realRelative === undefined) return verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: outsideMessage });
+
+    // The name the agent used counts too: a link named .vscode is read as .vscode.
+    const requestedRelative = this.workspaceRelative(requested);
+    const names = requestedRelative === undefined || requestedRelative === realRelative ? [realRelative] : [realRelative, requestedRelative];
+    const gitHit = this.gitDirectories.flatMap((directory) => {
+      const ancestor = directory.identity === undefined ? undefined : ancestors.find((entry) => entry.identity === directory.identity);
+      return ancestor ? [path.relative(ancestor.path, real).split(path.sep).join("/")] : [];
+    });
+    const sensitiveRead = names.some((name) => isSensitiveReadPath(name, this.platform))
+      || gitHit.some((inner) => inner === "config" || inner === "credentials");
+    const protectedWhy = names.map((name) => this.protectedWhy(name)).find(Boolean) ?? (gitHit.length > 0 ? gitDirectoryWhy : undefined);
+
+    if (access.operation === "write" && protectedWhy) {
+      return verdict({ decision: "ask", rule: "protected-write", path: access.path, why: protectedWhy });
+    }
+    if ((access.operation === "read" || access.operation === "search") && sensitiveRead) {
+      return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: sensitiveReadWhy });
+    }
+    return verdict({ decision: "allow", path: access.path });
+  }
+
+  /**
+   * A lexical, best-effort check of a shell command: naming MultiCode's data,
+   * a host-control path or a credential path is refused, naming a protected
+   * or credential-like workspace path asks, and anything else is left to the
+   * provider (`default`). A command can always hide a path from this check.
+   */
+  evaluateCommand(command: string): PolicyVerdict {
+    let ask: PolicyVerdict | undefined;
+    for (const raw of command.split(/[\s'"`<>;|&=()]+/)) {
+      if (!raw) continue;
+      for (const token of new Set([raw, raw.replace(/[*?[\]{}]/g, "")])) {
+        if (!token) continue;
+        const target = this.expandCommandToken(token);
+        const relative = this.workspaceRelative(target);
+        if (this.hostControlHit(target, [], relative !== undefined)) {
+          return verdict({ decision: "deny", rule: "host-control", path: token, message: `command names a path in ${hostControlPlace}`, why: hostControlWhy, bestEffort: true });
+        }
+        if (ask) continue;
+        const inGitDirectory = this.gitDirectories.some((directory) => this.within(directory.real, target) || this.within(directory.configured, target));
+        const flagged = relative !== undefined && relative !== "" && (this.protectedWhy(relative) !== undefined || isSensitiveReadPath(relative, this.platform));
+        if (flagged || inGitDirectory) {
+          const why = (relative ? this.protectedWhy(relative) : undefined) ?? (inGitDirectory ? gitDirectoryWhy : sensitiveReadWhy);
+          ask = verdict({ decision: "ask", rule: "protected-command", path: token, why, bestEffort: true });
+        }
+      }
+    }
+    return ask ?? verdict({ decision: "default", bestEffort: true });
+  }
+
+  private expandCommandToken(token: string): string {
+    const expanded = token.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => this.home);
+    return path.resolve(this.workspace, expanded);
+  }
+
+  summary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full"): AgentPolicySummary {
+    return agentPolicySummary(provider, mode, enforcement);
+  }
+}
+
+const protectedEdits = "Edits to .git, .vscode, .idea, .claude, .husky, .devcontainer, .envrc, .mcp.json, .github/workflows";
+const neverAllowed = ["File tools outside the workspace", "File tools on MultiCode's room secrets"];
+
+/**
+ * What runs without approval for a provider and mode, as host-rendered
+ * strings. The policy-statement work refines and publishes this.
+ */
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full"): AgentPolicySummary {
+  if (provider === "codex") {
+    const partial = enforcement === "partial";
+    return {
+      version: 1,
+      enforcement,
+      withoutApproval: [
+        "File edits inside the workspace (not protected paths)",
+        partial
+          ? "Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets"
+          : "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets",
+      ],
+      alwaysAsks: ["Commands that need network or files outside the sandbox", "Edits to protected paths"],
+      neverAllowed: [...neverAllowed],
+      ...(partial ? { warnings: ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] } : {}),
+    };
+  }
+  const reading = "Reading and searching workspace files (not credential-like files or .git/config)";
+  const autoEdit = mode === "auto-edit";
+  return {
+    version: 1,
+    enforcement,
+    withoutApproval: autoEdit ? [reading, "File edits inside the workspace (not protected paths)"] : [reading],
+    alwaysAsks: [
+      ...(mode === "plan" ? ["Leaving plan mode"] : []),
+      ...(autoEdit ? [] : ["File edits"]),
+      "Shell commands",
+      protectedEdits,
+      "Reading credential-like files",
+    ],
+    neverAllowed: [...neverAllowed],
+  };
+}

@@ -1,4 +1,4 @@
-import { ClaudeAgentAdapter, CodexAppServerAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, ClaudeAgentAdapter, CodexAppServerAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -7,7 +7,9 @@ import {
   type ApprovalDecision,
   type RoomParticipant,
 } from "@multicode/protocol";
+import path from "node:path";
 import { createInterface } from "node:readline/promises";
+import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { agentDiagnostics } from "./agent-log.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
@@ -45,6 +47,31 @@ export interface AgentLaunchOptions {
   resumeSessionId?: string;
 }
 
+/** Directories the agent must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited). */
+export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
+
+/**
+ * The agent policy's host inputs, built once per agent: host-control paths
+ * from the environment, and the repository's git directories and the
+ * workspace files its git config pulls in. A workspace git cannot read keeps
+ * the built-in rules only.
+ */
+export async function agentPolicyOptions(cwd: string = process.cwd(), environment: NodeJS.ProcessEnv = process.env): Promise<AgentPolicyOptions> {
+  const hostControlPaths = (environment[hostControlPathsVariable] ?? "")
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && path.isAbsolute(entry));
+  const [gitDirectories, extraProtected] = await Promise.all([
+    repositoryGitDirectories(cwd).catch(() => []),
+    repositoryControlFiles(cwd).catch(() => []),
+  ]);
+  return {
+    ...(hostControlPaths.length ? { hostControlPaths } : {}),
+    ...(gitDirectories.length ? { gitDirectories } : {}),
+    ...(extraProtected.length ? { extraProtected } : {}),
+  };
+}
+
 /**
  * Starts the room's agent. `diagnostics.roomId` labels its lines in the
  * host's agent log, where its stderr goes instead of the room.
@@ -61,15 +88,17 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
     else console.log(out.muted(`No previous ${name} conversation for this workspace; starting a new one.`));
   }
+  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings)) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
+  const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    if (options.claudeMode || options.claudeProjectSettings) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
-    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   return createAgentAdapter({
     provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
     onDiagnostic,
+    policy,
     claude: {
       permissionMode: claudePermissionMode(options.claudeMode),
       ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),

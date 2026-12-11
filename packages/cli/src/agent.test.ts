@@ -1,8 +1,10 @@
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { adapterFor } from "./agent.js";
+import { adapterFor, agentPolicyOptions } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 
 const previousHome = process.env.HOME;
@@ -38,5 +40,29 @@ describe.skipIf(process.platform === "win32")("adapterFor", () => {
     const log = await eventually(() => readFile(agentLogPath(path.join(home, ".multicode")), "utf8"), "config.toml");
     expect(log).toMatch(/^\S+Z \[codex room42\] error: failed to load config\.toml\n$/);
     await adapter.stop();
+  });
+});
+
+describe("agentPolicyOptions", () => {
+  const run = promisify(execFile);
+
+  it("reads host-control paths from the environment and the repository's git inputs", async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-agent-policy-")));
+    await run("git", ["init", "-q"], { cwd: root });
+    await writeFile(path.join(root, "shared.gitconfig"), "");
+    await run("git", ["config", "include.path", "../shared.gitconfig"], { cwd: root });
+    await run("git", ["config", "core.hooksPath", ".githooks"], { cwd: root });
+    const storage = path.join(root, "..", "storage");
+    const options = await agentPolicyOptions(root, { MULTICODE_HOST_CONTROL_PATHS: [storage, "relative", ""].join(path.delimiter) });
+    expect(options).toEqual({
+      hostControlPaths: [storage],
+      gitDirectories: [path.join(root, ".git")],
+      extraProtected: [".githooks", "shared.gitconfig"],
+    });
+  });
+
+  it("falls back to the built-in rules outside a repository", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-agent-policy-plain-"));
+    expect(await agentPolicyOptions(directory, {})).toEqual({});
   });
 });

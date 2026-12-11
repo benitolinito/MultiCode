@@ -14,7 +14,7 @@ describe("Node relay", () => {
     return { base: `ws://127.0.0.1:${port}`, port };
   }
 
-  relayConformance((options) => start(options));
+  relayConformance((options) => start(options), { measuresReaderBacklog: true });
 
   it("reports rooms and connections on its health endpoint", async () => {
     const { base, port } = await start();

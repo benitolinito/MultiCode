@@ -414,6 +414,29 @@ describe("Claude adapter security and factory", () => {
     await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "pending.txt" })).resolves.toBeUndefined();
   });
 
+  it("refuses MultiCode's data and host-control paths through the policy passed by the factory", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "multicode-claude-policy-"));
+    const cwd = path.join(base, "workspace");
+    const dataDirectory = path.join(base, "data");
+    const storage = path.join(base, "storage");
+    await mkdir(cwd); await mkdir(path.join(dataDirectory, "sessions"), { recursive: true }); await mkdir(storage);
+    await symlink(dataDirectory, path.join(cwd, "data"));
+    await symlink(storage, path.join(cwd, "storage"));
+    const fake = fakeQueryFactory();
+    const adapter = createAgentAdapter({ provider: "claude", policy: { dataDirectory, hostControlPaths: [storage], home: base }, claude: { queryFactory: fake.factory } });
+    const { threadId } = await adapter.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "data/sessions/room-state.json" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/data directory/) } });
+    await expect(guard?.({ ...hook, tool_name: "Glob", tool_input: { path: "storage" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "~/data/x" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "src/a.ts" } }, "tool-1", { signal })).resolves.toEqual({});
+    const denied = fake.options().canUseTool?.("Read", { file_path: "data/sessions/room-state.json" }, { signal, toolUseID: "read-1", requestId: "read-request" });
+    await expect(denied).resolves.toMatchObject({ behavior: "deny" });
+    await adapter.stop();
+  });
+
   it("converts SDK models and validates providers through the factory", () => {
     expect(claudeModels([{ value: "claude-test", displayName: "Claude Test", description: "Fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsAdaptiveThinking: false, supportsFastMode: false }])).toMatchObject([
       { model: "claude-test", isDefault: true, defaultReasoningEffort: "high" },

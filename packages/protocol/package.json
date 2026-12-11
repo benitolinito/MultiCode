@@ -27,6 +27,10 @@
     "./pipe": {
       "types": "./dist/pipe.d.ts",
       "import": "./dist/pipe.js"
+    },
+    "./policy": {
+      "types": "./dist/policy.d.ts",
+      "import": "./dist/policy.js"
     }
   },
   "dependencies": {

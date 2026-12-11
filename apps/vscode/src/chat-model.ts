@@ -1,88 +1,11 @@
 import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
-export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
-export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
-
-export interface TimelineItem {
-  id: string;
-  kind: TimelineKind;
-  title?: string;
-  text: string;
-  status?: string;
-  timestamp: string;
-  startedAt?: string;
-  finishedAt?: string;
-  turnId?: string;
-  command?: string;
-  durationMs?: number;
-  /** For thinking: a short headline, such as "Planning the fix". */
-  headline?: string;
-  authorId?: string;
-  approval?: {
-    requestId: string | number;
-    approvalKind: string;
-    command?: string;
-    cwd?: string;
-    reason?: string;
-    title?: string;
-    summary?: string;
-    toolName?: string;
-    plan?: string;
-  };
-  input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
-  changes?: {
-    additions: number;
-    deletions: number;
-    files: Array<{ path: string; additions: number; deletions: number; binary?: boolean }>;
-  };
-}
+// The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
+export type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes">>;
-
-export interface ParticipantView {
-  name: string;
-  host: boolean;
-  synced: boolean;
-  /** Every connection under this name: one person can join from more than one window. */
-  ids: string[];
-  canPrompt: boolean;
-  canReview: boolean;
-  /** This is you. */
-  self?: boolean;
-  /** "4 prompts · 120k tokens · ≈$0.31" */
-  usage?: string;
-}
-
-export interface ChatSnapshot {
-  connection: ConnectionState;
-  mode?: "host" | "join";
-  roomId?: string;
-  roomLabel?: string;
-  participants: ParticipantView[];
-  /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
-  usageSummary?: string;
-  promptLimit?: number;
-  /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
-  usageBadge?: { text: string; title: string; warn?: boolean };
-  queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
-  activePrompt?: { id: string; name: string; text: string };
-  agentConfig?: AgentConfig;
-  activeTurnIds: string[];
-  timeline: TimelineItem[];
-  canApprove: boolean;
-  canManageQueue: boolean;
-  canReturnToStart: boolean;
-  /** The most recent finished turn, while it can still be undone. */
-  undoableTurnId?: string;
-  undoneTurnIds: string[];
-  /** Files accepted (staged) since the current turn began. */
-  acceptedFiles: string[];
-  /** How full the agent's context window was after the last turn. */
-  context?: { usedTokens: number; windowTokens: number; percentUsed: number };
-  /** The agent's checklist, while it has unfinished items or its turn is still running. */
-  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
-}
 
 const maxTimelineItems = 300;
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;

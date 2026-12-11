@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentEvent } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
+import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { scriptedCodex, startScripted } from "./testing/fake-codex.js";
 
@@ -133,6 +133,30 @@ describe("normalizeCodexMessage", () => {
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: expect.stringContaining("mcpServer/elicitation/request") } });
     await expect(adapter.resolveApproval(3, "accept")).rejects.toThrow("no longer pending");
     await adapter.stop();
+  });
+
+  it("answers every server request method by its route", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const methods = Object.keys(serverRequestRoute) as Array<keyof typeof serverRequestRoute>;
+    methods.forEach((method, index) => fake.send({ id: 100 + index, method, params: { threadId: "thr_1" } }));
+    await fake.flush();
+    const replies = new Map(fake.written().filter((message) => typeof message.id === "number" && message.id >= 100).map((message) => [message.id, message]));
+    for (const [index, method] of methods.entries()) {
+      const reply = replies.get(100 + index);
+      const route = serverRequestRoute[method];
+      if (route === "approval") expect(reply, method).toBeUndefined();
+      else if (route === "decline") expect(reply, method).toEqual({ id: 100 + index, result: { action: "decline" } });
+      else expect(reply, method).toEqual({ id: 100 + index, error: { code: -32601, message: `MultiCode does not support ${method}` } });
+    }
+    await adapter.stop();
+  });
+
+  it("routes server requests newer than the vendored schema as before", () => {
+    expect(serverRequestRouteFor("item/future/requestApproval")).toBe("approval");
+    expect(serverRequestRouteFor("future/request")).toBe("unsupported");
+    expect(serverRequestRouteFor("toString")).toBe("unsupported");
+    expect(normalizeCodexMessage({ id: 9, method: "item/future/requestApproval", params: { threadId: "t" } })).toMatchObject({ type: "approval.requested", requestId: 9 });
   });
 
   it("normalizes streamed Codex reasoning summaries", () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
@@ -497,5 +499,17 @@ describe("ChatModel", () => {
     model.handle({ type: "room.error", message: "Invalid room token", fatal: true });
 
     expect(model.snapshot()).toMatchObject({ connection: "error" });
+  });
+});
+
+describe("chat-snapshot.ts", () => {
+  // The webview type program compiles chat-snapshot.ts through webview-protocol.ts, so it must stay
+  // a type-only leaf: no runtime code and no imports other than type imports.
+  it("stays a type-only module", () => {
+    const source = readFileSync(path.resolve(__dirname, "chat-snapshot.ts"), "utf8");
+    const imports = source.split("\n").filter((line) => /^\s*import\b|^\s*export\b.*\bfrom\b/.test(line));
+    expect(imports.length).toBeGreaterThan(0);
+    for (const line of imports) expect(line).toMatch(/^import type \{[^}]*\} from "@multicode\/protocol";$/);
+    expect(source).not.toMatch(/^\s*(export\s+)?(const|let|var|function|class|enum)\b/m);
   });
 });

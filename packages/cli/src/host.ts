@@ -99,6 +99,45 @@ function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+/** How long a new host waits for the host that saved a room to finish pausing: the same budget as the workspace lease wait. */
+const pausingHostWaitMs = 15_000;
+
+/**
+ * Wait until process `pid` has exited, polling every `intervalMs`. Resolves
+ * true once it is gone, or false if it is still running after `timeoutMs`.
+ */
+export async function waitForExit(pid: number, options: { timeoutMs: number; intervalMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; now?: () => number }): Promise<boolean> {
+  const isAlive = options.isAlive ?? processAlive;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  const intervalMs = options.intervalMs ?? 250;
+  const deadline = now() + options.timeoutMs;
+  while (isAlive(pid)) {
+    if (now() >= deadline) return false;
+    await sleep(intervalMs);
+  }
+  return true;
+}
+
+type LoadedRoom = Awaited<ReturnType<RoomStateStore["load"]>>;
+
+/**
+ * Load this checkout's saved room once the host that saved it has exited. A
+ * host that was just told to pause (a VS Code reload, say) may still be
+ * writing its final save; reading before that lands would lose whatever it
+ * held and let its late write clobber the new host's numbering. If it is still
+ * running after the wait, the first result stands and the lease check reports it.
+ */
+export async function loadAfterPausingHost(load: () => Promise<LoadedRoom>, options: { timeoutMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; selfPid?: number } = {}): Promise<LoadedRoom> {
+  const first = await load().catch(() => undefined);
+  const pid = first?.room.pid;
+  const isAlive = options.isAlive ?? processAlive;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid === (options.selfPid ?? process.pid) || !isAlive(pid)) return first;
+  const exited = await waitForExit(pid, { timeoutMs: options.timeoutMs ?? pausingHostWaitMs, isAlive, ...(options.sleep ? { sleep: options.sleep } : {}) });
+  if (!exited) return first;
+  return load().catch(() => undefined);
+}
+
 /** Why `saved` can't be carried on with these options, if it can't. */
 function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): string | undefined {
   if (requested.agent && agentProvider(requested.agent) !== saved.agent.provider) return `the paused room runs ${saved.agent.provider === "claude" ? "Claude" : "Codex"}, not ${requested.agent}`;
@@ -131,7 +170,7 @@ export async function endRoom(options: { session?: string }): Promise<void> {
     if (options.session) throw error;
   }
   const store = new RoomStateStore();
-  const found = await store.load(process.cwd()).catch(() => undefined);
+  const found = await loadAfterPausingHost(() => store.load(process.cwd()));
   if (!found) { console.log(out.muted("No running or paused room for this checkout.")); return; }
   if (!await endPausedRoom(store, found.room)) throw new Error(`Room ${found.room.code} is still running (process ${found.room.pid}), but did not answer. Stop it with Ctrl+C in its terminal.`);
   console.log(out.success(`Ended paused room ${found.room.code}`));
@@ -161,7 +200,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   const store = new RoomStateStore();
   await store.prune().catch(() => undefined);
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
-  let saved = (await store.load(process.cwd()).catch(() => undefined))?.room;
+  let saved = (await loadAfterPausingHost(() => store.load(process.cwd())))?.room;
   let notResumed: string | undefined = wantsResume && !saved ? "there is no paused room for this checkout" : undefined;
   if (saved) {
     const conflict = wantsResume ? resumeConflict(saved, requested) : "a new room was asked for";

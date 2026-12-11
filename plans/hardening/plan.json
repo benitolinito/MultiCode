@@ -1933,6 +1933,24 @@
           "instructions": "Spec: protocol-evolution.md#coordinated-bump (plans/hardening/, plus DECISIONS.md): implement Design, Compatibility and Tests fully.\nFinal docs task (completes protocol-evolution:coordinated-bump's release-note part). Write the apps/vscode/CHANGELOG.md 'Unreleased' entries for every user-visible change in this hardening series (collect them from git log of this branch and the plans/hardening specs): Codex 'sandboxed' default mode and new modes, stderr no longer broadcast, agent.status, truncated-approval acknowledgement, session grants, machine-scoped executable settings, untrusted-workspace support, v2 reviewer invites, loopback host view, relay close codes, etc. State the rollout order from RELEASING.md (relay first). Do not bump versions.\nRules: this is the one task allowed to edit apps/vscode/CHANGELOG.md; otherwise edit only owned_files; no git index/branch changes; no deploy, publish, push, settings or .env; verify that release-notes extraction (scripts/changelog.mjs) still finds the section."
         }
       ]
+    },
+    {
+      "name": "W30 Cleanup: fold tiny files and remove leftover duplicates",
+      "goal": "Apply the code-size rules in DECISIONS.md across the whole effort.",
+      "tasks": [
+        {
+          "key": "final-cleanup",
+          "items": [
+            "owner:code-size-rules"
+          ],
+          "owned_files": [
+            "packages/**",
+            "apps/**",
+            "scripts/**"
+          ],
+          "instructions": "Follow the \"Code-size rules\" section of plans/hardening/DECISIONS.md. 1) List non-test source files added since commit a9913c1 that are under ~50 lines and imported by only one module; fold each into its importer and delete it. 2) Search for logic that the shared modules (protocol room-state reducer, approval-view, host-command, limits/room-code) replaced and that still exists in session-model.ts, chat-model.ts, webview, host.ts, extension.ts, relays or the CLI; delete it and route callers to the shared module. 3) Remove dead exports and unused files (check with tsc and grep). 4) Report net non-test source lines since a9913c1. Do not change behaviour; all tests must stay green."
+        }
+      ]
     }
   ],
   "user_decisions": [

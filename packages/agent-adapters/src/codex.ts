@@ -16,8 +16,64 @@ import type {
 import { planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
+// The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
+// these imports must stay `import type` so no bundle ever includes them.
+import type {
+  CommandExecutionRequestApprovalResponse,
+  FileChangeRequestApprovalResponse,
+  InitializeParams,
+  PermissionsRequestApprovalResponse,
+  ServerNotification,
+  ServerRequest,
+  ThreadCompactStartParams,
+  ThreadResumeParams,
+  ThreadStartParams,
+  TurnInterruptParams,
+  TurnStartParams,
+  TurnSteerParams,
+} from "./generated/codex/index.js";
+import type { InitializeCapabilities } from "./generated/codex/InitializeCapabilities.js";
+import type { ReasoningEffort } from "./generated/codex/ReasoningEffort.js";
+import type { GrantedPermissionProfile } from "./generated/codex/v2/GrantedPermissionProfile.js";
+import type { ThreadItem } from "./generated/codex/v2/ThreadItem.js";
+import type { ThreadTokenUsage } from "./generated/codex/v2/ThreadTokenUsage.js";
+import type { TokenUsageBreakdown } from "./generated/codex/v2/TokenUsageBreakdown.js";
+import type { Turn } from "./generated/codex/v2/Turn.js";
+import type { TurnPlanStep } from "./generated/codex/v2/TurnPlanStep.js";
+import type { UserInput } from "./generated/codex/v2/UserInput.js";
 
 type JsonObject = Record<string, unknown>;
+
+/**
+ * A Codex payload as it may arrive: the schema's keys, so a renamed key fails
+ * to compile, but every value unknown, so reads still go through string() and
+ * object(). Older binaries in the supported range send older shapes.
+ */
+type Loose<T> = { [K in keyof T]?: unknown };
+
+function loose<T>(value: unknown): Loose<T> | undefined {
+  return object(value) as Loose<T> | undefined;
+}
+
+/** The params Codex sends with notification `M`. */
+type NotificationParams<M extends ServerNotification["method"]> = Extract<ServerNotification, { method: M }>["params"];
+
+/** One kind of item in item/started and item/completed. */
+type ItemOf<T extends ThreadItem["type"]> = Extract<ThreadItem, { type: T }>;
+
+/**
+ * Fields ts-rs marks required that Codex fills in when absent (`default` in
+ * `codex app-server generate-json-schema`). MultiCode has always omitted them.
+ */
+type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+/** `text_elements` defaults to []. */
+type CodexTextInput = Defaulted<Extract<UserInput, { type: "text" }>, "text_elements">;
+/** `requestAttestation` defaults to false. */
+type CodexInitializeParams = Omit<InitializeParams, "capabilities"> & { capabilities: Defaulted<InitializeCapabilities, "requestAttestation"> | null };
+type CodexTurnStartParams = Omit<TurnStartParams, "input"> & { input: CodexTextInput[] };
+type CodexTurnSteerParams = Omit<TurnSteerParams, "input"> & { input: CodexTextInput[] };
+/** `scope` defaults to "turn". */
+type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChangeRequestApprovalResponse | Defaulted<PermissionsRequestApprovalResponse, "scope">;
 
 export interface JsonRpcMessage extends JsonObject {
   id?: string | number;
@@ -81,22 +137,24 @@ function string(value: unknown): string | undefined {
  * history is not charged to whoever prompted first.
  */
 export function codexTokenUsage(params: Record<string, unknown> | undefined, totals: Map<string, number>): Extract<AgentEvent, { type: "turn.usage" }> | undefined {
-  const threadId = string(params?.threadId);
-  const usage = object(params?.tokenUsage);
-  const total = numberOrNull(object(usage?.total)?.totalTokens);
-  const last = numberOrNull(object(usage?.last)?.totalTokens) ?? 0;
+  const p = params as Loose<NotificationParams<"thread/tokenUsage/updated">> | undefined;
+  const threadId = string(p?.threadId);
+  const usage = loose<ThreadTokenUsage>(p?.tokenUsage);
+  const total = numberOrNull(loose<TokenUsageBreakdown>(usage?.total)?.totalTokens);
+  const last = numberOrNull(loose<TokenUsageBreakdown>(usage?.last)?.totalTokens) ?? 0;
   if (!threadId || total === null) return undefined;
   const previous = totals.get(threadId) ?? total - last;
   totals.set(threadId, total);
   const tokens = Math.max(0, total - previous);
-  return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(params?.turnId) ?? "", tokens } : undefined;
+  return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(p?.turnId) ?? "", tokens } : undefined;
 }
 
 /** `tokenUsage.last` is the latest model call, so its total is what the context holds now. */
 export function codexContextUsage(params: Record<string, unknown> | undefined): Extract<AgentEvent, { type: "context.usage" }> | undefined {
-  const threadId = string(params?.threadId);
-  const usage = object(params?.tokenUsage);
-  const usedTokens = numberOrNull(object(usage?.last)?.totalTokens);
+  const p = params as Loose<NotificationParams<"thread/tokenUsage/updated">> | undefined;
+  const threadId = string(p?.threadId);
+  const usage = loose<ThreadTokenUsage>(p?.tokenUsage);
+  const usedTokens = numberOrNull(loose<TokenUsageBreakdown>(usage?.last)?.totalTokens);
   const windowTokens = numberOrNull(usage?.modelContextWindow);
   if (!threadId || usedTokens === null || !windowTokens || windowTokens <= 0) return undefined;
   return { type: "context.usage", threadId, usedTokens, windowTokens };
@@ -147,139 +205,202 @@ async function cachedCodexModels(environment: NodeJS.ProcessEnv | undefined): Pr
   }
 }
 
+/**
+ * How the adapter answers each server request Codex can send. Exhaustive, so
+ * a method added by a regeneration fails to compile until it has a route: an
+ * unanswered request blocks Codex's turn.
+ * - approval: routed to the room as approval.requested.
+ * - decline: answered with a refusal Codex accepts.
+ * - unsupported: answered with -32601 and broadcast as agent.error.
+ */
+export const serverRequestRoute = {
+  "item/commandExecution/requestApproval": "approval",
+  "item/fileChange/requestApproval": "approval",
+  "item/permissions/requestApproval": "approval",
+  "mcpServer/elicitation/request": "decline",
+  "item/tool/requestUserInput": "unsupported",
+  "item/tool/call": "unsupported",
+  "account/chatgptAuthTokens/refresh": "unsupported",
+  "attestation/generate": "unsupported",
+  "currentTime/read": "unsupported",
+  // Deprecated v1 approvals; Codex sends the v2 item/*/requestApproval forms to v2 clients.
+  "applyPatchApproval": "unsupported",
+  "execCommandApproval": "unsupported",
+} as const satisfies Record<ServerRequest["method"], "approval" | "decline" | "unsupported">;
+
+export type ServerRequestRoute = (typeof serverRequestRoute)[keyof typeof serverRequestRoute];
+
+/** The route for a server request, including methods newer than the vendored schema. */
+export function serverRequestRouteFor(method: string): ServerRequestRoute {
+  if (Object.hasOwn(serverRequestRoute, method)) return serverRequestRoute[method as keyof typeof serverRequestRoute];
+  // A newer Codex's approval is still recognised by name and goes to the room; anything else is refused.
+  return method.endsWith("/requestApproval") ? "approval" : "unsupported";
+}
+
+/**
+ * The notifications the adapter acts on (normalizeCodexMessage and handleLine).
+ * Not exhaustive: Codex adds notifications often and ignoring one is safe.
+ * The check catches a renamed or misspelled method.
+ */
+export const handledNotifications = [
+  "item/reasoning/summaryTextDelta",
+  "item/agentMessage/delta",
+  "turn/started",
+  "turn/completed",
+  "turn/plan/updated",
+  "item/commandExecution/outputDelta",
+  "item/started",
+  "item/completed",
+  "thread/tokenUsage/updated",
+] as const satisfies readonly ServerNotification["method"][];
+
 export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | undefined {
   const params = object(message.params);
 
   if (message.method === "item/reasoning/summaryTextDelta" && params) {
+    const p = params as Loose<NotificationParams<"item/reasoning/summaryTextDelta">>;
     return {
       type: "agent.reasoning.delta",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      itemId: string(p.itemId) ?? "",
+      text: string(p.delta) ?? "",
     };
   }
 
   if (message.method === "item/agentMessage/delta" && params) {
+    const p = params as Loose<NotificationParams<"item/agentMessage/delta">>;
     return {
       type: "agent.message.delta",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      itemId: string(p.itemId) ?? "",
+      text: string(p.delta) ?? "",
     };
   }
 
   if (message.method === "turn/started" && params) {
-    const turn = object(params.turn);
+    const p = params as Loose<NotificationParams<"turn/started">>;
+    const turn = loose<Turn>(p.turn);
     return {
       type: "turn.started",
-      threadId: string(params.threadId) ?? "",
+      threadId: string(p.threadId) ?? "",
       turnId: string(turn?.id) ?? "",
     };
   }
 
   if (message.method === "turn/completed" && params) {
-    const turn = object(params.turn);
+    const p = params as Loose<NotificationParams<"turn/completed">>;
+    const turn = loose<Turn>(p.turn);
     const status = string(turn?.status);
     return {
       type: "turn.completed",
-      threadId: string(params.threadId) ?? "",
+      threadId: string(p.threadId) ?? "",
       turnId: string(turn?.id) ?? "",
       ...(status ? { status } : {}),
     };
   }
 
   if (message.method === "turn/plan/updated" && params) {
-    const steps = Array.isArray(params.plan) ? params.plan : [];
+    const p = params as Loose<NotificationParams<"turn/plan/updated">>;
+    const steps = Array.isArray(p.plan) ? p.plan : [];
     const items = steps.flatMap((raw) => {
-      const step = object(raw);
+      const step = loose<TurnPlanStep>(raw);
       const label = string(step?.step)?.trim();
       return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
     }).slice(0, 50);
-    const explanation = string(params.explanation)?.trim();
+    const explanation = string(p.explanation)?.trim();
     return {
       type: "plan.updated",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
       items,
       ...(explanation ? { explanation } : {}),
     };
   }
 
   if (message.method === "item/commandExecution/outputDelta" && params) {
+    const p = params as Loose<NotificationParams<"item/commandExecution/outputDelta">>;
     return {
       type: "command.output",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      itemId: string(p.itemId) ?? "",
+      text: string(p.delta) ?? "",
     };
   }
 
   if ((message.method === "item/started" || message.method === "item/completed") && params) {
-    const item = object(params.item);
-    if (item?.type === "agentMessage") {
+    // item/started and item/completed carry the same keys apart from their timestamps.
+    const p = params as Loose<NotificationParams<"item/started"> & NotificationParams<"item/completed">>;
+    const threadId = string(p.threadId) ?? "";
+    const turnId = string(p.turnId) ?? "";
+    const kind = loose<ThreadItem>(p.item)?.type;
+    if (kind === "agentMessage") {
       if (message.method === "item/completed") {
+        const item = loose<ItemOf<"agentMessage">>(p.item);
         return {
           type: "agent.message.completed",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
-          text: string(item.text) ?? "",
+          threadId,
+          turnId,
+          itemId: string(item?.id) ?? "",
+          text: string(item?.text) ?? "",
         };
       }
       return undefined;
     }
 
-    if (item?.type === "reasoning") {
+    if (kind === "reasoning") {
       if (message.method === "item/completed") {
-        const summary = Array.isArray(item.summary)
+        const item = loose<ItemOf<"reasoning">>(p.item);
+        const summary = Array.isArray(item?.summary)
           ? item.summary.filter((part): part is string => typeof part === "string").join("\n")
           : "";
         return {
           type: "agent.reasoning.completed",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
+          threadId,
+          turnId,
+          itemId: string(item?.id) ?? "",
           text: summary,
         };
       }
       return undefined;
     }
 
-    if (item?.type === "contextCompaction") {
-      const base = { threadId: string(params.threadId) ?? "", turnId: string(params.turnId) ?? "", itemId: string(item.id) ?? "", toolName: "compact", displayName: "Compact" };
+    if (kind === "contextCompaction") {
+      const item = loose<ItemOf<"contextCompaction">>(p.item);
+      const base = { threadId, turnId, itemId: string(item?.id) ?? "", toolName: "compact", displayName: "Compact" };
       return message.method === "item/started"
         ? { type: "tool.started", ...base, summary: "Summarizing the conversation to free context" }
         : { type: "tool.completed", ...base, status: "completed" };
     }
 
-    if (item?.type === "commandExecution") {
+    if (kind === "commandExecution") {
+      const item = loose<ItemOf<"commandExecution">>(p.item);
       if (message.method === "item/started") {
-        const cwd = string(item.cwd);
+        const cwd = string(item?.cwd);
         return {
           type: "command.started",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
-          command: string(item.command) ?? "",
+          threadId,
+          turnId,
+          itemId: string(item?.id) ?? "",
+          command: string(item?.command) ?? "",
           ...(cwd ? { cwd } : {}),
         };
       }
-      const output = string(item.aggregatedOutput);
+      const output = string(item?.aggregatedOutput);
       return {
         type: "command.exited",
-        threadId: string(params.threadId) ?? "",
-        turnId: string(params.turnId) ?? "",
-        itemId: string(item.id) ?? "",
-        exitCode: numberOrNull(item.exitCode),
+        threadId,
+        turnId,
+        itemId: string(item?.id) ?? "",
+        exitCode: numberOrNull(item?.exitCode),
         ...(output ? { output } : {}),
       };
     }
   }
 
-  if (message.method?.endsWith("/requestApproval") && message.id !== undefined && params) {
+  if (message.method && message.id !== undefined && params && serverRequestRouteFor(message.method) === "approval") {
     return {
       type: "approval.requested",
       requestId: message.id,
@@ -296,22 +417,25 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
  * never inherits the host's own approval or sandbox settings: Codex works in
  * the workspace sandbox and asks the room before stepping outside it.
  */
-const roomThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } as const;
+// Checked here because keys added through a spread escape the excess-property check at the call sites.
+const roomThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
 
 /**
  * Replies to server requests MultiCode does not route to the room, so Codex
  * is never left waiting on an answer that will not come.
  */
 function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" | "error"> {
-  if (method === "mcpServer/elicitation/request") return { result: { action: "decline" } };
+  // mcpServer/elicitation/request is the only "decline" route.
+  if (serverRequestRouteFor(method) === "decline") return { result: { action: "decline" } };
   return { error: { code: -32601, message: `MultiCode does not support ${method}` } };
 }
 
 /** The response Codex expects for an approval request of each kind. */
-function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): JsonObject {
+function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
   if (approval.kind === "item/permissions/requestApproval") {
     // Accepting grants what was asked for this turn; anything else grants nothing.
-    const requested = decision === "accept" ? object(approval.params.permissions) : undefined;
+    // The grant echoes Codex's own request back, so it has the profile's shape.
+    const requested = decision === "accept" ? object(approval.params.permissions) as GrantedPermissionProfile | undefined : undefined;
     return requested ? { permissions: requested, scope: "turn" } : { permissions: {} };
   }
   return { decision };
@@ -443,7 +567,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await this.request("initialize", {
       clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? "0.1.0" },
       capabilities: { experimentalApi: true },
-    });
+    } satisfies CodexInitializeParams);
     this.notify("initialized", {});
 
     let models: AgentModel[] = [];
@@ -464,7 +588,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         ...roomThreadPolicy,
         ...(options.model ? { model: options.model } : {}),
         excludeTurns: true,
-      }).catch((error: unknown) => {
+      } satisfies ThreadResumeParams).catch((error: unknown) => {
         this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
         return undefined;
       });
@@ -474,7 +598,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       ...roomThreadPolicy,
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
-    });
+    } satisfies ThreadStartParams);
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
@@ -517,8 +641,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       input: [{ type: "text", text: prompt.text }],
       summary: "auto",
       ...(prompt.model ? { model: prompt.model } : {}),
-      ...(prompt.effort ? { effort: prompt.effort } : {}),
-    });
+      // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
+      ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
+    } satisfies CodexTurnStartParams);
     const turn = object(result.turn);
     const turnId = string(turn?.id);
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
@@ -536,7 +661,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Rejects only through the await below; never let it go unhandled if the request fails first.
     started.catch(() => undefined);
     try {
-      await this.request("thread/compact/start", { threadId });
+      await this.request("thread/compact/start", { threadId } satisfies ThreadCompactStartParams);
       // handleLine has already marked the turn active, and cleared it again if it has finished.
       return { turnId: await started };
     } finally {
@@ -552,7 +677,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       threadId: this.threadId,
       expectedTurnId,
       input: [{ type: "text", text: prompt.text }],
-    });
+    } satisfies CodexTurnSteerParams);
     const turnId = string(result.turnId);
     if (!turnId) throw new Error("Codex turn/steer returned no turn ID");
     return { turnId };
@@ -563,7 +688,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await this.request("turn/interrupt", {
       threadId: this.threadId,
       turnId: this.activeTurnId,
-    });
+    } satisfies TurnInterruptParams);
     this.activeTurnId = undefined;
   }
 
@@ -678,7 +803,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const event = normalizeCodexMessage(message);
     if (event?.type === "approval.requested") this.pendingApprovals.set(event.requestId, { kind: event.approvalKind, params: event.details });
     else if (message.id !== undefined && message.method) {
-      // A request the room cannot answer. Codex blocks its turn until it gets a reply.
+      // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
+      // Codex blocks its turn until it gets a reply.
       try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
       this.eventQueue.push({ type: "agent.error", message: `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.` });
       return;

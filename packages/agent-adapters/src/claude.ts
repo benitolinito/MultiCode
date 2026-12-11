@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, readlink, realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -32,6 +32,7 @@ import type {
 } from "@multicode/protocol";
 import { planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { AgentPolicy, type AgentPolicyOptions } from "./policy.js";
 import { redactSecrets } from "./redact.js";
 
 type JsonObject = Record<string, unknown>;
@@ -127,6 +128,8 @@ export interface ClaudeAgentAdapterOptions {
    * errors. None of it is ever sent to the room. Without one, notices go to stderr.
    */
   onDiagnostic?: AgentDiagnosticSink;
+  /** Host paths and repository facts for the agent policy. Defaults keep only `~/.multicode` off limits. */
+  policy?: AgentPolicyOptions;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -391,43 +394,18 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
 
-/** As many links as the kernel follows before ELOOP. */
-const maximumSymlinkHops = 40;
-
 /**
- * The real path of `target`, or of its nearest existing ancestor when it does
- * not exist yet. A dangling symlink is followed to where a write through it
- * would land, so a link to a missing file outside the workspace still escapes.
+ * Refuses a file tool call whose paths leave the workspace or touch
+ * MultiCode's data, a host-control path or a credential store. A thin wrapper
+ * over AgentPolicy, kept for existing callers; pass `policy` to reuse one.
  */
-async function nearestExistingRealpath(target: string, hops = 0): Promise<string> {
-  let current = target;
-  while (true) {
-    let entry: Awaited<ReturnType<typeof lstat>>;
-    try { entry = await lstat(current); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-      const parent = path.dirname(current);
-      if (parent === current) throw new Error(`No existing parent for ${target}`);
-      current = parent;
-      continue;
-    }
-    try { return await realpath(current); }
-    catch (error) {
-      if (!entry.isSymbolicLink() || hops >= maximumSymlinkHops) throw error;
-      const destination = path.resolve(await realpath(path.dirname(current)), await readlink(current));
-      return nearestExistingRealpath(destination, hops + 1);
-    }
-  }
-}
-
-export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject): Promise<void> {
-  const root = await realpath(cwd);
-  for (const candidate of candidatePaths(toolName, input)) {
-    const target = path.resolve(root, candidate);
-    const existing = await nearestExistingRealpath(target);
-    const relative = path.relative(root, existing);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error(`${toolName} path escapes the agent worktree`);
+export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject, policy?: AgentPolicy): Promise<void> {
+  const candidates = candidatePaths(toolName, input);
+  if (candidates.length === 0) return;
+  const active = policy ?? await AgentPolicy.create({ workspace: cwd });
+  for (const candidate of candidates) {
+    const verdict = await active.evaluate({ operation: "write", path: candidate });
+    if (verdict.decision === "deny") throw new Error(`${toolName} ${verdict.message ?? "path is not allowed"}`);
   }
 }
 
@@ -463,6 +441,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly pendingSteers: string[] = [];
   private stopped = false;
   private cwd = "";
+  private policy: AgentPolicy | undefined;
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
@@ -477,6 +456,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
+    this.policy = await AgentPolicy.create({ ...this.options.policy, workspace: this.cwd });
     const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
@@ -485,7 +465,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
       try {
-        await assertToolPathsWithinWorkspace(this.cwd, hookInput.tool_name, object(hookInput.tool_input) ?? {});
+        await assertToolPathsWithinWorkspace(this.cwd, hookInput.tool_name, object(hookInput.tool_input) ?? {}, this.policy);
         return {};
       } catch (error) {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) } };
@@ -765,7 +745,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
-    try { await assertToolPathsWithinWorkspace(this.cwd, toolName, input); }
+    try { await assertToolPathsWithinWorkspace(this.cwd, toolName, input, this.policy); }
     catch (error) { return { behavior: "deny", message: error instanceof Error ? error.message : String(error) }; }
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
     if (["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: input };
