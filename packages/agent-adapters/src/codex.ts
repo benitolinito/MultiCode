@@ -254,6 +254,7 @@ export const handledNotifications = [
   "item/started",
   "item/completed",
   "thread/tokenUsage/updated",
+  "serverRequest/resolved",
 ] as const satisfies readonly ServerNotification["method"][];
 
 export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | undefined {
@@ -1046,6 +1047,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const tail = this.stderrTail(10);
       this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
     }
+    this.withdrawApprovals("Codex exited");
     this.eventQueue.push({ type: "agent.exited", exitCode, signal });
     this.fail(new Error(exited));
     this.eventQueue.close();
@@ -1103,7 +1105,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
 
-    if (message.method === "turn/completed") this.activeTurnId = undefined;
+    if (message.method === "serverRequest/resolved") {
+      // Codex no longer needs an answer. When the id is gone, resolveApproval already settled it.
+      const requestId = object(message.params)?.requestId;
+      if ((typeof requestId === "string" || typeof requestId === "number") && this.pendingApprovals.has(requestId)) {
+        this.withdrawApprovals("Codex withdrew the request", (id) => id === requestId);
+      }
+      return;
+    }
+    if (message.method === "turn/completed") {
+      this.activeTurnId = undefined;
+      // Backstop for Codex builds that do not send serverRequest/resolved.
+      const completedTurnId = string(object(object(message.params)?.turn)?.id);
+      this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => !approval.params.turnId || String(approval.params.turnId) === completedTurnId);
+    }
     if (message.method === "turn/started" && this.turnStartWaiter) {
       const turnId = string(object(object(message.params)?.turn)?.id);
       if (turnId) {
@@ -1171,6 +1186,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private fail(error: Error): void {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    this.pendingApprovals.clear();
+    this.withdrawApprovals(error.message);
+  }
+
+  /**
+   * Drops the open approvals that match, telling the room each was withdrawn.
+   * No reply goes to Codex: it abandoned the request, or is gone.
+   */
+  private withdrawApprovals(reason: string, match: (id: string | number, approval: PendingApproval) => boolean = () => true): void {
+    for (const [requestId, approval] of this.pendingApprovals) {
+      if (!match(requestId, approval)) continue;
+      this.pendingApprovals.delete(requestId);
+      this.eventQueue.push({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason });
+    }
   }
 }

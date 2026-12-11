@@ -98,6 +98,68 @@ describe("normalizeCodexMessage", () => {
     await adapter.stop();
   });
 
+  describe("withdrawing approvals nobody answered", () => {
+    const approval = (id: number, turnId = "turn_1") => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId, command: "npm test" } });
+
+    it("marks an approval withdrawn when Codex resolves it itself, and refuses a late answer", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(91));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 91 } });
+      await fake.flush();
+      await expect(adapter.resolveApproval(91, "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type.startsWith("approval."))).toEqual([
+        expect.objectContaining({ type: "approval.requested", requestId: 91 }),
+        { type: "approval.resolved", requestId: 91, decision: "cancel", withdrawn: true, reason: "Codex withdrew the request" },
+      ]);
+    });
+
+    it("reports an answered approval once when Codex then confirms it resolved", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(92));
+      await fake.flush();
+      await adapter.resolveApproval(92, "accept");
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 92 } });
+      await fake.flush();
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: 92, decision: "accept" }]);
+    });
+
+    it("withdraws the turn's open approvals before reporting the turn completed", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(93));
+      fake.send(approval(94, "turn_2"));
+      fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+      await adapter.stop();
+      const events = (await drain(adapter)).filter((event) => event.type.startsWith("approval.") || event.type === "turn.completed");
+      expect(events.map((event) => [event.type, "requestId" in event ? event.requestId : undefined])).toEqual([
+        ["approval.requested", 93],
+        ["approval.requested", 94],
+        ["approval.resolved", 93],
+        ["turn.completed", undefined],
+        // Another turn's request stayed open until Codex exited.
+        ["approval.resolved", 94],
+      ]);
+      expect(events[2]).toMatchObject({ withdrawn: true, reason: "Turn ended before the request was answered" });
+      expect(events[4]).toMatchObject({ withdrawn: true, reason: "Codex exited" });
+    });
+
+    it("withdraws open approvals before reporting that Codex exited", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(95));
+      await fake.flush();
+      fake.exit(1);
+      const events = await drain(adapter);
+      expect(events.map((event) => event.type)).toEqual(["agent.started", "approval.requested", "agent.error", "approval.resolved", "agent.exited"]);
+      expect(events[3]).toEqual({ type: "approval.resolved", requestId: 95, decision: "cancel", withdrawn: true, reason: "Codex exited" });
+    });
+  });
+
   it("answers a permissions request with a grant, not a decision", async () => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake);

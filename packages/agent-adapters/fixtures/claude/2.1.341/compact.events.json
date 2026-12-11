@@ -1,0 +1,62 @@
+[
+  {
+    "type": "agent.started",
+    "threadId": "<thread#1>"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "po"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "ng"
+  },
+  {
+    "type": "agent.message.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "pong"
+  },
+  {
+    "type": "turn.usage",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "tokens": 14,
+    "costUsd": 0.0012
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "status": "completed"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>"
+  },
+  {
+    "type": "context.usage",
+    "threadId": "<thread#1>",
+    "usedTokens": 1200,
+    "windowTokens": 200000
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "status": "completed"
+  }
+]

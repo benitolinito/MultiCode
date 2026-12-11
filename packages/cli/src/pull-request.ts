@@ -1,9 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { isSensitiveWorkspacePath } from "@multicode/protocol";
+import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, git as workspaceGit, hardenedGitEnv } from "@multicode/workspace";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
 
 export interface PullRequestOptions {
@@ -28,24 +25,26 @@ export interface PullRequestResult {
   note?: string;
 }
 
-interface RunResult { stdout: string; stderr: string }
-
-function run(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<RunResult> {
+/** Runs the GitHub CLI, passing MultiCode's git overrides to the git it runs. */
+function gh(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...env } }, (error, stdout, stderr) => {
+    execFile("gh", args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv() } }, (error, stdout, stderr) => {
       if (error) {
         const detail = stderr.trim() || stdout.trim() || error.message;
         reject(Object.assign(new Error(detail), { code: (error as NodeJS.ErrnoException).code }));
         return;
       }
-      resolve({ stdout, stderr });
+      resolve(stdout);
     });
   });
 }
 
-const git = async (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => (await run("git", args, cwd, env)).stdout.trim();
-/** Untrimmed output, for `-z` lists whose first path may begin with whitespace. */
-const gitRaw = async (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => (await run("git", args, cwd, env)).stdout;
+/** Git through the workspace helpers, with git's own message as the error. */
+const git = (cwd: string, args: string[]) => workspaceGit(cwd, args).catch((error: unknown) => {
+  if (error instanceof GitConfigChangedError) throw error;
+  const value = error as { stderr?: unknown; message?: unknown };
+  throw new Error((typeof value.stderr === "string" && value.stderr.trim()) || String(value.message));
+});
 const gitOptional = (cwd: string, args: string[]) => git(cwd, args).catch(() => "");
 
 function oneLine(text: string, max: number): string {
@@ -126,51 +125,42 @@ async function remoteAndBase(cwd: string): Promise<{ remote: string; base: strin
 export async function openPullRequest(options: PullRequestOptions): Promise<PullRequestResult> {
   const root = await git(options.cwd, ["rev-parse", "--show-toplevel"]);
   const head = await git(root, ["rev-parse", "HEAD"]);
-  const temporary = await mkdtemp(path.join(tmpdir(), "multicode-pr-"));
-  const env = { GIT_INDEX_FILE: path.join(temporary, "index") };
+  // The same egress filter as room checkpoints, but a pull request never takes a sensitive file, consented or not.
+  const filter = egressTreeFilter({ point: "pull-request", consent: { sharedSensitive: new Set() }, reference: head });
+  const tree = await filter(root, await captureWorkspaceTree(root));
+  const numstat = await git(root, gitDiffArgs(["--numstat", head, tree]));
+  const stats = { files: 0, additions: 0, deletions: 0 };
+  for (const line of numstat.split("\n").filter(Boolean)) {
+    const [added, deleted] = line.split("\t");
+    stats.files += 1;
+    stats.additions += Number(added) || 0;
+    stats.deletions += Number(deleted) || 0;
+  }
+  if (!stats.files) throw new Error("There are no changes to put in a pull request yet.");
+
+  const title = pullRequestTitle(options.prompts, options.title);
+  const body = pullRequestBody(options.prompts, stats);
+  const selfEmail = await gitOptional(root, ["config", "user.email"]);
+  const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
+  const message = [title, `Prompts from a MultiCode room by ${[...new Set(options.prompts.map((prompt) => prompt.name))].join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
+  const commit = await git(root, ["commit-tree", tree, "-p", head, ...message.flatMap((paragraph) => ["-m", paragraph])]).catch((error: Error) => {
+    throw new Error(/user\.(email|name)|identity/i.test(error.message) ? "Set your git name and email (git config user.name / user.email) before opening a pull request." : error.message);
+  });
+
+  const { remote, base } = await remoteAndBase(root);
+  const branch = `multicode/${slugify(title)}-${randomBytes(3).toString("hex")}`;
+  await git(root, ["push", "--quiet", remote, `${commit}:refs/heads/${branch}`]);
+  const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
+  const result: PullRequestResult = { branch, base, ...stats };
+  const manual = compareUrl(remoteUrl, base, branch);
+
   try {
-    await git(root, ["read-tree", head], env);
-    await git(root, ["add", "-A", "--", "."], env);
-    const changed = (await gitRaw(root, ["diff", "--cached", "--name-only", "-z", head], env)).split("\0").filter(Boolean);
-    const sensitive = changed.filter(isSensitiveWorkspacePath);
-    if (sensitive.length) await git(root, ["reset", "-q", head, "--", ...sensitive], env);
-    const numstat = await git(root, ["diff", "--cached", "--numstat", head], env);
-    const stats = { files: 0, additions: 0, deletions: 0 };
-    for (const line of numstat.split("\n").filter(Boolean)) {
-      const [added, deleted] = line.split("\t");
-      stats.files += 1;
-      stats.additions += Number(added) || 0;
-      stats.deletions += Number(deleted) || 0;
-    }
-    if (!stats.files) throw new Error("There are no changes to put in a pull request yet.");
-
-    const tree = await git(root, ["write-tree"], env);
-    const title = pullRequestTitle(options.prompts, options.title);
-    const body = pullRequestBody(options.prompts, stats);
-    const selfEmail = await gitOptional(root, ["config", "user.email"]);
-    const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
-    const message = [title, `Prompts from a MultiCode room by ${[...new Set(options.prompts.map((prompt) => prompt.name))].join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
-    const commit = await git(root, ["commit-tree", tree, "-p", head, ...message.flatMap((paragraph) => ["-m", paragraph])]).catch((error: Error) => {
-      throw new Error(/user\.(email|name)|identity/i.test(error.message) ? "Set your git name and email (git config user.name / user.email) before opening a pull request." : error.message);
-    });
-
-    const { remote, base } = await remoteAndBase(root);
-    const branch = `multicode/${slugify(title)}-${randomBytes(3).toString("hex")}`;
-    await git(root, ["push", "--quiet", remote, `${commit}:refs/heads/${branch}`]);
-    const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
-    const result: PullRequestResult = { branch, base, ...stats };
-    const manual = compareUrl(remoteUrl, base, branch);
-
-    try {
-      const created = await run("gh", ["pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body, ...(options.draft === false ? [] : ["--draft"])], root);
-      const url = created.stdout.trim().split("\n").reverse().find((line) => /^https?:\/\//.test(line.trim()));
-      if (url) return { ...result, url: url.trim() };
-      return { ...result, ...(manual ? { compareUrl: manual } : {}), note: "The GitHub CLI did not return a pull request URL." };
-    } catch (error) {
-      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-      return { ...result, ...(manual ? { compareUrl: manual } : {}), note: missing ? "Install the GitHub CLI (gh) to open pull requests automatically." : `The GitHub CLI could not open the pull request: ${(error as Error).message}` };
-    }
-  } finally {
-    await rm(temporary, { recursive: true, force: true });
+    const created = await gh(["pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body, ...(options.draft === false ? [] : ["--draft"])], root);
+    const url = created.trim().split("\n").reverse().find((line) => /^https?:\/\//.test(line.trim()));
+    if (url) return { ...result, url: url.trim() };
+    return { ...result, ...(manual ? { compareUrl: manual } : {}), note: "The GitHub CLI did not return a pull request URL." };
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    return { ...result, ...(manual ? { compareUrl: manual } : {}), note: missing ? "Install the GitHub CLI (gh) to open pull requests automatically." : `The GitHub CLI could not open the pull request: ${(error as Error).message}` };
   }
 }

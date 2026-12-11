@@ -134,9 +134,6 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     ]),
   },
   knownGaps: new Set<ContractCase>([
-    // Codex ignores serverRequest/resolved, so an approval Codex withdraws on interrupt is never resolved
-    // (approvals:adapter-self-cancel).
-    "approval-cancelled-by-interrupt",
     // When Codex exits mid-turn the adapter emits agent.exited with no turn.completed, so the turn stays open
     // (codex-parity-status / host-engine).
     "exit-mid-turn",
@@ -262,11 +259,6 @@ const claudeHarness: AdapterContractHarness<ClaudeTimeline> = {
       closeCall,
     ]),
   },
-  knownGaps: new Set<ContractCase>([
-    // Interrupting denies a pending permission silently (cancelPending pushes no approval.resolved), so the
-    // room's approval stays open (approvals:adapter-self-cancel).
-    "approval-cancelled-by-interrupt",
-  ]),
 };
 
 describeAdapterContract(codexHarness);

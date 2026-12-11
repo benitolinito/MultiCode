@@ -124,10 +124,17 @@ export type AgentEvent =
   /** The agent's task checklist for this turn (Claude's todo list, Codex's plan), replaced whole on every update. */
   | { type: "plan.updated"; threadId: string; turnId: string; items: AgentPlanItem[]; explanation?: string }
   | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown> }
-  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision }
+  /**
+   * `withdrawn` means no person decided: the agent or adapter abandoned the
+   * request (turn ended, redirected, interrupted, process exited, or the agent
+   * withdrew it). `decision` is always "cancel" when withdrawn; `reason` is
+   * display text only.
+   */
+  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }
   | { type: "input.answered"; requestId: string; answers: AgentInputAnswers }
-  | { type: "input.cancelled"; requestId: string; reason?: string }
+  /** `withdrawn` has the same meaning as on approval.resolved. */
+  | { type: "input.cancelled"; requestId: string; reason?: string; withdrawn?: true }
   | { type: "agent.error"; message: string }
   | { type: "agent.exited"; exitCode: number | null; signal: string | null }
   /** The turn an undo would revert next (newest first), and whose prompt it ran; null when there is none. */

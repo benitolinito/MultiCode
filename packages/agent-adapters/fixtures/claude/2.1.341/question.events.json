@@ -1,0 +1,107 @@
+[
+  {
+    "type": "agent.started",
+    "threadId": "<thread#1>"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>"
+  },
+  {
+    "type": "tool.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "toolName": "AskUserQuestion",
+    "displayName": "Question",
+    "summary": "Question",
+    "preview": {
+      "questions": [
+        {
+          "question": "Do you prefer tabs or spaces?",
+          "header": "Indentation",
+          "options": [
+            {
+              "label": "Tabs",
+              "description": "Indent with tabs"
+            },
+            {
+              "label": "Spaces",
+              "description": "Indent with spaces"
+            }
+          ],
+          "multiSelect": false
+        }
+      ]
+    }
+  },
+  {
+    "type": "input.requested",
+    "requestId": "<request#1>",
+    "toolUseId": "<toolUse#1>",
+    "questions": [
+      {
+        "id": "<request#1>:0",
+        "header": "Indentation",
+        "question": "Do you prefer tabs or spaces?",
+        "options": [
+          {
+            "label": "Tabs",
+            "description": "Indent with tabs"
+          },
+          {
+            "label": "Spaces",
+            "description": "Indent with spaces"
+          }
+        ],
+        "multiSelect": false,
+        "allowFreeform": true
+      }
+    ]
+  },
+  {
+    "type": "input.answered",
+    "requestId": "<request#1>",
+    "answers": {
+      "perm_q:0": "Tabs"
+    }
+  },
+  {
+    "type": "tool.output",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "User answered: Tabs"
+  },
+  {
+    "type": "tool.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "toolName": "AskUserQuestion",
+    "displayName": "Question",
+    "status": "completed",
+    "output": "User answered: Tabs"
+  },
+  {
+    "type": "agent.message.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#2>",
+    "text": "Tabs"
+  },
+  {
+    "type": "turn.usage",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "tokens": 31,
+    "costUsd": 0.002
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "status": "completed"
+  }
+]

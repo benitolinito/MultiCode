@@ -322,10 +322,119 @@ describe("ClaudeAgentAdapter", () => {
 
     const controller = new AbortController();
     const aborted = canUseTool?.("Write", { file_path: "three.txt" }, { signal: controller.signal, toolUseID: "tool-3", requestId: "request-3" });
-    await eventIterator.next(); controller.abort();
+    const later: AgentEvent[] = [];
+    for (let index = 0; index < 3; index += 1) later.push((await eventIterator.next()).value as AgentEvent);
+    controller.abort();
     await expect(aborted).resolves.toMatchObject({ behavior: "deny", message: "Permission request aborted" });
+    later.push((await eventIterator.next()).value as AgentEvent);
+    expect(later).toEqual([
+      { type: "approval.resolved", requestId: "request-2", decision: "decline" },
+      { type: "approval.resolved", requestId: "request-1", decision: "accept" },
+      expect.objectContaining({ type: "approval.requested", requestId: "request-3" }),
+      { type: "approval.resolved", requestId: "request-3", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" },
+    ]);
     await expect(adapter.resolveApproval("request-3", "accept")).rejects.toThrow(/no longer pending/);
     await adapter.stop();
+  });
+
+  describe("withdrawing requests nobody answered", () => {
+    async function started(name: string, query = new FakeQuery()) {
+      const fake = fakeQueryFactory(query);
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)) });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      const canUseTool = fake.options().canUseTool;
+      if (!canUseTool) throw new Error("canUseTool was not passed to the SDK");
+      const ask = (requestId: string, signal = new AbortController().signal, toolName = "Write", input: Record<string, unknown> = { file_path: `${requestId}.txt` }) =>
+        canUseTool(toolName, input, { signal, toolUseID: `tool-${requestId}`, requestId });
+      return { fake, adapter, events, ask };
+    }
+
+    it("marks a steered-away approval withdrawn before any later event", async () => {
+      const { fake, adapter, events, ask } = await started("withdraw-steer");
+      await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000101", text: "Build" }); await events.next();
+      const pending = ask("steer-request");
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "steer-request" } });
+      await adapter.steer({ promptId: "steer", text: "Do it differently" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.resolved", requestId: "steer-request", decision: "cancel", withdrawn: true, reason: expect.stringMatching(/redirected/) } });
+      await expect(pending).resolves.toMatchObject({ behavior: "deny" });
+      await expect(adapter.resolveApproval("steer-request", "accept")).rejects.toThrow(/no longer pending/);
+      expect(fake.query.interrupts).toBe(1);
+      await adapter.stop();
+    });
+
+    it("reports one withdrawal when the SDK aborts the request during an interrupt", async () => {
+      const query = new FakeQuery();
+      const controller = new AbortController();
+      query.interrupt = async () => { query.interrupts += 1; controller.abort(); };
+      const { adapter, events, ask } = await started("withdraw-interrupt", query);
+      await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000102", text: "Build" }); await events.next();
+      void ask("interrupt-request", controller.signal);
+      await events.next();
+      await adapter.interrupt();
+      query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
+      const seen: AgentEvent[] = [];
+      while (!seen.some((event) => event.type === "turn.completed")) seen.push((await events.next()).value as AgentEvent);
+      expect(seen.filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "interrupt-request", decision: "cancel", withdrawn: true, reason: "Turn interrupted" }]);
+      expect(seen.at(-1)).toMatchObject({ type: "turn.completed", status: "interrupted" });
+      await adapter.stop();
+    });
+
+    it("reports Claude's own abort of an announced request, and stays silent for one aborted before it was asked", async () => {
+      const { adapter, events, ask } = await started("withdraw-abort");
+      const controller = new AbortController();
+      const announced = ask("abort-request", controller.signal);
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "abort-request" } });
+      controller.abort();
+      await expect(announced).resolves.toMatchObject({ behavior: "deny" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.resolved", requestId: "abort-request", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" } });
+
+      await expect(ask("early-request", AbortSignal.abort())).resolves.toMatchObject({ behavior: "deny" });
+      await adapter.stop();
+      const rest: AgentEvent[] = [];
+      for (let next = await events.next(); !next.done; next = await events.next()) rest.push(next.value);
+      expect(rest.some((event) => "requestId" in event && event.requestId === "early-request")).toBe(false);
+    });
+
+    it("settles open requests before the turn and process end when Claude exits", async () => {
+      const query = new FakeQuery();
+      const { adapter, events, ask } = await started("withdraw-exit", query);
+      const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000103", text: "Build" });
+      void ask("exit-request");
+      const seen: AgentEvent[] = [];
+      seen.push((await events.next()).value as AgentEvent, (await events.next()).value as AgentEvent);
+      query.end();
+      for (let next = await events.next(); !next.done; next = await events.next()) seen.push(next.value);
+      expect(seen.map((event) => event.type)).toEqual(["turn.started", "approval.requested", "approval.resolved", "turn.completed", "agent.exited"]);
+      expect(seen[2]).toMatchObject({ requestId: "exit-request", withdrawn: true, reason: "Claude process exited" });
+      expect(seen[3]).toMatchObject({ turnId, status: "process-exited" });
+      await adapter.stop();
+    });
+
+    it("marks an aborted question withdrawn", async () => {
+      const { adapter, events, ask } = await started("withdraw-question");
+      const controller = new AbortController();
+      const response = ask("question-request", controller.signal, "AskUserQuestion", { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "Minimal" }], multiSelect: false }] });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "input.requested", requestId: "question-request" } });
+      controller.abort();
+      await expect(response).resolves.toMatchObject({ behavior: "deny" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "input.cancelled", requestId: "question-request", withdrawn: true, reason: "Claude withdrew the question" } });
+      await expect(adapter.resolveInput("question-request", null)).rejects.toThrow(/no longer pending/);
+      await adapter.stop();
+    });
+
+    it("settles open requests on stop before the stream ends, and ignores aborts after it", async () => {
+      const { adapter, events, ask } = await started("withdraw-stop");
+      const controller = new AbortController();
+      void ask("stop-request", controller.signal);
+      await events.next();
+      await expect(adapter.stop()).resolves.toBeUndefined();
+      expect(() => controller.abort()).not.toThrow();
+      const rest: AgentEvent[] = [];
+      for (let next = await events.next(); !next.done; next = await events.next()) rest.push(next.value);
+      expect(rest).toEqual([{ type: "approval.resolved", requestId: "stop-request", decision: "cancel", withdrawn: true, reason: "Claude adapter stopped" }]);
+    });
   });
 
   it("redacts credentials from failures and reports requested interruption without a spurious error", async () => {

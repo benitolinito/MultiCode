@@ -8,7 +8,7 @@ import * as vscode from "vscode";
 import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
 import { hostApprovalCliArgs } from "./approval.js";
 import { MultiCodeChatView } from "./chat-view.js";
-import { MultiCodeCli, type AgentCredentials } from "./cli.js";
+import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge } from "./collaboration.js";
 import { inviteShareText } from "./invite.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
@@ -135,8 +135,7 @@ class MultiCodeController implements vscode.Disposable {
     const selection = await vscode.window.showQuickPick(providers, { placeHolder: "Choose the coding agent for this room", ignoreFocusOut: true });
     if (!selection) return;
     this.agentProvider = selection.provider;
-    const providerExecutable = config.get<string>(selection.provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
-    const launch = await this.signIn.prepareHost(selection.provider, providerExecutable);
+    const launch = await this.signIn.prepareHost(selection.provider, agentExecutable(selection.provider));
     if (!launch) return;
     const args = this.hostArguments(selection.provider, launch.claudeAuth);
     if (this.context.workspaceState.get<boolean>(conversationKey(selection.provider, cwd))) {
@@ -166,7 +165,7 @@ class MultiCodeController implements vscode.Disposable {
       if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
     }
-    const providerExecutable = config.get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
+    const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     const relay = config.get<string>("relayUrl")?.trim();
     if (relay) args.push("--relay", relay);
@@ -194,8 +193,7 @@ class MultiCodeController implements vscode.Disposable {
       if (choice !== "Resume Room" || this.process) return;
     }
     const provider = handoff.provider ?? "codex";
-    const executable = vscode.workspace.getConfiguration("multicode").get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
-    const launch = await this.signIn.prepareHost(provider, executable);
+    const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch || this.process) return;
     this.agentProvider = provider;
     this.roomCode = undefined;
@@ -610,7 +608,7 @@ class MultiCodeController implements vscode.Disposable {
     const { args: authArgs, credentials } = await this.signIn.doctorLaunch(provider);
     this.output.appendLine(`$ multicode doctor --agent ${provider}\n`);
     const command = this.cli.command();
-    const configuredExecutable = vscode.workspace.getConfiguration("multicode").get<string>(provider === "claude" ? "claudeExecutable" : "codexExecutable")?.trim();
+    const configuredExecutable = agentExecutable(provider);
     const child = spawn(command.executable, [...command.prefixArgs, "doctor", "--agent", provider, ...authArgs, ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : [])], { cwd, env: this.cli.environment(credentials) });
     child.stdout.on("data", (data: Buffer) => this.output.append(data.toString()));
     child.stderr.on("data", (data: Buffer) => this.output.append(data.toString()));
@@ -947,6 +945,7 @@ export function activate(context: vscode.ExtensionContext): void {
   void controller.signIn.migrateClaudeAuthentication().catch((error: unknown) => {
     void vscode.window.showWarningMessage(`MultiCode could not migrate Claude authentication settings: ${error instanceof Error ? error.message : String(error)}`);
   });
+  void noticeWorkspaceExecutables(context.globalState).catch(() => undefined);
   void controller.restoreWorkspaceSession().catch((error: unknown) => {
     void vscode.window.showWarningMessage(`MultiCode could not restore this room connection: ${error instanceof Error ? error.message : String(error)}`);
   });

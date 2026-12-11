@@ -1,0 +1,72 @@
+[
+  {
+    "type": "agent.started",
+    "threadId": "<thread#1>"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "po"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "ng"
+  },
+  {
+    "type": "agent.message.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "pong"
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "status": "completed"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>"
+  },
+  {
+    "type": "tool.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "itemId": "<item#2>",
+    "toolName": "compact",
+    "displayName": "Compact",
+    "summary": "Summarizing the conversation to free context"
+  },
+  {
+    "type": "tool.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "itemId": "<item#2>",
+    "toolName": "compact",
+    "displayName": "Compact",
+    "status": "completed"
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "status": "completed"
+  },
+  {
+    "type": "agent.exited",
+    "exitCode": null,
+    "signal": "SIGTERM"
+  }
+]

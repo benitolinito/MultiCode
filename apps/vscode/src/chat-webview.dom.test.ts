@@ -458,6 +458,7 @@ describe("connected room", () => {
     expect(text($(".people-foot"))).toBe("The host decides who can prompt and review.");
     expect(byId("copy").hidden).toBe(true);
     expect(byId("stop").getAttribute("aria-label")).toBe("Leave room");
+    expect(byId<HTMLSelectElement>("agentMode").title).toBe("Ask before every edit and command (the host sets this)");
   });
 });
 
@@ -523,6 +524,7 @@ describe("composer", () => {
     const mode = byId<HTMLSelectElement>("agentMode");
     expect(mode.value).toBe("ask");
     expect(mode.disabled).toBe(false);
+    expect(mode.title).toBe("Ask before every edit and command");
     await choose(mode, "plan");
     expect(m.actions.setAgentMode).toHaveBeenCalledWith("plan");
     expect(vscodeMock.showErrorMessage).toHaveBeenCalledWith("MultiCode: mode failed");

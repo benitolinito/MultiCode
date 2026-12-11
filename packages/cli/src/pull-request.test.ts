@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -80,6 +80,29 @@ describe("pull requests from a room", () => {
     expect(message).not.toContain("ADA@example.com");
     expect(await git(remote, "log", "-1", "--format=%an <%ae>", result.branch)).toBe("Ada Lovelace <ada@example.com>");
     expect(await readFile(path.join(work, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+
+  it("keeps a consented, tracked .env out of the pull request and runs no repository hooks", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, ".env"), "SHARED=1\n");
+    await git(work, "add", ".env");
+    await git(work, "commit", "-qm", "Shared env");
+    await git(work, "push", "-q", "origin", "main");
+    const marker = path.join(path.dirname(work), "hook-ran");
+    for (const hook of ["pre-push", "post-index-change", "reference-transaction"]) {
+      await writeFile(path.join(work, ".git", "hooks", hook), `#!/bin/sh\ntouch '${marker}'\n`);
+      await chmod(path.join(work, ".git", "hooks", hook), 0o755);
+    }
+    await writeFile(path.join(work, ".env"), "SHARED=2\n");
+    await writeFile(path.join(work, ".env.local"), "SECRET=1\n");
+    await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a + b;\n");
+    vi.stubEnv("PATH", path.dirname(await git(work, "--exec-path")) + path.delimiter + "/usr/bin" + path.delimiter + "/bin");
+
+    const result = await openPullRequest({ cwd: work, prompts });
+    expect(result).toMatchObject({ files: 1 });
+    expect((await git(remote, "ls-tree", "-r", "--name-only", result.branch)).split("\n").sort()).toEqual([".env", "math.js"]);
+    expect(await git(remote, "show", `${result.branch}:.env`)).toBe("SHARED=1");
+    await expect(access(marker)).rejects.toThrow();
   });
 
   it("refuses when there is nothing to propose", async () => {

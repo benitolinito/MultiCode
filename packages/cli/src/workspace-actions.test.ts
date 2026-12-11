@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
@@ -129,6 +129,11 @@ describe("TurnHistory", () => {
     expect(await staged(root)).toEqual(["b.txt"]);
     await expect(turns.apply({ action: "revert-file", path: "../outside.txt" }, "Ben")).rejects.toThrow();
     await expect(turns.apply({ action: "accept-file", path: ".env" }, "Ben")).rejects.toThrow(/sensitive/);
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-actions-outside-"));
+    repositories.push(outside);
+    await symlink(outside, path.join(root, "out"));
+    await writeFile(path.join(outside, "x.txt"), "x\n");
+    await expect(turns.apply({ action: "accept-file", path: "out/x.txt" }, "Ben")).rejects.toThrow(/escapes/);
   });
 });
 
@@ -143,6 +148,29 @@ describe("expandFileMentions", () => {
     expect(expanded).not.toContain("SECRET");
     expect(expanded).not.toContain("example.com\">");
     expect(await expandFileMentions(root, "no mentions here")).toBe("no mentions here");
+  });
+
+  it("does not follow links out of the workspace or into git data and sensitive files", async () => {
+    const root = await repository();
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-actions-outside-"));
+    repositories.push(outside);
+    await writeFile(path.join(outside, "room-state.json"), "REVIEWER_SECRET\n");
+    await writeFile(path.join(root, ".env"), "SECRET=1\n");
+    await symlink(path.join(outside, "room-state.json"), path.join(root, "link"));
+    await symlink(".env", path.join(root, "notes.txt"));
+    await symlink(".git/config", path.join(root, "config-link"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const expanded = await expandFileMentions(root, "Read @link, @.git/config, @config-link, @notes.txt and @a.txt");
+      expect(expanded).toContain('<file path="a.txt">\na1\n</file>');
+      expect(expanded).not.toMatch(/REVIEWER_SECRET|SECRET=1|repositoryformatversion/);
+      expect(expanded).not.toMatch(/<file path="(link|\.git\/config|config-link|notes\.txt)"/);
+      // .git/config is refused as a repository path before the policy is asked; the links are reported to the host.
+      const notes = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("Not attaching"));
+      expect(notes.map((line) => /@(\S+):/.exec(line)?.[1]).sort()).toEqual(["config-link", "link", "notes.txt"]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("attaches only the mentioned lines for @file#L10-20, as Claude Code does", async () => {

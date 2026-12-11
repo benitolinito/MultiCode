@@ -1,0 +1,21 @@
+# Gate wave 5 (W05 Fixtures, strict webview types, first behaviour fixes)
+
+- `npm run build && npm run typecheck`: pass on first run.
+- First full `npx vitest run`: 75 files passed, 3 skipped. The two stale `it.fails` known-gap markers would have failed; they were removed before the run (see below).
+- Follow-ups handled here:
+  - packages/agent-adapters/src/contract.test.ts: removed "approval-cancelled-by-interrupt" from the Codex and Claude `knownGaps` (fixed by adapter-self-cancel). The Codex "exit-mid-turn" gap stays.
+  - packages/agent-adapters/src/testing/timeline.ts: `TimelineMeta.synthetic?: boolean` (recorder-and-fixture-hygiene).
+  - apps/vscode/src/chat-webview.dom.test.ts: asserts the agentMode title for host and joiner, which covers the modeTitles rewrite (webview-strict-types).
+  - New packages/cli/src/doctor.test.ts: unit tests for `gitVersionCheck` (git-hardening-and-egress-policy).
+- Final: build + typecheck pass; full suite 76 files passed, 3 skipped; 934 tests passed, 1 expected fail (Codex exit-mid-turn), 28 skipped, 1 todo. `npm run lint` and oxlint: exit 0.
+- Net non-test source lines: +1555/-264.
+- Follow-ups left for their owning tasks:
+  - Delete the old close-code copies: room-client regexes and close/control logic (client-close-handling); `outdatedClientMessage` in relay server and Worker, and the Worker's local close table (relay-close-codes); room-gone regexes in cli room/transports.ts and host.ts (host-close-handling).
+  - Export InMemoryTransport/InProcessParticipant from packages/e2e/src/compat/scenario.ts so capture-room-state.ts can drop its copies.
+  - Optionally export the room-state schema builder so freshness can walk it directly.
+  - claude-player marks unordered calls as played one tick late (replay.test.ts works around it).
+  - apps/vscode/src/extension.ts still runs `git config <key>` directly (read only).
+  - CHANGELOG entries for the final task: machine-scoped executable settings (and Remote settings note); PR push runs no git hooks; textconv/fsmonitor ignored in previews; git config change pauses sharing; unconsented sensitive files withheld from checkpoints, previews and `multicode export`; @mentions through symlinks out of the workspace, to sensitive files or .git are skipped; approvals withdrawn by the agent now settle as withdrawn.
+  - Scrubber nits: literal path replacement has no boundary check; Claude rate_limit_event frames not neutralized.
+- git status checked: no build output, .vsix, .env or secrets; fixtures hold fixed throwaway test identities only, no machine paths.
+- status: committed

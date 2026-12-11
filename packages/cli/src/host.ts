@@ -22,7 +22,8 @@ import {
   newReviewerSecret,
 } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, resumeDirectHostedWorkspace, type DirectHostedWorkspace } from "@multicode/workspace";
-import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, structuredAnswerCommand } from "./agent.js";
+import { AgentPolicy } from "@multicode/agent-adapters";
+import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, structuredAnswerCommand } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
@@ -30,7 +31,7 @@ import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from 
 import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
 import { liveSessionRequest } from "./session-commands.js";
 import { DirectTransport, RelayTransport } from "./room/transports.js";
-import { AgentPreviewWatcher, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -320,6 +321,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   const roomId = code.replace("-", "");
 
   let hosted: DirectHostedWorkspace | undefined;
+  let gitSafety: HostGitSafety | undefined;
   let shutdownTask: Promise<void> | undefined;
   let input: Interface | undefined;
   let cleanupSignals: () => void = () => undefined;
@@ -344,6 +346,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       await release(pausing && resumable);
       if (pausing && resumable) await (relay ?? direct)?.pause();
       else await (relay ?? direct)?.close();
+      // Releasing the checkout must not be blocked by the git config tripwire.
+      gitSafety?.close();
       if (hosted) await closeDirectHostedWorkspace(hosted);
     })();
     return shutdownTask;
@@ -357,18 +361,24 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     if (saved) emitSessionStatus({ kind: "workspace", path: hostedWorkspace.workspacePath, sessionId: hostedWorkspace.roomId });
     const workspacePath = hostedWorkspace.workspacePath;
     const baseCommit = hostedWorkspace.baseCommit;
+    const safety = gitSafety = await HostGitSafety.start(workspacePath, baseCommit);
+    // Mentions and file actions follow the agents' file policy, so a symlink cannot reach outside the workspace.
+    const filePolicy = agentPolicyOptions(workspacePath).then((policy) => AgentPolicy.create({ workspace: workspacePath, ...policy }));
+    filePolicy.catch(() => undefined);
     const secret = saved?.secret ?? roomSecret();
     let reviewerSecret = saved?.reviewerSecret ?? newReviewerSecret();
     const checkpointKey = roomContentKeys(secret, code).checkpoint;
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hostedWorkspace.sessionDirectory });
     const adapter = await adapterFor(options, { roomId });
-    const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation));
+    const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.
     let checkpointSequence = saved ? saved.checkpoint.sequence + 1_000 : 0;
     let checkpointParent = saved?.checkpoint.parent ?? baseCommit;
     let latestSharedCheckpoint: WorkspaceCheckpoint | undefined;
     let publishCheckpoint: (force?: boolean, targetParticipantId?: string) => Promise<void> = async () => { throw new Error("Workspace checkpoints are not ready yet"); };
+    /** Publish, except while the git config tripwire pauses sharing (the host is told once). */
+    const publishUnlessPaused = (force = false) => publishCheckpoint(force).catch((error: unknown) => { if (!safety.pausedBy(error)) throw error; });
     let threadId = resumeAgent?.threadId;
     let boundPort = saved?.transport.kind === "local" ? saved.transport.port : parsePort(options.port);
     const listenHost = saved?.transport.kind === "local" ? saved.transport.listen : options.listen;
@@ -445,12 +455,12 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       ...(saved ? { restore: saved.room } : {}),
       onChange: saveSoon,
       onPrompt: async (prompt) => {
-        await publishCheckpoint();
-        const text = await expandFileMentions(workspacePath, prompt.text);
+        await publishUnlessPaused();
+        const text = await expandFileMentions(workspacePath, prompt.text, await filePolicy.catch(() => undefined));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}) });
       },
-      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await expandFileMentions(workspacePath, prompt.text) }); },
+      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await expandFileMentions(workspacePath, prompt.text, await filePolicy.catch(() => undefined)) }); },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
         try { await applyWorkspaceAction(action, participant.name); } catch (error) {
@@ -510,7 +520,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
 
     const previewWatcher = new AgentPreviewWatcher(workspacePath, async (turnId, revision, diff) => {
       room.publishCollaborationEvent(authority.previewEvent(turnId, revision, diff));
-    });
+    }, { consent: safety.consent, handled: (error) => safety.pausedBy(error) });
     publishCheckpoint = serializeWorkspaceCheckpointPublisher(async (force = false, targetParticipantId?: string): Promise<void> => {
       if (targetParticipantId) {
         if (!latestSharedCheckpoint) throw new Error("No workspace checkpoint is available yet");
@@ -518,7 +528,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         return;
       }
       const published = await authority.withWorkspaceLock(async () => {
-        const checkpoint = await createWorkspaceCheckpoint({ cwd: workspacePath, roomId, sequence: checkpointSequence + 1, baseCommit, parentCommit: checkpointParent, force });
+        const checkpoint = await createWorkspaceCheckpoint({ cwd: workspacePath, roomId, sequence: checkpointSequence + 1, baseCommit, parentCommit: checkpointParent, force, filterTree: safety.checkpointFilter });
+        safety.resumed();
         if (!checkpoint) return undefined;
         checkpointSequence = checkpoint.sequence;
         checkpointParent = checkpoint.commit;
@@ -529,7 +540,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       latestSharedCheckpoint = published;
       room.publishWorkspaceCheckpoint(published);
     });
-    const workspaceWatcher = new HostWorkspaceWatcher(workspacePath, () => publishCheckpoint());
+    const workspaceWatcher = new HostWorkspaceWatcher(workspacePath, () => publishUnlessPaused());
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     release = async (pausing) => {
       if (heartbeat) clearInterval(heartbeat);
@@ -552,9 +563,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         if (event.type === "approval.resolved" && agentModeChanged(adapter)) publishConfig();
         if (event.type === "turn.completed") {
           // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
-          const warn = (error: unknown) => console.error(err.warning(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`));
+          const warn = (error: unknown) => { if (!safety.pausedBy(error)) console.error(err.warning(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`)); };
           await turns.turnCompleted(event.turnId).then(() => publishCheckpoint()).catch(warn);
-          await readWorkspaceDiff(workspacePath, event.turnId).then((diff) => room.publishWorkspaceDiff(diff)).catch(warn);
+          await readWorkspaceDiff(workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warn);
         } else if (event.type === "command.exited") previewWatcher.reconcileNow();
         room.publishAgentEvent(event);
         if (event.type === "turn.completed") publishUndoTarget();
@@ -593,7 +604,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     if (saved) publishUndoTarget();
     if (!uiEventsEnabled()) console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(startedThread)}`));
     previewWatcher.start();
-    await publishCheckpoint(true);
+    await publishUnlessPaused(true);
     workspaceWatcher.start();
 
     if (direct) boundPort = (await direct.listen({ host: listenHost, port: boundPort })).port;

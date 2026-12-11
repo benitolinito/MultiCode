@@ -154,6 +154,8 @@ class AsyncPushQueue<T> implements AsyncIterable<T> {
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
 
+  get isClosed(): boolean { return this.closed; }
+
   push(value: T): void {
     if (this.closed) throw new Error("Claude input stream is closed");
     const waiter = this.waiters.shift();
@@ -437,6 +439,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
   private interruptedTurnId: string | undefined;
+  /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
+  private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
   private readonly pendingSteers: string[] = [];
   private stopped = false;
@@ -594,6 +598,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.pendingSteers.push(prompt.text);
     if (!alreadyInterrupting) {
       this.interruptedTurnId = turnId;
+      this.withdrawReason = "Turn redirected by a collaborator";
       this.cancelPending("Turn redirected by a collaborator");
       await this.query.interrupt();
     }
@@ -616,6 +621,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (!this.query || !this.activeTurnId) return;
     this.pendingSteers.length = 0;
     this.interruptedTurnId = this.activeTurnId;
+    // Set before awaiting: the SDK may abort a request's signal while the
+    // interrupt is in flight, and its abort handler reports this reason.
+    this.withdrawReason = "Turn interrupted";
     await this.query.interrupt();
     this.cancelPending("Turn interrupted");
   }
@@ -701,13 +709,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             // steering instruction instead of reporting a completion.
             const steering = this.pendingSteers.splice(0).join("\n\n");
             this.interruptedTurnId = undefined;
+            this.withdrawReason = undefined;
             this.cancelPending("Turn redirected by a collaborator");
             this.pushUserMessage(steering);
             continue;
           }
           if (event.type === "turn.completed") {
             if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
-            this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
+            this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
             this.cancelPending("Turn completed before the request was answered");
           }
           this.eventQueue.push(event);
@@ -724,6 +733,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     } finally {
       // Claude Code's last stderr line may not end in a newline.
       if (this.stderrBuffer) this.logStderr("\n");
+      // Open requests settle before the turn and process end, the order every client expects.
+      this.cancelPending("Claude process exited");
+      this.withdrawReason = undefined;
       const exitedThreadId = this.stopped ? undefined : this.threadId;
       if (exitedThreadId) {
         if (this.activeTurnId) {
@@ -733,7 +745,6 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         }
         this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
       }
-      this.cancelPending("Claude process exited");
       if (exitedThreadId) {
         // Claude is gone, so later prompts must fail rather than wait on a
         // process that will never answer, and listeners see the stream end.
@@ -747,6 +758,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     try { await assertToolPathsWithinWorkspace(this.cwd, toolName, input, this.policy); }
     catch (error) { return { behavior: "deny", message: error instanceof Error ? error.message : String(error) }; }
+    // Already withdrawn: nothing was announced, so nothing needs settling.
+    if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
     if (["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: input };
     const requestId = options.requestId || randomUUID();
@@ -755,12 +768,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     {
-      const abort = () => { if (!this.pendingPermissions.delete(requestId)) return; settle({ behavior: "deny", message: "Permission request aborted" }); };
+      const abort = () => {
+        if (!this.pendingPermissions.delete(requestId)) return;
+        settle({ behavior: "deny", message: "Permission request aborted" });
+        this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: this.withdrawReason ?? "Claude withdrew the request" });
+      };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
       this.pendingPermissions.set(requestId, { toolName, input, ...(options.suggestions ? { suggestions: options.suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      if (options.signal.aborted) abort();
-      if (!this.pendingPermissions.has(requestId)) return promise;
       this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: { toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description, reason: options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: options.suggestions ?? [] } });
     }
     return promise;
@@ -787,20 +802,37 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     {
-      const abort = () => { if (!this.pendingInputs.delete(requestId)) return; settle({ behavior: "deny", message: "Input request aborted" }); };
+      const abort = () => {
+        if (!this.pendingInputs.delete(requestId)) return;
+        settle({ behavior: "deny", message: "Input request aborted" });
+        this.emit({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
+      };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
       this.pendingInputs.set(requestId, { input, questions, resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      if (options.signal.aborted) abort();
-      if (!this.pendingInputs.has(requestId)) return promise;
       this.eventQueue.push({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
     }
     return promise;
   }
 
+  /** Settles every open request that nobody answered, telling the room each was withdrawn. */
   private cancelPending(message: string): void {
-    for (const [requestId, pending] of this.pendingPermissions) { pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId); }
-    for (const [requestId, pending] of this.pendingInputs) { pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.eventQueue.push({ type: "input.cancelled", requestId, reason: message }); this.pendingInputs.delete(requestId); }
+    for (const [requestId, pending] of this.pendingPermissions) {
+      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId);
+      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: message });
+    }
+    for (const [requestId, pending] of this.pendingInputs) {
+      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingInputs.delete(requestId);
+      this.emit({ type: "input.cancelled", requestId, reason: message, withdrawn: true });
+    }
+  }
+
+  /**
+   * Pushes an event unless the stream already ended. Abort listeners and
+   * shutdown paths call this: a throw there would be an uncaught exception.
+   */
+  private emit(event: AgentEvent): void {
+    if (!this.eventQueue.isClosed) this.eventQueue.push(event);
   }
 
   private redact(message: string): string {

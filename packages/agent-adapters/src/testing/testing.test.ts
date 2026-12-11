@@ -1,12 +1,19 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AgentEvent } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { ClaudeAgentAdapter } from "../claude.js";
 import { CodexAppServerAdapter, type JsonRpcMessage } from "../codex.js";
 import { playClaude } from "./claude-player.js";
 import { playCodex } from "./codex-player.js";
-import { scriptedCodexModels } from "./fake-codex.js";
+import { fakeQueryFactory } from "./fake-claude.js";
+import { scriptedCodex, scriptedCodexModels } from "./fake-codex.js";
 import { assertEventInvariants } from "./invariants.js";
+import { recordScenario } from "./record.js";
+import { teeClaudeQueryFactory, teeCodexSpawn } from "./recorders.js";
 import { runScenario, type Scenario, scenarios, step } from "./scenarios.js";
+import { createScrubContext, findLeaks, scrubberVersion, scrubEntry, scrubTimeline } from "./scrub.js";
+import { syntheticFixtures } from "./synthetic/scenario-fixtures.js";
 import {
   type ClaudeEntry,
   type ClaudeTimeline,
@@ -18,6 +25,7 @@ import {
   type ReplayDirectories,
   replayDirectories,
   serializeTimeline,
+  type Timeline,
 } from "./timeline.js";
 
 const quiet = () => undefined;
@@ -393,5 +401,234 @@ describe("scenarios", () => {
     const { workspace: cwd } = await workspace();
     const player = playCodex(codexReply(), { workspace: cwd });
     await expect(runScenario(codexAdapter(player), scenarios.question, { provider: "codex", cwd, player })).rejects.toThrow(/does not run on codex/);
+  });
+});
+
+describe("scrubber", () => {
+  const alice = (cwd: string, root: string) => createScrubContext({ workspace: cwd, home: "/Users/alice", tmp: root, username: "alice", hostname: "alice-mbp.local" });
+  const text = (value: unknown) => JSON.stringify(value);
+
+  it("turns paths into placeholders and redacts secrets, emails and machine names", async () => {
+    const { workspace: cwd, root } = await workspace();
+    // The workspace as the recorder may have been given it, before realpath (/var/... rather than /private/var/... on macOS).
+    const given = path.join(tmpdir(), path.basename(root), "workspace");
+    const output = [
+      `cat /Users/alice/.ssh/config in ${cwd} and ${given}/src/a.ts, scratch ${root}/x`,
+      "mail alice@corp.io, keep fixture@example.com",
+      "sk-ant-api03-SECRETSECRETSECRET sk-proj-ABCDEFGHIJKLMNOPQRST",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl Authorization: Bearer abcdefghijklmnop",
+      "built on alice-mbp.local by alice; a benefit of aliceville stays",
+    ].join("\n");
+    const entry: CodexEntry = out({ method: "item/completed", params: { threadId: thread, turnId: "turn_1", item: { type: "commandExecution", id: "cmd_1", command: "cat /Users/alice/.ssh/config", cwd, aggregatedOutput: output } } });
+    const scrubbed = scrubEntry(entry, createScrubContext({ workspace: given, home: "/Users/alice", tmp: root, username: "alice", hostname: "alice-mbp.local" }));
+    const item = (scrubbed.k === "out" ? scrubbed.msg.params : undefined) as { item: { cwd: string; aggregatedOutput: string; command: string } };
+    expect(item.item.cwd).toBe("{{workspace}}");
+    expect(item.item.command).toBe("cat {{home}}/.ssh/config");
+    expect(item.item.aggregatedOutput.split("\n")).toEqual([
+      "cat {{home}}/.ssh/config in {{workspace}} and {{workspace}}/src/a.ts, scratch {{tmp}}/x",
+      "mail [REDACTED], keep fixture@example.com",
+      "[REDACTED] [REDACTED]",
+      "[REDACTED] Authorization: Bearer [REDACTED]",
+      "built on host by user; a benefit of aliceville stays",
+    ]);
+    expect(findLeaks(text(scrubbed))).toEqual([]);
+    expect(findLeaks(text(entry))).toEqual(expect.arrayContaining(["alice@corp.io", "/Users/alice", "sk-proj-ABCDEFGHIJKLMNOPQRST"]));
+  });
+
+  it("blanks account notifications, account answers and rate limits", async () => {
+    const { workspace: cwd, root } = await workspace();
+    const context = alice(cwd, root);
+    expect(scrubEntry(out({ method: "account/updated", params: { authMode: "chatgpt", planType: "pro", email: "alice@corp.io" } }), context))
+      .toEqual(out({ method: "account/updated", params: {} }));
+    expect(scrubEntry(out({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 40 } } } }), context))
+      .toEqual(out({ method: "account/rateLimits/updated", params: {} }));
+    expect(scrubEntry(sent({ id: 9, method: "account/read", params: { refreshToken: true } }), context)).toEqual(sent({ id: 9, method: "account/read", params: {} }));
+    expect(scrubEntry(out({ id: 9, result: { account: { type: "chatgpt", email: "alice@corp.io", planType: "pro" } } }), context)).toEqual(out({ id: 9, result: {} }));
+    expect(scrubEntry(out({ id: 10, result: { ok: true, rateLimitsByLimitId: { codex: { usedPercent: 1 } } } }), context))
+      .toEqual(out({ id: 10, result: { ok: true, rateLimitsByLimitId: {} } }));
+  });
+
+  it("reduces the initialize answer and numbers MCP servers", async () => {
+    const { workspace: cwd, root } = await workspace();
+    const context = alice(cwd, root);
+    expect(scrubEntry(out({ id: 1, result: { userAgent: "codex_cli_rs/0.157.0 (Mac OS 26.3.0; arm64) iTerm.app/3.5 (multicode; 0.1.0)", codexHome: "/opt/codex-home", platformOs: "macos" } }), context))
+      .toEqual(out({ id: 1, result: { userAgent: "codex_cli_rs/0.157.0", codexHome: "{{home}}/.codex", platformOs: "macos" } }));
+    expect(scrubEntry(out({ method: "mcpServer/startupStatus/updated", params: { threadId: null, name: "acme-internal", status: "ready", error: null } }), context))
+      .toEqual(out({ method: "mcpServer/startupStatus/updated", params: { threadId: null, name: "mcp-1", status: "ready", error: null } }));
+    const call = scrubEntry(notification("item/started", { item: { type: "mcpToolCall", id: "t1", server: "acme-internal", tool: "deploy" } }), context);
+    const other = scrubEntry(notification("item/started", { item: { type: "mcpToolCall", id: "t2", server: "billing", tool: "charge" } }), context);
+    expect(text(call)).toContain('"server":"mcp-1"');
+    expect(text(other)).toContain('"server":"mcp-2"');
+  });
+
+  it("neutralizes the Claude metadata MultiCode never reads", async () => {
+    const { workspace: cwd, root } = await workspace();
+    const context = alice(cwd, root);
+    const init = scrubEntry(frame({
+      type: "system",
+      subtype: "init",
+      apiKeySource: "ANTHROPIC_API_KEY",
+      claude_code_version: "2.1.341",
+      cwd,
+      tools: ["Bash", "Edit", "mcp__acme-internal__deploy"],
+      mcp_servers: [{ name: "acme-internal", status: "connected" }],
+      plugins: [{ name: "secret-plugin", path: "/Users/alice/.claude/plugins/secret-plugin" }],
+      skills: ["alice-notes"],
+      slash_commands: ["compact", "acme:deploy"],
+      agents: ["reviewer"],
+      model: "claude-test",
+    }), context);
+    expect(init).toEqual(frame({
+      type: "system",
+      subtype: "init",
+      apiKeySource: "none",
+      claude_code_version: "2.1.341",
+      cwd: "{{workspace}}",
+      tools: ["Bash", "Edit"],
+      mcp_servers: [],
+      plugins: [],
+      skills: [],
+      slash_commands: [],
+      agents: [],
+      model: "claude-test",
+    }));
+    const toolUse = scrubEntry(frame({ type: "assistant", message: { id: "m", content: [{ type: "tool_use", id: "u", name: "mcp__acme-internal__deploy", input: {} }] } }), context);
+    expect(text(toolUse)).toContain('"name":"mcp__mcp-1__deploy"');
+    expect(scrubEntry({ k: "call", method: "getContextUsage", result: { ...contextUsage, memoryFiles: [{ path: "/Users/alice/CLAUDE.md" }], mcpTools: [{ name: "x" }] } }, context))
+      .toEqual({ k: "call", method: "getContextUsage", result: contextUsage });
+    const hook = scrubEntry({ k: "hook", id: "h", input: { hook_event_name: "PreToolUse", transcript_path: "/Users/alice/.claude/projects/-private-var-folders-x/abc.jsonl", cwd } }, context);
+    expect(hook).toEqual({ k: "hook", id: "h", input: { hook_event_name: "PreToolUse", transcript_path: "{{home}}/.claude/projects/workspace/transcript.jsonl", cwd: "{{workspace}}" } });
+  });
+
+  it("marks a scrubbed timeline with the scrubber version", async () => {
+    const { workspace: cwd, root } = await workspace();
+    const raw = codexTimeline(codexReply().entries);
+    const scrubbed = scrubTimeline({ ...raw, meta: { ...raw.meta, scrubbed: false } }, alice(cwd, root));
+    expect(scrubbed.meta).toMatchObject({ scrubbed: true, scrubberVersion });
+  });
+});
+
+describe("recorder", () => {
+  const synthetic = (provider: "codex" | "claude", scenario: string) => {
+    const found = syntheticFixtures().find((fixture) => fixture.timeline.meta.provider === provider && fixture.scenario === scenario);
+    if (!found) throw new Error(`no synthetic ${provider} ${scenario}`);
+    return found;
+  };
+
+  /** Records `timeline` by playing it to the real adapter through the tees, in a workspace of its own. */
+  async function recordFromPlayer(timeline: Timeline, scenario: Scenario, from?: ReplayDirectories): Promise<{ recorded: Timeline; events: AgentEvent[]; from: ReplayDirectories }> {
+    from ??= await workspace();
+    const scrub = createScrubContext({ workspace: from.workspace, home: from.home, tmp: from.root, username: "user", hostname: "host" });
+    if (timeline.meta.provider === "codex") {
+      const player = playCodex(timeline as CodexTimeline, from);
+      const recording = await recordScenario({ transport: { provider: "codex", spawn: player.spawn, options: { onDiagnostic: quiet } }, scenario, workspace: from.workspace, scrub, waitTimeoutMs: 2_000 });
+      player.assertConsumed();
+      return { recorded: recording.timeline, events: recording.events, from };
+    }
+    const player = playClaude(timeline as ClaudeTimeline, from);
+    const recording = await recordScenario({ transport: { provider: "claude", queryFactory: player.queryFactory, options: { onDiagnostic: quiet, environment: {} } }, scenario, workspace: from.workspace, scrub, waitTimeoutMs: 2_000, sdkVersion: "0.3.239" });
+    player.assertConsumed();
+    return { recorded: recording.timeline, events: recording.events, from };
+  }
+
+  /** Replays a recorded timeline, after a trip through JSONL, in a different workspace. */
+  async function replayElsewhere(recorded: Timeline, scenario: Scenario): Promise<AgentEvent[]> {
+    const { workspace: cwd } = await workspace();
+    const timeline = parseTimeline(serializeTimeline(recorded));
+    const player = timeline.meta.provider === "codex" ? playCodex(timeline as CodexTimeline, { workspace: cwd }) : playClaude(timeline as ClaudeTimeline, { workspace: cwd });
+    const adapter = "spawn" in player ? codexAdapter(player) : claudeAdapter(player);
+    const events = await runScenario(adapter, scenario, { provider: timeline.meta.provider, cwd, player });
+    await new Promise((resolve) => setImmediate(resolve));
+    player.assertConsumed();
+    assertEventInvariants(events, { stderrErrors: player.stderrTexts() });
+    return events;
+  }
+
+  it.each([["codex", "command-approved"], ["claude", "command-approved"], ["claude", "question"], ["codex", "compact"]] as const)(
+    "records a %s %s session through the tees that replays cleanly elsewhere",
+    async (provider, name) => {
+      const fixture = synthetic(provider, name);
+      const scenario = scenarios[fixture.scenario];
+      const { recorded, events, from } = await recordFromPlayer(fixture.timeline, scenario);
+      expect(recorded.meta).toMatchObject({ provider, scenario: name, agentVersion: fixture.timeline.meta.agentVersion, scrubbed: true, scrubberVersion });
+      const serialized = serializeTimeline(recorded);
+      expect(serialized).not.toContain(from.root);
+      expect(serialized).toContain("{{workspace}}");
+      expect(findLeaks(serialized)).toEqual([]);
+      const replayed = await replayElsewhere(recorded, scenario);
+      scenario.expect(replayed);
+      expect(normalizeEvents(replayed).map((event) => event.type)).toEqual(normalizeEvents(events).map((event) => event.type));
+    },
+  );
+
+  it("turns a recorded Edit inside the workspace into {{workspace}}, so it replays as allow through the real guard", async () => {
+    const edit = (cwd: string): ClaudeTimeline => claudeTimeline([
+      { k: "call", method: "supportedModels", result: [claudeModel] },
+      prompt("Change a to b in a.txt"),
+      frame({ type: "system", subtype: "init", claude_code_version: "2.1.341", cwd }),
+      ...expandPlaceholders(claudeEdit("{{workspace}}/a.txt", {}, { behavior: "allow" }), { workspace: cwd, home: cwd, tmp: cwd }),
+      success,
+      { k: "call", method: "close" },
+    ], "edit");
+    // Played with the recording machine's real path, as a live session would be.
+    const from = await workspace();
+    const { recorded } = await recordFromPlayer(edit(from.workspace), editScenario("accept"), from);
+    const permission = recorded.entries.find((entry) => entry.k === "permission");
+    expect(permission).toMatchObject({ k: "permission", toolName: "Edit", input: { file_path: "{{workspace}}/a.txt" } });
+    expect(recorded.entries).toContainEqual(expect.objectContaining({ k: "permission.result", result: expect.objectContaining({ behavior: "allow" }) }));
+    const replayed = await replayElsewhere(recorded, editScenario("accept"));
+    expect(replayed).toContainEqual(expect.objectContaining({ type: "approval.resolved", decision: "accept" }));
+  });
+
+  it("records a kill as the adapter's signal, skips stdout noise, and records stderr", async () => {
+    const fake = scriptedCodex();
+    const entries: CodexEntry[] = [];
+    const spawn = teeCodexSpawn(fake.spawn, (entry) => entries.push(entry));
+    const child = spawn("codex", ["app-server"], { cwd: "/" });
+    child.stdout.resume();
+    child.stderr.resume();
+    child.stdin.write(`${JSON.stringify({ id: 1, method: "initialize", params: {} })}\n`);
+    fake.send({ id: 1, result: { userAgent: "codex_cli_rs/0.157.0" } });
+    fake.sendLine("not json");
+    fake.stderr("warning: something\n");
+    await fake.flush();
+    child.kill("SIGTERM");
+    // Codex traps SIGTERM and exits cleanly; replay must still wait for the kill.
+    fake.exit(0, null);
+    await fake.flush();
+    expect(entries).toEqual([
+      { k: "in", msg: { id: 1, method: "initialize", params: {} } },
+      { k: "out", msg: { id: 1, result: { userAgent: "codex_cli_rs/0.157.0" } } },
+      { k: "stderr", text: "warning: something\n" },
+      { k: "exit", code: null, signal: "SIGTERM" },
+    ]);
+    expect(() => spawn("codex", [], { cwd: "/" })).toThrow(/records one Codex process/);
+  });
+
+  it("records Claude prompts without their ids, permission aborts, and calls in order", async () => {
+    const fake = fakeQueryFactory();
+    const entries: ClaudeEntry[] = [];
+    const factory = teeClaudeQueryFactory(fake.factory, (entry) => entries.push(entry));
+    const user = { type: "user" as const, message: { role: "user" as const, content: "hi" }, parent_tool_use_id: null, uuid: "00000000-0000-4000-8000-000000000001" as const, session_id: "s" };
+    const query = factory({
+      prompt: (async function* () { yield user; })(),
+      options: { canUseTool: () => new Promise(() => undefined) },
+    });
+    const prompts = fake.prompts();
+    await prompts.next();
+    const controller = new AbortController();
+    void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal: controller.signal, toolUseID: "toolu_1", requestId: "perm_1" });
+    controller.abort();
+    await query.setModel("claude-test");
+    await query.interrupt();
+    query.close();
+    expect(entries).toEqual([
+      { k: "prompt", message: { type: "user", message: { role: "user", content: "hi" }, parent_tool_use_id: null } },
+      { k: "permission", id: "perm_1", toolName: "Bash", input: { command: "ls" }, options: { toolUseID: "toolu_1", requestId: "perm_1" } },
+      { k: "abort", id: "perm_1" },
+      { k: "call", method: "setModel", args: ["claude-test"] },
+      { k: "call", method: "interrupt" },
+      { k: "call", method: "close" },
+    ]);
   });
 });

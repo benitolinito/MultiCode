@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -16,6 +16,7 @@ import {
   createWorkspaceCheckpoint,
   createPortableWorkspaceCheckpoint,
   decryptWorkspaceCheckpointBundle,
+  egressConsent,
   encryptWorkspaceCheckpointBundle,
   inspectDirectCheckout,
   isStaleCheckoutLease,
@@ -619,3 +620,64 @@ async function captureTree(cwd: string): Promise<string> {
     await rm(scratch, { recursive: true, force: true });
   }
 }
+
+describe("checkpoint egress filter", () => {
+  const treeFiles = async (root: string, commit: string) => (await execFileAsync("git", ["-C", root, "ls-tree", "-r", "-z", "--name-only", commit], { encoding: "utf8" })).stdout.split("\0").filter(Boolean).sort();
+
+  it("leaves untracked sensitive files out of the checkpoint and keeps the files the room consented to", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-egress-", { "file.txt": "base\n", ".env": "SHARED=1\n" });
+    await mkdir(path.join(host, "src"));
+    await writeFile(path.join(host, "src", "a.ts"), "export {};\n");
+    await writeFile(path.join(host, ".env.local"), "SECRET=1\n");
+    await writeFile(path.join(host, "server.key"), "KEY\n");
+    await writeFile(path.join(host, ".env"), "SHARED=2\n");
+    expect([...(await egressConsent(host, baseCommit)).sharedSensitive]).toEqual([".env"]);
+
+    const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "egress", sequence: 1, baseCommit });
+    expect(checkpoint).not.toBeNull();
+    expect(await treeFiles(host, checkpoint!.commit)).toEqual([".env", "file.txt", "src/a.ts"]);
+    // The consented, tracked .env is shared with its new content.
+    expect(await gitOutput(host, ["show", `${checkpoint!.commit}:.env`])).toBe("SHARED=2");
+
+    // Changing only withheld files changes nothing the room can see.
+    await writeFile(path.join(host, ".env.local"), "SECRET=2\n");
+    await writeFile(path.join(host, "id_rsa"), "PRIVATE\n");
+    expect(await createWorkspaceCheckpoint({ cwd: host, roomId: "egress", sequence: 2, baseCommit, parentCommit: checkpoint!.commit })).toBeNull();
+  });
+
+  it("filters paths with spaces, leading dashes and newlines", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-egress-names-");
+    const names = ["sp ace/.env.local", "-lead/.env", "new\nline/cert.pem", "sp ace/kept.txt", "-dash.txt", "new\nline/kept.txt"];
+    for (const name of names) {
+      await mkdir(path.join(host, path.dirname(name)), { recursive: true });
+      await writeFile(path.join(host, name), `${name}\n`);
+    }
+    const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "egress-names", sequence: 1, baseCommit });
+    expect(await treeFiles(host, checkpoint!.commit)).toEqual(["-dash.txt", "file.txt", "new\nline/kept.txt", "sp ace/kept.txt"]);
+  });
+
+  it("gives participants mirrors without the withheld files, and removes ones an older host shared", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-egress-mirror-");
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-egress-mirror-data-"));
+    const roomId = "egress-mirror";
+    await writeFile(path.join(host, ".env.local"), "SECRET=1\n");
+    await writeFile(path.join(host, "notes.txt"), "one\n");
+    // An older host shared everything it captured.
+    const unfiltered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, filterTree: (_root, tree) => tree });
+    const legacy = await createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, sourceCommit: unfiltered!.commit });
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: legacy });
+    expect(await readFile(path.join(state.root, ".env.local"), "utf8")).toBe("SECRET=1\n");
+
+    await writeFile(path.join(host, "notes.txt"), "two\n");
+    const filtered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, parentCommit: unfiltered!.commit });
+    const portable = await createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, sourceCommit: filtered!.commit });
+    await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: portable });
+    expect(await readFile(path.join(state.root, "notes.txt"), "utf8")).toBe("two\n");
+    await expect(access(path.join(state.root, ".env.local"))).rejects.toThrow();
+
+    // A participant that never had the file never gets it.
+    const fresh = await mkdtemp(path.join(tmpdir(), "multicode-egress-mirror-fresh-"));
+    const freshState = await applyPortableWorkspaceCheckpoint({ dataDirectory: fresh, roomId, checkpoint: portable });
+    expect((await readdir(freshState.root)).sort()).toEqual([".git", "file.txt", "notes.txt"]);
+  });
+});

@@ -181,7 +181,17 @@ export function isSensitiveReadPath(file: string, platform: PolicyPlatform = def
   return segments.length >= 2 && segments.at(-2) === ".git" && (name === "config" || name === "credentials");
 }
 
-/** Where workspace content can leave the host. */
+/**
+ * Where workspace content can leave the host, next to the agent rules above:
+ * - `checkpoint`: workspace trees shared with the room (createWorkspaceCheckpoint
+ *   in @multicode/workspace, through egressTreeFilter; portable mirrors inherit it).
+ * - `preview`: the status, file list and diff in agent previews (readWorkspaceDiff
+ *   in the CLI lists paths, drops withheld ones, then diffs only what is kept).
+ * - `mention`: files attached to a prompt with `@path` (expandFileMentions, after
+ *   AgentPolicy resolves the real target, so a symlink cannot lead elsewhere).
+ * - `pull-request`: the commit pushed by `multicode pr` (openPullRequest).
+ * - `workspace-action`: files a room member reverts or stages on the host.
+ */
 export type EgressPoint = "checkpoint" | "preview" | "mention" | "pull-request" | "workspace-action";
 export const egressPoints: readonly EgressPoint[] = ["checkpoint", "preview", "mention", "pull-request", "workspace-action"];
 

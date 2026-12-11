@@ -4,11 +4,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { requestLocalIpc } from "@multicode/session-core";
 import { parseApprovalRequestId, type AgentInputAnswers, type Capability, type RoomParticipant } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
-import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, sanitizeRoomId } from "@multicode/workspace";
+import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw, sanitizeRoomId } from "@multicode/workspace";
 import { discoverLiveSessionForWorkspace } from "./live-session.js";
 import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";
 import { err, out, workspaceActionSummary } from "./output.js";
-import { execFileAsync, installStopHandlers, parsePort } from "./room-common.js";
+import { installStopHandlers, parsePort } from "./room-common.js";
 
 export async function serveRelay(options: { host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string }): Promise<void> {
   const maxRooms = Number(options.maxRooms);
@@ -106,8 +106,8 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
   if (!checkpoint) throw new Error("Could not capture room workspace");
   if (options.format === "commit") { console.log(checkpoint.commit); return; }
   if (options.format === "branch") {
-    const branch = options.branch ?? `multicode/export-${session.roomId}`; await execFileAsync("git", ["-C", marker.repositoryRoot, "branch", branch, checkpoint.commit]); console.log(out.success(`${out.label("Exported branch")} ${out.value(branch)}`)); return;
+    const branch = options.branch ?? `multicode/export-${session.roomId}`; await git(marker.repositoryRoot, ["branch", branch, checkpoint.commit]); console.log(out.success(`${out.label("Exported branch")} ${out.value(branch)}`)); return;
   }
-  const patchText = (await execFileAsync("git", ["-C", marker.repositoryRoot, "diff", "--binary", marker.baseCommit, checkpoint.commit], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 })).stdout;
+  const patchText = await gitRaw(marker.repositoryRoot, gitDiffArgs(["--binary", marker.baseCommit, checkpoint.commit]), { maxBuffer: 32 * 1024 * 1024 });
   const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`); await writeFile(output, patchText, "utf8"); console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
 }

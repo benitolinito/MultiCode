@@ -130,3 +130,109 @@ that adds the relay's and host's outdated-client message. In that change:
 
 The freshness test fails while a capture below the floor is still
 `accepted`, or a capture at or above it is `refused-outdated`.
+
+## room-state: saved-room fixtures
+
+What a host leaves on disk when it pauses (SIGTERM or SIGHUP) or crashes, so
+that a restarted host carries the room on. Every build must load and resume
+every fixture here: a change to `SavedRoom`, `RoomHostSnapshot`,
+`TurnHistorySnapshot`, the session marker or the checkout lease must keep
+them resuming, or ship a migration (`room-state-schema.ts` says how).
+
+### Layout
+
+- `room-state/v<n>/`: one directory per room-state format version (`currentRoomStateVersion`).
+- `room-state/v<n>/<writerSha>-<scenario>/`, named by the commit of the build that wrote it (the first 12 characters):
+  - `room-state.json`: `~/.multicode/sessions/<roomId>/room-state.json`
+  - `pointer.json`: the checkout's pointer, `~/.multicode/rooms/<sha256 of the checkout path>.json`
+  - `session-marker.json`: `~/.multicode/sessions/<session id>/.multicode-session.json`
+  - `lease.json`: `<git common dir>/multicode/checkout-lease.json`. Only where the writer left one: a clean pause releases it, a crash does not.
+  - `files.json`: the git objects and checkout the room refers to, so they can be rebuilt:
+    - `trees`: each tree's files (UTF-8 text, mode 100644), by placeholder
+    - `commits`: tree, parents and message, parents first
+    - `refs`, and `head`, the ref HEAD points at
+    - `worktree`: the checkout as the room left it, uncommitted changes included
+  - `meta.json`:
+    - `appVersion`: `apps/vscode/package.json`'s version at capture time (informational: the label is the writer commit, since a format can exist between releases)
+    - `writerSha`, and `dirty` when that tree had uncommitted changes
+    - `scenario`, and `mode`: `process` (the real host binary) or `in-process` (this tree's RoomHost, TurnHistory and RoomTranscript)
+    - `rejoinIdentities`: each participant's fixed Ed25519 rejoin key (PKCS#8 DER, base64), so a test can come back as them
+    - `expect.undoTarget`: the turn an undo would revert after the writer's build restored the room
+
+Machine-specific values are placeholders. A placeholder that is a whole JSON
+string becomes the value's JSON (`"{{PID}}"` becomes a number); one inside a
+string becomes its text.
+
+| Placeholder | Value when materialized |
+| --- | --- |
+| `{{WORKSPACE}}` | the checkout's real path |
+| `{{HOME}}` | the temporary HOME |
+| `{{SESSION_DIR}}` | `<HOME>/.multicode/sessions/<SESSION_ID>` |
+| `{{LEASE_PATH}}` | the lease's path in the git common directory |
+| `{{CODE}}`, `{{ROOM_ID}}` | the room code, and the code without its dash |
+| `{{SESSION_ID}}` | the room ID as the workspace package sanitizes it (lower case) |
+| `{{SECRET}}`, `{{REVIEWER_SECRET}}` | the room secret and reviewer invite secret |
+| `{{RELAY_URL}}`, `{{RESUME_TOKEN}}` | the relay and the room's resume token |
+| `{{PORT}}` | a `--local` room's port |
+| `{{PID}}` | the pid of a child process that has exited, so no process has it |
+| `{{ALIVE_AT}}`, `{{CREATED_AT}}` | now (milliseconds, and ISO 8601) |
+| `{{NONCE}}` | the lease nonce, shared by the marker and the lease |
+| `{{BASE_COMMIT}}`, `{{COMMIT_n}}`, `{{TREE_n}}` | the IDs of the objects built from `files.json` |
+
+`packages/cli/src/room/compat-fixtures.ts` materializes a fixture into a
+temporary HOME and repository (with no system or user git config): it builds
+the trees and commits from `files.json`, substitutes whatever IDs result, and
+writes each file where the CLI and the workspace package look for it.
+
+The secrets in these files are throwaway: rooms on a loopback relay, or no
+relay at all, that existed only for the capture. They grant nothing.
+
+### The scenarios
+
+| Scenario | Mode | What it holds |
+| --- | --- | --- |
+| `minimal-relay` | process | a relay room with one participant, paused with SIGTERM |
+| `local-public-url` | process | a `--local` room with `--public-url`, paused |
+| `pause-rich` | process | a reviewer by invite, a revoked reviewer, a queued prompt with a model and effort, prompt records with an author, a prompt limit, an undone turn, a turn still running with an open approval, a diff; paused |
+| `crash-mid-turn` | process | the last periodic save of a host killed with SIGKILL mid-turn, and the lease it never released |
+| `maximal` | in-process | every optional field, including Claude-only ones the fake Codex never produces: `agent.mode`, turn costs (`usage[].costUsd`), a question and its answer |
+
+### What the tests check
+
+- `packages/cli/src/room/room-state.compat.test.ts`, for every fixture:
+  - it loads as `ok` with no repairs
+  - `new RoomHost({ restore })` keeps the epoch, the returning people's IDs and roles, and the queue, and numbers on from at least the saved `seq` plus `restoredSeqGap`
+  - a late joiner's replay ends each turn that was running with an interrupted `turn.completed`
+  - each participant in `rejoinIdentities` gets their ID and roles back
+  - `TurnHistory.restore` gives `expect.undoTarget`
+- Freshness, in the same file:
+  - `parseSavedRoom` reads each fixture through a recording proxy; every key path the schema reads (array positions as `[]`, transcript message bodies left out) must be present in some fixture, and every array it reads must be non-empty in some fixture. With the compile-time guard in `room-state-schema.ts` (interface ⇔ schema), a new field fails here until a fixture holds it.
+  - `v<currentRoomStateVersion>` must have a fixture
+  - the session marker's and lease's keys must equal those a host writes today (`prepareDirectHostedWorkspace` in a temporary repository)
+- `packages/e2e/src/saved-room-resume.test.ts`, for every process fixture: a relay room is opened with a raw host socket and dropped, the fixture is materialized with its code and resume token (or a free port for `--local`), and this build's `multicode host … --resume --resume-room-only` must report `invite` with `resumed: true`, give each returning participant their ID and roles, and resume the fake Codex on the saved thread.
+
+### Capturing
+
+Build this tree first (`npm run build`), then:
+
+```sh
+# Every scenario.
+npm run compat:capture -- room-state
+
+# One scenario (repeatable).
+npm run compat:capture -- room-state --scenario maximal
+```
+
+`compat:capture` without `room-state` runs the wire capture above.
+
+When to capture:
+
+- **When the format grows.** The freshness test fails with `room-state format grew` and lists the paths; capture the scenario that holds them (usually `maximal`) and commit the new directory. Leave older directories as they are: they are what earlier builds wrote.
+- **When the format version is bumped.** Capture every scenario into the new `v<n>` directory, and keep the old version's fixtures: the migration must still resume them.
+
+### Retention
+
+The fixtures are frozen. Deleting one is an explicit decision, allowed only
+for formats below a documented floor (the oldest saved state this tree still
+resumes; there is none yet, so every fixture stays). Record the floor here and
+note the deletion in the CHANGELOG in the same change.

@@ -27,6 +27,8 @@ export interface TimelineMeta<P extends AgentProvider = AgentProvider> {
   model: string;
   scrubbed: boolean;
   scrubberVersion?: number;
+  /** True for hand-built stand-in fixtures, which hold no real agent output. */
+  synthetic?: boolean;
 }
 
 export type CodexEntry =

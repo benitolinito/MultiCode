@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import chalk from "chalk";
 import { CodexAppServerAdapter } from "@multicode/agent-adapters";
 import { inspectRepository } from "@multicode/workspace";
@@ -6,7 +8,8 @@ import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolv
 import { agentExecutable, agentPolicyOptions, agentProvider, claudeAuthDetail } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { out } from "./output.js";
-import { execFileAsync } from "./room-common.js";
+
+const execFileAsync = promisify(execFile);
 
 export async function versionOf(command: string, args: string[]): Promise<string | null> {
   try {
@@ -15,6 +18,19 @@ export async function versionOf(command: string, args: string[]): Promise<string
   } catch {
     return null;
   }
+}
+
+/** Git, with a warning for each hardening an older git cannot give. */
+export function gitVersionCheck(version: string | null): DoctorCheck {
+  if (!version) return { name: "Git", ok: false, detail: "not found" };
+  const [major = 0, minor = 0] = (/(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
+  const atLeast = (wantMajor: number, wantMinor: number) => major > wantMajor || (major === wantMajor && minor >= wantMinor);
+  const gaps = [
+    ...(atLeast(2, 9) ? [] : ["repository hooks can run during MultiCode's git work (core.hooksPath needs 2.9)"]),
+    ...(atLeast(2, 26) ? [] : ["sensitive files cannot be filtered from shared checkpoints and the git config tripwire is off (needs 2.26)"]),
+    ...(atLeast(2, 31) ? [] : ["gh can run repository hooks when opening pull requests (git config overrides need 2.31)"]),
+  ];
+  return { name: "Git", ok: true, ...(gaps.length ? { warn: true } : {}), detail: gaps.length ? `${version} · ${gaps.join("; ")}` : version };
 }
 
 interface DoctorCheck {
@@ -88,7 +104,7 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
 
   const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
-    { name: "Git", ok: Boolean(gitVersion), detail: gitVersion ?? "not found" },
+    gitVersionCheck(gitVersion),
     { name: `${provider === "claude" ? "Claude" : "Codex"} CLI`, ok: Boolean(agentVersion), detail: agentVersion ?? `not found (${executable})` },
     ...(loginCheck ? [loginCheck] : []),
     ...(sandboxCheck ? [sandboxCheck] : []),

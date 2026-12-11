@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "roomId": "{{ROOM_ID}}",
+  "code": "{{CODE}}",
+  "secret": "{{SECRET}}",
+  "reviewerSecret": "{{REVIEWER_SECRET}}",
+  "transport": {
+    "kind": "relay",
+    "url": "{{RELAY_URL}}",
+    "resumeToken": "{{RESUME_TOKEN}}"
+  },
+  "workspace": "{{WORKSPACE}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "agent": {
+    "provider": "codex",
+    "threadId": "thr-75457-1",
+    "model": "fake-model",
+    "effort": "medium"
+  },
+  "hostName": "Hana",
+  "pid": "{{PID}}",
+  "checkpoint": {
+    "sequence": 1,
+    "parent": "{{COMMIT_1}}"
+  },
+  "room": {
+    "epoch": "21mC2YII6lIXrJUs",
+    "transcript": {
+      "seq": 3,
+      "droppedThrough": 0,
+      "entries": [
+        {
+          "seq": 1,
+          "at": 1796964768090,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.started",
+              "threadId": "thr-75457-1"
+            },
+            "seq": 1
+          }
+        },
+        {
+          "seq": 2,
+          "at": 1796964768282,
+          "message": {
+            "type": "prompt.started",
+            "prompt": {
+              "promptId": "prompt-alice-w8bike4n",
+              "participantId": "8bc5a178-87e2-48cc-8ea6-53645191154d",
+              "participantName": "Alice",
+              "text": "hang until the host is killed",
+              "submittedAt": "2026-12-11T04:52:48.282Z"
+            },
+            "seq": 2
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1796964768411,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "turn.started",
+              "threadId": "thr-75457-1",
+              "turnId": "turn-75457-1"
+            },
+            "seq": 3
+          }
+        }
+      ]
+    },
+    "returning": [
+      [
+        "-WJw2plxL7hp0bZ9h4ntymb3s0uhbMF6YRdY446BeOM",
+        {
+          "id": "8bc5a178-87e2-48cc-8ea6-53645191154d",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ]
+        }
+      ]
+    ],
+    "queue": [],
+    "usage": [
+      {
+        "name": "Alice",
+        "prompts": 1,
+        "tokens": 0
+      }
+    ],
+    "promptRecords": [
+      {
+        "name": "Alice",
+        "text": "hang until the host is killed"
+      }
+    ],
+    "promptLimit": null
+  },
+  "turns": {
+    "turns": [
+      [
+        "turn-75457-1",
+        {
+          "before": "{{TREE_1}}",
+          "author": "Alice"
+        }
+      ]
+    ],
+    "completed": [],
+    "active": [
+      "turn-75457-1"
+    ]
+  },
+  "writer": {
+    "version": "0.2.0"
+  }
+}

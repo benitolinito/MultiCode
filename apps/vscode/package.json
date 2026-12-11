@@ -252,11 +252,13 @@
       "properties": {
         "multicode.executable": {
           "type": "string",
+          "scope": "machine",
           "default": "multicode",
           "description": "Path to the MultiCode CLI executable. The development checkout is detected automatically."
         },
         "multicode.codexExecutable": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "Optional absolute path to the Codex executable. Leave blank to detect the official Codex extension automatically."
         },
@@ -306,6 +308,7 @@
         },
         "multicode.claudeExecutable": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "Optional absolute path to the Claude executable used by the Agent SDK."
         },

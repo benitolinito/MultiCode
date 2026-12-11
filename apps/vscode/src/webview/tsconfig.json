@@ -11,9 +11,7 @@
     "types": [],
     "strict": true,
     "noEmit": true,
-    "skipLibCheck": true,
-    "noImplicitAny": false,
-    "strictNullChecks": false
+    "skipLibCheck": true
   },
   "include": [
     "*.ts"

@@ -93,7 +93,8 @@ function writeAgentEvent(event: AgentEvent): void {
       console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel, or grant a participant reviewer capability.`));
       break;
     case "approval.resolved":
-      console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision})`)}`)}`);
+      if (event.withdrawn) console.error(`\n${err.warning(`${err.label("Approval withdrawn")} ${err.muted(`(request ${event.requestId} withdrawn: ${event.reason ?? "no longer needed"})`)}`)}`);
+      else console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision})`)}`)}`);
       break;
     case "input.requested":
       console.error(`\n${err.warning(`${err.label("Input required on the host")} ${err.muted(`(request ${event.requestId})`)}`)}`);
@@ -104,7 +105,7 @@ function writeAgentEvent(event: AgentEvent): void {
       console.error(`\n${err.success(`${err.label("Input answered")} ${err.muted(`(request ${event.requestId})`)}`)}`);
       break;
     case "input.cancelled":
-      console.error(`\n${err.warning(`${err.label("Input cancelled")} ${err.muted(`(request ${event.requestId})`)}`)}`);
+      console.error(`\n${err.warning(`${err.label("Input cancelled")} ${err.muted(`(request ${event.requestId}${event.withdrawn ? ` withdrawn: ${event.reason ?? "no longer needed"}` : ""})`)}`)}`);
       break;
     case "agent.error":
       console.error(`\n${err.error(`${err.label(activeAgentDisplayName)} ${event.message}`)}`);

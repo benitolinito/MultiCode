@@ -1,0 +1,43 @@
+[
+  {
+    "type": "agent.started",
+    "threadId": "<thread#1>"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "po"
+  },
+  {
+    "type": "agent.message.delta",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "ng"
+  },
+  {
+    "type": "agent.message.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "pong"
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "status": "completed"
+  },
+  {
+    "type": "agent.exited",
+    "exitCode": null,
+    "signal": "SIGTERM"
+  }
+]

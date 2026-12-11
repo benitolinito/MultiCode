@@ -3,7 +3,7 @@
  * it renders the state the extension posts (see `../webview-protocol.ts`) and
  * posts the person's actions back. Bundled to `dist/webview/chat.js` by esbuild.
  */
-import type { HostToWebview, WebviewMessage, WebviewState } from "../webview-protocol.js";
+import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "../webview-protocol.js";
 
 interface ComposerState { model?: unknown; effort?: unknown }
 declare function acquireVsCodeApi(): {
@@ -78,23 +78,23 @@ let peopleSignature = '';
 let joinVisible = false;
 let editingQueuePromptId = '';
 let queuedPromptDraft = '';
-const expandedActivities = new Set();
-const collapsedActivities = new Set();
-const expandedSteps = new Set();
-const collapsedSteps = new Set();
-const expandedChangeCards = new Set();
-const collapsedChangeCards = new Set();
-const expandedDiffFiles = new Set();
-const seenActivitySteps = new Set();
-const seenTimelineItems = new Set();
-const seenQueueItems = new Set();
-const seenParticipants = new Set();
+const expandedActivities = new Set<string>();
+const collapsedActivities = new Set<string>();
+const expandedSteps = new Set<string>();
+const collapsedSteps = new Set<string>();
+const expandedChangeCards = new Set<string>();
+const collapsedChangeCards = new Set<string>();
+const expandedDiffFiles = new Set<string>();
+const seenActivitySteps = new Set<string>();
+const seenTimelineItems = new Set<string>();
+const seenQueueItems = new Set<string>();
+const seenParticipants = new Set<string>();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let conversationRenderVersion = 0;
-let scrollAnimationFrame = 0;
-const renderSignatures = new WeakMap();
-const colorSlots = new Map();
-const activityScrollState = new Map();
+let scrollAnimationFrame: number | undefined = 0;
+const renderSignatures = new WeakMap<Element, string | undefined>();
+const colorSlots = new Map<string, number>();
+const activityScrollState = new Map<string, { scrollTop: number; follow: boolean }>();
 let colorScope = '';
 
 function post<T extends WebviewMessage['type']>(type: T, extra?: Omit<Extract<WebviewMessage, { type: T }>, 'type'>): void {
@@ -103,7 +103,7 @@ function post<T extends WebviewMessage['type']>(type: T, extra?: Omit<Extract<We
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] { const value = document.createElement(tag); if (className) value.className = className; if (text !== undefined) value.textContent = text; return value; }
 const markdownNode = (className: string, html?: string) => { const value = node('div', className); value.innerHTML = html || ''; return value; };
 
-const iconPaths = {
+const iconPaths: Record<string, string> = {
   read: '<path d="M2 3.5c1.9-.1 3.4.4 5 1.5v8.5c-1.6-1.1-3.1-1.6-5-1.5zM14 3.5c-1.9-.1-3.4.4-5 1.5v8.5c1.6-1.1 3.1-1.6 5-1.5z"/>',
   search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/>',
   terminal: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="m4.5 6.5 2 1.75-2 1.75M8.5 10h3"/>',
@@ -141,7 +141,7 @@ const icon = (name: string, className?: string): Element => {
   holder.innerHTML = '<svg class="i' + (className ? ' ' + className : '') + '" viewBox="0 0 16 16" aria-hidden="true">' + (iconPaths[name] || iconPaths.tool) + '</svg>';
   return holder.firstElementChild as Element;
 };
-const glyph = name => {
+const glyph = (name: string) => {
   const value = node('span', 'glyph');
   value.append(name === 'spinner' ? icon('spinner', 'spinner') : icon(name));
   return value;
@@ -150,12 +150,12 @@ const chevron = () => icon('chevron', 'chev');
 
 // Red is left out on purpose: in this view it means errors and deletions.
 const chartColors = ['blue', 'green', 'orange', 'purple', 'yellow'];
-const personColor = name => {
+const personColor = (name: string | undefined) => {
   const key = String(name || '?').toLocaleLowerCase();
   let slot = colorSlots.get(key);
   if (slot === undefined) {
     let hash = 2166136261;
-    for (const character of key) { hash ^= character.codePointAt(0); hash = Math.imul(hash, 16777619); }
+    for (const character of key) { hash ^= character.codePointAt(0)!; hash = Math.imul(hash, 16777619); }
     const used = new Set(colorSlots.values());
     const preferred = (hash >>> 0) % chartColors.length;
     slot = preferred;
@@ -167,7 +167,7 @@ const personColor = name => {
   }
   return 'var(--vscode-charts-' + chartColors[slot] + ')';
 };
-const initials = name => String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || '?';
+const initials = (name: string) => String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || '?';
 const whoDisc = (name: string, className?: string) => {
   const disc = node('span', 'who' + (className ? ' ' + className : ''), initials(name));
   disc.style.setProperty('--who', personColor(name));
@@ -175,7 +175,7 @@ const whoDisc = (name: string, className?: string) => {
   return disc;
 };
 
-const renderSignature = value => {
+const renderSignature = (value: unknown) => {
   const serialized = JSON.stringify(value);
   let hash = 2166136261;
   for (let index = 0; index < serialized.length; index += 1) {
@@ -184,11 +184,11 @@ const renderSignature = value => {
   }
   return serialized.length + ':' + (hash >>> 0).toString(36);
 };
-const reconcileConversationChildren = (box, desiredChildren) => {
-  const previousKeys = [...box.children].map(child => child.dataset.timelineKey || '');
+const reconcileConversationChildren = (box: HTMLElement, desiredChildren: HTMLElement[]) => {
+  const previousKeys = ([...box.children] as HTMLElement[]).map(child => child.dataset.timelineKey || '');
   const desiredKeys = desiredChildren.map(child => child.dataset.timelineKey || '');
   const structureChanged = previousKeys.length !== desiredKeys.length || previousKeys.some((key, index) => key !== desiredKeys[index]);
-  const existingByKey = new Map([...box.children]
+  const existingByKey = new Map(([...box.children] as HTMLElement[])
     .filter(child => child.dataset.timelineKey)
     .map(child => [child.dataset.timelineKey, child]));
   const reconciled = desiredChildren.map(desired => {
@@ -213,7 +213,7 @@ const reconcileConversationChildren = (box, desiredChildren) => {
     if (child === cursor) cursor = cursor.nextElementSibling;
     else box.insertBefore(child, cursor);
   }
-  for (const child of [...box.children]) {
+  for (const child of [...box.children] as HTMLElement[]) {
     if (!retained.has(child)) child.remove();
   }
   return structureChanged;
@@ -222,12 +222,12 @@ const rememberActivityScrollState = (root: ParentNode) => {
   for (const scroller of root.querySelectorAll<HTMLElement>('.steps[data-activity-id]')) {
     if (scroller.clientHeight === 0) continue;
     const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    activityScrollState.set(scroller.dataset.activityId, { scrollTop: scroller.scrollTop, follow: distanceFromBottom < 28 });
+    activityScrollState.set(scroller.dataset.activityId!, { scrollTop: scroller.scrollTop, follow: distanceFromBottom < 28 });
   }
 };
 const syncActivityScrollers = () => {
   for (const scroller of elements.conversation.querySelectorAll<HTMLElement>('.steps[data-activity-id]')) {
-    const activityId = scroller.dataset.activityId;
+    const activityId = scroller.dataset.activityId!;
     const running = scroller.dataset.running === 'true';
     const saved = activityScrollState.get(activityId);
     if (saved?.follow || (!saved && running)) scroller.scrollTop = scroller.scrollHeight;
@@ -241,16 +241,16 @@ const syncActivityScrollers = () => {
     }
   }
 };
-const enterOnce = (element, seen, key) => {
+const enterOnce = (element: Element, seen: Set<string>, key: string) => {
   if (seen.has(key)) return;
   seen.add(key);
   element.classList.add('entering');
 };
-const restoreSummaryAnchor = (summary, anchorTop) => {
+const restoreSummaryAnchor = (summary: Element, anchorTop: number) => {
   const shift = summary.getBoundingClientRect().top - anchorTop;
   if (Math.abs(shift) > 0.5) elements.conversation.scrollTop += shift;
 };
-const toggleDetailsInPlace = (event, details, summary) => {
+const toggleDetailsInPlace = (event: Event, details: HTMLDetailsElement, summary: HTMLElement) => {
   event.preventDefault();
   const opening = details.dataset.motionOpen === undefined ? !details.open : details.dataset.motionOpen !== 'true';
   details.dataset.motionOpen = String(opening);
@@ -281,8 +281,9 @@ const toggleDetailsInPlace = (event, details, summary) => {
   animation.addEventListener('cancel', () => details.style.removeProperty('overflow'), { once: true });
   return opening;
 };
-const togglePreviewInPlace = (preview, row, maxHeight = 380) => {
-  const opening = preview.dataset.motionOpen === undefined ? preview.hidden : preview.dataset.motionOpen !== 'true';
+const togglePreviewInPlace = (preview: HTMLElement, row: Element, maxHeight = 380) => {
+  // This view never sets hidden to 'until-found'.
+  const opening = preview.dataset.motionOpen === undefined ? preview.hidden as boolean : preview.dataset.motionOpen !== 'true';
   preview.dataset.motionOpen = String(opening);
   const startHeight = preview.getBoundingClientRect().height;
   preview.getAnimations().forEach(animation => animation.cancel());
@@ -307,7 +308,7 @@ const togglePreviewInPlace = (preview, row, maxHeight = 380) => {
   animation.addEventListener('cancel', () => preview.style.removeProperty('overflow'), { once: true });
   return opening;
 };
-const smoothScrollToBottom = box => {
+const smoothScrollToBottom = (box: HTMLElement) => {
   if (scrollAnimationFrame !== undefined) cancelAnimationFrame(scrollAnimationFrame);
   if (reducedMotion.matches) { box.scrollTop = box.scrollHeight; return; }
   const start = box.scrollTop;
@@ -316,7 +317,7 @@ const smoothScrollToBottom = box => {
   if (Math.abs(distance) < 1) return;
   const startedAt = performance.now();
   const duration = Math.min(240, Math.max(140, Math.abs(distance) * 0.45));
-  const tick = now => {
+  const tick = (now: number) => {
     const progress = Math.min(1, (now - startedAt) / duration);
     box.scrollTop = start + distance * (1 - Math.pow(1 - progress, 3));
     if (progress < 1) scrollAnimationFrame = requestAnimationFrame(tick);
@@ -326,32 +327,32 @@ const smoothScrollToBottom = box => {
 };
 
 const agentName = () => state.agentConfig?.displayName || 'the agent';
-const isActivity = item => item.kind === 'reasoning' || item.kind === 'command' || (item.kind === 'diff' && item.turnId);
-const isFailure = item => item.kind === 'command' && (item.status?.startsWith('exit') || item.status === 'failed' || item.status === 'interrupted');
-const clock = milliseconds => {
+const isActivity = (item: WebviewTimelineItem) => item.kind === 'reasoning' || item.kind === 'command' || (item.kind === 'diff' && item.turnId);
+const isFailure = (item: WebviewTimelineItem) => item.kind === 'command' && (item.status?.startsWith('exit') || item.status === 'failed' || item.status === 'interrupted');
+const clock = (milliseconds: number) => {
   const seconds = Math.max(0, Math.floor((milliseconds || 0) / 1000));
   if (seconds < 60) return seconds + 's';
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return minutes + 'm ' + (seconds % 60) + 's';
   return Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm';
 };
-const shortDuration = milliseconds => {
+const shortDuration = (milliseconds: number) => {
   if (!Number.isFinite(milliseconds)) return '';
   if (milliseconds < 10000) return (Math.max(0, milliseconds) / 1000).toFixed(1) + 's';
   return clock(milliseconds);
 };
-const liveTime = (className, since) => {
+const liveTime = (className: string, since: number) => {
   const time = node('span', className + ' num', clock(Date.now() - since));
   time.dataset.since = String(since);
   return time;
 };
-const baseName = path => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const shortCommand = command => {
+const baseName = (path: string | undefined) => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+const shortCommand = (command: string | undefined) => {
   const compact = (command || 'command').replace(/\s+/g, ' ').trim();
   return compact.length > 80 ? compact.slice(0, 77) + '…' : compact;
 };
-const plural = (count, one, many) => count + ' ' + (count === 1 ? one : many);
-const messageTime = timestamp => {
+const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
+const messageTime = (timestamp: string) => {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return { short: '', full: '' };
   return {
@@ -360,8 +361,10 @@ const messageTime = timestamp => {
   };
 };
 
+// How a step reads in an activity: its glyph, its summary category, and its label.
+interface StepPresentation { glyph: string; category: 'read' | 'search' | 'command' | 'edit' | 'other' | 'thinking'; label: string; detail?: string; file?: string }
 // Turns a shell command into a readable step: reads and searches get their own verbs.
-const commandPresentation = (command, running) => {
+const commandPresentation = (command: string | undefined, running: boolean): StepPresentation => {
   const compact = shortCommand(command);
   const lower = compact.toLowerCase();
   const isRead = ['cat ', 'sed ', 'head ', 'tail ', 'bat ', 'nl '].some(prefix => lower.startsWith(prefix) || lower.includes(' ' + prefix));
@@ -376,13 +379,13 @@ const commandPresentation = (command, running) => {
   return { glyph: 'terminal', category: 'command', label: (running ? 'Running ' : 'Ran ') + compact, detail: compact };
 };
 // Claude tools arrive as a display name plus a "Display name: value" summary.
-const toolPresentation = (item, running) => {
+const toolPresentation = (item: WebviewTimelineItem, running: boolean): StepPresentation => {
   const title = item.title || 'Tool';
   let summary = item.command || '';
   const subagent = summary.startsWith('Subagent · ');
   if (subagent) summary = summary.slice('Subagent · '.length);
   const value = summary.startsWith(title + ': ') ? summary.slice(title.length + 2) : (summary === title ? '' : summary);
-  let presentation;
+  let presentation: StepPresentation;
   switch (title) {
     case 'Shell command': presentation = commandPresentation(value, running); break;
     case 'Read file': presentation = { glyph: 'read', category: 'read', label: (running ? 'Reading ' : 'Read ') + (baseName(value) || 'a file') }; break;
@@ -398,7 +401,7 @@ const toolPresentation = (item, running) => {
   if (subagent) presentation = { ...presentation, glyph: 'agent', label: 'Subagent · ' + presentation.label };
   return { ...presentation, detail: title === 'Shell command' ? value : (value || title) };
 };
-const stepPresentation = (item, running) => {
+const stepPresentation = (item: WebviewTimelineItem, running: boolean): StepPresentation => {
   // Like Codex, say what the agent is thinking about; like Claude Code, keep the thought itself folded away.
   if (item.kind === 'reasoning') {
     const label = item.headline ? (running ? item.headline + '…' : 'Thought · ' + item.headline) : (running ? 'Thinking' : 'Thought');
@@ -407,8 +410,8 @@ const stepPresentation = (item, running) => {
   if (item.id.startsWith('tool:')) return toolPresentation(item, running);
   return commandPresentation(item.command, running);
 };
-const activitySummary = (items, diff) => {
-  const counts = { read: 0, search: 0, command: 0, edit: new Set(), other: 0, thinking: 0 };
+const activitySummary = (items: WebviewTimelineItem[], diff: WebviewTimelineItem | undefined) => {
+  const counts = { read: 0, search: 0, command: 0, edit: new Set<string>(), other: 0, thinking: 0 };
   for (const item of items) {
     if (item.kind === 'diff') continue;
     const presentation = stepPresentation(item, false);
@@ -416,7 +419,7 @@ const activitySummary = (items, diff) => {
     else counts[presentation.category] += 1;
   }
   const edited = diff?.changes?.files?.length || counts.edit.size;
-  const parts = [];
+  const parts: string[] = [];
   if (counts.read) parts.push('read ' + plural(counts.read, 'file', 'files'));
   if (edited) parts.push('edited ' + plural(edited, 'file', 'files'));
   if (counts.search) parts.push(plural(counts.search, 'search', 'searches'));
@@ -425,7 +428,7 @@ const activitySummary = (items, diff) => {
   const label = parts.length ? parts.join(', ') : (counts.thinking ? 'thought' : 'worked');
   return label[0].toUpperCase() + label.slice(1);
 };
-const effortLabel = effort => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' })[effort] || effort;
+const effortLabel = (effort: string) => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' } as Record<string, string>)[effort] || effort;
 const rememberComposer = () => vscode.setState({ model: selectedModel, effort: selectedEffort });
 
 function renderModelControls() {
@@ -475,13 +478,13 @@ function renderModelControls() {
   elements.model.disabled = !enabled;
   elements.effort.disabled = !enabled || !efforts.length;
 
-  const modeLabels = { ask: 'Ask first', 'auto-edit': 'Auto-edit', plan: 'Plan' };
-  const modeTitles = { ask: 'Ask before every edit and command', 'auto-edit': 'Edit workspace files without asking; commands still ask', plan: 'Read-only until someone approves the plan' };
+  const modeLabels: Record<string, string> = { ask: 'Ask first', 'auto-edit': 'Auto-edit', plan: 'Plan' };
+  const modeTitles: Record<string, string> = { ask: 'Ask before every edit and command', 'auto-edit': 'Edit workspace files without asking; commands still ask', plan: 'Read-only until someone approves the plan' };
   elements.agentMode.replaceChildren();
   for (const mode of Object.keys(modeLabels)) { const option = node('option', '', modeLabels[mode]); option.value = mode; option.title = modeTitles[mode]; elements.agentMode.append(option); }
   elements.modePicker.classList.toggle('hidden', !config?.permissionMode);
   elements.agentMode.value = config?.permissionMode || 'ask';
-  elements.agentMode.title = (modeTitles[config?.permissionMode] || 'Approval mode') + (isHost ? '' : ' (the host sets this)');
+  elements.agentMode.title = ((config?.permissionMode ? modeTitles[config.permissionMode] : undefined) || 'Approval mode') + (isHost ? '' : ' (the host sets this)');
   elements.agentMode.disabled = !enabled || !isHost;
   // The mode applies to everyone, so it leads the row with its own icon, and the riskier modes are tinted.
   const mode = config?.permissionMode || 'ask';
@@ -533,7 +536,7 @@ function renderPeople() {
 }
 
 // People: who is here and what each person may do. The host can change it.
-function roleSummary(person) {
+function roleSummary(person: WebviewState['participants'][number]) {
   if (person.host) return 'Host';
   if (person.canReview) return person.canPrompt ? 'Can prompt and review' : 'Can review';
   return person.canPrompt ? 'Can prompt' : 'Watching';
@@ -542,7 +545,7 @@ function renderPeoplePanel() {
   const isHost = state.mode === 'host' && state.connection === 'connected';
   const head = node('div', 'people-head');
   head.append(node('strong', '', 'People'), node('span', '', plural(state.participants.length, 'person', 'people')));
-  const rows = [];
+  const rows: HTMLElement[] = [];
   for (const person of state.participants) {
     const row = node('div', 'person');
     const name = node('div', 'person-name', person.name);
@@ -553,7 +556,7 @@ function renderPeoplePanel() {
     row.append(node('div', 'person-detail', detail));
     if (isHost && !person.host) {
       const roles = node('div', 'person-roles');
-      const toggle = (capability, text, checked, hint) => {
+      const toggle = (capability: string, text: string, checked: boolean, hint: string) => {
         const label = node('label');
         const box = node('input');
         box.type = 'checkbox';
@@ -713,7 +716,7 @@ function renderQueue() {
   elements.queue.append(head, list);
 }
 
-function renderStep(item) {
+function renderStep(item: WebviewTimelineItem) {
   const stepFailed = isFailure(item);
   const stepRunning = item.status === 'running';
   const entering = !seenActivitySteps.has(item.id);
@@ -731,7 +734,7 @@ function renderStep(item) {
     time = Number.isFinite(since) ? liveTime('step-time', since) : node('span', 'step-time');
   } else time = node('span', 'step-time num', item.durationMs !== undefined ? shortDuration(item.durationMs) : '');
   summary.append(glyph(stepRunning ? 'spinner' : (stepFailed ? 'alert' : presentation.glyph)), node('span', 'step-label', label), time, chevron());
-  const remember = open => {
+  const remember = (open: boolean) => {
     if (open) { expandedSteps.add(item.id); collapsedSteps.delete(item.id); }
     else { expandedSteps.delete(item.id); collapsedSteps.add(item.id); }
   };
@@ -752,9 +755,9 @@ function renderStep(item) {
   return step;
 }
 
-function renderChanges(item, latest) {
+function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const key = item.id;
-  const files = item.changes.files;
+  const files = item.changes!.files;
   // A div rather than <details>: the Review button cannot live inside a <summary>.
   const details = node('div', 'changes');
   const open = expandedChangeCards.has(key) || (latest && !collapsedChangeCards.has(key));
@@ -762,7 +765,7 @@ function renderChanges(item, latest) {
   const summary = node('button', 'changes-toggle');
   summary.setAttribute('aria-expanded', String(open));
   const totals = node('span', 'totals num');
-  totals.append(node('span', 'add', '+' + item.changes.additions), node('span', 'del', '−' + item.changes.deletions));
+  totals.append(node('span', 'add', '+' + item.changes!.additions), node('span', 'del', '−' + item.changes!.deletions));
   const review = node('button', 'secondary review');
   review.append(icon('eye'), node('span', 'action-label review-label', 'Review'));
   review.setAttribute('aria-label', 'Review');
@@ -777,7 +780,7 @@ function renderChanges(item, latest) {
     pullRequest.title = "Open a draft pull request with the room's changes, crediting everyone who prompted";
     pullRequest.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('openPullRequest'); });
   }
-  summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes.additions + ' additions, ' + item.changes.deletions + ' deletions');
+  summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes!.additions + ' additions, ' + item.changes!.deletions + ' deletions');
   head.append(summary);
   const turnUndone = Boolean(item.turnId && (state.undoneTurnIds || []).includes(item.turnId));
   if (turnUndone) {
@@ -795,7 +798,7 @@ function renderChanges(item, latest) {
   // Diffs are against HEAD, so per-file accept and revert only act on the newest card.
   const fileActions = latest && !turnUndone && state.canApprove && state.connection === 'connected';
   const accepted = new Set(state.acceptedFiles || []);
-  const remember = isOpen => {
+  const remember = (isOpen: boolean) => {
     if (isOpen) { expandedChangeCards.add(key); collapsedChangeCards.delete(key); }
     else { expandedChangeCards.delete(key); collapsedChangeCards.add(key); }
   };
@@ -880,7 +883,7 @@ function renderChanges(item, latest) {
   return details;
 }
 
-function renderPlainDiff(item) {
+function renderPlainDiff(item: WebviewTimelineItem) {
   const details = node('details', 'plain');
   const summary = node('summary', '', (item.title || 'Workspace changes') + (item.status && item.status !== 'completed' ? ' · ' + item.status : ''));
   summary.addEventListener('click', event => toggleDetailsInPlace(event, details, summary));
@@ -888,7 +891,7 @@ function renderPlainDiff(item) {
   return details;
 }
 
-function renderActivity(items, running, activityId, latestChanges) {
+function renderActivity(items: WebviewTimelineItem[], running: boolean, activityId: string, latestChanges: string | undefined) {
   const failed = items.some(isFailure);
   const times = items.map(item => Date.parse(item.startedAt || item.timestamp)).filter(Number.isFinite);
   const startedAt = times.length ? Math.min(...times) : NaN;
@@ -897,7 +900,7 @@ function renderActivity(items, running, activityId, latestChanges) {
   const diff = [...items].reverse().find(item => item.kind === 'diff');
   const steps = items.filter(item => item.kind !== 'diff');
   const current = running ? [...steps].reverse().find(item => item.status === 'running') : undefined;
-  const fragment = [];
+  const fragment: HTMLElement[] = [];
 
   // Thinking on its own reads like Claude Code's extension: a dotted "Thought for 2s" line that opens to the thought.
   if (steps.length && steps.every(item => item.kind === 'reasoning')) for (const item of steps) fragment.push(renderThought(item));
@@ -922,7 +925,7 @@ function renderActivity(items, running, activityId, latestChanges) {
     } else summary.append(node('span', 'activity-label', label));
     summary.append(timeNode, chevron());
     summary.setAttribute('aria-label', label + ', ' + plural(steps.length, 'step', 'steps'));
-    const remember = open => {
+    const remember = (open: boolean) => {
       if (open) { expandedActivities.add(activityId); collapsedActivities.delete(activityId); }
       else { expandedActivities.delete(activityId); collapsedActivities.add(activityId); }
     };
@@ -945,7 +948,7 @@ function renderActivity(items, running, activityId, latestChanges) {
   return fragment;
 }
 
-function renderThought(item) {
+function renderThought(item: WebviewTimelineItem) {
   const running = item.status === 'running';
   const label = running ? (item.headline ? item.headline + '…' : 'Thinking…') : 'Thought for ' + clock(item.durationMs || 0);
   const text = (item.text || '').trim();
@@ -967,21 +970,21 @@ function renderThought(item) {
   return details;
 }
 
-function decisionShell(item, iconName, title, pending) {
+function decisionShell(item: WebviewTimelineItem, iconName: string, title: string, pending: boolean) {
   // The focus ring means "this is waiting on you"; someone who can only watch sees the same decision without it.
   const wrap = node('div', 'decision' + (pending ? ' pending' + (state.canApprove ? '' : ' observing') : ' settled'));
   const body = node('div', 'decision-body');
   const head = node('div', 'decision-head');
   head.append(icon(iconName), node('div', 'decision-title', title));
-  const stateLabels = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…' };
+  const stateLabels: Record<string, string> = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…' };
   if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, stateLabels[item.status] || item.status));
   body.append(head);
   wrap.append(body);
   return { wrap, body };
 }
 
-function renderApproval(item) {
-  const approval = item.approval || {};
+function renderApproval(item: WebviewTimelineItem) {
+  const approval: Partial<NonNullable<WebviewTimelineItem['approval']>> = item.approval || {};
   const pending = item.status === 'pending';
   const command = typeof approval.command === 'string' && approval.command ? approval.command : '';
   const isPlan = approval.toolName === 'ExitPlanMode';
@@ -999,24 +1002,25 @@ function renderApproval(item) {
   if (pending && state.canApprove && item.approval) {
     const actions = node('div', 'decision-actions');
     const allow = node('button', '', isPlan ? 'Approve plan' : 'Allow');
-    allow.addEventListener('click', () => post('approval', { requestId: item.approval.requestId, decision: 'accept' }));
+    allow.addEventListener('click', () => post('approval', { requestId: item.approval!.requestId, decision: 'accept' }));
     const deny = node('button', 'secondary', isPlan ? 'Keep planning' : 'Deny');
-    deny.addEventListener('click', () => post('approval', { requestId: item.approval.requestId, decision: 'decline' }));
+    deny.addEventListener('click', () => post('approval', { requestId: item.approval!.requestId, decision: 'decline' }));
     const cancel = node('button', 'ghost', 'Stop turn');
     cancel.title = 'Deny and end this turn';
-    cancel.addEventListener('click', () => post('approval', { requestId: item.approval.requestId, decision: 'cancel' }));
+    cancel.addEventListener('click', () => post('approval', { requestId: item.approval!.requestId, decision: 'cancel' }));
     actions.append(allow, deny, node('span', 'spacer'), cancel);
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
 }
 
-function renderInput(item) {
+type QuestionGroup = { question: NonNullable<WebviewTimelineItem['input']>['questions'][number]; group: HTMLInputElement[]; freeform: HTMLTextAreaElement | undefined };
+function renderInput(item: WebviewTimelineItem) {
   const request = item.input;
   const pending = item.status === 'pending';
   const { wrap, body } = decisionShell(item, 'question', pending ? agentName() + ' has a question' : 'Question', pending);
   wrap.dataset.decision = pending ? 'pending' : '';
-  const controls = [];
+  const controls: QuestionGroup[] = [];
   for (const question of request?.questions || []) {
     const section = node('div', 'question');
     section.append(node('strong', '', question.question));
@@ -1026,7 +1030,7 @@ function renderInput(item) {
       body.append(section);
       continue;
     }
-    const group = [];
+    const group: HTMLInputElement[] = [];
     for (const option of question.options || []) {
       const label = node('label', 'option');
       const control = document.createElement('input');
@@ -1038,7 +1042,7 @@ function renderInput(item) {
       if (option.description) copy.append(node('small', '', option.description));
       label.append(control, copy); section.append(label); group.push(control);
     }
-    let freeform;
+    let freeform: HTMLTextAreaElement | undefined;
     if (question.allowFreeform && state.canApprove) {
       freeform = node('textarea', 'freeform');
       freeform.placeholder = 'Or write your own answer';
@@ -1052,7 +1056,7 @@ function renderInput(item) {
     const actions = node('div', 'decision-actions');
     const submit = node('button', '', 'Send answer');
     submit.addEventListener('click', () => {
-      const answers = {};
+      const answers: Record<string, string | string[]> = {};
       for (const entry of controls) {
         const selected = entry.group.filter(control => control.checked).map(control => control.value);
         const freeform = entry.freeform?.value.trim();
@@ -1071,7 +1075,7 @@ function renderInput(item) {
   return wrap;
 }
 
-function renderItem(item, latestChanges) {
+function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined) {
   const wrap = node('article', 'item ' + item.kind);
   wrap.dataset.timelineKey = item.id;
   renderSignatures.set(wrap, renderSignature([item, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]));
@@ -1130,7 +1134,7 @@ function renderEmpty() {
   return empty;
 }
 
-function renderWorking(since, label) {
+function renderWorking(since: number, label: string) {
   const wrap = node('article', 'item activity');
   wrap.dataset.timelineKey = 'working';
   renderSignatures.set(wrap, renderSignature(['working', since, label]));
@@ -1144,6 +1148,8 @@ function renderWorking(since, label) {
   return wrap;
 }
 
+// A conversation segment: one timeline item, or a run of consecutive agent work.
+type Segment = { item: WebviewTimelineItem; activity?: undefined } | { item?: undefined; activity: WebviewTimelineItem[] };
 function renderConversation() {
   const box = elements.conversation;
   rememberActivityScrollState(box);
@@ -1162,14 +1168,14 @@ function renderConversation() {
   const anchor = children().find(child => child.offsetTop + child.offsetHeight > previousScrollTop);
   const anchorKey = anchor?.dataset.timelineKey;
   const anchorOffset = anchor ? anchor.offsetTop - previousScrollTop : 0;
-  const desiredChildren = [];
+  const desiredChildren: HTMLElement[] = [];
   if (state.connection === 'idle' && state.timeline.length <= 1) desiredChildren.push(renderEmpty());
   else {
     const timeline = state.timeline;
     const latestChanges = [...timeline].reverse().find(item => item.kind === 'diff' && item.changes?.files?.length)?.id;
     // Group consecutive agent work. Groups are keyed by their first item so a turn
     // split by an approval still yields unique keys.
-    const groups = [];
+    const groups: Segment[] = [];
     for (let index = 0; index < timeline.length;) {
       const item = timeline[index];
       if (!isActivity(item)) { groups.push({ item }); index += 1; continue; }
@@ -1300,10 +1306,10 @@ function updateSendButton() {
 
 // One quiet live region instead of announcing every streamed re-render.
 let announcedTurns = '';
-let announcedDecisions = new Set();
+let announcedDecisions = new Set<string>();
 function announce() {
   const turns = (state.activeTurnIds || []).join(',');
-  const messages = [];
+  const messages: string[] = [];
   if (turns !== announcedTurns) {
     if (turns && !announcedTurns) messages.push(agentName() + ' started working');
     else if (!turns && announcedTurns) messages.push(agentName() + ' finished');
@@ -1324,7 +1330,8 @@ function render() {
 window.addEventListener('resize', () => { if (planChoice === undefined) renderPlan(); const before = peopleSignature; peopleSignature = ''; renderPeople(); if (!peopleSignature) peopleSignature = before; });
 
 // @ file mentions: the host attaches each mentioned file's contents to the prompt.
-const mention = { open: false, start: -1, query: '', files: [], active: 0, requestId: 0, timer: 0 };
+interface MentionMenu { open: boolean; start: number; query: string; files: string[]; active: number; requestId: number; timer: number }
+const mention: MentionMenu = { open: false, start: -1, query: '', files: [], active: 0, requestId: 0, timer: 0 };
 function mentionAtCaret() {
   const caret = elements.prompt.selectionStart;
   if (caret !== elements.prompt.selectionEnd) return undefined;
@@ -1380,21 +1387,21 @@ function highlightMention() {
   if (active) { elements.prompt.setAttribute('aria-activedescendant', active.id); active.scrollIntoView({ block: 'nearest' }); }
   else elements.prompt.removeAttribute('aria-activedescendant');
 }
-function insertPromptText(start, end, text) {
+function insertPromptText(start: number, end: number, text: string) {
   const value = elements.prompt.value;
   elements.prompt.value = value.slice(0, start) + text + value.slice(end);
   const caret = start + text.length;
   elements.prompt.setSelectionRange(caret, caret);
   elements.prompt.dispatchEvent(new Event('input'));
 }
-function chooseMention(file) {
+function chooseMention(file: string) {
   const caret = elements.prompt.selectionStart;
   const after = elements.prompt.value.slice(caret);
   insertPromptText(mention.start, caret, '@' + file + (/^\s/.test(after) ? '' : ' '));
   closeMentions();
   elements.prompt.focus();
 }
-function mentionKeydown(event) {
+function mentionKeydown(event: KeyboardEvent) {
   if (!mention.open || event.isComposing) return false;
   const count = mention.files.length;
   if (event.key === 'ArrowDown' && count) { mention.active = (mention.active + 1) % count; highlightMention(); }
@@ -1416,8 +1423,10 @@ elements.prompt.addEventListener('blur', () => setTimeout(() => { if (document.a
 elements.prompt.addEventListener('click', updateMentions);
 
 // The / menu: the room's features (usage, limits, pull requests…) without leaving the composer, as in Claude Code.
-const commandMenu = { open: false, typed: false, query: '', items: [], active: 0 };
-function roomCommands() {
+interface RoomCommand { id: string; label: string; detail: string; icon: string; run: () => void }
+interface CommandMenu { open: boolean; typed: boolean; query: string; items: RoomCommand[]; active: number }
+const commandMenu: CommandMenu = { open: false, typed: false, query: '', items: [], active: 0 };
+function roomCommands(): RoomCommand[] {
   const host = state.mode === 'host';
   return [
     { id: 'usage', label: 'Usage', detail: 'Prompts, tokens, and cost per person', icon: 'gauge', run: () => openUsage() },
@@ -1431,7 +1440,7 @@ function roomCommands() {
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
     host && { id: 'invite', label: 'Copy invite', detail: 'Share the room', icon: 'link', run: () => post('copyInvite') },
     { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
-  ].filter(Boolean);
+  ].filter((item): item is RoomCommand => Boolean(item));
 }
 function closeCommands() {
   if (!commandMenu.open && elements.commands.hidden) return;
@@ -1472,14 +1481,14 @@ function highlightCommand() {
   const active = document.getElementById('command-' + commandMenu.active);
   if (active) { elements.prompt.setAttribute('aria-activedescendant', active.id); active.scrollIntoView({ block: 'nearest' }); }
 }
-function openCommands(typed) {
+function openCommands(typed: boolean) {
   if (state.connection !== 'connected') return;
   closeMentions(); closeUsage();
   commandMenu.typed = typed; commandMenu.active = 0;
   commandMenu.query = typed ? elements.prompt.value.slice(1) : '';
   renderCommands();
 }
-function runCommand(item) {
+function runCommand(item: RoomCommand) {
   if (commandMenu.typed) { elements.prompt.value = ''; elements.prompt.style.height = ''; updateSendButton(); }
   closeCommands();
   elements.prompt.focus();
@@ -1490,7 +1499,7 @@ function updateTypedCommand() {
   if (/^\/[a-z-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
   else if (commandMenu.typed) closeCommands();
 }
-function commandKeydown(event) {
+function commandKeydown(event: KeyboardEvent) {
   if (!commandMenu.open || event.isComposing) return false;
   const count = commandMenu.items.length;
   if (event.key === 'ArrowDown' && count) { commandMenu.active = (commandMenu.active + 1) % count; highlightCommand(); }
@@ -1639,7 +1648,7 @@ elements.conversation.addEventListener('click', event => {
 setInterval(() => {
   for (const time of document.querySelectorAll<HTMLElement>('[data-since]')) time.textContent = clock(Date.now() - Number(time.dataset.since));
 }, 1000);
-window.addEventListener('message', event => {
+window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
   if (event.data?.type === 'fileResults') {
     if (!mention.open || event.data.requestId !== mention.requestId) return;
     mention.files = Array.isArray(event.data.files) ? event.data.files.filter(file => typeof file === 'string') : [];

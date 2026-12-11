@@ -2,8 +2,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { maxCheckpointBytes, type WorkspaceCheckpoint } from "@multicode/protocol";
-import { git, gitWithEnv, inspectRepository, sanitizeRoomId } from "./git.js";
+import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
+import { git, gitRaw, gitWithEnv, inspectRepository, sanitizeRoomId } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -69,6 +69,57 @@ export async function commitWorkspaceTree(options: {
   };
 }
 
+/**
+ * The room's consent to share sensitive files: those already tracked at the
+ * base commit, which the host confirmed with --include-sensitive (a room
+ * refuses to start with them otherwise).
+ */
+export async function egressConsent(root: string, baseCommit: string): Promise<EgressConsent> {
+  const tracked = (await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", baseCommit])).split("\0").filter(Boolean);
+  return { sharedSensitive: new Set(tracked.filter(isSensitiveWorkspacePath)) };
+}
+
+/**
+ * The egress rule for a tree leaving the host at `point` (see mayLeaveHost),
+ * as a MirrorTreeFilter. Paths that differ from `reference` and may not leave
+ * are put back as they are in `reference`: removed when they were not there,
+ * their old content when they were. Paths equal to `reference` are kept, so
+ * the filter must be given a reference whose content may already leave (the
+ * room's base commit for checkpoints, HEAD for a pull request).
+ */
+export function egressTreeFilter(options: {
+  point: EgressPoint;
+  consent: EgressConsent;
+  reference: string;
+  /** Called with the paths held back, whenever there are any. */
+  onWithheld?: (paths: string[]) => void;
+}): MirrorTreeFilter {
+  return async (root, tree) => {
+    const changed = (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", options.reference, tree])).split("\0").filter(Boolean);
+    const withheld = changed.filter((file) => !mayLeaveHost(options.point, file, options.consent));
+    if (!withheld.length) return tree;
+    const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-egress-"));
+    try {
+      const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
+      const pathspecs = path.join(temporaryDirectory, "pathspecs");
+      await writeFile(pathspecs, `${withheld.join("\0")}\0`);
+      await gitWithEnv(root, ["read-tree", tree], environment);
+      await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", options.reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
+      const filtered = await gitWithEnv(root, ["write-tree"], environment);
+      options.onWithheld?.(withheld);
+      return filtered;
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  };
+}
+
+/**
+ * Record the working tree as the next host-chain checkpoint. The tree passes
+ * through the checkpoint egress filter (by default the room's base-commit
+ * consent), so sensitive files the room did not agree to share never reach it,
+ * nor the portable mirrors made from it.
+ */
 export async function createWorkspaceCheckpoint(options: {
   cwd: string;
   roomId: string;
@@ -76,9 +127,12 @@ export async function createWorkspaceCheckpoint(options: {
   baseCommit: string;
   parentCommit?: string;
   force?: boolean;
+  filterTree?: MirrorTreeFilter;
 }): Promise<WorkspaceCheckpointCommit | null> {
   const repository = await inspectRepository(options.cwd);
-  const tree = await captureTreeAt(repository.root, repository.head);
+  const filterTree = options.filterTree
+    ?? egressTreeFilter({ point: "checkpoint", consent: await egressConsent(repository.root, options.baseCommit), reference: options.baseCommit });
+  const tree = await filterTree(repository.root, await captureTreeAt(repository.root, repository.head));
   return commitWorkspaceTree({
     root: repository.root,
     roomId: options.roomId,

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
+import type { AgentProvider } from "@multicode/protocol";
 
 /** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
 export interface CliCommand {
@@ -23,6 +24,70 @@ export interface AgentCredentials {
 /** Directories agents must never touch beyond `~/.multicode`; the CLI reads it into its agent policy. */
 export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 
+/**
+ * Settings that name a program to run. They are machine-scoped in package.json
+ * and read from User settings only: a shared mirror's .vscode/settings.json,
+ * which a prompter can get the agent to write, must not choose a program.
+ */
+export const executableSettings = ["executable", "codexExecutable", "claudeExecutable"] as const;
+export type ExecutableSetting = (typeof executableSettings)[number];
+
+/**
+ * An executable setting's User (or remote machine) value, else its default.
+ * Workspace values are skipped here too, not only by VS Code's scope check.
+ */
+export function executableSetting(key: ExecutableSetting): string {
+  const values = vscode.workspace.getConfiguration("multicode").inspect<string>(key);
+  return (values?.globalValue ?? values?.defaultValue ?? "").trim();
+}
+
+/** `multicode.codexExecutable` or `multicode.claudeExecutable`; empty means detect it. */
+export function agentExecutable(provider: AgentProvider): string {
+  return executableSetting(provider === "claude" ? "claudeExecutable" : "codexExecutable");
+}
+
+const workspaceExecutableNoticeKey = "multicode.workspaceExecutableNoticeShown";
+
+/**
+ * Once per machine, tell users whose workspace settings name an executable
+ * that MultiCode no longer reads it there and it belongs in User settings.
+ */
+export async function noticeWorkspaceExecutables(state: vscode.Memento): Promise<boolean> {
+  if (state.get<boolean>(workspaceExecutableNoticeKey)) return false;
+  const settingsText = (await workspaceSettingsFiles()).join("\n");
+  const ignored = executableSettings.filter((key) => new RegExp(`"multicode\\.${key}"\\s*:`).test(settingsText));
+  if (!ignored.length) return false;
+  await state.update(workspaceExecutableNoticeKey, true);
+  const names = ignored.map((key) => `multicode.${key}`).join(", ");
+  void vscode.window.showWarningMessage(
+    `MultiCode now ignores executable paths in workspace settings (${names}). Set them in your User settings instead.`,
+    "Open User Settings",
+  ).then((choice) => {
+    if (choice) void vscode.commands.executeCommand("workbench.action.openGlobalSettings", { query: names.split(", ")[0] });
+  });
+  return true;
+}
+
+/**
+ * The text of each folder's .vscode/settings.json and of the .code-workspace
+ * file, without block or whole-line comments. VS Code drops machine-scoped
+ * keys from workspace settings, so inspect() never reports a workspace value
+ * for them and the files must be read directly.
+ */
+async function workspaceSettingsFiles(): Promise<string[]> {
+  const files = (vscode.workspace.workspaceFolders ?? []).map((folder) => vscode.Uri.joinPath(folder.uri, ".vscode", "settings.json"));
+  const workspaceFile = vscode.workspace.workspaceFile;
+  if (workspaceFile && workspaceFile.scheme !== "untitled") files.push(workspaceFile);
+  return Promise.all(files.map(async (uri) => {
+    try {
+      const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
+      return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    } catch {
+      return "";
+    }
+  }));
+}
+
 export class MultiCodeCli {
   /**
    * `hostControlPaths` are directories no agent may use, such as the
@@ -36,7 +101,7 @@ export class MultiCodeCli {
   ) {}
 
   command(): CliCommand {
-    const configured = vscode.workspace.getConfiguration("multicode").get<string>("executable", "multicode").trim();
+    const configured = executableSetting("executable") || "multicode";
     if (configured !== "multicode") return { executable: configured, prefixArgs: [] };
 
     const bundledCli = path.join(this.extensionPath, "dist/multicode-cli.mjs");
@@ -85,7 +150,7 @@ export class MultiCodeCli {
 
   /** `multicode.codexExecutable`'s directory, or the Codex binary bundled with OpenAI's VS Code extension. */
   private codexDirectory(): string | undefined {
-    const configured = vscode.workspace.getConfiguration("multicode").get<string>("codexExecutable")?.trim();
+    const configured = agentExecutable("codex");
     if (configured && path.isAbsolute(configured) && existsSync(configured)) return path.dirname(configured);
     const codexExtension = vscode.extensions.getExtension("openai.chatgpt");
     if (!codexExtension) return undefined;

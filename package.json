@@ -20,7 +20,7 @@
     "lint": "tsc -b && oxlint --type-aware --deny-warnings packages apps",
     "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
     "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker",
-    "compat:capture": "node packages/e2e/dist/compat/capture-wire.js"
+    "compat:capture": "node packages/e2e/dist/compat/capture-room-state.js"
   },
   "engines": {
     "node": ">=22.5"
