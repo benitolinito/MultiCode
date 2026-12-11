@@ -28,7 +28,7 @@
  * - Re-exporting the reducer from the main entry: clients import this subpath,
  *   so their bundles exercise its resolution.
  */
-export { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, hostingView, isTurnRunning, isWorking, livePlan, newPolicyWarnings, planView, promptLimitNotice, reduceRoom, roleName, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionSummary, workspaceActionText } from "./reduce.js";
+export { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, hostingView, isTurnRunning, isWorking, livePlan, newPolicyWarnings, planView, promptLimitNotice, reduceRoom, roleName, sameParticipantName, undoAuthor, undoableTurnId, unwrapShellCommand, welcomeLimitNotice, workspaceActionSummary, workspaceActionText } from "./reduce.js";
 export type { DecisionExpiry, LocalRole, OpenStream, PendingApproval, PendingQuestion, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 export { canCompactAgent } from "../agent-config.js";
 export { approvalOutcome, approvalText, approvalView, decisionKey, decisionTransition, trackDecisions, type ApprovalKind, type ApprovalView, type DecisionKey } from "../approval-view.js";

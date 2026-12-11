@@ -28,18 +28,12 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
       console.error(`\n${err.info("■", "Stopping local room…")}`);
       await adapter.stop();
     });
-    const eventTask = (async () => {
-      for await (const event of adapter.events()) printAgentEvent(event);
-    })();
+    const eventTask = (async () => { for await (const event of adapter.events()) printAgentEvent(event); })();
     await startAgent(adapter, hosted.workspacePath, options, hostReporter);
     if (options.prompt) await adapter.sendPrompt({ promptId: randomUUID(), text: options.prompt });
     else console.log(`${out.muted("Room is running locally. Pass")} ${out.command("--prompt")} ${out.muted("to begin a turn.")}`);
-    try {
-      await eventTask;
-    } finally {
-      stop();
-      await adapter.stop();
-    }
+    // The agent is stopped below either way.
+    try { await eventTask; } finally { stop(); }
   } finally {
     await adapter.stop().catch(() => undefined);
     await closeDirectHostedWorkspace(hosted);

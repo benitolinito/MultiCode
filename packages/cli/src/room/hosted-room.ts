@@ -17,7 +17,7 @@ import { restoringPausedRoom } from "./resume.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, type RoomStateStore, type SavedRoom } from "./room-state.js";
-import { DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
+import { DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
 
 /** Start the agent in `cwd`, remember its session and show its thread; returns the thread. */
 export async function startAgent(adapter: AgentAdapter, cwd: string, options: { model?: string; effort?: string }, reporter: Pick<HostReporter, "info">): Promise<string> {
@@ -41,7 +41,7 @@ export function stopPlan(pausing: boolean, restored: boolean, running: boolean, 
   return { keep, forget: !keep && (!restored || running || relayConnected) };
 }
 
-export type HostedRoomOutcome = "ended" | "paused" | "lost";
+export type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded";
 export type HostedRoomOptions = HostRoomOptions & { agent: AgentProvider };
 export interface HostedRoomDeps {
   store: RoomStateStore;
@@ -53,18 +53,18 @@ export interface HostedRoomDeps {
 /**
  * A shared room hosted from this checkout: its transport, workspace, agent,
  * RoomHost, control socket, watchers and saved state, from `open()` through
- * `start()` to `end()` or `pause()`.
+ * `start()` to `end()`, `pause()` or another host taking it over.
  *
  * Start and stop invariants:
  * - The agent event pump and the relay's onResumed/onLost hooks are in place (in `open`) before relay.reopen and adapter.start, so no event is missed.
  * - The RoomHost holds every prompt (a restored queue's and one sent over IPC during `start`) until adapter.start has finished.
  * - Saving on change starts once stopping could keep the room: at once for a resumed room (its state is on disk), once a new room is running.
  * - Stopping runs once (see `stopPlan`). Forgetting comes before anything slow, so a cut-short stop never comes back paused.
- * - The room outlives an exited agent: `done` settles only on `end()`, `pause()` or a lost relay room.
+ * - The room outlives an exited agent: `done` settles only on `end()`, `pause()`, or a lost or superseded relay room.
  */
 export class HostedRoom implements HostEngine {
   state: "opening" | "running" | "stopping" | "closed" = "opening";
-  /** Settles once the room is ended, paused or lost; never because the agent's event stream ended. Rejects if the agent's events fail. */
+  /** Settles once the room is ended, paused, lost or superseded; never because the agent's event stream ended. Rejects if the agent's events fail. */
   readonly done: Promise<HostedRoomOutcome>;
   room!: RoomHost;
   private settle!: (outcome: HostedRoomOutcome) => void;
@@ -112,7 +112,7 @@ export class HostedRoom implements HostEngine {
     try {
       await room.build();
     } catch (error) {
-      await room.shutdown(false);
+      await room.shutdown("ended");
       throw error;
     }
     return room;
@@ -206,6 +206,12 @@ export class HostedRoom implements HostEngine {
     this.pump().catch((error: unknown) => this.fail(error));
     this.relay?.onResumed(() => room.resync());
     this.relay?.onLost((error) => {
+      if (error instanceof RoomSuperseded) {
+        reporter.warn(`Another MultiCode host took over room ${code}; this one is stopping. Its changes stay in the checkout.`);
+        reporter.status({ kind: "resume-failed", reason: "another host took over" });
+        // A failure here reaches whoever stops the room next (hostRoom always does), as the same promise.
+        return void this.shutdown("superseded").catch(() => undefined);
+      }
       reporter.error(`The room could not be resumed: ${error.message}`);
       this.settle("lost");
     });
@@ -230,6 +236,8 @@ export class HostedRoom implements HostEngine {
       }
     }
     this.threadId = await startAgent(this.adapter, this.workspacePath, this.options, reporter);
+    // Stopped meanwhile (another host took the room over, say): the agent may have started after stopping stopped it.
+    if (this.stopping) { await this.adapter.stop(); return; }
     this.publishConfig();
     if (saved) this.publishUndoTarget();
     this.previewWatcher.start();
@@ -273,29 +281,28 @@ export class HostedRoom implements HostEngine {
   end(): void { setTimeout(() => void this.stop().catch((error: unknown) => this.deps.reporter.error(error instanceof Error ? error.message : String(error))), 50).unref(); }
 
   /** End the room now: forget its saved state (see `stopPlan`), release everything and close it on the transport. */
-  async stop(): Promise<void> {
-    try { await this.shutdown(false); } finally { this.settle("ended"); }
-  }
+  stop(): Promise<void> { return this.shutdown("ended"); }
 
   /** Save the room and leave it open on the transport for a restarted host, or end it if it can't be kept yet. */
-  async pause(): Promise<void> {
-    try { await this.shutdown(true); } finally { this.settle("paused"); }
-  }
+  pause(): Promise<void> { return this.shutdown("paused"); }
 
-  private shutdown(pausing: boolean): Promise<void> {
+  /** Runs once, in the mode asked first, which `done` settles with. Superseded: another host owns the room and its saved state, so neither is touched. */
+  private shutdown(mode: "ended" | "paused" | "superseded"): Promise<void> {
     this.stopping ??= (async () => {
-      const { keep, forget } = stopPlan(pausing, this.restored, this.state === "running", Boolean(this.relay?.connected));
+      const superseded = mode === "superseded";
+      const { keep, forget } = superseded ? { keep: true, forget: false } : stopPlan(mode === "paused", this.restored, this.state === "running", Boolean(this.relay?.connected));
       this.state = "stopping";
-      void this.saver?.close();
-      if (keep) await this.saver?.saveNow();
+      const saving = this.saver?.close(keep && !superseded);
+      if (keep) await saving;
       else if (forget) await this.forget();
       await this.release(keep);
-      await (keep ? this.transport.pause() : this.transport.close());
+      if (!superseded) await (keep ? this.transport.pause() : this.transport.close());
       // Releasing the checkout must not be blocked by the git config tripwire.
       this.safety?.close();
-      if (this.hosted) await closeDirectHostedWorkspace(this.hosted);
+      // A host that took over this checkout holds a lease with its own nonce, which releasing refuses to touch.
+      if (this.hosted) await closeDirectHostedWorkspace(this.hosted).catch((error: unknown) => { if (!superseded) throw error; });
       this.state = "closed";
-    })();
+    })().finally(() => this.settle(mode));
     return this.stopping;
   }
 

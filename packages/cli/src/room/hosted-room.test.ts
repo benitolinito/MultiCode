@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { newRejoinIdentity, parseInvite, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage } from "@multicode/protocol";
+import { newRejoinIdentity, parseInvite, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient } from "@multicode/room-client";
 import { HostControlClient } from "@multicode/session-core";
@@ -12,6 +13,7 @@ import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
 import { launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
+import { RelayTransport } from "./transports.js";
 
 const run = promisify(execFile);
 // Short on purpose: the control socket lives under HOME, and a Unix socket path must fit in about 104 bytes.
@@ -72,7 +74,9 @@ describe("HostedRoom", () => {
   const rooms: HostedRoom[] = [];
   const clients: RoomClient[] = [];
   const readies: Parameters<HostReporter["ready"]>[0][] = [];
-  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: () => undefined, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); } };
+  const statuses: SessionStatusEvent[] = [];
+  const takeovers: RelayTransport[] = [];
+  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); } };
 
   beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
   afterAll(async () => {
@@ -89,7 +93,9 @@ describe("HostedRoom", () => {
   afterEach(async () => {
     for (const client of clients.splice(0)) client.close();
     for (const room of rooms.splice(0)) await room.stop();
+    for (const takeover of takeovers.splice(0)) await takeover.close();
     readies.length = 0;
+    statuses.length = 0;
     process.chdir(cwd);
   });
 
@@ -199,6 +205,49 @@ describe("HostedRoom", () => {
     agent.finish();
     expect(await Promise.race([room.done, new Promise((resolve) => setTimeout(() => resolve("open"), 300))])).toBe("open");
     expect(room.state).toBe("running");
+  });
+
+  /** Run a room, let `meddle` change the checkout lease, then resume the room on the relay from elsewhere, as a second host would. */
+  async function supersede(meddle: (lease: Record<string, unknown>) => Record<string, unknown> | undefined) {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const saved = await savedRoom();
+    const leasePath = path.join(repo, ".git", "multicode", "checkout-lease.json");
+    const changed = meddle(JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>);
+    if (changed) await writeFile(leasePath, JSON.stringify(changed));
+    // The room's state and the checkout's pointer to it (which every save stamps with the time).
+    const data = path.join(process.env.HOME as string, ".multicode");
+    const statePaths = [path.join(data, "sessions", saved.roomId, "room-state.json"), path.join(data, "rooms", `${createHash("sha256").update(await realpath(repo)).digest("hex")}.json`)];
+    const before = await Promise.all(statePaths.map((file) => readFile(file)));
+    const takeover = new RelayTransport(relayUrl);
+    takeovers.push(takeover);
+    await takeover.reopen(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "");
+    expect(await room.done).toBe("superseded");
+    return { room, agent, leasePath, takeover, before, after: await Promise.all(statePaths.map((file) => readFile(file))) };
+  }
+
+  it("(g) stops when another host takes the room over, leaving its saved state and the other run's lease alone", async () => {
+    const { room, leasePath, takeover, before, after } = await supersede((lease) => ({ ...lease, nonce: "another-run-holds-this-checkout-now", pid: process.pid + 1 }));
+    const otherLease = await readFile(leasePath, "utf8");
+    expect(room.state).toBe("closed");
+    expect(after).toEqual(before);
+    expect(statuses).toContainEqual({ kind: "resume-failed", reason: "another host took over" });
+    // Stopping again (hostRoom's finally) changes nothing: the room stays the other host's.
+    await room.stop();
+    expect(await readFile(leasePath, "utf8")).toBe(otherLease);
+    expect(JSON.parse(otherLease)).toMatchObject({ nonce: "another-run-holds-this-checkout-now" });
+    expect(await store.load(repo)).toMatchObject({ status: "ok" });
+    expect(takeover.connected).toBe(true);
+    // Its control socket is closed too.
+    await expect((async () => HostControlClient.forSession(room.status().roomId).request({ type: "status" }))()).rejects.toThrow();
+  });
+
+  it("(h) releases the checkout lease after a takeover when this run still holds it", async () => {
+    const { leasePath, before, after } = await supersede(() => undefined);
+    expect(after).toEqual(before);
+    await expect(readFile(leasePath)).rejects.toThrow();
   });
 
   it("(f) stops as hostRoom's shutdown() did", () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
-import { filesFromPatch, livePlan } from "@multicode/protocol/room-reducer";
-import { applyLogLine, applyUiEvent, availableCommands, can, initialSession, latestThinking, ownUsage, policyNotice, shellCommand, undoRequest, type SessionState } from "./session-model.js";
+import { filesFromPatch, livePlan, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
+import { applyLogLine, applyUiEvent, availableCommands, can, initialSession, latestThinking, liveThinking, ownUsage, policyNotice, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -117,11 +117,11 @@ describe("session model", () => {
     expect(state.room.queue).toEqual([]);
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Looking " });
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "now." });
-    expect(state.streaming[0]?.text).toBe("Looking now.");
+    expect(state.room.streams[0]?.text).toBe("Looking now.");
     state = agent(state, { type: "agent.message.completed", ...base, itemId: "m1", text: "" });
     state = agent(state, { type: "command.started", ...base, itemId: "c1", command: "npm   test" }, 2_000);
     state = agent(state, { type: "command.output", ...base, itemId: "c1", text: "18 passed\n" });
-    expect(state.tools).toHaveLength(1);
+    expect(state.room.tools).toHaveLength(1);
     state = agent(state, { type: "command.exited", ...base, itemId: "c1", exitCode: 0 }, 3_500);
     state = agent(state, { type: "turn.completed", ...base, status: "completed" }, 6_000);
 
@@ -132,7 +132,7 @@ describe("session model", () => {
     expect(state.transcript[4]).toMatchObject({ name: "Shell", detail: "npm test", status: "completed", output: "18 passed\n", durationMs: 1_500 });
     expect(state.transcript[5]).toMatchObject({ durationMs: 5_000 });
     expect(state.room.activePrompt).toBeNull();
-    expect(state.tools).toEqual([]);
+    expect(state.room.tools).toEqual([]);
   });
 
   it("stops working when the agent exits mid-turn", () => {
@@ -144,8 +144,10 @@ describe("session model", () => {
     state = agent(state, { type: "agent.exited", exitCode: 1, signal: null }, 3_000);
     expect(state.room.activePrompt).toBeNull();
     expect(state.room.activeTurns).toEqual([]);
-    expect(state.streaming).toEqual([]);
-    expect(state.tools).toEqual([]);
+    expect(state.room.streams).toEqual([]);
+    expect(state.room.tools).toEqual([]);
+    // Output that arrives after the tool was settled is not kept.
+    expect(agent(state, { type: "command.output", ...base, itemId: "c1", text: "late" }).outputs).toEqual({});
     expect(state.transcript.slice(-3)).toMatchObject([{ kind: "message", text: "Halfway" }, { kind: "tool", status: "interrupted", durationMs: 1_000 }, { kind: "log", level: "error", text: "The agent exited (exit 1)" }]);
   });
 
@@ -249,10 +251,10 @@ describe("session model", () => {
       expect(state.transcript.slice(before).map((item) => item.kind === "decision" ? item.text : item.kind)).toEqual(["Color · Agent exited", "event"]);
     });
 
-    it("lists expired lines before the turn's settled output and its end, as before", () => {
+    it("lists the turn's settled output, then its expired lines, then its end (the reducer's fact order)", () => {
       let state = agent(agent(hosting(), { type: "turn.started", ...base }), { type: "agent.message.delta", ...base, itemId: "m", text: "Halfway" });
       state = agent(agent(state, requested(1)), { type: "turn.completed", ...base });
-      expect(state.transcript.slice(-3).map((item) => item.kind)).toEqual(["decision", "message", "turn"]);
+      expect(state.transcript.slice(-3).map((item) => item.kind)).toEqual(["message", "decision", "turn"]);
     });
   });
 
@@ -312,10 +314,10 @@ describe("session model", () => {
   it("folds a finished thought to its headline and how long it took", () => {
     let state = initialSession();
     state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: "**Planning the fix**\n\nRelease the lease" }, 1_000);
-    expect(state.thinking).toMatchObject({ itemId: "r", startedAt: 1_000 });
+    expect(liveThinking(state)).toMatchObject({ itemId: "r", startedAt: 1_000 });
     state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: " on SIGHUP." }, 5_000);
     state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r", text: "" }, 13_000);
-    expect(state.thinking).toBeUndefined();
+    expect(liveThinking(state)).toBeUndefined();
     expect(latestThinking(state)).toMatchObject({ kind: "thinking", headline: "Planning the fix", durationMs: 12_000, text: "**Planning the fix**\n\nRelease the lease on SIGHUP." });
     // A thought that arrives whole has no measurable duration.
     state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r2", text: "Checking the tests." }, 14_000);

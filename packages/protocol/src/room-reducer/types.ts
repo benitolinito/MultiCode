@@ -14,7 +14,7 @@ export interface OpenStream {
   startedAt: number;
 }
 
-/** A command or tool call that has started and not finished. */
+/** A command or tool call that has started and not finished; `detail`: the command (unwrapped from a login shell) or the tool's summary. Output is not kept. */
 export interface RunningTool {
   itemId: string;
   turnId: string;
@@ -133,6 +133,20 @@ export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "diff"; diff: WorkspaceDiff; turnId?: string; files: WorkspaceDiffFile[] }
   /** Every decision still open when a turn ended or the agent exited, before its turnEnded/agentExited. Only when there were some. */
   | { kind: "decisionsExpired"; approvals: PendingApproval[]; questions: PendingQuestion[]; reason: DecisionExpiry }
+  | { kind: "streamDelta"; stream: OpenStream["stream"]; itemId: string; turnId: string; chunk: string }
+  /** `text`: the event's, else what streamed; `startedAt`: the first delta's time, else `at`. `interrupted`: a turn end or agent exit settled it (before its decisionsExpired). */
+  | { kind: "streamCompleted"; stream: OpenStream["stream"]; itemId: string; turnId: string; text: string; startedAt: number; interrupted: boolean }
+  /** Not emitted again for an item already running. */
+  | { kind: "toolStarted"; tool: RunningTool }
+  | { kind: "toolOutput"; itemId: string; turnId: string; toolKind: RunningTool["kind"]; chunk: string }
+  /**
+   * `tool`: what was running, unless its start was never seen. A turn end settles every running tool (after its
+   * streams), as 'interrupted' or 'completed'. `status` 'unknown': a command whose exit code the agent did not report.
+   * `durationMs`: the tool's own, else since it started.
+   */
+  | { kind: "toolFinished"; tool?: RunningTool; itemId: string; turnId: string; toolKind: RunningTool["kind"]; name: string; status: "completed" | "failed" | "interrupted" | "unknown"; exitCode?: number | null; output?: string; durationMs?: number }
+  | { kind: "agentStarted" }
+  | { kind: "agentError"; message: string }
 );
 
 export interface RoomReduction {

@@ -4,7 +4,7 @@ import type { AgentProvider, RoomAlert } from "@multicode/protocol";
 import { isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { append, availableCommands, can, initialSession, latestThinking, undoRequest, type SlashCommand } from "../session-model.js";
+import { append, availableCommands, can, initialSession, latestThinking, liveThinking, undoRequest, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
@@ -62,8 +62,7 @@ export function InteractiveCli({
   });
   const canApprove = can(session, "reviewer");
   const canPrompt = can(session, "prompter");
-  // The CLI still keeps its own streams, tools and thinking until the reducer owns them.
-  const working = isWorking(session.room) || Boolean(session.tools.length || session.streaming.length || session.thinking);
+  const working = isWorking(session.room) || Boolean(session.room.tools.length || session.room.streams.length), thinking = liveThinking(session);
   const ended = session.connection === "ended", plan = livePlan(session.room);
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
@@ -355,14 +354,14 @@ export function InteractiveCli({
       {!ended ? (
         <Box flexDirection="column" width={width}>
           <Box flexDirection="column" paddingX={1}>
-            {session.streaming.map((message) => (
+            {session.room.streams.filter((stream) => stream.stream === "message").map((message) => (
               <Box key={message.itemId} marginTop={1}>
                 <Gutter symbol="⏺" />
                 <Box flexGrow={1}><Text>{renderTerminalMarkdown(message.text)}</Text></Box>
               </Box>
             ))}
-            {session.thinking ? <ThinkingLine thinking={session.thinking} /> : null}
-            <LiveTools tools={session.tools} width={width} />
+            {thinking ? <ThinkingLine thinking={thinking} /> : null}
+            <LiveTools tools={session.room.tools} outputs={session.outputs} width={width} />
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} /> : null}

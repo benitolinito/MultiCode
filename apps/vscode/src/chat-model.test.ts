@@ -382,6 +382,36 @@ describe("ChatModel", () => {
     ]));
   });
 
+  it("settles every running item when a turn is interrupted", () => {
+    const model = new ChatModel();
+    model.handle(welcome());
+    const event = (value: object) => model.handle({ type: "agent.event", event: { threadId: "t", turnId: "turn", ...value } as AgentEvent });
+    event({ type: "turn.started" });
+    event({ type: "agent.reasoning.delta", itemId: "r", text: "Inspecting" });
+    event({ type: "agent.message.delta", itemId: "m", text: "Half" });
+    event({ type: "command.started", itemId: "c", command: "npm test" });
+    event({ type: "command.output", itemId: "c", text: "1 passed" });
+    event({ type: "tool.started", itemId: "x", toolName: "Read", displayName: "Read file", summary: "Read file: a.md" });
+    expect(model.snapshot().timeline.filter((item) => item.status === "running").map((item) => item.id)).toEqual(["reasoning:turn", "command:c", "tool:x"]);
+    event({ type: "turn.completed", status: "interrupted" });
+
+    const timeline = model.snapshot().timeline;
+    expect(timeline.filter((item) => item.status === "running")).toEqual([]);
+    expect(timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "command:c", status: "interrupted", text: "1 passed", command: "npm test", finishedAt: expect.any(String) }),
+      expect.objectContaining({ id: "tool:x", status: "interrupted", title: "Read file" }),
+      expect.objectContaining({ id: "message:m", text: "Half" }),
+      expect.objectContaining({ id: "reasoning:turn", status: "completed" }),
+    ]));
+    // Late output does not set a settled command spinning again.
+    event({ type: "command.output", itemId: "c", text: "\nlate" });
+    expect(model.snapshot().timeline.find((item) => item.id === "command:c")?.status).toBe("interrupted");
+    // A command whose exit the agent did not report still reads "exit unknown".
+    event({ type: "command.started", itemId: "c2", command: "npm test" });
+    event({ type: "command.exited", itemId: "c2", exitCode: null });
+    expect(model.snapshot().timeline.find((item) => item.id === "command:c2")?.status).toBe("exit unknown");
+  });
+
   it("uses provider-neutral labels and tracks generic tools and structured questions", () => {
     const model = new ChatModel();
     model.start("host");

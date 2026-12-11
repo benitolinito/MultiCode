@@ -1,5 +1,5 @@
 import { approvalOutcome, approvalText, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
+import type { AgentConfig, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, planView, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
@@ -84,69 +84,94 @@ export class ChatModel {
   }
 
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void {
-    this.handleWorkspaceDiff({ ...diff, revision: `${turnId}:${revision}` }, turnId);
+    this.handleWorkspaceDiff(Date.now(), { ...diff, revision: `${turnId}:${revision}` }, turnId);
   }
-
-  /** While replaying history, the time the replayed message was first sent. */
-  private clock: number | undefined;
-  private now(): number { return this.clock ?? Date.now(); }
-  private nowIso(): string { return new Date(this.now()).toISOString(); }
 
   handle(message: RoomServerMessage): void {
     const { view, facts } = reduceRoom(this.room, message, Date.now());
     try {
       for (const fact of facts) {
-        // Replayed history runs at the times its messages were first sent, against the room as it then stood.
-        this.clock = fact.replayed ? fact.at : undefined;
+        // Each fact applies against the room as its message found it, and is timed by it (a replayed one, when first sent).
         if (fact.kind === "received") this.room = fact.view;
         this.applyFact(fact, message);
       }
     } finally {
-      this.clock = undefined;
       this.room = view;
     }
   }
 
   private applyFact(fact: RoomFact, message: RoomServerMessage): void {
+    const { at } = fact, agentName = this.room.agentConfig?.displayName ?? "Agent";
     switch (fact.kind) {
-      case "received": this.handleMessage(fact.message); break;
-      case "joined": this.replaceStartingLine(`Connected to room ${fact.roomCode}`); break;
-      case "historyTruncated": this.add("system", historyTruncatedNotice); break;
-      case "promptLimit": this.add("system", fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit)); break;
-      case "participantLeft": if (fact.lastConnection) this.add("system", `${fact.name} left`); break;
+      case "received": this.handleMessage(fact.message, at); break;
+      case "joined": this.replaceStartingLine(`Connected to room ${fact.roomCode}`, at); break;
+      case "historyTruncated": this.add("system", historyTruncatedNotice, undefined, at); break;
+      case "promptLimit": this.add("system", fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit), undefined, at); break;
+      case "participantLeft": if (fact.lastConnection) this.add("system", `${fact.name} left`, undefined, at); break;
       case "replaySettled":
         // What the host said is running wins over a replayed turn that looks unfinished.
-        if (fact.activePrompt) this.addPrompt(fact.activePrompt);
+        if (fact.activePrompt) this.addPrompt(fact.activePrompt, at);
         // Only a welcome without history settles itself; its latest diff follows the running prompt.
-        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(message.latestDiff, diffTurnId(this.room, message.latestDiff.revision));
+        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(at, message.latestDiff, diffTurnId(this.room, message.latestDiff.revision));
         break;
       case "participantJoined":
         // One person on two connections (the CLI handing over to the extension) is not news.
-        if (fact.firstConnection && !this.removeTrailingLeftMessage(fact.participant.name)) this.add("system", `${fact.participant.name} joined`);
+        if (fact.firstConnection && !this.removeTrailingLeftMessage(fact.participant.name)) this.add("system", `${fact.participant.name} joined`, undefined, at);
         break;
       case "agentConfigChanged":
         // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
-        for (const warning of fact.newWarnings) this.upsert(`policy:${this.now()}:${Math.random()}`, "system", warning, undefined, "warning");
+        for (const warning of fact.newWarnings) this.upsert(at, `policy:${at}:${Math.random()}`, "system", warning, undefined, "warning");
         break;
-      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt); break;
-      case "interruptRequested": this.add("system", `${fact.name} stopped the turn`); break;
-      case "turnEnded": this.agentStatus = undefined; this.settleReasoning(fact.turnId); break;
+      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt, at); break;
+      case "interruptRequested": this.add("system", `${fact.name} stopped the turn`, undefined, at); break;
+      // The turn's streams and tools were settled just before; its thinking is over.
+      case "turnEnded": this.agentStatus = undefined; this.renderReasoning(at, fact.turnId, true); break;
       // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
-      case "agentExited": for (const turnId of fact.abandonedTurnIds) this.settleReasoning(turnId); break;
-      case "diff": this.handleWorkspaceDiff(fact.diff, fact.turnId, fact.files); break;
-      case "workspaceAction": this.add("system", workspaceActionText(fact.event)); break;
-      case "approvalRequested": this.upsert(`approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
+      case "agentExited":
+        this.add("error", `${agentName} exited${fact.exitCode === null ? "" : ` with code ${fact.exitCode}`}`, undefined, at);
+        this.agentStatus = undefined;
+        for (const turnId of fact.abandonedTurnIds) this.renderReasoning(at, turnId, true);
+        break;
+      case "diff": this.handleWorkspaceDiff(at, fact.diff, fact.turnId, fact.files); break;
+      case "workspaceAction": this.add("system", workspaceActionText(fact.event), undefined, at); break;
+      case "streamDelta": case "streamCompleted": {
+        const completed = fact.kind === "streamCompleted", text = completed ? fact.text : fact.chunk;
+        if (fact.stream === "reasoning") this.updateReasoning(at, fact.turnId, fact.itemId, text, completed);
+        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : `${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`, agentName, completed ? "completed" : undefined);
+        break;
+      }
+      case "toolStarted": {
+        const { tool } = fact;
+        this.upsert(at, `${tool.kind}:${tool.itemId}`, "command", "", tool.kind === "command" ? "Command" : tool.name, "running", undefined, { turnId: tool.turnId, command: tool.detail, ...this.turnStart(tool.turnId) });
+        break;
+      }
+      case "toolOutput": {
+        // Late output for an item a turn end already settled does not set it spinning again.
+        const id = `${fact.toolKind}:${fact.itemId}`, current = this.find(id);
+        this.upsert(at, id, "command", `${current?.text ?? ""}${fact.chunk}`, undefined, current?.status ?? "running");
+        break;
+      }
+      case "toolFinished": {
+        // A command says how it exited ("exit unknown" when the agent did not report it); one a turn end settled was interrupted or completed.
+        const id = `${fact.toolKind}:${fact.itemId}`, current = this.find(id), command = fact.toolKind === "command" && fact.exitCode !== undefined;
+        const status = command ? (fact.exitCode === 0 ? "completed" : `exit ${fact.exitCode ?? "unknown"}`) : fact.status;
+        this.upsert(at, id, "command", fact.output ?? current?.text ?? "", fact.toolKind === "command" ? "Command" : fact.name, status, undefined, { turnId: fact.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt: new Date(at).toISOString(), ...(fact.durationMs !== undefined ? { durationMs: Math.max(0, fact.durationMs) } : {}) });
+        break;
+      }
+      case "agentStarted": this.add("system", `${agentName} connected`, undefined, at); break;
+      case "agentError": this.add("error", fact.message, agentName, at); break;
+      case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
       case "approvalResolved": {
         // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
         const id = `approval:${fact.requestId}`, current = this.find(id), { outcome, reason, actorName } = approvalOutcome(fact.event);
         const approval = current?.approval && actorName ? { ...current.approval, actorName } : current?.approval;
-        this.upsert(id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
+        this.upsert(at, id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
         if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
         break;
       }
       case "questionAsked": {
         const { requestId, questions, turnId } = fact.question;
-        this.upsert(`input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...(turnId ? { turnId } : {}), input: { requestId, questions } });
+        this.upsert(at, `input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...(turnId ? { turnId } : {}), input: { requestId, questions } });
         break;
       }
       case "questionAnswered": case "questionCancelled": {
@@ -165,7 +190,8 @@ export class ChatModel {
     }
   }
 
-  private handleMessage(message: RoomServerMessage): void {
+  /** What no reducer family decides: the connection, room errors and the agent's status. */
+  private handleMessage(message: RoomServerMessage, at: number): void {
     switch (message.type) {
       case "room.welcome":
         this.connection = "connected";
@@ -173,12 +199,16 @@ export class ChatModel {
         // The host sends the current status again after the welcome and history.
         this.agentStatus = undefined;
         break;
-      case "agent.event":
-        this.handleAgent(message.event);
+      case "agent.event": {
+        const { event } = message;
+        if (event.type !== "agent.status" || typeof event.text !== "string") break;
+        if (event.transient) this.agentStatus = event.text ? { kind: String(event.kind), text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } : undefined;
+        else if (event.text) this.upsert(at, `status:${at}:${Math.random()}`, "system", event.text, undefined, event.tone === "warning" ? "warning" : undefined);
         break;
+      }
       case "room.error":
         if (message.fatal) this.connection = "error";
-        this.addError(message.message);
+        this.addError(message.message, at);
         break;
     }
   }
@@ -290,15 +320,15 @@ export class ChatModel {
   }
 
   /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
-  private replaceStartingLine(text: string): void {
+  private replaceStartingLine(text: string, at: number): void {
     const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
-    if (starting) starting.text = text; else this.add("system", text);
+    if (starting) starting.text = text; else this.add("system", text, undefined, at);
   }
 
-  private addError(message: string): void {
+  private addError(message: string, at: number): void {
     const last = this.timeline.at(-1);
     if (last?.kind === "error" && last.text === message) return;
-    this.add("error", message);
+    this.add("error", message, undefined, at);
   }
 
   private removeTrailingLeftMessage(name: string): boolean {
@@ -310,13 +340,14 @@ export class ChatModel {
   }
 
   /** `files`: per-file counts, from the patch text when an older host sent none. */
-  private handleWorkspaceDiff(diff: WorkspaceDiff, turnId: string | undefined, counted: WorkspaceDiffFile[] = diff.files?.length ? diff.files : filesFromPatch(diff.text ?? "")): void {
+  private handleWorkspaceDiff(at: number, diff: WorkspaceDiff, turnId: string | undefined, counted: WorkspaceDiffFile[] = diff.files?.length ? diff.files : filesFromPatch(diff.text ?? "")): void {
     const files = counted.map((file) => ({ ...file }));
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
     // A report that nothing changed isn't worth an empty "Workspace changes" card.
     if (!existed && !files.length && !diff.text?.trim()) return;
     this.upsert(
+      at,
       id,
       "diff",
       diff.text || "No tracked workspace changes.",
@@ -363,67 +394,9 @@ export class ChatModel {
     this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
 
-  private handleAgent(event: AgentEvent): void {
-    const agentName = this.room.agentConfig?.displayName ?? "Agent";
-    switch (event.type) {
-      case "agent.reasoning.delta":
-        this.updateReasoning(event.turnId, event.itemId, event.text, false);
-        break;
-      case "agent.reasoning.completed":
-        this.updateReasoning(event.turnId, event.itemId, event.text, true);
-        break;
-      case "agent.message.delta":
-        this.append(`message:${event.itemId}`, "assistant", event.text, agentName);
-        break;
-      case "agent.message.completed":
-        this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
-        break;
-      case "command.started":
-        this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, { turnId: event.turnId, command: event.command, ...this.turnStart(event.turnId) });
-        break;
-      case "command.output":
-        this.append(`command:${event.itemId}`, "command", event.text, "Command", "running");
-        break;
-      case "command.exited": {
-        const current = this.find(`command:${event.itemId}`); const finishedAt = this.nowIso();
-        this.upsert(`command:${event.itemId}`, "command", event.output ?? current?.text ?? "", "Command", event.exitCode === 0 ? "completed" : `exit ${event.exitCode ?? "unknown"}`, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(current ? { durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(current.timestamp)) } : {}) });
-        break;
-      }
-      case "tool.started":
-        this.upsert(`tool:${event.itemId}`, "command", "", event.displayName, "running", undefined, { turnId: event.turnId, command: event.summary, ...this.turnStart(event.turnId) });
-        break;
-      case "tool.output":
-        this.append(`tool:${event.itemId}`, "command", event.text, undefined, "running");
-        break;
-      case "tool.completed": {
-        const current = this.find(`tool:${event.itemId}`); const finishedAt = this.nowIso();
-        this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
-        break;
-      }
-      case "agent.error":
-        this.add("error", event.message, agentName);
-        break;
-      case "agent.status":
-        if (typeof event.text !== "string") break;
-        if (event.transient) {
-          this.agentStatus = event.text ? { kind: String(event.kind), text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } : undefined;
-        } else if (event.text) {
-          this.upsert(`status:${this.now()}:${Math.random()}`, "system", event.text, undefined, event.tone === "warning" ? "warning" : undefined);
-        }
-        break;
-      case "agent.started":
-        this.add("system", `${agentName} connected`);
-        break;
-      case "agent.exited":
-        this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
-        this.agentStatus = undefined;
-        break;
-    }
-  }
-
-  private addPrompt(prompt: QueuedPrompt): void {
+  private addPrompt(prompt: QueuedPrompt, at: number): void {
     const id = `prompt:${prompt.promptId}`;
-    if (!this.find(id)) this.upsert(id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
+    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
   }
 
   /** When the turn started, while the room (as the message being applied found it) has it running. */
@@ -432,28 +405,20 @@ export class ChatModel {
     return turn ? { startedAt: new Date(turn.startedAt).toISOString() } : {};
   }
 
-  /** The turn ended, or the agent's exit abandoned it: its thinking is over. */
-  private settleReasoning(turnId: string): void {
-    for (const reasoning of this.reasoningItems.values()) {
-      if (reasoning.turnId === turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
-    }
-    this.renderReasoning(turnId, this.nowIso());
-  }
-
-  private updateReasoning(turnId: string, itemId: string, text: string, completed: boolean): void {
+  private updateReasoning(at: number, turnId: string, itemId: string, text: string, completed: boolean): void {
     const current = this.reasoningItems.get(itemId);
-    const now = this.now();
     this.reasoningItems.set(itemId, {
       turnId,
       text: completed ? (text || current?.text || "") : `${current?.text ?? ""}${text}`,
       completed,
-      startedAt: current?.startedAt ?? now,
-      ...(completed ? { finishedAt: current?.finishedAt ?? now } : {}),
+      startedAt: current?.startedAt ?? at,
+      ...(completed ? { finishedAt: current?.finishedAt ?? at } : {}),
     });
-    this.renderReasoning(turnId);
+    this.renderReasoning(at, turnId);
   }
 
-  private renderReasoning(turnId: string, finishedAt?: string): void {
+  /** `turnEnded`: the turn ended, or the agent's exit abandoned it, so its thinking is over. */
+  private renderReasoning(at: number, turnId: string, turnEnded = false): void {
     const items = [...this.reasoningItems.values()].filter((item) => item.turnId === turnId);
     if (!items.length) return;
     const text = items.map((item) => item.text.trim()).filter(Boolean).join("\n\n");
@@ -462,6 +427,7 @@ export class ChatModel {
     // Time spent thinking, not counting the tool calls between thoughts.
     const durationMs = done ? items.reduce((total, item) => total + Math.max(0, (item.finishedAt ?? item.startedAt) - item.startedAt), 0) : undefined;
     this.upsert(
+      at,
       `reasoning:${turnId}`,
       "reasoning",
       text,
@@ -471,32 +437,24 @@ export class ChatModel {
       {
         turnId,
         ...this.turnStart(turnId),
-        ...(finishedAt ? { finishedAt } : {}),
+        ...(turnEnded ? { finishedAt: new Date(at).toISOString() } : {}),
         ...(headline ? { headline } : {}),
         ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}),
       },
     );
   }
 
-  private add(kind: TimelineKind, text: string, title?: string): void {
-    this.upsert(`local:${this.now()}:${Math.random()}`, kind, text, title);
-  }
-
-  private append(id: string, kind: TimelineKind, text: string, title?: string, status?: string): void {
-    const current = this.find(id);
-    this.upsert(id, kind, `${current?.text ?? ""}${text}`, title, status ?? current?.status);
-  }
-
-  private complete(id: string, kind: TimelineKind, text: string, title?: string): void {
-    const current = this.find(id);
-    this.upsert(id, kind, text || current?.text || "", title, "completed");
+  /** `at`: when it happened (a replayed message's original time); a local action happens now. */
+  private add(kind: TimelineKind, text: string, title?: string, at = Date.now()): void {
+    this.upsert(at, `local:${at}:${Math.random()}`, kind, text, title);
   }
 
   private find(id: string): TimelineItem | undefined {
     return this.timeline.find((item) => item.id === id);
   }
 
-  private upsert(id: string, kind: TimelineKind, text: string, title?: string, status?: string, approval?: TimelineItem["approval"], metadata?: TimelineMetadata): void {
+  /** `at` times a new item. */
+  private upsert(at: number, id: string, kind: TimelineKind, text: string, title?: string, status?: string, approval?: TimelineItem["approval"], metadata?: TimelineMetadata): void {
     const current = this.find(id);
     if (current) {
       current.text = text;
@@ -507,7 +465,7 @@ export class ChatModel {
       if (metadata) Object.assign(current, metadata);
       return;
     }
-    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? this.nowIso(), ...metadata });
+    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? new Date(at).toISOString(), ...metadata });
     if (this.timeline.length > maxTimelineItems) this.timeline.splice(0, this.timeline.length - maxTimelineItems);
   }
 }

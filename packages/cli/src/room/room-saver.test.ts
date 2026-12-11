@@ -50,7 +50,7 @@ describe("RoomSaver", () => {
     expect(saves).toHaveLength(1);
   });
 
-  it("saves nothing on change before enable() or after close(), but saveNow always saves", async () => {
+  it("saves nothing on change before enable(), and nothing at all after close() but the last save it is asked for", async () => {
     const { saver, saves } = harness();
     saver.saveSoon(message("prompt.started"));
     saver.saveSoon();
@@ -58,10 +58,19 @@ describe("RoomSaver", () => {
     expect(saves).toHaveLength(0);
     saver.enable();
     saver.saveSoon();
-    void saver.close();
+    void saver.close(true);
     saver.saveSoon(message("prompt.started"));
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(saves).toHaveLength(0);
+    expect(saves).toHaveLength(1);
+    // A superseded host closes without a last save; nothing may write the state another host owns.
+    void saver.saveNow();
+    void saver.close(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("saves before enable() when asked to save now", async () => {
+    const { saver, saves } = harness();
     void saver.saveNow();
     await vi.advanceTimersByTimeAsync(0);
     expect(saves).toHaveLength(1);

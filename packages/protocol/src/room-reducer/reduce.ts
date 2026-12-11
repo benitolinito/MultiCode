@@ -3,7 +3,7 @@ import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServ
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
-import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView } from "./types.js";
+import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 
 /** An empty view. A client that knows its role up front (the VS Code host UI) passes it; the CLI learns it from `hosting` or a welcome. */
 export function createRoomView(init: { localRole?: LocalRole } = {}): RoomView {
@@ -48,8 +48,8 @@ type Emit = (fact: FactBody) => void;
  * read with fallbacks.
  *
  * Decided here: family 1 (identity, replay settlement, membership, usage, agent config and context), family 2 (queue,
- * prompt start and steer, interrupts, turns and agent exit), family 3 (pending approvals and questions) and family 4
- * (plan, undo target, workspace actions and diff attribution).
+ * prompt start and steer, interrupts, turns and agent exit), family 3 (pending approvals and questions), family 4
+ * (plan, undo target, workspace actions and diff attribution) and family 5 (streamed text and running tools).
  */
 export function reduceRoom(view: RoomView, message: RoomServerMessage, now: number): RoomReduction {
   const facts: RoomFact[] = [];
@@ -168,8 +168,51 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
   // Which decisions open, close or all expire is decisionTransition's rule, the one the host's digest map follows.
   const change = decisionTransition(event);
   if (change?.open || change?.close) return decide(view, event as DecisionEvent, change.open ?? change.close as DecisionKey, at, emit);
-  if (change?.closeAll) view = expireDecisions(view, event.type === "agent.exited" ? "agent-exited" : event.type === "turn.completed" && event.status === "interrupted" ? "turn-stopped" : "turn-ended", emit);
+  // A turn end or agent exit settles, in order: its streams, the running tools, the open decisions; then turnEnded/agentExited.
+  if (change?.closeAll) {
+    const stopped = event.type === "agent.exited" || (event.type === "turn.completed" && event.status === "interrupted");
+    view = expireDecisions(settleOutput(view, event.type === "turn.completed" ? event.turnId : undefined, stopped, at, emit), event.type === "agent.exited" ? "agent-exited" : stopped ? "turn-stopped" : "turn-ended", emit);
+  }
   switch (event.type) {
+    case "agent.message.delta":
+    case "agent.reasoning.delta": {
+      const stream = event.type === "agent.message.delta" ? "message" : "reasoning", chunk = event.text ?? "", open = view.streams.find((item) => item.itemId === event.itemId);
+      emit({ kind: "streamDelta", stream, itemId: event.itemId, turnId: event.turnId, chunk });
+      return { ...view, streams: open ? view.streams.map((item) => item === open ? { ...item, text: item.text + chunk } : item) : [...view.streams, { itemId: event.itemId, turnId: event.turnId, stream, text: chunk, startedAt: at }] };
+    }
+    case "agent.message.completed":
+    case "agent.reasoning.completed": {
+      const open = view.streams.find((item) => item.itemId === event.itemId);
+      emit({ kind: "streamCompleted", stream: event.type === "agent.message.completed" ? "message" : "reasoning", itemId: event.itemId, turnId: event.turnId, text: event.text || open?.text || "", startedAt: open?.startedAt ?? at, interrupted: false });
+      return open ? { ...view, streams: view.streams.filter((item) => item !== open) } : view;
+    }
+    case "command.started":
+    case "tool.started": {
+      if (view.tools.some((tool) => tool.itemId === event.itemId)) return view;
+      const tool: RunningTool = event.type === "command.started"
+        ? { itemId: event.itemId, turnId: event.turnId, kind: "command", name: "Shell", detail: unwrapShellCommand(event.command ?? ""), ...(event.cwd ? { cwd: event.cwd } : {}), startedAt: at }
+        : { itemId: event.itemId, turnId: event.turnId, kind: "tool", name: event.displayName, detail: event.summary ?? "", startedAt: at };
+      emit({ kind: "toolStarted", tool });
+      return { ...view, tools: [...view.tools, tool] };
+    }
+    case "command.output":
+    case "tool.output":
+      emit({ kind: "toolOutput", itemId: event.itemId, turnId: event.turnId, toolKind: event.type === "command.output" ? "command" : "tool", chunk: event.text ?? "" });
+      return view;
+    case "command.exited":
+    case "tool.completed": {
+      const tool = view.tools.find((item) => item.itemId === event.itemId), exitCode = event.type === "command.exited" ? event.exitCode ?? null : undefined;
+      const status = event.type === "tool.completed" ? event.status : exitCode === 0 ? "completed" : exitCode === null ? "unknown" : "failed";
+      const durationMs = (event.type === "tool.completed" ? event.durationMs : undefined) ?? (tool ? at - tool.startedAt : undefined);
+      emit({ kind: "toolFinished", ...(tool ? { tool } : {}), itemId: event.itemId, turnId: event.turnId, toolKind: event.type === "command.exited" ? "command" : "tool", name: tool?.name ?? (event.type === "tool.completed" ? event.displayName : "Shell"), status, ...(exitCode !== undefined ? { exitCode } : {}), ...(event.output !== undefined ? { output: event.output } : {}), ...(durationMs !== undefined ? { durationMs } : {}) });
+      return tool ? { ...view, tools: view.tools.filter((item) => item !== tool) } : view;
+    }
+    case "agent.started":
+      emit({ kind: "agentStarted" });
+      return view;
+    case "agent.error":
+      emit({ kind: "agentError", message: event.message });
+      return view;
     case "context.usage":
       return event.windowTokens > 0 ? { ...view, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : view;
     case "turn.started":
@@ -236,6 +279,24 @@ function decide(view: RoomView, event: DecisionEvent, key: DecisionKey, at: numb
       emit({ kind: "questionCancelled", requestId: event.requestId, ...(event.reason ? { reason: event.reason } : {}), event, ...(question ? { question } : {}), afterExpiry });
   }
   return question ? { ...view, questions: view.questions.filter((item) => item !== question) } : view;
+}
+
+/** A turn end (or, with no `turnId`, an agent exit) settles what it left open: its streams, then every running tool, as
+ * the CLI always has (the host transcript folds unfinished deltas the same way, so replay and live agree). */
+function settleOutput(view: RoomView, turnId: string | undefined, stopped: boolean, at: number, emit: Emit): RoomView {
+  const streams = view.streams.filter((item) => turnId === undefined || item.turnId === turnId);
+  for (const { stream, itemId, turnId: owner, text, startedAt } of streams) emit({ kind: "streamCompleted", stream, itemId, turnId: owner, text, startedAt, interrupted: true });
+  for (const tool of view.tools) emit({ kind: "toolFinished", tool, itemId: tool.itemId, turnId: tool.turnId, toolKind: tool.kind, name: tool.name, status: stopped ? "interrupted" : "completed", durationMs: at - tool.startedAt });
+  return streams.length || view.tools.length ? { ...view, streams: view.streams.filter((item) => !streams.includes(item)), tools: [] } : view;
+}
+
+/** Codex runs commands through a login shell; show the command itself. */
+export function unwrapShellCommand(command: string): string {
+  const wrapped = /^(?:\S*\/)?(?:zsh|bash|sh)\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
+  if (!wrapped) return command;
+  const inner = (wrapped[1] as string).trim();
+  const quoted = /^'([\s\S]*)'$/.exec(inner) ?? /^"([\s\S]*)"$/.exec(inner);
+  return quoted ? (quoted[1] as string).replace(/'\\''/g, "'") : inner;
 }
 
 /** A turn end or agent exit closes every open decision, as the host's digest map does: old hosts never resolve them. The

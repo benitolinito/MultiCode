@@ -112,7 +112,7 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
       return applyUiEvent(state, event);
     }, current))));
     const finish = (code: number, text: string): void => {
-      setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", room: { ...current.room, activePrompt: null, activeTurns: [], approvals: [], questions: [] }, tools: [], streaming: [] }));
+      setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", room: { ...current.room, activePrompt: null, activeTurns: [], streams: [], tools: [], approvals: [], questions: [] }, outputs: {} }));
       child.current = undefined;
       onExit?.(code);
       setTimeout(() => exit(), 50);

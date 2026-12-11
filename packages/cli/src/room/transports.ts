@@ -42,6 +42,14 @@ export class RelayRefusal extends Error {
   }
 }
 
+/** Another host resumed the room, so the relay closed this one with 4000; resuming back would bounce both hosts and every participant forever. */
+export class RoomSuperseded extends Error {
+  constructor() { super("Another host took over the room"); this.name = "RoomSuperseded"; }
+}
+
+/** Close `socket`, waiting at most a second for the close. */
+const closeAndWait = (socket: WebSocket, code: number, reason: string) => new Promise<void>((resolve) => { socket.once("close", () => resolve()); socket.close(code, reason); setTimeout(resolve, 1_000).unref(); });
+
 /** Refuse a participant as relays do: a fatal control with the code, then the close with it. */
 function refuse(socket: WebSocket, message: string, code: number): void {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message, fatal: true, code } satisfies ParticipantControl));
@@ -66,6 +74,8 @@ export class RelayTransport implements RoomTransport {
   private code = "";
   private resumeToken = "";
   private stopping = false;
+  /** Another host took the room over (see `RoomSuperseded`): frames are dropped, not held for a resume. */
+  superseded = false;
   private readonly lostHandlers: Array<(error: Error) => void> = [];
   private readonly resumedHandlers: Array<() => void> = [];
 
@@ -143,27 +153,18 @@ export class RelayTransport implements RoomTransport {
       socket.terminate();
       throw error;
     }
-    await new Promise<void>((resolve) => {
-      socket.once("close", () => resolve());
-      socket.close(1000, "Host stopped room");
-      setTimeout(resolve, 1_000).unref();
-    });
+    await closeAndWait(socket, 1000, "Host stopped room");
   }
 
   private async disconnect(code: number, reason: string): Promise<void> {
     this.stopping = true;
-    const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    await new Promise<void>((resolve) => {
-      socket.once("close", () => resolve());
-      socket.close(code, reason);
-      setTimeout(resolve, 1_000).unref();
-    });
+    if (this.socket?.readyState === WebSocket.OPEN) await closeAndWait(this.socket, code, reason);
   }
 
   private write(data: Uint8Array | string): void {
     const socket = this.socket;
     if (socket?.readyState === WebSocket.OPEN) { socket.send(data); return; }
+    if (this.superseded) return;
     // Hold frames while resuming; drop the oldest if the outage outlasts the buffer.
     this.pending.push(data);
     if (this.pending.length > 4_000) this.pending.shift();
@@ -189,13 +190,13 @@ export class RelayTransport implements RoomTransport {
     backlog.release();
     for (const [data, isBinary] of backlog.messages) receive(data, isBinary);
     socket.on("message", receive);
-    socket.once("close", () => {
+    socket.once("close", (code: number) => {
       if (this.socket !== socket || this.stopping) return;
+      const lost = (error: unknown) => { for (const handler of this.lostHandlers) handler(error instanceof Error ? error : new Error(String(error))); };
+      // A host never resumes while its own socket is open, so 4000 on it always means another resumer.
+      if (code === closeCode.hostReplaced) { this.superseded = true; lost(new RoomSuperseded()); return; }
       this.onStatus("Relay connection interrupted; resuming the room…");
-      void this.resume().catch((error: unknown) => {
-        const failure = error instanceof Error ? error : new Error(String(error));
-        for (const handler of this.lostHandlers) handler(failure);
-      });
+      void this.resume().catch(lost);
     });
   }
 

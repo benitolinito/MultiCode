@@ -10,8 +10,8 @@ const urgent = (message?: RoomServerMessage) => message?.type === "prompt.starte
  * Keeps a hosted room's saved state current for a restart: 5 s after anything
  * changes, at once after a decision or turn boundary, and marked alive every
  * minute. Saves run one at a time, and one that fails is reported without
- * blocking the next. Saving on change starts at `enable()` and stops at
- * `close()`; `saveNow()` always saves.
+ * blocking the next. Saving on change starts at `enable()`; every save stops
+ * at `close()`, which can make a last one.
  */
 export class RoomSaver {
   private enabled = false;
@@ -39,16 +39,18 @@ export class RoomSaver {
     this.timer.unref();
   }
 
-  /** Save the room as it is now, after any save already running. Never rejects. */
+  /** Save the room as it is now, after any save already running, unless closed. Never rejects. */
   saveNow(): Promise<void> {
     clearTimeout(this.timer); this.timer = undefined;
+    if (this.closed) return this.tail;
     const room = this.last = this.snapshot();
     this.tail = this.tail.then(() => this.store.save(room)).catch((error: unknown) => this.warn(`Could not save the room for a restart: ${error instanceof Error ? error.message : String(error)}`));
     return this.tail;
   }
 
-  /** Stop saving on change and the heartbeat; resolves once the saves already started have finished. */
-  close(): Promise<void> {
+  /** Stop saving and the heartbeat, after one `last` save if asked; resolves once the saves already started have finished. */
+  close(last = false): Promise<void> {
+    if (last && !this.closed) void this.saveNow();
     this.closed = true;
     clearTimeout(this.timer); this.timer = undefined;
     clearInterval(this.heartbeat);

@@ -21,15 +21,9 @@ const pausingHostWaitMs = 15_000;
  * true once it is gone, or false if it is still running after `timeoutMs`.
  */
 export async function waitForExit(pid: number, options: { timeoutMs: number; intervalMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; now?: () => number }): Promise<boolean> {
-  const isAlive = options.isAlive ?? processAlive;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const now = options.now ?? Date.now;
-  const intervalMs = options.intervalMs ?? 250;
+  const { isAlive = processAlive, sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)), now = Date.now, intervalMs = 250 } = options;
   const deadline = now() + options.timeoutMs;
-  while (isAlive(pid)) {
-    if (now() >= deadline) return false;
-    await sleep(intervalMs);
-  }
+  while (isAlive(pid)) { if (now() >= deadline) return false; await sleep(intervalMs); }
   return true;
 }
 

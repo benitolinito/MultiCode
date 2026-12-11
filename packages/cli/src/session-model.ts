@@ -4,7 +4,6 @@ import {
   describeAgentPolicy,
   reasoningHeadline,
   type AgentConfig,
-  type AgentEvent,
   type AgentPlanItem,
   type AgentStatusEvent,
   type ApprovalView,
@@ -13,7 +12,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -45,18 +44,15 @@ export type LogLevel = "info" | "success" | "warning" | "error";
 export type ToolStatus = "completed" | "failed" | "interrupted";
 export type Connection = "starting" | "connected" | "reconnecting" | "ended";
 
-export interface RunningTool { itemId: string; name: string; detail: string; startedAt: number; output: string }
-
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
-  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running, the open approvals and questions, the plan and the undo target: the shared room reducer's view. */
+  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running, the open approvals and questions, the plan, the undo target, streamed text and running tools: the shared room reducer's view. */
   room: RoomView;
-  streaming: Array<{ itemId: string; turnId: string; text: string }>;
-  thinking?: { itemId: string; text: string; startedAt: number };
+  /** The running tools' output so far (its last 8k), by item ID; the room view keeps none. */
+  outputs: Record<string, string>;
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
-  tools: RunningTool[];
   connection: Connection;
   invite?: { token: string; command: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
@@ -118,7 +114,7 @@ export function availableCommands({ room }: Pick<SessionState, "room">): SlashCo
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), streaming: [], tools: [], connection: "starting" };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting" };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -193,8 +189,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   if ("afterExpiry" in fact && fact.afterExpiry) return state;
   switch (fact.kind) {
     case "received":
-      // Replayed history runs at the times the messages were first sent, so durations come out right.
-      return applyRoomMessage(state, fact.message, fact.at);
+      return applyRoomMessage(state, fact.message);
     case "joined": {
       // The host sends the current status again after the welcome and history.
       const { status: _status, ...rest } = state;
@@ -211,11 +206,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     case "interruptRequested":
       return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
     case "turnEnded":
-      // Settle what the turn left on screen, then mark its end.
-      return append(settleTurnOutput(state, fact.turnId, fact.status === "interrupted" ? "interrupted" : "completed", fact.at, fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
+      // Its streams and tools were settled just before; show its plan, then mark its end.
+      return append(endTurn(state, fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
     case "agentExited": {
-      // Nothing will finish the turns that were running: settle what they left on screen.
-      const { plan } = state.room, settled = settleTurnOutput(state, undefined, "interrupted", fact.at, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
+      const { plan } = state.room, settled = endTurn(state, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (fact.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${fact.exitCode !== null ? ` (exit ${fact.exitCode})` : fact.signal ? ` (${fact.signal})` : ""}` });
     }
@@ -250,6 +244,24 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return appendDiff(state, fact.files, fact.diff.additions, fact.diff.deletions);
     case "workspaceAction":
       return append(state, { kind: "event", tone: "muted", text: workspaceActionText(fact.event) });
+    case "streamCompleted": {
+      // A thought a turn end cut off is dropped; a cut-off message is kept as far as it got.
+      const text = fact.text.trim(), durationMs = fact.at - fact.startedAt, headline = fact.stream === "reasoning" ? reasoningHeadline(text) : undefined;
+      if (!text || (fact.stream === "reasoning" && fact.interrupted)) return state;
+      return append(state, fact.stream === "message" ? { kind: "message", text } : { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs >= 1_000 ? { durationMs } : {}) });
+    }
+    case "toolOutput":
+      // Output for a tool that is not running (it already finished, or its start was never seen) has nowhere to show.
+      if (!state.room.tools.some((tool) => tool.itemId === fact.itemId)) return state;
+      return { ...state, outputs: { ...state.outputs, [fact.itemId]: tail((state.outputs[fact.itemId] ?? "") + fact.chunk) } };
+    case "toolFinished": {
+      const { [fact.itemId]: output = "", ...outputs } = state.outputs;
+      // An unreported exit code (null) reads as completed here; VS Code says "exit unknown".
+      const status = fact.status === "unknown" ? "completed" : fact.status;
+      return append({ ...state, outputs }, { kind: "tool", name: fact.name, detail: oneLine(fact.tool?.detail ?? ""), status, output: tail(fact.output ?? output), ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}) });
+    }
+    case "agentError":
+      return append(state, { kind: "log", level: "error", text: fact.message });
     default:
       return state;
   }
@@ -257,63 +269,14 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
 
 const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}) });
 
-function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
-  switch (message.type) {
-    case "agent.event":
-      return applyAgentEvent(state, message.event, now);
-    case "room.error":
-      return append(state, { kind: "log", level: "error", text: message.message });
-    default:
-      return state;
-  }
-}
-
-function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): SessionState {
-  switch (event.type) {
-    case "agent.message.delta": {
-      const current = state.streaming.find((item) => item.itemId === event.itemId);
-      const streaming = current
-        ? state.streaming.map((item) => item.itemId === event.itemId ? { ...item, text: item.text + event.text } : item)
-        : [...state.streaming, { itemId: event.itemId, turnId: event.turnId, text: event.text }];
-      return { ...state, streaming };
-    }
-    case "agent.message.completed":
-      return completeMessage(state, event.itemId, event.text);
-    case "agent.reasoning.delta": {
-      const same = state.thinking?.itemId === event.itemId ? state.thinking : undefined;
-      return { ...state, thinking: { itemId: event.itemId, text: (same?.text ?? "") + event.text, startedAt: same?.startedAt ?? now } };
-    }
-    case "agent.reasoning.completed": {
-      const same = state.thinking?.itemId === event.itemId ? state.thinking : undefined;
-      const text = (event.text || same?.text || "").trim();
-      const { thinking: _done, ...next } = state;
-      if (!text) return next;
-      const headline = reasoningHeadline(text);
-      const durationMs = same ? now - same.startedAt : undefined;
-      return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
-    }
-    case "command.started":
-      return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
-    case "command.output":
-    case "tool.output":
-      return { ...state, tools: state.tools.map((tool) => tool.itemId === event.itemId ? { ...tool, output: tail(tool.output + event.text) } : tool) };
-    case "command.exited":
-      return finishTool(state, event.itemId, { status: event.exitCode === 0 || event.exitCode === null ? "completed" : "failed", ...(event.output ? { output: event.output } : {}) }, now);
-    case "tool.started":
-      return startTool(state, event.itemId, event.displayName, event.summary, now);
-    case "tool.completed":
-      return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
-    case "agent.error":
-      return append(state, { kind: "log", level: "error", text: event.message });
-    case "agent.status": {
-      if (typeof event.text !== "string") return state;
-      const { status: _previous, ...rest } = state;
-      if (!event.transient) return event.text ? append(state, { kind: "event", tone: event.tone === "warning" ? "warning" : "muted", text: event.text }) : state;
-      return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
-    }
-    default:
-      return state;
-  }
+/** What no reducer family decides: room errors and the agent's status. */
+function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {
+  if (message.type === "room.error") return append(state, { kind: "log", level: "error", text: message.message });
+  const event = message.type === "agent.event" ? message.event : undefined;
+  if (event?.type !== "agent.status" || typeof event.text !== "string") return state;
+  const { status: _previous, ...rest } = state;
+  if (!event.transient) return event.text ? append(state, { kind: "event", tone: event.tone === "warning" ? "warning" : "muted", text: event.text }) : state;
+  return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
 }
 
 /** " · Ana" after a decision someone made; hosts before decision attribution name nobody. */
@@ -321,33 +284,10 @@ const byActor = (actorName: string | undefined): string => actorName?.trim() ? `
 const approvalSubject = (view: ApprovalView | undefined): string => view?.isPlan ? "Plan" : view?.command ?? view?.summary ?? view?.heading ?? "Request";
 const questionSubject = (question: PendingQuestion | undefined): string => question?.questions.map((item) => item.header || item.question).join(" · ") || "Question";
 
-function completeMessage(state: SessionState, itemId: string, text: string): SessionState {
-  const finished = (text || state.streaming.find((item) => item.itemId === itemId)?.text || "").trim();
-  const next = { ...state, streaming: state.streaming.filter((item) => item.itemId !== itemId) };
-  return finished ? append(next, { kind: "message", text: finished }) : next;
-}
-
-/** A turn ended (or, with no turnId, the agent exited): flush its streamed text, finish the running tools, and show its plan. */
-function settleTurnOutput(state: SessionState, turnId: string | undefined, toolStatus: ToolStatus, now: number, plan?: AgentPlanItem[]): SessionState {
-  let next = state;
-  for (const item of state.streaming) if (turnId === undefined || item.turnId === turnId) next = completeMessage(next, item.itemId, "");
-  for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: toolStatus }, now);
-  const { thinking: _thinking, status: _status, ...rest } = next;
+/** A turn ended, or the agent exited: its status line goes, and its plan is shown. */
+function endTurn(state: SessionState, plan?: AgentPlanItem[]): SessionState {
+  const { status: _status, ...rest } = state;
   return plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
-}
-
-function startTool(state: SessionState, itemId: string, name: string, detail: string, now: number): SessionState {
-  if (state.tools.some((tool) => tool.itemId === itemId)) return state;
-  return { ...state, tools: [...state.tools, { itemId, name, detail: oneLine(detail), startedAt: now, output: "" }] };
-}
-
-function finishTool(state: SessionState, itemId: string, result: { status: ToolStatus; name?: string; output?: string; durationMs?: number }, now: number): SessionState {
-  const running = state.tools.find((tool) => tool.itemId === itemId);
-  const durationMs = result.durationMs ?? (running ? now - running.startedAt : undefined);
-  return append(
-    { ...state, tools: state.tools.filter((tool) => tool.itemId !== itemId) },
-    { kind: "tool", name: running?.name ?? result.name ?? "Tool", detail: running?.detail ?? "", status: result.status, output: tail(result.output ?? running?.output ?? ""), ...(durationMs !== undefined ? { durationMs } : {}) },
-  );
 }
 
 function appendDiff(state: SessionState, files: WorkspaceDiffFile[], additions?: number, deletions?: number): SessionState {
@@ -355,18 +295,10 @@ function appendDiff(state: SessionState, files: WorkspaceDiffFile[], additions?:
   return append(state, { kind: "diff", files, additions: additions ?? files.reduce((sum, file) => sum + file.additions, 0), deletions: deletions ?? files.reduce((sum, file) => sum + file.deletions, 0) });
 }
 
-/** Codex runs commands through a login shell; show the command itself. */
-export function shellCommand(command: string): string {
-  const wrapped = /^(?:\S*\/)?(?:zsh|bash|sh)\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
-  if (!wrapped) return command;
-  const inner = (wrapped[1] as string).trim();
-  const quoted = /^'([\s\S]*)'$/.exec(inner) ?? /^"([\s\S]*)"$/.exec(inner);
-  return quoted ? (quoted[1] as string).replace(/'\\''/g, "'") : inner;
-}
+export const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
 
-function oneLine(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
+/** The thinking line: the latest thought still streaming. */
+export const liveThinking = ({ room }: Pick<SessionState, "room">): OpenStream | undefined => room.streams.filter((stream) => stream.stream === "reasoning").at(-1);
 
 /** The newest finished thought, to show in full. */
 export function latestThinking(state: Pick<SessionState, "transcript">): Extract<TranscriptItem, { kind: "thinking" }> | undefined {

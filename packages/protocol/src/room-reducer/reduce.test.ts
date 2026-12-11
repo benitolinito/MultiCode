@@ -460,3 +460,77 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     expect(filesFromPatch("diff --git a/i.png b/i.png\nBinary files differ\n")).toEqual([{ path: "i.png", additions: 0, deletions: 0, binary: true }]);
   });
 });
+
+describe("reduceRoom family 5: streamed text and running tools", () => {
+  const on = (turnId: string) => ({ threadId: "t", turnId });
+  const delta = (turnId: string, itemId: string, text: string, type: "agent.message.delta" | "agent.reasoning.delta" = "agent.message.delta") => agentEvent({ type, ...on(turnId), itemId, text });
+  const command = (turnId: string, itemId: string, value = "npm test") => agentEvent({ type: "command.started", ...on(turnId), itemId, command: value });
+  const exited = (itemId: string, exitCode: number | null) => agentEvent({ type: "command.exited", ...on("t1"), itemId, exitCode });
+  const kinds = (facts: RoomFact[]) => facts.map((fact) => fact.kind);
+
+  it("accumulates deltas and completes with the streamed text when the event's is empty", () => {
+    const { view, facts } = run([[delta("t1", "m", "Look"), 1], [delta("t1", "m", "ing."), 2]]);
+    expect(view.streams).toEqual([{ itemId: "m", turnId: "t1", stream: "message", text: "Looking.", startedAt: 1 }]);
+    expect(facts.map((fact) => fact.kind === "streamDelta" && fact.chunk)).toEqual(["Look", "ing."]);
+    const done = reduceRoom(view, agentEvent({ type: "agent.message.completed", ...on("t1"), itemId: "m", text: "" }), 5);
+    expect(done.facts[1]).toMatchObject({ kind: "streamCompleted", stream: "message", text: "Looking.", startedAt: 1, at: 5, interrupted: false });
+    expect(done.view.streams).toEqual([]);
+    // A thought that arrives whole starts when it completes.
+    expect(reduceRoom(createRoomView(), agentEvent({ type: "agent.reasoning.completed", ...on("t1"), itemId: "r", text: "Whole" }), 7).facts[1]).toMatchObject({ stream: "reasoning", text: "Whole", startedAt: 7 });
+  });
+
+  it("keeps interleaved items of two turns apart, and a turn end settles only its own streams", () => {
+    const { view, facts } = run([[delta("t1", "m1", "a")], [delta("t2", "r2", "b", "agent.reasoning.delta")], [delta("t1", "m1", "c")], [agentEvent({ type: "turn.completed", ...on("t1") })]]);
+    expect(view.streams).toEqual([expect.objectContaining({ itemId: "r2", turnId: "t2", stream: "reasoning", text: "b" })]);
+    expect(facts.filter((fact) => fact.kind === "streamCompleted")).toEqual([expect.objectContaining({ itemId: "m1", text: "ac", interrupted: true })]);
+  });
+
+  it("settles an interrupted turn in order: streams, tools, decisions, then the turn's end", () => {
+    const { view, facts } = run([
+      [agentEvent({ type: "turn.started", ...on("t1") }), 1], [delta("t1", "m", "Half"), 2], [command("t1", "c"), 3],
+      [agentEvent({ type: "approval.requested", requestId: 1, approvalKind: "commandExecution", details: { command: "rm" } }), 4],
+      [agentEvent({ type: "turn.completed", ...on("t1"), status: "interrupted" }), 10],
+    ]);
+    expect(kinds(facts).slice(-4)).toEqual(["streamCompleted", "toolFinished", "decisionsExpired", "turnEnded"]);
+    expect(facts.at(-3)).toMatchObject({ kind: "toolFinished", itemId: "c", toolKind: "command", name: "Shell", status: "interrupted", durationMs: 7 });
+    expect(view).toMatchObject({ streams: [], tools: [] });
+    expect(run([[command("t1", "c")], [agentEvent({ type: "turn.completed", ...on("t1") })]]).facts[1]).toMatchObject({ kind: "toolFinished", status: "completed" });
+    // An agent exit settles every turn's streams and tools.
+    const exit = run([[delta("t1", "m", "x")], [delta("t2", "n", "y")], [command("t2", "c")], [agentEvent({ type: "agent.exited", exitCode: 1, signal: null })]]);
+    expect(kinds(exit.facts).slice(-4)).toEqual(["streamCompleted", "streamCompleted", "toolFinished", "agentExited"]);
+    expect(exit.facts.at(-2)).toMatchObject({ status: "interrupted" });
+  });
+
+  it("reports a command's exit: 0 completed, non-zero failed, null unknown", () => {
+    const finish = (exitCode: number | null) => run([[command("t1", "c", "/bin/zsh -lc 'cat a.js'"), 1], [agentEvent({ type: "command.output", ...on("t1"), itemId: "c", text: "out" }), 2], [exited("c", exitCode), 4]]).facts;
+    const [started, output, finished] = finish(null);
+    expect(started).toMatchObject({ kind: "toolStarted", tool: { itemId: "c", kind: "command", name: "Shell", detail: "cat a.js", startedAt: 1 } });
+    expect(output).toMatchObject({ kind: "toolOutput", itemId: "c", chunk: "out" });
+    expect(finished).toMatchObject({ kind: "toolFinished", status: "unknown", exitCode: null, durationMs: 3, tool: { detail: "cat a.js" } });
+    expect(finish(0)[2]).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(finish(2)[2]).toMatchObject({ status: "failed", exitCode: 2 });
+  });
+
+  it("prefers the tool's own duration, and ignores a duplicate start", () => {
+    const tool = agentEvent({ type: "tool.started", ...on("t1"), itemId: "x", toolName: "Read", displayName: "Read file", summary: "Read file: a.md" });
+    const { view, facts } = run([[tool, 1], [tool, 2]]);
+    expect(kinds(facts)).toEqual(["toolStarted"]);
+    expect(view.tools).toEqual([{ itemId: "x", turnId: "t1", kind: "tool", name: "Read file", detail: "Read file: a.md", startedAt: 1 }]);
+    const completed = (durationMs?: number) => reduceRoom(view, agentEvent({ type: "tool.completed", ...on("t1"), itemId: "x", toolName: "Read", displayName: "Read file", status: "completed", output: "body", ...(durationMs !== undefined ? { durationMs } : {}) }), 50);
+    expect(completed(4).facts[1]).toMatchObject({ kind: "toolFinished", toolKind: "tool", name: "Read file", status: "completed", output: "body", durationMs: 4 });
+    expect(completed().facts[1]).toMatchObject({ durationMs: 49 });
+    expect(completed().view.tools).toEqual([]);
+  });
+
+  it("times replayed streams and tools from their history entries", () => {
+    const { view } = run([[welcomeWith({ history: true }), 100]]);
+    const entry = (seq: number, at: number, message: RoomServerMessage) => ({ seq, at, message });
+    const { facts } = run([[{ type: "room.history", done: true, entries: [entry(1, 1_000, command("t1", "c")), entry(2, 1_200, delta("t1", "r", "Hm", "agent.reasoning.delta")), entry(3, 1_500, exited("c", 0)), entry(4, 2_000, agentEvent({ type: "agent.reasoning.completed", ...on("t1"), itemId: "r", text: "" }))] } as RoomServerMessage, 9_000]], view);
+    expect(facts.find((fact) => fact.kind === "toolFinished")).toMatchObject({ durationMs: 500, at: 1_500, replayed: true });
+    expect(facts.find((fact) => fact.kind === "streamCompleted")).toMatchObject({ startedAt: 1_200, at: 2_000, text: "Hm" });
+  });
+
+  it("says when the agent started or reported an error", () => {
+    expect(kinds(run([[agentEvent({ type: "agent.started", threadId: "t" })], [agentEvent({ type: "agent.error", message: "boom" })]]).facts)).toEqual(["agentStarted", "agentError"]);
+  });
+});
