@@ -346,12 +346,18 @@ export class AgentPolicy {
   }
 }
 
-const protectedEdits = "Edits to .git, .vscode, .idea, .claude, .husky, .devcontainer, .envrc, .mcp.json, .github/workflows";
-const neverAllowed = ["File tools outside the workspace", "File tools on MultiCode's room secrets"];
+const workspaceEdits = "File edits inside the workspace (not protected paths)";
+const outsideSandbox = "Commands that need network or files outside the sandbox (approved ones get that access)";
+// Screened from the paths and command a request names, so it is best effort: an approved command
+// that reaches a secret some other way is not stopped.
+const secretApprovals = "Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking)";
 
 /**
  * What runs without approval for a provider and mode, as host-rendered
- * strings. The policy-statement work refines and publishes this.
+ * strings: the statement the room shows and the README's "What the agent may
+ * do" table. Each claim must hold on the host that sends it, so Claude never
+ * promises that room secrets are unreachable (an approved shell command runs
+ * unsandboxed), and partial Codex enforcement says what the older sandbox lets through.
  */
 export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = []): AgentPolicySummary {
   if (provider === "codex") {
@@ -360,14 +366,14 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
     return {
       version: 1,
       enforcement,
-      withoutApproval: [
-        "File edits inside the workspace (not protected paths)",
-        partial
-          ? "Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets"
-          : "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets",
-      ],
-      alwaysAsks: ["Commands that need network or files outside the sandbox", "Edits to protected paths"],
-      neverAllowed: [...neverAllowed],
+      withoutApproval: partial
+        ? [
+            "File edits inside the workspace, including tool settings such as .vscode and .claude",
+            "Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets",
+          ]
+        : [workspaceEdits, "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets"],
+      alwaysAsks: partial ? [outsideSandbox] : [outsideSandbox, protectedEdits()],
+      neverAllowed: partial ? [secretApprovals] : ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", secretApprovals],
       ...(warnings.length ? { warnings } : {}),
     };
   }
@@ -376,17 +382,43 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   return {
     version: 1,
     enforcement,
-    withoutApproval: autoEdit ? [reading, "File edits inside the workspace (not protected paths)"] : [reading],
+    withoutApproval: autoEdit ? [reading, workspaceEdits] : [reading],
     alwaysAsks: [
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),
-      "Shell commands",
-      protectedEdits,
+      "Shell commands (approved ones run as the host user without a sandbox)",
+      protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: [...neverAllowed],
+    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets"],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
+}
+
+/** The protected paths: the same set for Claude's hook (protectedWorkspaceRules) and the Codex profile. */
+const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
+
+/** The rows of the README's policy table: each provider and mode a room can run. */
+const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial" }> = [
+  { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
+  { label: "Claude, Auto-edit", provider: "claude", mode: "auto-edit" },
+  { label: "Claude, Plan only", provider: "claude", mode: "plan" },
+  { label: "Codex", provider: "codex" },
+  { label: "Codex without MultiCode's sandbox profile (older Codex)", provider: "codex", enforcement: "partial" },
+];
+
+/**
+ * The README's "What the agent may do" table, generated from
+ * agentPolicySummary so the documentation cannot drift from what hosts
+ * publish; policy-readme.test.ts keeps README.md in step with it.
+ */
+export function agentPolicyMarkdown(): string {
+  const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";
+  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement }) => {
+    const summary = agentPolicySummary(provider, mode, enforcement);
+    return `| ${label} | ${cell(summary.withoutApproval)} | ${cell(summary.alwaysAsks)} | ${cell(summary.neverAllowed)} |`;
+  });
+  return ["| Room | Runs without approval | Asks the room first | Never allowed |", "|---|---|---|---|", ...rows].join("\n");
 }
 
 /** The id of the Codex permission profile MultiCode defines for a room. */

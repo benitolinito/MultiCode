@@ -115,10 +115,24 @@ Your answer is remembered per agent in `~/.multicode/plan-consent.json`. **Multi
 
 Claude rooms:
 
-- **Approval modes** — Ask before changes (default), Auto-edit (file edits inside the workspace run without approval; commands still ask), and Plan only (read-only until a reviewer approves Claude's plan, which returns the room to Ask). Only the host can change the mode.
+- **Approval modes** — Ask before changes (default), Auto-edit (file edits inside the workspace run without approval, except edits to protected paths such as `.git` and `.vscode`; commands still ask), and Plan only (read-only until a reviewer approves Claude's plan, which returns the room to Ask). Only the host can change the mode.
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
 - **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
 - **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
+
+**What the agent may do without approval.** When a room starts, the host prints what its agent runs without approval, what asks the room first and what is refused. Everyone in the room sees the same statement: in VS Code it is in the People panel, and its warnings stay next to the agent's name. The table below is generated from that statement.
+
+<!-- policy-statement:start (generated from agentPolicySummary in packages/agent-adapters/src/policy.ts; policy-readme.test.ts checks it) -->
+| Room | Runs without approval | Asks the room first | Never allowed |
+|---|---|---|---|
+| Claude, Ask before changes | Reading and searching workspace files (not credential-like files or .git/config) | File edits; Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Claude, Auto-edit | Reading and searching workspace files (not credential-like files or .git/config); File edits inside the workspace (not protected paths) | Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Claude, Plan only | Reading and searching workspace files (not credential-like files or .git/config) | Leaving plan mode; File edits; Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Codex | File edits inside the workspace (not protected paths); Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets | Commands that need network or files outside the sandbox (approved ones get that access); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows | Sandboxed commands reading MultiCode's room secrets or the host's credentials; Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+| Codex without MultiCode's sandbox profile (older Codex) | File edits inside the workspace, including tool settings such as .vscode and .claude; Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets | Commands that need network or files outside the sandbox (approved ones get that access) | Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+<!-- policy-statement:end -->
+
+Codex runs without MultiCode's sandbox profile when it is too old to have permission profiles, rejects the profile, or fails its self-test. The room then shows a warning. Hosts from before this statement send none, and the room shows nothing rather than guessing.
 
 **Workspace Trust.** MultiCode supports VS Code's Restricted Mode in a limited way:
 

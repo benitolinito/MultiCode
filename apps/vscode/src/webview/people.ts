@@ -1,9 +1,9 @@
 // Who is here: the discs in the header and the People panel, where the host changes roles.
 import type { WebviewState } from "../webview-protocol.js";
-import { elements, enterOnce, node, renderSignature, whoDisc } from "./dom.js";
-import { plural } from "./format.js";
+import { elements, enterOnce, node, renderSignature, warningColor, whoDisc } from "./dom.js";
+import { plural, policyLines } from "./format.js";
 import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
-import { state } from "./state.js";
+import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
 let peopleSignature = '';
 const seenParticipants = new Set<string>();
@@ -13,7 +13,7 @@ export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
   const cap = window.innerWidth <= 340 ? 2 : 4;
-  const signature = renderSignature([state.participants, cap, state.usageSummary]);
+  const signature = renderSignature([state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -75,7 +75,22 @@ function renderPeoplePanel() {
     rows.push(row);
   }
   const foot = node('div', 'people-foot', isHost ? 'Changes apply right away. Everyone can watch.' : 'The host decides who can prompt and review.');
-  elements.peoplePanel.replaceChildren(head, ...rows, foot);
+  elements.peoplePanel.replaceChildren(head, ...rows, foot, ...policySection());
+}
+// What the agent may do without approval, as the host states it. Hosts that predate the statement send
+// none, and then nothing is claimed.
+function policySection(): HTMLElement[] {
+  const policy = state.agentConfig?.policy;
+  if (!policy) return [];
+  const head = node('div', 'people-head');
+  head.append(node('strong', '', 'What ' + agentName() + ' may do'), node('span', '', policy.enforcement === 'partial' ? 'Sandbox partial' : 'Set by the host'));
+  head.style.marginTop = '10px';
+  const warnings = (policy.warnings || []).map(text => {
+    const warning = node('div', 'people-foot', text);
+    warning.style.color = warningColor;
+    return warning;
+  });
+  return [head, ...warnings, ...policyLines(policy, agentName()).map(text => node('div', 'people-foot', text))];
 }
 export function openPeople() {
   if (!state.participants.length) return;

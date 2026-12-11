@@ -925,7 +925,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   configuration(): AgentConfig {
-    return { ...this.config, permissionMode: this.permissionMode, capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
+    // The statement follows the mode, so a mode change republishes it with the config.
+    const policy = this.policy?.summary("claude", this.permissionMode);
+    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {

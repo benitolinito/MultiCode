@@ -4,6 +4,7 @@ import {
   canCompactAgent,
   canonicalRoomCode,
   decisionTransition,
+  describeAgentPolicy,
   promptCount,
   reasoningHeadline,
   type AgentConfig,
@@ -110,6 +111,33 @@ export const slashCommands: SlashCommand[] = [
   { name: "/quit", description: "Leave the room" },
 ];
 
+/**
+ * The agent policy's warnings, for a notice that stays on screen while they
+ * hold (such as Codex running without MultiCode's read sandbox). Undefined
+ * when there are none, or when the host predates the policy statement.
+ */
+export function policyNotice(state: Pick<SessionState, "agent">): string | undefined {
+  const warnings = state.agent?.policy?.warnings ?? [];
+  return warnings.length ? warnings.join(" · ") : undefined;
+}
+
+/**
+ * Transcript lines for a new agent config: its warnings when they are new,
+ * and the policy statement when it changed (the room opened, or the mode did).
+ */
+function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined): NewItem[] {
+  if (!next?.policy) return [];
+  const known = new Set(previous?.policy?.warnings ?? []);
+  const warnings = (next.policy.warnings ?? []).filter((warning) => !known.has(warning));
+  const statement = describeAgentPolicy(next.policy, next.displayName);
+  const before = previous?.policy ? describeAgentPolicy(previous.policy, previous.displayName) : [];
+  const changed = statement.join("\n") !== before.join("\n");
+  return [
+    ...warnings.map((text): NewItem => ({ kind: "event", tone: "warning", text })),
+    ...(changed ? statement.map((text): NewItem => ({ kind: "event", tone: "muted", text })) : []),
+  ];
+}
+
 export function availableCommands(state: Pick<SessionState, "role" | "agent">): SlashCommand[] {
   return slashCommands.filter((command) => {
     if (command.hostOnly && state.role !== "host") return false;
@@ -170,7 +198,7 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
         participants: [event.self, ...state.participants.filter((participant) => participant.id !== event.self.id)],
         ...(event.agentConfig ? { agent: event.agentConfig } : {}),
         connection: "connected",
-      }, { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` });
+      }, { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` }, ...policyItems(state.agent, event.agentConfig));
     case "invite": {
       const invite = { token: event.token, command: event.command, ...(event.localOnly ? { localOnly: true } : {}) };
       return append({ ...state, invite }, { kind: "invite", ...invite });
@@ -216,6 +244,7 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
         ...(message.history ? { replayAuthority: { activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) } } : {}),
       };
       const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
+      items.push(...policyItems(state.agent, message.agentConfig));
       if (message.promptLimit) items.push({ kind: "event", tone: "muted", text: `Each participant can run ${promptCount(message.promptLimit)} in this room` });
       // With history, the running prompt arrives in order inside it.
       if (message.activePrompt && !message.history) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
@@ -251,10 +280,12 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
       );
     case "agent.config": {
       const previous = state.agent?.permissionMode;
-      const next = { ...state, agent: message.config };
-      return previous && message.config.permissionMode && previous !== message.config.permissionMode
-        ? append(next, { kind: "event", tone: "muted", text: `Approval mode is now ${message.config.permissionMode}` })
-        : next;
+      const modeChanged = previous && message.config.permissionMode && previous !== message.config.permissionMode;
+      return append(
+        { ...state, agent: message.config },
+        ...(modeChanged ? [{ kind: "event", tone: "muted", text: `Approval mode is now ${message.config.permissionMode}` } as const] : []),
+        ...policyItems(state.agent, message.config),
+      );
     }
     case "agent.interrupt.requested":
       return append(state, { kind: "event", tone: "warning", text: `${message.participantId === state.selfId ? "You" : message.name} stopped the turn` });

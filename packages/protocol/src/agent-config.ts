@@ -3,6 +3,8 @@
  * agent.config), and what follows from it. Pure and import-free, so the
  * room-reducer subpath can import it without pulling in zod or node:crypto.
  */
+import type { AgentPolicySummary } from "./policy.js";
+
 export interface AgentModel {
   id: string;
   model: string;
@@ -48,4 +50,10 @@ export interface AgentConfig {
   /** Present only for agents whose approval policy the host can change. */
   permissionMode?: AgentPermissionMode;
   capabilities: AgentCapabilities;
+  /**
+   * What the agent may do without approval, rendered by the host (see
+   * AgentPolicySummary). Additive and optional: older hosts send none (clients
+   * then show no statement), and older clients ignore it.
+   */
+  policy?: AgentPolicySummary;
 }

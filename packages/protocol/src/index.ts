@@ -3,11 +3,26 @@ import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
 import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
+import type { AgentPolicySummary } from "./policy.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
 
 export * from "./agent-config.js";
 export * from "./policy.js";
+
+/**
+ * The policy statement as plain lines for a terminal or a transcript:
+ * what runs without approval, what asks the room, and what is refused.
+ * Warnings are not included; show them as a notice of their own.
+ */
+export function describeAgentPolicy(policy: AgentPolicySummary, agentName: string): string[] {
+  const line = (label: string, items: readonly string[]) => items.length ? [`${label}: ${items.join("; ")}.`] : [];
+  return [
+    ...line(`${agentName} runs without approval`, policy.withoutApproval),
+    ...line(`${agentName} asks the room first for`, policy.alwaysAsks),
+    ...line("Never allowed", policy.neverAllowed),
+  ];
+}
 
 export interface AgentPrompt {
   promptId: string;

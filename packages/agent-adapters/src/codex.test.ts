@@ -5,6 +5,7 @@ import { type AgentEvent, productVersion } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
+import { agentPolicySummary } from "./policy.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
 /** Every event until the adapter's stream ends. */
@@ -839,6 +840,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
     expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("codex", undefined, "full"));
     await adapter.stop();
   });
 
@@ -865,7 +867,13 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(sent(fake, "command/exec")).toEqual([]);
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    // The room is told, through the policy statement's warning.
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("update Codex")] });
     await adapter.stop();
+  });
+
+  it("publishes no policy statement before start or without a policy", async () => {
+    expect(new CodexAppServerAdapter({ policy: { home: "/nonexistent" } }).configuration().policy).toBeUndefined();
   });
 
   it("uses the legacy policy when the profile is listed but not allowed", async () => {

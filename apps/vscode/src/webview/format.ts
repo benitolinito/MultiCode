@@ -40,6 +40,12 @@ export const agentStatusLabel = (status: { kind: string; text: string; until?: n
   const day = until - now > 20 * 3_600_000 ? new Date(until).toLocaleDateString(undefined, { weekday: 'short' }) + ' ' : '';
   return status.text + ' · resets ' + day + new Date(until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 };
+// The host's statement of what its agent may do without approval, as lines. Mirrors describeAgentPolicy in
+// @multicode/protocol, which this layer-0 module cannot import.
+export const policyLines = (policy: { withoutApproval: string[]; alwaysAsks: string[]; neverAllowed: string[] }, agentName: string) => {
+  const line = (label: string, items: string[]) => items.length ? [label + ': ' + items.join('; ') + '.'] : [];
+  return [...line(agentName + ' runs without approval', policy.withoutApproval), ...line(agentName + ' asks the room first for', policy.alwaysAsks), ...line('Never allowed', policy.neverAllowed)];
+};
 export const effortLabel = (effort: string) => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' } as Record<string, string>)[effort] || effort;
 
 // How a step reads in an activity: its glyph, its summary category, and its label.

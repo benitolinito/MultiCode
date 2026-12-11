@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { approvalView, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
+import { approvalView, type AgentConfig, type AgentEvent, type AgentPolicySummary, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: new Date(0).toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
@@ -700,5 +700,51 @@ describe("chat-snapshot.ts", () => {
     expect(imports.length).toBeGreaterThan(0);
     for (const line of imports) expect(line).toMatch(/^import type \{[^}]*\} from "@multicode\/protocol";$/);
     expect(source).not.toMatch(/^\s*(export\s+)?(const|let|var|function|class|enum)\b/m);
+  });
+});
+
+describe("ChatModel agent policy statement", () => {
+  const capabilities = { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true };
+  const policy = (enforcement: "full" | "partial", mode = "ask"): AgentPolicySummary => ({
+    version: 1,
+    enforcement,
+    withoutApproval: [mode === "auto-edit" ? "File edits inside the workspace (not protected paths)" : "Reading workspace files"],
+    alwaysAsks: ["Shell commands"],
+    neverAllowed: [],
+    ...(enforcement === "partial" ? { warnings: ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] } : {}),
+  });
+  const config = (statement?: AgentPolicySummary, permissionMode?: "ask" | "auto-edit"): AgentConfig => ({
+    provider: "claude", displayName: "Claude", models: [], capabilities, ...(permissionMode ? { permissionMode } : {}), ...(statement ? { policy: statement } : {}),
+  });
+  const warnings = (model: ChatModel) => model.snapshot().timeline.filter((item) => item.kind === "system" && item.status === "warning").map((item) => item.text);
+
+  it("keeps policy warnings as a notice and says them in the conversation once", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config(policy("partial")) } as RoomServerMessage);
+    expect(model.snapshot().agentConfig?.policy?.warnings).toEqual([expect.stringContaining("update Codex")]);
+    expect(warnings(model)).toHaveLength(1);
+    model.handle({ type: "agent.config", config: config(policy("partial")) });
+    expect(warnings(model)).toHaveLength(1);
+    // The snapshot is a copy.
+    model.snapshot().agentConfig?.policy?.warnings?.push("x");
+    expect(model.snapshot().agentConfig?.policy?.warnings).toHaveLength(1);
+  });
+
+  it("shows no notice when the host sends no policy", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config() } as RoomServerMessage);
+    expect(model.snapshot().agentConfig?.policy).toBeUndefined();
+    expect(warnings(model)).toEqual([]);
+  });
+
+  it("updates the statement when the mode changes", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config(policy("full"), "ask") } as RoomServerMessage);
+    model.handle({ type: "agent.config", config: config(policy("full", "auto-edit"), "auto-edit") });
+    expect(model.snapshot().agentConfig?.policy?.withoutApproval).toEqual(["File edits inside the workspace (not protected paths)"]);
+    expect(warnings(model)).toEqual([]);
   });
 });

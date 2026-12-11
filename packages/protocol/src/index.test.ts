@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentStatus, agentStatusMaxText, checkpointChunkBytes, describeAgentStatus, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointChunkBytes, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -104,5 +104,32 @@ describe("agent.status", () => {
     expect(describeAgentStatus({ kind: "rate-limited", text: "Limit", until: now + 3_600_000 }, now)).toMatch(/^Limit · resets \d/);
     expect(describeAgentStatus({ kind: "retrying", text: "Retry", until: now - 1 }, now)).toBe("Retry");
     expect(describeAgentStatus({ kind: "warning", text: "Plain" }, now)).toBe("Plain");
+  });
+});
+
+describe("agent policy statement", () => {
+  const policy: AgentPolicySummary = {
+    version: 1,
+    enforcement: "full",
+    withoutApproval: ["Reading workspace files"],
+    alwaysAsks: ["File edits", "Shell commands"],
+    neverAllowed: [],
+    warnings: ["A warning"],
+  };
+
+  it("describes what runs without approval, what asks, and what is refused, without the warnings", () => {
+    expect(describeAgentPolicy(policy, "Claude")).toEqual([
+      "Claude runs without approval: Reading workspace files.",
+      "Claude asks the room first for: File edits; Shell commands.",
+    ]);
+  });
+
+  it("carries the statement on agent.config and keeps it through validation", () => {
+    const config: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true }, policy };
+    const checked = checkRoomServerMessage({ type: "agent.config", config });
+    expect(checked.ok && checked.message).toMatchObject({ config: { policy } });
+    // Older hosts send no statement.
+    const { policy: _policy, ...older } = config;
+    expect(checkRoomServerMessage({ type: "agent.config", config: older }).ok).toBe(true);
   });
 });

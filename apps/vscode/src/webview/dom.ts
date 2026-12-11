@@ -15,6 +15,8 @@ export const elements = {
   usagePanel: byId('usagePanel'), usageChip: byId<HTMLButtonElement>('usageChip'), usageText: byId('usageText'),
   contextChip: byId('contextChip'), modelGroup: byId('modelGroup'),
 };
+/** The stylesheet's warning tone, for the few warnings the view colours from script. */
+export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let scrollAnimationFrame: number | undefined = 0;
 const renderSignatures = new WeakMap<Element, string | undefined>();

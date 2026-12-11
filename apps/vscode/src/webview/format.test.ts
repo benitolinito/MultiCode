@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
-import { activitySummary, agentStatusLabel, clock, messageTime, shortCommand, shortDuration, stepPresentation } from "./format.js";
+import { activitySummary, agentStatusLabel, clock, messageTime, policyLines, shortCommand, shortDuration, stepPresentation } from "./format.js";
 
 const step = (id: string, fields: Partial<WebviewTimelineItem> = {}): WebviewTimelineItem => ({ id, kind: "command", text: "", timestamp: "2026-01-01T00:00:00Z", ...fields });
 const tool = (id: string, title: string, value: string) => step(`tool:${id}`, { title, command: `${title}: ${value}` });
@@ -132,5 +132,15 @@ describe("agentStatusLabel", () => {
       { kind: "warning", text: "Plain" },
     ]) expect(agentStatusLabel(status, now)).toBe(describeAgentStatus(status, now));
     expect(agentStatusLabel({ kind: "retrying", text: "Claude API 529 error", until: now + 11_200 }, now)).toBe("Claude API 529 error · retrying in 12s");
+  });
+});
+
+describe("policyLines", () => {
+  it("reads as describeAgentPolicy does", async () => {
+    const { describeAgentPolicy } = await import("@multicode/protocol");
+    for (const policy of [
+      { version: 1 as const, enforcement: "full" as const, withoutApproval: ["Reading files"], alwaysAsks: ["File edits", "Shell commands"], neverAllowed: ["File tools outside the workspace"] },
+      { version: 1 as const, enforcement: "partial" as const, withoutApproval: [], alwaysAsks: ["Commands"], neverAllowed: [], warnings: ["Update Codex"] },
+    ]) expect(policyLines(policy, "Codex")).toEqual(describeAgentPolicy(policy, "Codex"));
   });
 });

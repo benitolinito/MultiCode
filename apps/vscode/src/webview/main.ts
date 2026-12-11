@@ -8,8 +8,8 @@ import type { HostToWebview } from "../webview-protocol.js";
 import { installCommandMenuListeners } from "./command-menu.js";
 import { installComposerListeners, refreshModelControls, renderComposer, renderModelControls } from "./composer.js";
 import { installConversationListeners, renderConversation, resetConversationSeen, setJoinVisible } from "./conversation.js";
-import { chevron, elements, icon, node, renderSignature } from "./dom.js";
-import { agentStatusLabel, clock, plural } from "./format.js";
+import { chevron, elements, icon, node, renderSignature, warningColor } from "./dom.js";
+import { agentStatusLabel, clock, plural, policyLines } from "./format.js";
 import { insertMention, installMentionListeners, receiveFileResults } from "./mentions.js";
 import { installPeopleListeners, renderPeople, resetPeopleSeen, resetPeopleSignature } from "./people.js";
 import { renderQueue, resetQueueSeen } from "./queue.js";
@@ -32,6 +32,16 @@ function renderHeader() {
     : (state.roomLabel || (state.mode === 'host' ? 'Starting room…' : 'Joining room…'));
   elements.room.title = state.roomId ? 'Room ' + state.roomId : '';
   elements.agentName.textContent = state.connection !== 'idle' && state.agentConfig?.displayName ? state.agentConfig.displayName : '';
+  // The policy's warnings stay in the header for as long as they hold; the People panel has the statement.
+  const policy = state.connection !== 'idle' ? state.agentConfig?.policy : undefined;
+  const warnings = policy?.warnings || [];
+  if (warnings.length) {
+    const notice = node('span', '', ' · ' + (policy?.enforcement === 'partial' ? 'Sandbox partial' : 'Check policy'));
+    notice.prepend(icon('alert'));
+    elements.agentName.append(notice);
+  }
+  elements.agentName.style.color = warnings.length ? warningColor : '';
+  elements.agentName.title = policy ? [...warnings, ...policyLines(policy, agentName())].join('\n') : '';
   elements.back.hidden = !state.canReturnToStart;
   elements.copy.hidden = !(state.mode === 'host' && state.connection === 'connected');
   elements.stop.hidden = !['starting', 'connected', 'stopping', 'error'].includes(state.connection);

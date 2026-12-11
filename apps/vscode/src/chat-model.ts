@@ -174,7 +174,7 @@ export class ChatModel {
         for (const participant of message.participants) this.participants.set(participant.id, participant);
         this.queue = [...message.queue];
         this.activePrompt = message.activePrompt ?? undefined;
-        this.agentConfig = message.agentConfig;
+        this.setAgentConfig(message.agentConfig);
         this.usage = message.usage ?? [];
         this.promptLimit = message.promptLimit ?? null;
         // The host sends the current status again after the welcome and history.
@@ -248,7 +248,7 @@ export class ChatModel {
         this.addPrompt(message.prompt);
         break;
       case "agent.config":
-        this.agentConfig = message.config;
+        this.setAgentConfig(message.config);
         break;
       case "agent.event":
         this.handleAgent(message.event);
@@ -387,13 +387,28 @@ export class ChatModel {
   }
 
   private cloneAgentConfig(config: AgentConfig): AgentConfig {
+    const { policy } = config;
     return {
       ...config,
       models: config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
       })),
+      ...(policy ? { policy: { ...policy, withoutApproval: [...policy.withoutApproval], alwaysAsks: [...policy.alwaysAsks], neverAllowed: [...policy.neverAllowed], ...(policy.warnings ? { warnings: [...policy.warnings] } : {}) } } : {}),
     };
+  }
+
+  /**
+   * The snapshot's agentConfig carries the policy statement, which the view
+   * shows under room info, and its warnings as a lasting notice. A warning
+   * also goes into the conversation once, when it first appears.
+   */
+  private setAgentConfig(config: AgentConfig | undefined): void {
+    const known = new Set(this.agentConfig?.policy?.warnings ?? []);
+    this.agentConfig = config;
+    for (const warning of config?.policy?.warnings ?? []) {
+      if (!known.has(warning)) this.upsert(`policy:${this.now()}:${Math.random()}`, "system", warning, undefined, "warning");
+    }
   }
 
   /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */

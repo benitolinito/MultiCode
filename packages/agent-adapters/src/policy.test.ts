@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { AgentPolicy, agentPolicySummary, ancestorIdentities, codexRoomProfile, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run("git", args, { cwd });
@@ -194,6 +195,125 @@ describe("agentPolicySummary", () => {
   it("warns when Codex enforcement is partial", () => {
     expect(agentPolicySummary("codex", undefined, "full").warnings).toBeUndefined();
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
+  });
+
+  it("states each provider, mode and enforcement", () => {
+    const statements = Object.fromEntries([
+      ...["ask", "auto-edit", "plan"].map((mode) => [`claude ${mode}`, agentPolicySummary("claude", mode)] as const),
+      ...(["full", "partial"] as const).map((enforcement) => [`codex ${enforcement}`, agentPolicySummary("codex", undefined, enforcement)] as const),
+    ]);
+    expect(statements).toMatchInlineSnapshot(`
+      {
+        "claude ask": {
+          "alwaysAsks": [
+            "File edits",
+            "Shell commands (approved ones run as the host user without a sandbox)",
+            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows",
+            "Reading credential-like files",
+          ],
+          "enforcement": "full",
+          "neverAllowed": [
+            "File tools outside the workspace",
+            "File tools on MultiCode's room secrets",
+          ],
+          "version": 1,
+          "withoutApproval": [
+            "Reading and searching workspace files (not credential-like files or .git/config)",
+          ],
+        },
+        "claude auto-edit": {
+          "alwaysAsks": [
+            "Shell commands (approved ones run as the host user without a sandbox)",
+            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows",
+            "Reading credential-like files",
+          ],
+          "enforcement": "full",
+          "neverAllowed": [
+            "File tools outside the workspace",
+            "File tools on MultiCode's room secrets",
+          ],
+          "version": 1,
+          "withoutApproval": [
+            "Reading and searching workspace files (not credential-like files or .git/config)",
+            "File edits inside the workspace (not protected paths)",
+          ],
+        },
+        "claude plan": {
+          "alwaysAsks": [
+            "Leaving plan mode",
+            "File edits",
+            "Shell commands (approved ones run as the host user without a sandbox)",
+            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows",
+            "Reading credential-like files",
+          ],
+          "enforcement": "full",
+          "neverAllowed": [
+            "File tools outside the workspace",
+            "File tools on MultiCode's room secrets",
+          ],
+          "version": 1,
+          "withoutApproval": [
+            "Reading and searching workspace files (not credential-like files or .git/config)",
+          ],
+        },
+        "codex full": {
+          "alwaysAsks": [
+            "Commands that need network or files outside the sandbox (approved ones get that access)",
+            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows",
+          ],
+          "enforcement": "full",
+          "neverAllowed": [
+            "Sandboxed commands reading MultiCode's room secrets or the host's credentials",
+            "Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking)",
+          ],
+          "version": 1,
+          "withoutApproval": [
+            "File edits inside the workspace (not protected paths)",
+            "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets",
+          ],
+        },
+        "codex partial": {
+          "alwaysAsks": [
+            "Commands that need network or files outside the sandbox (approved ones get that access)",
+          ],
+          "enforcement": "partial",
+          "neverAllowed": [
+            "Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking)",
+          ],
+          "version": 1,
+          "warnings": [
+            "Anyone who can prompt can read the host's files; update Codex to restore the read sandbox",
+          ],
+          "withoutApproval": [
+            "File edits inside the workspace, including tool settings such as .vscode and .claude",
+            "Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets",
+          ],
+        },
+      }
+    `);
+  });
+
+  it("never promises Claude keeps shell commands away from room secrets, nor partial Codex", () => {
+    for (const mode of ["ask", "auto-edit", "plan"]) {
+      const summary = agentPolicySummary("claude", mode);
+      expect(summary.neverAllowed.every((item) => item.startsWith("File tools"))).toBe(true);
+      expect(summary.alwaysAsks.some((item) => item.includes("without a sandbox"))).toBe(true);
+    }
+    const partial = agentPolicySummary("codex", undefined, "partial");
+    expect(partial.neverAllowed.join(" ")).not.toMatch(/^Commands/);
+    expect(partial.withoutApproval.join(" ")).toContain("room secrets");
+    expect(partial.alwaysAsks.join(" ")).not.toContain(".vscode");
+    // Approved escalations leave the sandbox and the approval screen is lexical, so full Codex
+    // promises only what the kernel profile enforces.
+    expect(agentPolicySummary("codex", undefined, "full").neverAllowed.every((item) => /^(Sandboxed commands|Approval requests that name)/.test(item))).toBe(true);
+  });
+
+  it("lists every protected path the policy asks about", () => {
+    const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, "")));
+    for (const summary of [agentPolicySummary("claude", "ask"), agentPolicySummary("codex", undefined, "full")]) {
+      const listed = summary.alwaysAsks.find((item) => item.startsWith("Edits to "));
+      for (const name of names) expect(listed?.slice("Edits to ".length).split(", ")).toContain(name);
+    }
   });
 });
 

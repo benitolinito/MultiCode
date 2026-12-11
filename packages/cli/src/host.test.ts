@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { RoomStateStore, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
-import { endPausedRoom, loadAfterPausingHost, restoringPausedRoom, waitForExit } from "./host.js";
+import type { AgentConfig } from "@multicode/protocol";
+import { agentPolicySummary } from "@multicode/agent-adapters";
+import { endPausedRoom, loadAfterPausingHost, printPolicyStatement, restoringPausedRoom, waitForExit } from "./host.js";
 
 /** A fake clock: sleeping advances it, so a timeout is reached without waiting. */
 function fakeClock() {
@@ -149,5 +151,29 @@ describe("restoringPausedRoom", () => {
     await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
     await expect(restoringPausedRoom(store, undefined, () => { throw new Error("new room"); })).rejects.toThrow("new room");
     await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
+  });
+});
+
+describe("printPolicyStatement", () => {
+  const config: AgentConfig = {
+    provider: "codex", displayName: "Codex", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true },
+    policy: agentPolicySummary("codex", undefined, "partial"),
+  };
+
+  it("prints what runs without approval and warns on stderr", () => {
+    const logged: string[] = [];
+    const warned: string[] = [];
+    printPolicyStatement(config, (line) => logged.push(line), (line) => warned.push(line));
+    expect(logged.join("\n")).toContain("Codex runs without approval: File edits inside the workspace");
+    expect(logged.join("\n")).toContain("Codex asks the room first for:");
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain("update Codex to restore the read sandbox");
+  });
+
+  it("prints nothing for an adapter that publishes no statement", () => {
+    const { policy: _policy, ...older } = config;
+    const lines: string[] = [];
+    printPolicyStatement(older, (line) => lines.push(line), (line) => lines.push(line));
+    expect(lines).toEqual([]);
   });
 });

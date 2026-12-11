@@ -5,6 +5,7 @@ import chalk from "chalk";
 import { HostControlClient, LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import {
   canonicalRoomCode,
+  describeAgentPolicy,
   describeUsage,
   isRoomGoneClose,
   parseApprovalRequestId,
@@ -15,6 +16,7 @@ import {
   roomContentKeys,
   sessionKey,
   workspaceActionSchema,
+  type AgentConfig,
   type AgentInputAnswers,
   type AgentPermissionMode,
   type AgentProvider,
@@ -58,6 +60,18 @@ export function pullRequestLines(result: PullRequestResult): string[] {
     ...(result.note ? [result.note] : []),
     ...(result.compareUrl ? [`Open it here: ${result.compareUrl}`] : []),
   ];
+}
+
+/**
+ * Prints the statement of what the agent may do without approval, which the
+ * room also shows, and its warnings. Hosts whose adapter predates the
+ * statement print nothing.
+ */
+export function printPolicyStatement(config: AgentConfig, log: (line: string) => void = console.log, warn: (line: string) => void = console.error): void {
+  if (!config.policy) return;
+  log(`\n${out.label("What the agent may do")}`);
+  for (const line of describeAgentPolicy(config.policy, config.displayName)) log(`  ${out.muted(line)}`);
+  for (const warning of config.policy.warnings ?? []) warn(err.warning(warning));
 }
 
 /** Run an agent in the current workspace without a shared room. */
@@ -678,6 +692,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
       }
       console.log(`  ${out.muted("VS Code:")} ${out.value(marketplaceExtensionUrl)}`);
+      // The terminal UI shows the same statement from the hosting event's config.
+      printPolicyStatement(adapter.configuration());
       console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
     }
     // The room is up: warn about an outdated agent CLI without holding up prompts.

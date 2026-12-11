@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { approvalView, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
-import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, shellCommand, type SessionState } from "./session-model.js";
+import { agentPolicySummary } from "@multicode/agent-adapters";
+import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
+import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, policyNotice, shellCommand, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -274,5 +275,50 @@ describe("session model", () => {
     state = applyLogLine(state, "! Room resumed.");
     expect(state.connection).toBe("connected");
     expect(applyLogLine(state, "   ")).toBe(state);
+  });
+});
+
+describe("agent policy statement", () => {
+  const capabilities = { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true };
+  const claude = (permissionMode: "ask" | "auto-edit", policy = true): AgentConfig => ({
+    provider: "claude", displayName: "Claude", models: [], permissionMode, capabilities,
+    ...(policy ? { policy: agentPolicySummary("claude", permissionMode) } : {}),
+  });
+  const codex = (enforcement: "full" | "partial"): AgentConfig => ({ provider: "codex", displayName: "Codex", models: [], capabilities, policy: agentPolicySummary("codex", undefined, enforcement) });
+  const events = (state: SessionState, tone: "muted" | "warning") => state.transcript.flatMap((item) => item.kind === "event" && item.tone === tone ? [item.text] : []);
+
+  it("shows partial enforcement's warning as a notice and in the transcript, once", () => {
+    let state = room(hosting(), { type: "agent.config", config: codex("partial") });
+    expect(policyNotice(state)).toContain("update Codex to restore the read sandbox");
+    expect(events(state, "warning")).toEqual([expect.stringContaining("update Codex")]);
+    expect(events(state, "muted")).toContain(describeAgentPolicy(codex("partial").policy!, "Codex")[0]);
+    state = room(state, { type: "agent.config", config: codex("partial") });
+    expect(events(state, "warning")).toHaveLength(1);
+  });
+
+  it("has no notice or statement when the host sends no policy", () => {
+    const state = room(hosting(), { type: "agent.config", config: claude("ask", false) });
+    expect(policyNotice(state)).toBeUndefined();
+    expect(events(state, "warning")).toEqual([]);
+    expect(events(state, "muted").some((text) => text.includes("without approval"))).toBe(false);
+  });
+
+  it("has no notice when enforcement is full", () => {
+    expect(policyNotice(room(hosting(), { type: "agent.config", config: codex("full") }))).toBeUndefined();
+  });
+
+  it("updates the statement when the mode changes", () => {
+    let state = room(hosting(), { type: "agent.config", config: claude("ask") });
+    state = room(state, { type: "agent.config", config: claude("auto-edit") });
+    expect(state.agent?.policy).toEqual(agentPolicySummary("claude", "auto-edit"));
+    const muted = events(state, "muted");
+    expect(muted).toContain("Approval mode is now auto-edit");
+    expect(muted.filter((text) => text.startsWith("Claude runs without approval")).at(-1)).toContain("File edits inside the workspace");
+  });
+
+  it("states the policy to a participant who joins", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "e", agentConfig: claude("ask") } as RoomServerMessage;
+    const state = room(initialSession(), welcome);
+    expect(events(state, "muted").some((text) => text.startsWith("Claude runs without approval"))).toBe(true);
   });
 });

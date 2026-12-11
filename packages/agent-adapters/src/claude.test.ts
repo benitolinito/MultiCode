@@ -20,6 +20,7 @@ import {
 } from "./claude.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
+import { agentPolicySummary } from "./policy.js";
 import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
 
@@ -272,9 +273,12 @@ describe("ClaudeAgentAdapter", () => {
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "../outside.txt" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, "tool-1", { signal })).resolves.toEqual({});
 
+    // The published policy statement follows the mode.
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "auto-edit"));
     await adapter.setPermissionMode("plan");
     expect(fake.query.permissionModes).toEqual(["plan"]);
     expect(adapter.configuration().permissionMode).toBe("plan");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "plan"));
 
     const canUseTool = sdkOptions.canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();

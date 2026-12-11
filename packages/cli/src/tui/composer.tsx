@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
 import { canCompactAgent, formatCost, formatTokens, usageTotals } from "@multicode/protocol";
-import { ownUsage, type SessionState, type SlashCommand } from "../session-model.js";
+import { ownUsage, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
 import { colorFor, nextCursor, previousCursor, truncate } from "./text.js";
 
 export interface Draft { text: string; cursor: number }
@@ -85,6 +85,8 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
   const right = [spend, people, state.roomCode].filter(Boolean).join(" · ");
   // As in Claude Code: say nothing until the context is getting full.
   const contextLeft = state.context ? Math.max(0, 100 - Math.round((state.context.usedTokens / state.context.windowTokens) * 100)) : undefined;
+  // A lasting notice while the agent's sandbox is weaker than usual (the statement itself is in the transcript).
+  const policyWarning = policyNotice(state);
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box justifyContent="space-between" width={width - 2}>
@@ -92,6 +94,7 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
         <Text dimColor>{right}</Text>
       </Box>
       {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(state.agent) ? " · /compact to free space" : ""}</Text> : null}
+      {policyWarning ? <Text color="yellow" wrap="truncate-end">⚠ {policyWarning}</Text> : null}
       {notice ? <Text color="yellow">{notice}</Text> : null}
     </Box>
   );
