@@ -6,6 +6,7 @@ import { LocalIpcServer, roomSecret, writeSessionToken } from "@multicode/sessio
 import {
   canonicalRoomCode,
   describeUsage,
+  isRoomGoneClose,
   parseApprovalRequestId,
   parsePromptLimit,
   promptCount,
@@ -30,7 +31,7 @@ import { RoomHost } from "./room/room-host.js";
 import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
 import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
 import { liveSessionRequest } from "./session-commands.js";
-import { DirectTransport, RelayTransport } from "./room/transports.js";
+import { DirectTransport, RelayRefusal, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
@@ -586,7 +587,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         reconnecting = (await relay.reopen(saved.code, savedResumeToken)).reconnecting;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (/room has closed|credentials are invalid|room not found/i.test(message)) {
+        if (isRoomGoneClose(error instanceof RelayRefusal ? error.code : undefined, message)) {
           await forget();
           emitSessionStatus({ kind: "resume-failed", reason: "the room has closed" });
           throw new Error(`Room ${saved.code} has closed (the relay waits ${Math.round(resumableForMs / 60_000) - 1} minutes for its host). Its changes are still in your checkout; commit or stash them to start a new room.`);

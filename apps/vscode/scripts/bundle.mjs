@@ -57,7 +57,7 @@ function buildOptions(name, dev) {
     case "webview":
       return {
         ...common,
-        entryPoints: [join(appDir, "src/webview/chat.ts")],
+        entryPoints: [join(appDir, "src/webview/main.ts")],
         outfile: join(distDir, "webview/chat.js"),
         format: "iife",
         target: "es2022",

@@ -14,6 +14,7 @@ import {
   type RoomClientMessage,
   type RoomServerMessage,
 } from "@multicode/protocol";
+import { closeCode, closeDisposition, controlDisposition, fatalCloseReason, type Disposition } from "@multicode/protocol/pipe";
 import WebSocket from "ws";
 
 /**
@@ -35,7 +36,13 @@ export type RoomClientNotice =
   | { kind: "host-away"; waitMs?: number }
   | { kind: "host-back" }
   /** A relay error or close reason that reconnecting may fix. Repeats are suppressed until the next admission. */
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; code?: number };
+
+/** Why the room cannot be reached again. `outdated`: this MultiCode is too old for the relay or host, so the UI should offer an update. */
+export interface RoomClientFatalInfo {
+  code?: number;
+  outdated: boolean;
+}
 
 export interface RoomClientOptions {
   invite: ParsedInvite;
@@ -45,7 +52,7 @@ export interface RoomClientOptions {
   onStatus?: (status: RoomClientStatus) => void;
   onNotice?: (notice: RoomClientNotice) => void;
   /** The room cannot be reached again. The client has already closed. */
-  onFatal?: (message: string) => void | Promise<void>;
+  onFatal?: (message: string, info?: RoomClientFatalInfo) => void | Promise<void>;
   /** `onMessage` threw or rejected. The connection carries on. */
   onError?: (error: Error) => void;
   onDiagnostic?: (event: string, details: Record<string, unknown>) => void;
@@ -56,11 +63,7 @@ export const oversizedMessage = "That message is too large to send to the room. 
 
 export const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
 
-/** Close reasons from the relay or host that retrying cannot fix. */
-const fatalCloseReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
-
-const routineCloseReason = /^(The host reconnected|The host restarted|Replaced by a newer connection)/;
-
+/** Whether a close reason from the relay or host means retrying cannot fix it (the protocol's legacy reason regex). */
 export function isFatalCloseReason(reason: string): boolean {
   return fatalCloseReason.test(reason);
 }
@@ -175,39 +178,51 @@ export class RoomClient {
     });
     socket.on("message", (data, isBinary) => {
       const bytes = rawBytes(data);
-      this.receiveTail = this.receiveTail
-        .then(async () => {
-          // Frames that arrived just before the socket closed (often the reason it closed) still count.
-          if (this.generation !== generation) return;
-          if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
-          else await this.receiveControl(bytes.toString("utf8"));
-        })
-        .catch((error: unknown) => this.options.onError?.(error instanceof Error ? error : new Error(String(error))));
+      this.enqueue(async () => {
+        // Frames that arrived just before the socket closed (often the reason it closed) still count.
+        if (this.generation !== generation) return;
+        if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
+        else await this.receiveControl(bytes.toString("utf8"));
+      });
     });
     socket.on("close", (code, reasonBytes) => {
       if (this.socket !== socket) return;
+      // Sends fail from now on, but what to do about the close waits for every frame and control received before it.
       this.socket = undefined;
       this.session = undefined;
       const reason = reasonBytes.toString().slice(0, 200);
-      const fatal = Boolean(reason) && isFatalCloseReason(reason);
+      const disposition = closeDisposition({ code, reason });
+      const fatal = disposition.kind === "fatal";
       this.diagnostic("connection.closed", { code, reason, fatal, reconnecting: !this.stopped && !fatal });
-      if (this.stopped) return;
-      if (fatal) {
-        this.receiveTail = this.receiveTail.then(() => this.fatal(reason));
-        return;
-      }
-      // Reconnects the host asks for (to catch up, or because a newer connection took over) aren't errors.
-      if (reason && !routineCloseReason.test(reason)) this.notice({ kind: "error", message: reason });
-      this.options.onStatus?.("reconnecting");
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = undefined;
-        this.open("reconnecting");
-      }, this.options.reconnectDelayMs ?? 5_000);
+      this.enqueue(() => this.decideClose(disposition));
     });
     socket.on("error", (error) => {
       if (this.socket !== socket) return;
       this.diagnostic("connection.error", { message: error.message });
     });
+  }
+
+  /** Runs `task` after everything already received, in order. */
+  private enqueue(task: () => void | Promise<void>): void {
+    this.receiveTail = this.receiveTail
+      .then(task)
+      .catch((error: unknown) => this.options.onError?.(error instanceof Error ? error : new Error(String(error))));
+  }
+
+  /** The socket closed and everything received before the close has been handled. A fatal control or room error may already have closed the client. */
+  private async decideClose(disposition: Disposition): Promise<void> {
+    if (this.stopped) return;
+    if (disposition.kind === "fatal") {
+      await this.fatal(disposition.message ?? "", disposition);
+      return;
+    }
+    // routine: a reconnect the host asked for (to catch up, or because a newer connection took over), not an error.
+    if (disposition.kind === "reconnect" && disposition.message) this.notice({ kind: "error", message: disposition.message, ...(disposition.code !== undefined ? { code: disposition.code } : {}) });
+    this.options.onStatus?.("reconnecting");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      this.open("reconnecting");
+    }, this.options.reconnectDelayMs ?? 5_000);
   }
 
   private dropSocket(reason: string): void {
@@ -246,7 +261,9 @@ export class RoomClient {
     for (const message of result.messages) {
       if (this.generation !== generation) return;
       if (message.type === "room.error" && message.fatal) {
-        await this.fatal(message.message);
+        // Sealed end to end, so it is final whatever the relay does next. Hosts that know the close-code table add `code`.
+        const code: unknown = message.code;
+        await this.fatal(message.message, typeof code === "number" && Number.isInteger(code) ? { code, outdated: code === closeCode.outdated } : undefined);
         return;
       }
       this.trackHistory(message);
@@ -266,28 +283,24 @@ export class RoomClient {
 
   /** A plaintext notice from the relay itself. */
   private async receiveControl(raw: string): Promise<void> {
-    let control: ParticipantControl;
-    try {
-      control = JSON.parse(raw) as ParticipantControl;
-    } catch {
+    const control = parseControl(raw);
+    if (!control) {
       this.diagnostic("relay.control_invalid", { bytes: raw.length });
       return;
     }
     if (control.t === "host") {
       this.diagnostic("relay.host_status", { status: control.status });
-      this.options.onNotice?.(control.status === "away" ? { kind: "host-away", ...(typeof control.waitMs === "number" && control.waitMs > 0 ? { waitMs: control.waitMs } : {}) } : { kind: "host-back" });
+      this.options.onNotice?.(control.status === "away" ? { kind: "host-away", ...(control.waitMs !== undefined && control.waitMs > 0 ? { waitMs: control.waitMs } : {}) } : { kind: "host-back" });
       return;
     }
-    if (control.t === "error") {
-      // Older relays mark every removal fatal, including the host asking this client to reconnect.
-      if (control.fatal && routineCloseReason.test(control.message)) return;
-      if (control.fatal) {
-        await this.fatal(control.message);
-        return;
-      }
-      this.diagnostic("relay.error", { message: control.message });
-      this.notice({ kind: "error", message: control.message });
+    const disposition = controlDisposition(control);
+    if (disposition.kind === "fatal") {
+      await this.fatal(disposition.message ?? control.message, disposition);
+      return;
     }
+    if (disposition.kind !== "notice") return;
+    this.diagnostic("relay.error", { message: control.message });
+    this.notice({ kind: "error", message: control.message });
   }
 
   private notice(notice: Extract<RoomClientNotice, { kind: "error" }>): void {
@@ -296,12 +309,13 @@ export class RoomClient {
     this.options.onNotice?.(notice);
   }
 
-  private async fatal(message: string): Promise<void> {
+  private async fatal(message: string, info?: { code?: number; outdated: boolean }): Promise<void> {
     if (this.stopped) return;
-    this.diagnostic("connection.fatal", { message });
+    const fatalInfo: RoomClientFatalInfo = { ...(info?.code !== undefined ? { code: info.code } : {}), outdated: info?.outdated ?? false };
+    this.diagnostic("connection.fatal", { message, ...fatalInfo });
     this.close("Room ended");
     try {
-      await this.options.onFatal?.(message);
+      await this.options.onFatal?.(message, fatalInfo);
     } catch (error) {
       this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
     }
@@ -310,6 +324,32 @@ export class RoomClient {
   private diagnostic(event: string, details: Record<string, unknown>): void {
     this.options.onDiagnostic?.(event, details);
   }
+}
+
+/** A relay control of a known shape, or undefined. Anything else is ignored, so a relay bug cannot crash or mislead the client. */
+function parseControl(raw: string): ParticipantControl | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const control = value as Record<string, unknown>;
+  if (control.t === "host") {
+    const { status, waitMs } = control;
+    if (status !== "away" && status !== "back") return undefined;
+    if (waitMs !== undefined && (typeof waitMs !== "number" || !Number.isFinite(waitMs))) return undefined;
+    return { t: "host", status, ...(waitMs !== undefined ? { waitMs } : {}) };
+  }
+  if (control.t === "error") {
+    const { message, fatal, code } = control;
+    if (typeof message !== "string") return undefined;
+    if (fatal !== undefined && typeof fatal !== "boolean") return undefined;
+    if (code !== undefined && (typeof code !== "number" || !Number.isInteger(code))) return undefined;
+    return { t: "error", message, ...(fatal !== undefined ? { fatal } : {}), ...(code !== undefined ? { code } : {}) };
+  }
+  return undefined;
 }
 
 function rawBytes(data: WebSocket.RawData): Buffer {

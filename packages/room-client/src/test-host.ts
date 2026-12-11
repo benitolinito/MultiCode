@@ -65,6 +65,19 @@ export async function startTestHost(secret: string) {
       if (!channel || !socket) throw new Error("No admitted connection");
       socket.send(channel.seal(message));
     },
+    /** Send a plaintext relay control (any text) to the latest connection, resolving once it is written. */
+    sendText(text: string): Promise<void> {
+      const socket = sockets.at(-1);
+      if (!socket) throw new Error("No connection");
+      return new Promise((resolve, reject) => socket.send(text, (error) => error ? reject(error) : resolve()));
+    },
+    /** Close the latest connection with any code and reason. 1006 drops it without a close frame, as a lost connection does. */
+    closeLatest(code: number, reason = ""): void {
+      const socket = sockets.at(-1);
+      if (!socket) throw new Error("No connection");
+      if (code === 1006) socket.terminate();
+      else socket.close(code, reason);
+    },
     close: () => new Promise<void>((resolve) => {
       for (const socket of server.clients) socket.terminate();
       server.close(() => resolve());

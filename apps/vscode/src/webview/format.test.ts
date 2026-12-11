@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import type { WebviewTimelineItem } from "../webview-protocol.js";
+import { activitySummary, clock, messageTime, shortCommand, shortDuration, stepPresentation } from "./format.js";
+
+const step = (id: string, fields: Partial<WebviewTimelineItem> = {}): WebviewTimelineItem => ({ id, kind: "command", text: "", timestamp: "2026-01-01T00:00:00Z", ...fields });
+const tool = (id: string, title: string, value: string) => step(`tool:${id}`, { title, command: `${title}: ${value}` });
+
+describe("activitySummary", () => {
+  it("lists reads, edits, searches, commands and other steps in that order, pluralized", () => {
+    const items = [
+      step("c1", { command: "npm test" }),
+      tool("e1", "Edit file", "src/a.ts"),
+      step("s1", { command: "rg needle src" }),
+      step("r1", { command: "cat src/a.ts" }),
+      tool("o1", "Question", ""),
+      step("c2", { command: "npm run build" }),
+      tool("r2", "Read file", "src/b.ts"),
+    ];
+    expect(activitySummary(items, undefined)).toBe("Read 2 files, edited 1 file, 1 search, ran 2 commands, 1 other step");
+  });
+
+  it("counts each edited file once and prefers the diff's file count", () => {
+    const edits = [tool("e1", "Edit file", "src/a.ts"), tool("e2", "Edit file", "src/a.ts"), tool("e3", "Write file", "src/b.ts")];
+    expect(activitySummary(edits, undefined)).toBe("Edited 2 files");
+    const diff = step("d", { kind: "diff", changes: { additions: 1, deletions: 0, files: [{ path: "a", additions: 1, deletions: 0 }, { path: "b", additions: 0, deletions: 0 }, { path: "c", additions: 0, deletions: 0 }] } });
+    expect(activitySummary([...edits, diff], diff)).toBe("Edited 3 files");
+  });
+
+  it("falls back to thought or worked", () => {
+    expect(activitySummary([step("t", { kind: "reasoning" })], undefined)).toBe("Thought");
+    expect(activitySummary([], undefined)).toBe("Worked");
+  });
+});
+
+describe("stepPresentation", () => {
+  it.each([
+    ["read", step("r", { command: "sed -n 1,20p src/main.ts" }), "Read main.ts"],
+    ["search", step("s", { command: "grep -rn TODO src" }), "Searched for TODO"],
+    ["command", step("c", { command: "npm   test" }), "Ran npm test"],
+    ["edit", tool("e", "Edit file", "src/deep/file.ts"), "Edited file.ts"],
+    ["other", tool("o", "Plan approval", ""), "Proposed a plan"],
+  ] as const)("puts a %s step in its category", (category, item, label) => {
+    expect(stepPresentation(item, false)).toMatchObject({ category, label });
+  });
+
+  it("uses the running verb and names subagent and reasoning steps", () => {
+    expect(stepPresentation(tool("f", "Find files", "*.ts"), true)).toMatchObject({ category: "search", label: "Finding *.ts" });
+    expect(stepPresentation(step("tool:a", { title: "Read file", command: "Subagent · Read file: a.md" }), false)).toMatchObject({ glyph: "agent", label: "Subagent · Read a.md" });
+    expect(stepPresentation(step("t", { kind: "reasoning", headline: "Planning" }), true)).toMatchObject({ category: "thinking", label: "Planning…" });
+    expect(stepPresentation(step("t", { kind: "reasoning" }), false).label).toBe("Thought");
+  });
+});
+
+describe("shortCommand", () => {
+  it("collapses whitespace and keeps commands up to 80 characters", () => {
+    expect(shortCommand("  git\n  status  ")).toBe("git status");
+    expect(shortCommand(undefined)).toBe("command");
+    expect(shortCommand("x".repeat(80))).toBe("x".repeat(80));
+  });
+
+  it("truncates longer commands to 77 characters and an ellipsis", () => {
+    const short = shortCommand("y".repeat(81));
+    expect(short).toBe(`${"y".repeat(77)}…`);
+    expect(short).toHaveLength(78);
+  });
+});
+
+describe("clock and shortDuration", () => {
+  it("switches units at a minute and an hour", () => {
+    expect(clock(-5)).toBe("0s");
+    expect(clock(59_999)).toBe("59s");
+    expect(clock(60_000)).toBe("1m 0s");
+    expect(clock(3_599_999)).toBe("59m 59s");
+    expect(clock(3_600_000)).toBe("1h 0m");
+    expect(clock(Number.NaN)).toBe("0s");
+  });
+
+  it("shows tenths below ten seconds and the clock from there", () => {
+    expect(shortDuration(0)).toBe("0.0s");
+    expect(shortDuration(-1)).toBe("0.0s");
+    expect(shortDuration(9_949)).toBe("9.9s");
+    expect(shortDuration(10_000)).toBe("10s");
+    expect(shortDuration(Number.POSITIVE_INFINITY)).toBe("");
+  });
+});
+
+describe("messageTime", () => {
+  it("formats a short and a full local time", () => {
+    const timestamp = "2026-03-04T05:06:07Z";
+    const date = new Date(timestamp);
+    expect(messageTime(timestamp)).toEqual({
+      short: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date),
+      full: new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date),
+    });
+  });
+
+  it("returns empty text for an invalid timestamp", () => {
+    expect(messageTime("not a date")).toEqual({ short: "", full: "" });
+  });
+});

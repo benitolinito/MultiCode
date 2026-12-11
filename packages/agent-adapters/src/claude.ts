@@ -32,7 +32,7 @@ import type {
 } from "@multicode/protocol";
 import { planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
 
 type JsonObject = Record<string, unknown>;
@@ -396,18 +396,144 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
 
+/** One access a Claude tool call makes: a file access, or a shell command. */
+export type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string };
+
+const readTools = new Set(["Read", "NotebookRead"]);
+const listTools = new Set(["Glob", "LS"]);
+
+/** The parts of a Grep `glob` filter, as Claude Code splits it: on whitespace, and on commas outside braces. */
+function grepGlobs(glob: string | undefined): string[] {
+  return (glob ?? "").split(/\s+/).flatMap((part) => part.includes("{") && part.includes("}") ? [part] : part.split(",")).filter(Boolean);
+}
+
+/**
+ * What a tool call reads, writes, searches, lists or runs. Write, Edit,
+ * MultiEdit, NotebookEdit and any tool not named here that takes a path
+ * count as writes, the conservative reading for tools MultiCode does not know.
+ */
+export function claudeToolAccesses(toolName: string, input: JsonObject): ClaudeToolAccess[] {
+  if (toolName === "Bash") return [{ operation: "command", command: text(input.command) ?? "" }];
+  if (toolName === "Grep") {
+    const base = text(input.path) ?? ".";
+    // A filter that names one file (no wildcards) is read like that file.
+    const files = grepGlobs(text(input.glob)).filter((glob) => !/[*?[\]{}!]/.test(glob));
+    return [{ operation: "search", path: base }, ...files.map((file) => ({ operation: "search" as const, path: path.join(base, file) }))];
+  }
+  const operation = readTools.has(toolName) ? "read" : listTools.has(toolName) ? "list" : "write";
+  return candidatePaths(toolName, input).map((file) => ({ operation, path: file }));
+}
+
+/** Credential-like files a Grep never searches unless its filter names them; see grepWithoutSensitiveFiles. */
+const grepSensitiveExclusion = "!{**/.env,**/.env.*,**/*.pem,**/*.key,**/*.p12,**/*.pfx,**/id_rsa,**/id_dsa,**/id_ecdsa,**/id_ed25519}";
+const grepSensitiveSamples = [".env", ".env.local", ".env.production", "server.pem", "server.key", "cert.p12", "cert.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const grepSensitiveWhy = "This search's file filter could match credential-like files, which can hold secrets.";
+
+/** A glob's `{a,b}` alternatives spelled out; undefined when its braces do not balance or it has too many. */
+function expandBraces(glob: string, budget = { left: 256 }): string[] | undefined {
+  const open = glob.indexOf("{");
+  if (open < 0) return [glob];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let index = open; index < glob.length; index += 1) {
+    const character = glob[index];
+    if (character === "{") depth += 1;
+    else if (character === "," && depth === 1) { parts.push(glob.slice(start, index)); start = index + 1; }
+    else if (character === "}" && (depth -= 1) === 0) {
+      parts.push(glob.slice(start, index));
+      const expanded: string[] = [];
+      for (const part of parts) {
+        if ((budget.left -= 1) < 0) return undefined;
+        const alternatives = expandBraces(glob.slice(0, open) + part + glob.slice(index + 1), budget);
+        if (!alternatives) return undefined;
+        expanded.push(...alternatives);
+      }
+      return expanded;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One brace-free glob path segment as a RegExp. Case-insensitive on purpose:
+ * the question is whether it could match, and some filesystems fold case.
+ */
+function segmentPattern(segment: string): RegExp {
+  let pattern = "";
+  for (let index = 0; index < segment.length; index += 1) {
+    const character = segment[index] as string;
+    const end = character === "[" ? segment.indexOf("]", index + 2) : -1;
+    if (character === "*") pattern += ".*";
+    else if (character === "?") pattern += ".";
+    else if (end > 0) {
+      const members = segment.slice(index + 1, end);
+      pattern += `[${members.startsWith("!") ? `^${members.slice(1)}` : members}]`;
+      index = end;
+    } else pattern += character.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  }
+  return new RegExp(`^${pattern}$`, "i");
+}
+
+/**
+ * Whether a Grep `glob` filter could include a credential-like file: whether
+ * the last path segment of any of its alternatives could be such a name. A
+ * filter that cannot be read could.
+ */
+export function grepGlobMayMatchSensitive(glob: string | undefined): boolean {
+  return grepGlobs(glob).some((raw) => {
+    if (raw.startsWith("!")) return false;
+    const alternatives = expandBraces(raw);
+    if (!alternatives) return true;
+    return alternatives.some((alternative) => {
+      const name = alternative.split("/").at(-1) ?? "";
+      if (name === "" || name.includes("**")) return true;
+      try { return grepSensitiveSamples.some((sample) => segmentPattern(name).test(sample)); }
+      catch { return true; }
+    });
+  });
+}
+
+/**
+ * A Grep whose file filter only excludes files (or that has none), given an
+ * extra exclusion of credential-like files: such a filter searches everything
+ * else, `.env` included. Undefined for other tools and for a Grep whose
+ * filter names files to include (grepGlobMayMatchSensitive checks those).
+ */
+export function grepWithoutSensitiveFiles(toolName: string, input: JsonObject): JsonObject | undefined {
+  if (toolName !== "Grep") return undefined;
+  const globs = grepGlobs(text(input.glob));
+  if (globs.some((glob) => !glob.startsWith("!")) || globs.includes(grepSensitiveExclusion)) return undefined;
+  return { ...input, glob: [...globs, grepSensitiveExclusion].join(" ") };
+}
+
+/** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). */
+async function strictestVerdict(policy: AgentPolicy, toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
+  const verdicts = await Promise.all(claudeToolAccesses(toolName, input).map((access) =>
+    access.operation === "command" ? policy.evaluateCommand(access.command) : policy.evaluate(access)));
+  if (toolName === "Grep" && grepGlobMayMatchSensitive(text(input.glob))) {
+    verdicts.push({ decision: "ask", rule: "sensitive-read", path: text(input.glob) ?? "", why: grepSensitiveWhy, sessionGrantable: false });
+  }
+  return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
+}
+
+function refusal(toolName: string, verdict: PolicyVerdict): string {
+  return `${toolName} ${verdict.message ?? "is not allowed"}`;
+}
+
 /**
  * Refuses a file tool call whose paths leave the workspace or touch
  * MultiCode's data, a host-control path or a credential store. A thin wrapper
  * over AgentPolicy, kept for existing callers; pass `policy` to reuse one.
+ * Shell commands are not checked here (the adapter checks them itself).
  */
 export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject, policy?: AgentPolicy): Promise<void> {
-  const candidates = candidatePaths(toolName, input);
-  if (candidates.length === 0) return;
+  const accesses = claudeToolAccesses(toolName, input).flatMap((access) => access.operation === "command" ? [] : [access]);
+  if (accesses.length === 0) return;
   const active = policy ?? await AgentPolicy.create({ workspace: cwd });
-  for (const candidate of candidates) {
-    const verdict = await active.evaluate({ operation: "write", path: candidate });
-    if (verdict.decision === "deny") throw new Error(`${toolName} ${verdict.message ?? "path is not allowed"}`);
+  for (const access of accesses) {
+    const verdict = await active.evaluate(access);
+    if (verdict.decision === "deny") throw new Error(refusal(toolName, verdict));
   }
 }
 
@@ -464,16 +590,23 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
-    // hook runs for every call, so the workspace boundary also holds in
-    // auto-edit mode and for anything a settings rule pre-approves.
+    // hook runs for every call, so the agent policy holds in every mode
+    // (auto-edit included) and for anything a settings rule pre-approves:
+    // refusals are refused, and protected writes, sensitive reads and risky
+    // commands go to the room through canUseTool. Claude Code's own
+    // protected-directory check depends on its version, so this one is primary.
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
-      try {
-        await assertToolPathsWithinWorkspace(this.cwd, hookInput.tool_name, object(hookInput.tool_input) ?? {}, this.policy);
-        return {};
-      } catch (error) {
-        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) } };
+      const input = object(hookInput.tool_input) ?? {};
+      const verdict = await this.policyVerdict(hookInput.tool_name, input);
+      if (verdict?.decision === "deny") {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal(hookInput.tool_name, verdict) } };
       }
+      if (verdict?.decision === "ask") {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: verdict.why ?? "MultiCode's agent policy asks the room first." } };
+      }
+      const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
+      return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
     };
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
@@ -755,13 +888,26 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
   }
 
+  /** The agent policy's strictest verdict on a tool call; a failed check refuses (fails closed). */
+  private async policyVerdict(toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
+    try {
+      if (!this.policy) throw new Error("the Claude adapter is not started");
+      return await strictestVerdict(this.policy, toolName, input);
+    } catch (error) {
+      return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };
+    }
+  }
+
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
-    try { await assertToolPathsWithinWorkspace(this.cwd, toolName, input, this.policy); }
-    catch (error) { return { behavior: "deny", message: error instanceof Error ? error.message : String(error) }; }
+    // The hook already ruled on this call, but canUseTool must not trust that
+    // it ran (older Claude Code, or a call the hook did not see).
+    const verdict = await this.policyVerdict(toolName, input);
+    if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
+    const policy = verdict?.decision === "ask" ? verdict : undefined;
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
-    if (["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: input };
+    if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
     const requestId = options.requestId || randomUUID();
     const existing = this.pendingPermissions.get(requestId);
     if (existing) return existing.promise;
@@ -775,8 +921,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
-      this.pendingPermissions.set(requestId, { toolName, input, ...(options.suggestions ? { suggestions: options.suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: { toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description, reason: options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: options.suggestions ?? [] } });
+      // A policy prompt is for this one call: Claude's "always allow" suggestions are not offered with it.
+      const suggestions = policy ? undefined : options.suggestions;
+      this.pendingPermissions.set(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
+      this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
+        toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
+        reason: policy?.why ?? options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: suggestions ?? [],
+        // Additive: clients that predate it show the generic approval.
+        ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
+      } });
     }
     return promise;
   }

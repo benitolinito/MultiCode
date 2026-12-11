@@ -5,6 +5,7 @@ import {
   decisionDigest,
   SessionKeyError,
   checkpointChunkBytes,
+  closeCode,
   maxSealedPayloadBytes,
   roomClientMessageSchema,
   verifiedRejoinKey,
@@ -13,6 +14,7 @@ import {
   type AgentInputAnswers,
   type ApprovalDecision,
   type CollaborationEvent,
+  type KickKind,
   type ParticipantUsage,
   type QueuedPrompt,
   type ReviewerCredential,
@@ -36,8 +38,13 @@ export interface RoomTransport {
   attach(events: RoomTransportEvents): void;
   send(conn: number, frame: Uint8Array): void;
   broadcast(frame: Uint8Array): void;
-  /** Close a connection; `reason` is shown to it in plain text. `fatal: false` asks it to reconnect instead of leaving. */
-  kick(conn: number, reason: string, fatal?: boolean): void;
+  /**
+   * Close a connection; `reason` is shown to it in plain text. `kind` says what
+   * the client should do: leave ('removed', 'ended', 'outdated'), or reconnect,
+   * silently ('catch-up') or with a notice of the reason ('reconnect').
+   * Transports map it to a close code from `closeCode`.
+   */
+  kick(conn: number, reason: string, kind: KickKind): void;
 }
 
 export interface RoomTransportEvents {
@@ -329,7 +336,7 @@ export class RoomHost {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
-      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", false);
+      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect");
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
@@ -349,7 +356,7 @@ export class RoomHost {
   resync(): void {
     for (const [conn, connection] of this.connections) {
       // The relay reports the close, which announces the departure as usual.
-      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", false);
+      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up");
     }
   }
 
@@ -357,7 +364,7 @@ export class RoomHost {
     this.closed = true;
     for (const [conn, connection] of this.connections) {
       if (connection.stage === "challenged") clearTimeout(connection.timer);
-      else this.options.transport.kick(conn, "The host ended the room");
+      else this.options.transport.kick(conn, "The host ended the room", "ended");
     }
     this.connections.clear();
   }
@@ -368,7 +375,7 @@ export class RoomHost {
     const timer = setTimeout(() => {
       if (this.connections.get(conn)?.stage !== "challenged") return;
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "The room handshake timed out");
+      this.options.transport.kick(conn, "The room handshake timed out", "removed");
     }, this.options.handshakeTimeoutMs ?? 15_000);
     timer.unref?.();
     this.connections.set(conn, { stage: "challenged", challenge, timer });
@@ -398,7 +405,7 @@ export class RoomHost {
       accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer);
     } catch (error) {
       this.connections.delete(conn);
-      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake");
+      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed");
       return;
     }
     const { hello, channel } = accepted;
@@ -411,14 +418,16 @@ export class RoomHost {
       const previous = this.findParticipant(remembered.id);
       if (previous) {
         this.connections.delete(previous.conn);
-        this.options.transport.kick(previous.conn, "Replaced by a newer connection");
+        // The client already replaced that socket, so this only tidies up: no fatal control for it.
+        this.options.transport.kick(previous.conn, "Replaced by a newer connection", "catch-up");
         this.broadcast({ type: "participant.left", participantId: remembered.id, name: previous.participant.name });
       }
     }
     if (this.participants().length >= this.maxParticipants) {
-      this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true }));
+      // `code` is additive: clients that predate it read only `fatal`.
+      this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true, code: closeCode.full }));
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "Room participant limit reached");
+      this.options.transport.kick(conn, "Room participant limit reached", "removed");
       return;
     }
     const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;

@@ -60,7 +60,7 @@ import {
 import { installHappyDom } from "./test-fixtures/happy-dom.js";
 
 /** The webview's entry point. The webview split changes only this line. */
-export const WEBVIEW_ENTRY = "src/webview/chat.ts";
+export const WEBVIEW_ENTRY = "src/webview/main.ts";
 
 const vscodeMock = vi.hoisted(() => ({ openExternal: vi.fn(), showErrorMessage: vi.fn() }));
 vi.mock("vscode", () => ({

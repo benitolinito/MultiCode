@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode } from "../../room-client/src/test-host.js";
-import { joinRoom } from "./join.js";
+import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
+import { joinRoom, outdatedHint } from "./join.js";
 
 const secret = randomBytes(32).toString("base64url");
 const cleanups: (() => unknown)[] = [];
@@ -32,5 +33,23 @@ describe("joinRoom", () => {
 
     await expect(joinRoom(directInvite(host.url), { name: "Mallory", bootstrapOnly: true, credit: false })).rejects.toThrow("Could not join the room");
     expect(errors.join("\n")).toContain("secret doesn't match the room");
+    expect(errors.join("\n")).not.toContain(outdatedHint);
+  });
+
+  it("says how to update when this MultiCode is too old for the room", async () => {
+    const errors: string[] = [];
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => { errors.push(String(line)); });
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => { logs.push(String(line)); });
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
+    await vi.waitFor(() => expect(logs.join("\n")).toContain("Joined room"));
+    await host.sendText(JSON.stringify({ t: "error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated }));
+    host.closeLatest(closeCode.outdated, hostOutdatedMessage);
+    await joining;
+    expect(errors.join("\n")).toContain(hostOutdatedMessage);
+    expect(errors.join("\n")).toContain(outdatedHint);
   });
 });

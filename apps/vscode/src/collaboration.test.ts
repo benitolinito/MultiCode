@@ -7,9 +7,13 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostSession, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
+import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
 
-const { showErrorMessage } = vi.hoisted(() => ({ showErrorMessage: vi.fn((..._args: unknown[]) => Promise.resolve(undefined)) }));
+const { showErrorMessage, executeCommand } = vi.hoisted(() => ({
+  showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+  executeCommand: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+}));
 
 vi.mock("vscode", () => {
   class EventEmitter<T> {
@@ -32,7 +36,7 @@ vi.mock("vscode", () => {
       showTextDocument: () => Promise.resolve(undefined),
     },
     workspace: { registerTextDocumentContentProvider: () => disposable },
-    commands: { executeCommand: () => Promise.resolve(undefined) },
+    commands: { executeCommand },
   };
 });
 
@@ -68,7 +72,7 @@ const checkpoint = (sequence: number): WorkspaceCheckpointDescriptor => ({
 });
 
 const cleanups: (() => unknown)[] = [];
-beforeEach(() => { showErrorMessage.mockClear(); });
+beforeEach(() => { showErrorMessage.mockClear(); executeCommand.mockClear(); });
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
@@ -155,6 +159,34 @@ describe("CollaborationBridge", () => {
     bridge.connect(host.url, `${code}.${secret}`, "Mallory");
     await vi.waitFor(() => expect(fatal).toEqual(["This invite's secret doesn't match the room. Ask the host for a new invite."]));
     expect(host.paths).toHaveLength(1);
+    expect(showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it("offers the update when this MultiCode is too old for the room", async () => {
+    const host = await startHost();
+    const { bridge, messages, fatal } = bridgeWithSpies();
+    cleanups.push(() => bridge.dispose(), host.close);
+    bridge.connect(host.url, `${code}.${secret}`, "Grace");
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    showErrorMessage.mockImplementationOnce(() => Promise.resolve("Update MultiCode"));
+
+    await host.sendText(JSON.stringify({ t: "error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated }));
+    host.closeLatest(closeCode.outdated, hostOutdatedMessage);
+    await vi.waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
+    expect(showErrorMessage).toHaveBeenCalledWith(hostOutdatedMessage, "Update MultiCode");
+    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.extensions.action.checkForUpdates"));
+  });
+
+  it("does not offer an update for other fatal errors", async () => {
+    const host = await startHost();
+    const { bridge, messages, fatal } = bridgeWithSpies();
+    cleanups.push(() => bridge.dispose(), host.close);
+    bridge.connect(host.url, `${code}.${secret}`, "Grace");
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+
+    host.closeLatest(closeCode.ended, "The host ended the room");
+    await vi.waitFor(() => expect(fatal).toEqual(["The host ended the room"]));
+    expect(showErrorMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -300,10 +332,7 @@ describe("CollaborationBridge workspace checkpoints", () => {
     expect(acks()).toEqual([]);
   });
 
-  it.each([
-    ["the relay says the host is away", (host: Awaited<ReturnType<typeof startHost>>) => host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }))],
-    ["the host says its connection was interrupted", (host: Awaited<ReturnType<typeof startHost>>) => host.sendToLatest({ type: "room.error", message: "Host connection interrupted; waiting for it to resume" })],
-  ])("drops a transfer in progress when %s", async (_label, interrupt) => {
+  it("drops a transfer in progress when the relay says the host is away", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const { host, messages, requests, acks, announce, toasts } = await mirroringBridge();
 
@@ -311,7 +340,7 @@ describe("CollaborationBridge workspace checkpoints", () => {
     await vi.waitFor(() => expect(requests()).toHaveLength(1));
     host.sendToLatest({ type: "workspace.checkpoint.start", checkpoint: descriptor });
     host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 0, data: chunks[0] as string } });
-    interrupt(host);
+    host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
     await vi.waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 1, data: chunks[1] as string } });
     await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));

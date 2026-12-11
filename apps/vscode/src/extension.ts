@@ -95,7 +95,7 @@ class MultiCodeController implements vscode.Disposable {
     }, (turnId, revision, diff) => this.chat.previewWorkspaceDiff(turnId, revision, diff),
     (workspace) => this.workspaceSynchronized(workspace), context.globalStorageUri.fsPath,
     (event, details) => this.output.appendLine(`[${new Date().toISOString()}] ${event} ${JSON.stringify(details)}`),
-    (message) => this.handleFatalRoomError(message));
+    (message, info) => this.handleFatalRoomError(message, info?.outdated === true));
     this.status.name = "MultiCode";
     this.status.command = "multicode.host";
     this.setIdle();
@@ -856,7 +856,8 @@ class MultiCodeController implements vscode.Disposable {
     this.clearRoom();
   }
 
-  private async handleFatalRoomError(message: string): Promise<void> {
+  /** `outdated`: the bridge already shows the error with an update action, so no second toast. */
+  private async handleFatalRoomError(message: string, outdated: boolean): Promise<void> {
     const child = this.process;
     this.process = undefined;
     child?.kill("SIGINT");
@@ -867,7 +868,7 @@ class MultiCodeController implements vscode.Disposable {
     }
     this.clearRoom();
     this.chat.reset();
-    void vscode.window.showErrorMessage(`MultiCode room ended: ${message}`);
+    if (!outdated) void vscode.window.showErrorMessage(`MultiCode room ended: ${message}`);
   }
 
   /** Forget the current room and return the status bar to idle. Call forgetWorkspaceHandoff first: it needs roomWorkspace. */

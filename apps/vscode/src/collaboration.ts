@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
+import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
@@ -13,7 +13,6 @@ import type {
 } from "@multicode/protocol";
 import { MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
 
-/** Starts with "Host connection interrupted", which `receive` watches for. */
 const hostAwayMessage = (waitMs?: number) => waitMs
   ? `Host connection interrupted; the room waits up to ${Math.max(1, Math.round(waitMs / 60_000))} min for the host to come back`
   : "Host connection interrupted; waiting for it to resume";
@@ -61,7 +60,7 @@ export class CollaborationBridge implements vscode.Disposable {
     private readonly onWorkspaceSynchronized?: (workspace: MirroredWorkspaceState) => void | Promise<void>,
     private readonly workspaceDataDirectory?: string,
     private readonly onDiagnostic?: (event: string, details: Record<string, unknown>) => void,
-    private readonly onFatalRoomError?: (message: string) => void | Promise<void>,
+    private readonly onFatalRoomError?: (message: string, info?: RoomClientFatalInfo) => void | Promise<void>,
   ) {
     this.mirror = workspaceDataDirectory
       ? new MirrorReceiver({
@@ -129,7 +128,7 @@ export class CollaborationBridge implements vscode.Disposable {
       onMessage: (message, bytes) => this.receive(message, bytes),
       onStatus: (status) => this.connectionStatus(status),
       onNotice: (notice) => this.connectionNotice(notice),
-      onFatal: (message) => this.fatalRoomError(message),
+      onFatal: (message, info) => this.fatalRoomError(message, info),
       onError: (error) => this.messageFailed(error),
       onDiagnostic: (event, details) => this.diagnostic(event, details),
     });
@@ -303,19 +302,21 @@ export class CollaborationBridge implements vscode.Disposable {
       await this.checkpointReceiver().complete(message.sequence);
       return;
     }
-    if (message.type === "room.error" && /host connection interrupted/i.test(message.message)) {
-      this.resetCheckpointTransfer();
-      return;
-    }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
   }
 
-  /** Show a room error that reconnecting cannot fix, then leave the room. */
-  private async fatalRoomError(message: string): Promise<void> {
+  /** Show a room error that reconnecting cannot fix, then leave the room. When this MultiCode is too old for the room, offer the update. */
+  private async fatalRoomError(message: string, info?: RoomClientFatalInfo): Promise<void> {
     if (!this.inviteToken) return;
     this.notifyRoomMessage({ type: "room.error", message, fatal: true });
     this.disconnect();
-    await this.onFatalRoomError?.(message);
+    if (info?.outdated) void this.offerUpdate(message).catch((error: unknown) => this.diagnostic("room.update_failed", { message: error instanceof Error ? error.message : String(error) }));
+    await this.onFatalRoomError?.(message, info);
+  }
+
+  private async offerUpdate(message: string): Promise<void> {
+    const update = "Update MultiCode";
+    if (await vscode.window.showErrorMessage(message, update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {

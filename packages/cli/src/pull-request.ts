@@ -1,7 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, git as workspaceGit, hardenedGitEnv } from "@multicode/workspace";
+import type { PullRequestResult } from "@multicode/protocol";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
+
+export type { PullRequestResult };
 
 export interface PullRequestOptions {
   cwd: string;
@@ -9,20 +12,6 @@ export interface PullRequestOptions {
   title?: string;
   /** Open as a draft (the default) so the host reviews it before asking for review. */
   draft?: boolean;
-}
-
-export interface PullRequestResult {
-  branch: string;
-  base: string;
-  files: number;
-  additions: number;
-  deletions: number;
-  /** The pull request, when the GitHub CLI created it. */
-  url?: string;
-  /** Where to open one by hand when the GitHub CLI is missing or failed. */
-  compareUrl?: string;
-  /** Why the pull request was not created automatically. */
-  note?: string;
 }
 
 /** Runs the GitHub CLI, passing MultiCode's git overrides to the git it runs. */

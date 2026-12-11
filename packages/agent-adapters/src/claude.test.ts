@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { HookCallbackMatcher } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallbackMatcher, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "@multicode/protocol";
 import {
@@ -9,7 +9,11 @@ import {
   ClaudeAgentAdapter,
   claudeModels,
   claudePermissionMode,
+  type ClaudePermissionMode,
+  claudeToolAccesses,
   createClaudeNormalizationState,
+  grepGlobMayMatchSensitive,
+  grepWithoutSensitiveFiles,
   normalizeClaudeMessage,
 } from "./claude.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
@@ -553,5 +557,141 @@ describe("Claude adapter security and factory", () => {
     expect(createAgentAdapter({ provider: "codex" }).configuration().provider).toBe("codex");
     expect(createAgentAdapter({ provider: "claude" }).configuration().provider).toBe("claude");
     expect(() => createAgentAdapter({ provider: "unknown" as "claude" })).toThrow(/Unsupported/);
+  });
+});
+
+describe("Claude agent policy enforcement", () => {
+  type Expected = { decision: "deny" } | { decision: "ask"; rule: string } | { decision: "none" };
+  const cases: Array<{ tool: string; input: Record<string, unknown>; expected: Expected }> = [
+    { tool: "Write", input: { file_path: ".git/config", content: "x" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "Edit", input: { file_path: ".vscode/settings.json", old_string: "{", new_string: "{ }" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "NotebookEdit", input: { notebook_path: ".claude/notes.ipynb", new_source: "" }, expected: { decision: "ask", rule: "protected-write" } },
+    // A tool MultiCode does not know that takes a path counts as a write.
+    { tool: "mcp__files__save", input: { path: ".github/workflows/ci.yml" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "Read", input: { file_path: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Read", input: { file_path: ".git/config" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Read", input: { file_path: ".env.example" }, expected: { decision: "none" } },
+    { tool: "Read", input: { file_path: "src/a.ts" }, expected: { decision: "none" } },
+    { tool: "Read", input: { file_path: "../x" }, expected: { decision: "deny" } },
+    { tool: "Glob", input: { pattern: "**/.env" }, expected: { decision: "none" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", glob: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", path: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*.{ts,tsx}" }, expected: { decision: "none" } },
+    { tool: "Grep", input: { pattern: "key", path: "../" }, expected: { decision: "deny" } },
+    { tool: "Bash", input: { command: "cat ~/.multicode/sessions/x/token" }, expected: { decision: "deny" } },
+    { tool: "Bash", input: { command: "cp a .git/hooks/pre-push" }, expected: { decision: "ask", rule: "protected-command" } },
+    { tool: "Bash", input: { command: "cat .env" }, expected: { decision: "ask", rule: "protected-command" } },
+  ];
+
+  async function enforced(name: string, permissionMode: ClaudePermissionMode) {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)));
+    const cwd = path.join(base, "workspace");
+    await mkdir(path.join(cwd, ".git", "hooks"), { recursive: true });
+    await mkdir(path.join(cwd, ".vscode")); await mkdir(path.join(cwd, "src"));
+    await writeFile(path.join(cwd, ".env"), "TOKEN=secret\n"); await writeFile(path.join(cwd, ".env.example"), "TOKEN=\n");
+    await writeFile(path.join(cwd, "src", "a.ts"), "export {};\n");
+    const fake = fakeQueryFactory();
+    // `home` keeps ~/.multicode inside the test's own directory.
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode, policy: { home: base } });
+    const { threadId } = await adapter.start({ cwd });
+    const events = adapter.events()[Symbol.asyncIterator](); await events.next();
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const canUseTool = fake.options().canUseTool;
+    if (!guard || !canUseTool) throw new Error("the hook and canUseTool were not passed to the SDK");
+    const signal = new AbortController().signal;
+    const hook = (toolName: string, toolInput: Record<string, unknown>) =>
+      guard({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    let requests = 0;
+    const permission = (toolName: string, input: Record<string, unknown>, suggestions?: PermissionUpdate[]) => {
+      requests += 1;
+      return { requestId: `request-${requests}`, result: canUseTool(toolName, input, { signal, toolUseID: `tool-${requests}`, requestId: `request-${requests}`, ...(suggestions ? { suggestions } : {}) }) };
+    };
+    return { adapter, events, hook, permission };
+  }
+
+  for (const mode of ["ask", "auto-edit", "plan"] as const) {
+    it(`asks for protected writes, sensitive reads and risky commands, and refuses host paths, in ${mode} mode (hook and canUseTool)`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`enforce-${mode}`, mode);
+      for (const { tool, input, expected } of cases) {
+        const label = `${mode} ${tool} ${JSON.stringify(input)}`;
+        const fromHook = await hook(tool, input);
+        if (expected.decision === "deny") expect(fromHook, label).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: expect.stringContaining(tool) } });
+        else if (expected.decision === "ask") expect(fromHook, label).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.any(String) } });
+        else if (tool === "Grep") expect((fromHook as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, label).toBeUndefined();
+        else expect(fromHook, label).toEqual({});
+
+        const { requestId, result } = permission(tool, input);
+        if (expected.decision === "deny") {
+          await expect(result, label).resolves.toMatchObject({ behavior: "deny", message: expect.stringContaining(tool) });
+        } else if (expected.decision === "ask") {
+          const requested = (await events.next()).value as AgentEvent;
+          expect(requested, label).toMatchObject({ type: "approval.requested", requestId, details: { toolName: tool, suggestions: [], policy: { rule: expected.rule, why: expect.any(String), sessionGrantable: false } } });
+          const details = (requested as Extract<AgentEvent, { type: "approval.requested" }>).details;
+          expect(details.reason, label).toBe((details.policy as { why: string }).why);
+          await adapter.resolveApproval(requestId, "decline");
+          await expect(result, label).resolves.toMatchObject({ behavior: "deny" });
+          await expect(events.next(), label).resolves.toMatchObject({ value: { type: "approval.resolved", requestId, decision: "decline" } });
+        } else {
+          // Read, Glob and Grep with no policy verdict are allowed without a prompt.
+          await expect(result, label).resolves.toMatchObject({ behavior: "allow" });
+        }
+      }
+      await adapter.stop();
+    });
+  }
+
+  it("keeps credential-like files out of a Grep that has no file filter, in the hook and in canUseTool", async () => {
+    const { adapter, hook, permission } = await enforced("grep-exclusion", "ask");
+    const updated = await hook("Grep", { pattern: "TOKEN", path: "src" });
+    expect(updated).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", path: "src", glob: expect.stringMatching(/^!\{\*\*\/\.env,/) } } });
+    const glob = String(((updated as { hookSpecificOutput?: { updatedInput?: Record<string, unknown> } }).hookSpecificOutput?.updatedInput ?? {}).glob);
+    // The exclusion itself passes the check that a supplied filter gets.
+    expect(grepGlobMayMatchSensitive(glob)).toBe(false);
+    await expect(hook("Grep", { pattern: "TOKEN", glob })).resolves.toEqual({});
+    // A filter that only excludes searches everything else, so it gets the exclusion too.
+    await expect(hook("Grep", { pattern: "TOKEN", glob: "!*.md" })).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } } });
+    await expect(permission("Grep", { pattern: "TOKEN", glob: "!*.md" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } });
+    await expect(permission("Grep", { pattern: "TOKEN" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob } });
+    await adapter.stop();
+  });
+
+  it("does not offer Claude's always-allow suggestions with a policy prompt, and keeps them for ordinary prompts", async () => {
+    const { adapter, events, permission } = await enforced("suggestions", "ask");
+    const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Write" }], behavior: "allow", destination: "session" }];
+    const policyPrompt = permission("Write", { file_path: ".husky/pre-commit", content: "" }, suggestions);
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: policyPrompt.requestId, details: { suggestions: [], policy: { rule: "protected-write" } } } });
+    const ordinary = permission("Write", { file_path: "src/b.ts", content: "" }, suggestions);
+    const requested = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(requested).toMatchObject({ requestId: ordinary.requestId, details: { suggestions } });
+    expect(requested.details.policy).toBeUndefined();
+    await adapter.stop();
+  });
+
+  it("maps each tool call to what it reads, writes, searches, lists or runs", () => {
+    expect(claudeToolAccesses("Read", { file_path: "a.ts" })).toEqual([{ operation: "read", path: "a.ts" }]);
+    expect(claudeToolAccesses("NotebookRead", { notebook_path: "n.ipynb" })).toEqual([{ operation: "read", path: "n.ipynb" }]);
+    for (const tool of ["Write", "Edit", "MultiEdit"]) expect(claudeToolAccesses(tool, { file_path: "a.ts" })).toEqual([{ operation: "write", path: "a.ts" }]);
+    expect(claudeToolAccesses("NotebookEdit", { notebook_path: "n.ipynb" })).toEqual([{ operation: "write", path: "n.ipynb" }]);
+    expect(claudeToolAccesses("Glob", { pattern: "**/*.ts", path: "src" })).toEqual([{ operation: "list", path: "src" }]);
+    expect(claudeToolAccesses("LS", { path: "src" })).toEqual([{ operation: "list", path: "src" }]);
+    expect(claudeToolAccesses("Bash", { command: "ls" })).toEqual([{ operation: "command", command: "ls" }]);
+    expect(claudeToolAccesses("Grep", { pattern: "x" })).toEqual([{ operation: "search", path: "." }]);
+    expect(claudeToolAccesses("Grep", { pattern: "x", path: "src", glob: "config.json *.ts" })).toEqual([
+      { operation: "search", path: "src" }, { operation: "search", path: path.join("src", "config.json") },
+    ]);
+    expect(claudeToolAccesses("mcp__fs__copy", { source_path: "a", destination_path: "b" })).toEqual([{ operation: "write", path: "a" }, { operation: "write", path: "b" }]);
+    expect(claudeToolAccesses("Task", { prompt: "go" })).toEqual([]);
+  });
+
+  it("tells which Grep file filters could include credential-like files", () => {
+    for (const glob of ["*", "**/*", "*.env*", ".env*", "*.{pem,crt}", "{src/a.ts,config/.env}", "**/id_*", "config/**", "src/", "*.{a", "[.]env", "*.KEY"]) {
+      expect(grepGlobMayMatchSensitive(glob), glob).toBe(true);
+    }
+    for (const glob of [undefined, "", "*.ts", "*.{ts,tsx}", "src/**/*.md", "!*.env", "!{**/.env}", "*.ts,*.js", ".env.example"]) {
+      expect(grepGlobMayMatchSensitive(glob), String(glob)).toBe(false);
+    }
+    expect(grepWithoutSensitiveFiles("Read", { file_path: "a" })).toBeUndefined();
+    expect(grepWithoutSensitiveFiles("Grep", { pattern: "x", glob: "*.ts" })).toBeUndefined();
   });
 });

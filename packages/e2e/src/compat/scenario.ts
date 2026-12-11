@@ -25,6 +25,7 @@ import {
   sessionKey,
   type AgentConfig,
   type AgentEvent,
+  type KickKind,
   type ParticipantHelloFields,
   type ProtocolCapability,
   type RejoinIdentity,
@@ -386,9 +387,10 @@ class InMemoryTransport implements RoomTransport {
     for (const conn of [...this.endpoints.keys()]) this.send(conn, frame);
   }
 
-  /** As the relay does: a fatal kick sends a fatal notice first; both close with 4003. */
-  kick(conn: number, reason: string, fatal = true): void {
+  /** As the relay does: a fatal kick (any kind but catch-up and reconnect) sends a fatal notice first; both close with 4003. */
+  kick(conn: number, reason: string, kind: KickKind = "removed"): void {
     if (!this.endpoints.has(conn)) return;
+    const fatal = kind !== "catch-up" && kind !== "reconnect";
     if (fatal) this.events.push({ kind: "text", side: "client", conn, dir: "down", text: JSON.stringify({ t: "error", message: reason, fatal: true }) });
     this.events.push({ kind: "close", side: "client", conn, by: "relay", code: 4003, reason });
     this.endpoints.delete(conn);

@@ -2,7 +2,7 @@ import type { AgentInputAnswers, ApprovalDecision } from "@multicode/protocol";
 import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
 
 /**
- * The messages between the extension and the chat webview (`webview/chat.ts`).
+ * The messages between the extension and the chat webview (`webview/main.ts`).
  * Type-only, so the webview bundle can import it without pulling in Node or
  * VS Code.
  */

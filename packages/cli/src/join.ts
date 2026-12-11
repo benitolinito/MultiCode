@@ -8,6 +8,8 @@ import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./
 import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
 
+export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
+
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
 export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
@@ -56,8 +58,9 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       else if (notice.kind === "host-back") console.error(err.success("The host is back."));
       else console.error(err.error(notice.message));
     },
-    onFatal: (message) => {
+    onFatal: (message, info) => {
       printRoomMessage({ type: "room.error", message, fatal: true });
+      if (info?.outdated) console.error(err.warning(outdatedHint));
       finish();
     },
     onError: (error) => console.error(err.error(error.message)),

@@ -1,13 +1,18 @@
 import type { IncomingMessage } from "node:http";
 import {
+  closeCode,
+  closeReason,
   decodePipeData,
   encodePipeData,
+  isRoomGoneClose,
   keepAlive,
+  kickControl,
   maxPipeFrameBytes,
   pipeOp,
   relayHostUrl,
   roomCodeFromPath,
   type HostControl,
+  type KickKind,
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol";
@@ -23,8 +28,24 @@ function toBytes(data: WebSocket.RawData): Uint8Array {
 
 const maxBufferedBytes = 8 * 1024 * 1024;
 
-/** How a pausing host closes its connection. Relays end a room only on 1000; this code is otherwise unused. */
-const pauseCloseCode = 4020;
+/**
+ * The relay refused a create or resume. `code` is the error control's close
+ * code, or the close code when the relay closed without a control. Relays that
+ * predate the close-code table send none; their reasons are frozen, and
+ * `isRoomGoneClose` still recognises them.
+ */
+export class RelayRefusal extends Error {
+  constructor(message: string, readonly code?: number) {
+    super(message);
+    this.name = "RelayRefusal";
+  }
+}
+
+/** Refuse a participant as relays do: a fatal control with the code, then the close with it. */
+function refuse(socket: WebSocket, message: string, code: number): void {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message, fatal: true, code } satisfies ParticipantControl));
+  socket.close(code, closeReason(message));
+}
 
 interface Backlog {
   messages: Array<[WebSocket.RawData, boolean]>;
@@ -81,7 +102,7 @@ export class RelayTransport implements RoomTransport {
     const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code, resumeToken }, "resumed");
     this.code = resumed.code;
     this.resumeToken = resumeToken;
-    for (const conn of resumed.conns) socket.send(JSON.stringify({ t: "kick", conn, reason: "The host reconnected after a restart; catching you up", fatal: false } satisfies HostControl));
+    for (const conn of resumed.conns) socket.send(JSON.stringify(kickControl(conn, "The host reconnected after a restart; catching you up", "catch-up")));
     this.adopt(socket, backlog);
     return { code: resumed.code, reconnecting: resumed.conns.length };
   }
@@ -99,7 +120,7 @@ export class RelayTransport implements RoomTransport {
 
   send(conn: number, frame: Uint8Array): void { this.write(encodePipeData(pipeOp.direct, conn, frame)); }
   broadcast(frame: Uint8Array): void { this.write(encodePipeData(pipeOp.broadcast, 0, frame)); }
-  kick(conn: number, reason: string, fatal = true): void { this.write(JSON.stringify({ t: "kick", conn, reason, ...(fatal ? {} : { fatal: false }) } satisfies HostControl)); }
+  kick(conn: number, reason: string, kind: KickKind = "removed"): void { this.write(JSON.stringify(kickControl(conn, reason, kind))); }
 
   /** End the room for everyone. */
   async close(): Promise<void> { await this.disconnect(1000, "Host stopped room"); }
@@ -109,7 +130,7 @@ export class RelayTransport implements RoomTransport {
    * window, telling participants the host is away, so a restarted host can
    * take it over with `reopen`.
    */
-  async pause(): Promise<void> { await this.disconnect(pauseCloseCode, "The host is restarting"); }
+  async pause(): Promise<void> { await this.disconnect(closeCode.hostPaused, "The host is restarting"); }
 
   /** End a room an earlier run of the host left open, so its participants hear at once that it is over. */
   async endPausedRoom(code: string, resumeToken: string): Promise<void> {
@@ -197,7 +218,8 @@ export class RelayTransport implements RoomTransport {
       } catch (error) {
         lastError = error;
         // Only the relay's own refusal is final; a connection that drops mid-handshake is worth retrying.
-        if (error instanceof Error && /room has closed|credentials are invalid|room not found/i.test(error.message)) break;
+        const code = error instanceof RelayRefusal ? error.code : undefined;
+        if (error instanceof Error && (isRoomGoneClose(code, error.message) || code === closeCode.outdated)) break;
         await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 1_000 * 2 ** attempt)));
       }
     }
@@ -241,10 +263,10 @@ export class RelayTransport implements RoomTransport {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { cleanup(); socket.terminate(); reject(new Error("The relay did not answer")); }, 10_000);
       const cleanup = () => { clearTimeout(timer); socket.off("message", receive); socket.off("close", closed); };
-      const closed = (_code: number, reason: Buffer) => { cleanup(); reject(new Error(reason.toString() || "The relay closed the connection")); };
+      const closed = (code: number, reason: Buffer) => { cleanup(); reject(new RelayRefusal(reason.toString() || "The relay closed the connection", code)); };
       const receive = (data: WebSocket.RawData, isBinary: boolean) => {
         if (isBinary) return;
-        let reply: { t?: string; type?: string; message?: string };
+        let reply: { t?: string; type?: string; message?: string; code?: unknown };
         try { reply = JSON.parse(data.toString()) as typeof reply; } catch { return; }
         if (reply.t === expected) {
           cleanup();
@@ -253,7 +275,10 @@ export class RelayTransport implements RoomTransport {
           socket.on("message", hold);
           resolve({ reply: reply as Extract<RelayControl, { t: T }>, backlog: { messages, release: () => socket.off("message", hold) } });
         }
-        else if (reply.t === "error" || reply.type === "room.error") { cleanup(); reject(new Error(reply.message ?? "The relay refused the room")); }
+        else if (reply.t === "error" || reply.type === "room.error") {
+          cleanup();
+          reject(new RelayRefusal(reply.message ?? "The relay refused the room", Number.isInteger(reply.code) ? reply.code as number : undefined));
+        }
       };
       socket.on("message", receive);
       socket.once("close", closed);
@@ -301,24 +326,26 @@ export class DirectTransport implements RoomTransport {
     for (const socket of this.sockets.values()) this.deliver(socket, frame);
   }
 
-  kick(conn: number, reason: string, fatal = true): void {
+  /** The codes a relay would use: a fatal coded control and close for removals, a bare 4021/4022 close for reconnects. */
+  kick(conn: number, reason: string, kind: KickKind = "removed"): void {
     const socket = this.sockets.get(conn);
-    if (!socket) return;
-    if (fatal && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message: reason, fatal: true } satisfies ParticipantControl));
-    socket.close(4003, reason.slice(0, 120));
+    const control = kickControl(conn, reason, kind);
+    if (!socket || control.t !== "kick") return;
+    if (control.fatal === false) socket.close(control.code ?? closeCode.catchUp, closeReason(reason));
+    else refuse(socket, reason, control.code ?? closeCode.kicked);
   }
 
-  async close(): Promise<void> { await this.shutDown(1001, "The host ended the room"); }
+  async close(): Promise<void> { await this.shutDown((socket) => refuse(socket, "The host ended the room", closeCode.ended)); }
 
   /** Stop listening without ending the room: participants keep retrying until a restarted host listens again. */
-  async pause(): Promise<void> { await this.shutDown(1012, "The host is restarting"); }
+  async pause(): Promise<void> { await this.shutDown((socket) => socket.close(1012, "The host is restarting")); }
 
-  private async shutDown(code: number, reason: string): Promise<void> {
+  private async shutDown(end: (socket: WebSocket) => void): Promise<void> {
     const server = this.server;
     if (!server) return;
     this.server = undefined;
     for (const socket of this.sockets.values()) {
-      socket.close(code, reason);
+      end(socket);
       setTimeout(() => socket.terminate(), 250).unref();
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -326,16 +353,15 @@ export class DirectTransport implements RoomTransport {
 
   private accept(socket: WebSocket): void {
     if (this.sockets.size >= this.maxConnections) {
-      socket.send(JSON.stringify({ t: "error", message: `Room participant limit of ${this.maxConnections} reached`, fatal: true } satisfies ParticipantControl));
-      socket.close(4004, "Room participant limit reached");
+      refuse(socket, `Room participant limit of ${this.maxConnections} reached`, closeCode.full);
       return;
     }
     const conn = this.nextConnection++;
     const frames = new TokenBucket({ capacity: 200, refillPerSecond: 50 });
     this.sockets.set(conn, socket);
     socket.on("message", (data, isBinary) => {
-      if (!isBinary) { socket.close(1003, "Room messages must be binary"); return; }
-      if (!frames.take().allowed) { socket.close(1008, "Rate limit exceeded"); return; }
+      if (!isBinary) { refuse(socket, "Room messages must be binary", closeCode.binaryOnly); return; }
+      if (!frames.take().allowed) { socket.close(closeCode.rateLimited, "Rate limit exceeded"); return; }
       this.events?.data(conn, toBytes(data));
     });
     const gone = () => {
@@ -350,7 +376,7 @@ export class DirectTransport implements RoomTransport {
 
   private deliver(socket: WebSocket, frame: Uint8Array): void {
     if (socket.readyState !== WebSocket.OPEN) return;
-    if (socket.bufferedAmount > maxBufferedBytes) { socket.close(1013, "Connection is too slow to keep up with the room"); return; }
+    if (socket.bufferedAmount > maxBufferedBytes) { socket.close(closeCode.tooSlow, "Connection is too slow to keep up with the room"); return; }
     socket.send(frame);
   }
 }

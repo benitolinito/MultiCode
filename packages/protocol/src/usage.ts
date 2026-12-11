@@ -1,4 +1,16 @@
+import { z } from "zod";
 import type { ParticipantUsage } from "./index.js";
+
+/** What a host's `usage` and `limit` commands reply, and what `room.usage` carries. */
+export interface UsageReport {
+  usage: ParticipantUsage[];
+  promptLimit: number | null;
+}
+
+export const usageReportSchema = z.object({
+  usage: z.array(z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: z.number().exactOptional() })),
+  promptLimit: z.number().nullable(),
+});
 
 /** "1 prompt", "3 prompts" */
 export function promptCount(count: number): string {

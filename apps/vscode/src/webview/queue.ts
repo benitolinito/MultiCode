@@ -1,0 +1,96 @@
+// "Up next": the queued prompts, with steer, edit and remove for those who may manage the queue.
+import { actionButton, elements, enterOnce, icon, node, renderSignature, whoDisc } from "./dom.js";
+import { effortLabel } from "./format.js";
+import { state } from "./state.js";
+import { post } from "./vscode-api.js";
+let queueSignature = '';
+let editingQueuePromptId = '';
+let queuedPromptDraft = '';
+const seenQueueItems = new Set<string>();
+export const resetQueueSeen = () => seenQueueItems.clear();
+/** Forces the next renderQueue to rebuild (a new room's colours). */
+export const resetQueueSignature = () => { queueSignature = ''; };
+
+export function renderQueue() {
+  const count = state.queue.length;
+  if (editingQueuePromptId && !state.queue.some(item => item.id === editingQueuePromptId)) { editingQueuePromptId = ''; queuedPromptDraft = ''; }
+  const steering = state.agentConfig?.capabilities?.steering !== false;
+  const signature = renderSignature([state.queue, state.canManageQueue, editingQueuePromptId, Boolean(state.activeTurnIds?.length), steering]);
+  if (signature === queueSignature) return;
+  queueSignature = signature;
+  const activeEditor = elements.queue.querySelector('textarea');
+  const selection = activeEditor && document.activeElement === activeEditor ? [activeEditor.selectionStart, activeEditor.selectionEnd] : undefined;
+  elements.queue.className = count ? 'visible' : '';
+  elements.queue.replaceChildren();
+  if (!count) return;
+
+  const head = node('div', 'queue-head');
+  head.append(node('strong', '', 'Up next'), node('span', 'num', String(count)), node('span', 'spacer'), node('span', '', 'Runs in order'));
+  const list = node('div', 'queue-list');
+  list.setAttribute('role', 'list');
+  for (const item of state.queue) {
+    const entry = node('div', 'queue-item');
+    entry.setAttribute('role', 'listitem');
+    enterOnce(entry, seenQueueItems, item.id);
+    const row = node('div', 'queue-row');
+    const text = node('span', 'queue-text', item.text);
+    const settings = [item.model, item.effort ? effortLabel(item.effort) : ''].filter(Boolean).join(' · ');
+    text.title = item.name + ': ' + item.text + (settings ? '\n' + settings : '');
+    const disc = whoDisc(item.name);
+    disc.title = item.name;
+    const editing = state.canManageQueue && editingQueuePromptId === item.id;
+    row.append(disc, editing ? node('span', 'queue-text queue-editing', 'Editing ' + item.name + '’s prompt') : text);
+    if (state.canManageQueue && !editing) {
+      const actions = node('div', 'queue-actions');
+      if (steering) {
+        const steer = node('button', 'steer', 'Steer');
+        steer.prepend(icon('steer'));
+        steer.title = state.activeTurnIds?.length ? 'Send this into the turn that is running now' : 'Steering works while the agent is running';
+        steer.disabled = !state.activeTurnIds?.length;
+        steer.addEventListener('click', () => post('queueSteer', { promptId: item.id }));
+        actions.append(steer);
+      }
+      actions.append(
+        actionButton('icon', 'pencil', 'Edit queued prompt from ' + item.name, 'Edit', () => { editingQueuePromptId = item.id; queuedPromptDraft = item.text; renderQueue(); }),
+        actionButton('icon', 'x', 'Remove queued prompt from ' + item.name, 'Remove', () => post('queueRemove', { promptId: item.id })),
+      );
+      row.append(actions);
+    }
+    entry.append(row);
+
+    if (state.canManageQueue && editingQueuePromptId === item.id) {
+      const editor = node('div', 'queue-editor');
+      const textarea = node('textarea');
+      textarea.value = queuedPromptDraft;
+      textarea.setAttribute('aria-label', 'Edit queued prompt');
+      const editorActions = node('div', 'queue-editor-actions');
+      const cancel = node('button', 'secondary', 'Cancel');
+      const save = node('button', '', 'Save');
+      const close = () => { editingQueuePromptId = ''; queuedPromptDraft = ''; renderQueue(); };
+      const commit = () => {
+        const value = queuedPromptDraft.trim();
+        if (!value) return;
+        post('queueUpdate', { promptId: item.id, text: value, model: item.model, effort: item.effort });
+        close();
+      };
+      textarea.addEventListener('input', () => { queuedPromptDraft = textarea.value; save.disabled = !queuedPromptDraft.trim(); });
+      textarea.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); close(); }
+        else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(); }
+      });
+      cancel.addEventListener('click', close);
+      save.disabled = !queuedPromptDraft.trim();
+      save.addEventListener('click', commit);
+      editorActions.append(cancel, save);
+      editor.append(textarea, editorActions);
+      entry.append(editor);
+      requestAnimationFrame(() => {
+        textarea.focus({ preventScroll: true });
+        if (selection) textarea.setSelectionRange(selection[0], selection[1]);
+        else textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    }
+    list.append(entry);
+  }
+  elements.queue.append(head, list);
+}

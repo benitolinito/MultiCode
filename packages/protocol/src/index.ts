@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
+import type { UsageReport } from "./usage.js";
 
 export * from "./policy.js";
 
@@ -141,14 +143,6 @@ export type AgentEvent =
   | { type: "workspace.undoable"; turnId: string | null; author?: string }
   | WorkspaceActionAppliedEvent;
 
-/** A room member's request to change the host's workspace, sent end-to-end encrypted. */
-export const workspaceActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
-  z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
-  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
-]);
-export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
-
 export interface WorkspaceActionAppliedEvent {
   type: "workspace.action.applied";
   action: WorkspaceAction["action"];
@@ -239,8 +233,8 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("approval.resolve"),
-    requestId: z.union([z.string().min(1).max(128), z.number().int()]),
-    decision: z.enum(["accept", "decline", "cancel"]),
+    requestId: approvalRequestIdSchema,
+    decision: approvalDecisionSchema,
     /** `decisionDigest` of the request as this participant saw it; see there. */
     digest: decisionDigestSchema,
   }),
@@ -248,10 +242,7 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("input.resolve"),
     requestId: z.string().min(1).max(128),
     digest: decisionDigestSchema,
-    answers: z.record(z.string().min(1).max(512), z.union([
-      z.string().max(10_000),
-      z.array(z.string().max(1_000)).max(20),
-    ])).nullable(),
+    answers: agentInputAnswersSchema.nullable(),
   }),
 ]);
 
@@ -429,7 +420,7 @@ export type RoomServerMessage = { seq?: number } & (
       /** Older conversation was dropped to keep the room's history small. */
       truncated?: boolean;
     }
-  | { type: "room.usage"; usage: ParticipantUsage[]; promptLimit: number | null }
+  | ({ type: "room.usage" } & UsageReport)
   | { type: "participant.joined"; participant: RoomParticipant }
   | { type: "participant.left"; participantId: string; name: string }
   | { type: "participant.capabilities"; participantId: string; capabilities: Capability[] }
@@ -449,10 +440,12 @@ export type RoomServerMessage = { seq?: number } & (
   | { type: "agent.interrupt.requested"; participantId: string; name: string }
   | { type: "collab.event"; event: CollaborationEvent }
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
-  | { type: "room.error"; message: string; fatal?: boolean }
+  /** `code` (close-code table) is additive: hosts before it send none, and clients before it read only `fatal`. */
+  | { type: "room.error"; message: string; fatal?: boolean; code?: number }
 );
 
 export * from "./alerts.js";
+export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";
 export * from "./session.js";

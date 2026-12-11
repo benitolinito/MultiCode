@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, decisionDigest, newRejoinIdentity, newReviewerSecret, roomJoinUrl, sessionKey, type AgentConfig, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, closeCode, decisionDigest, isRoomGoneClose, newRejoinIdentity, newReviewerSecret, roomJoinUrl, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
+import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { RoomHost, type RoomHostOptions } from "./room-host.js";
-import { DirectTransport, RelayTransport } from "./transports.js";
+import { DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
 const secret = randomBytes(32).toString("base64url");
 
@@ -38,10 +39,16 @@ class Client {
   welcome!: Promise<Extract<RoomServerMessage, { type: "room.welcome" }>>;
 
   static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}): Promise<Client> {
+    const client = await Client.connect(url, key, name, role, author, extra);
+    client.welcome = Promise.resolve(await client.next("room.welcome"));
+    return client;
+  }
+
+  /** Connected, but not necessarily admitted. */
+  static async connect(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}): Promise<Client> {
     const socket = new WebSocket(url);
     const client = new Client(socket, key, name, role, author, extra);
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
-    client.welcome = Promise.resolve(await client.next("room.welcome"));
     return client;
   }
 
@@ -398,5 +405,291 @@ describe("RoomHost over a direct connection", () => {
     } finally {
       await transport.close();
     }
+  });
+});
+
+/** A RoomClient (the real client library) and everything it reported. */
+function watchedClient(baseUrl: string, code: string, reviewerSecret?: string) {
+  const seen = { statuses: [] as RoomClientStatus[], notices: [] as RoomClientNotice[], fatals: [] as string[], welcomes: 0 };
+  const client = new RoomClient({
+    invite: { baseUrl, code, secret, joinUrl: roomJoinUrl(baseUrl, code), ...(reviewerSecret ? { reviewerSecret } : {}) },
+    hello: { name: "Grace" },
+    onMessage: (message) => { if (message.type === "room.welcome") seen.welcomes += 1; },
+    onStatus: (status) => { seen.statuses.push(status); },
+    onNotice: (notice) => { seen.notices.push(notice); },
+    onFatal: (message) => { seen.fatals.push(message); },
+    reconnectDelayMs: 20,
+  });
+  client.start();
+  return { client, seen };
+}
+
+function errorNotices(notices: RoomClientNotice[]): string[] {
+  return notices.flatMap((notice) => notice.kind === "error" ? [notice.message] : []);
+}
+
+describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection", (mode) => {
+  const cleanups: Array<() => unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  async function hostRoom(extra: Partial<RoomHostOptions> = {}) {
+    const { options } = callbacks();
+    if (mode === "direct") {
+      const code = "K7MNP-4XQ2R";
+      const key = sessionKey(secret, code);
+      const transport = new DirectTransport(code);
+      const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extra });
+      const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+      cleanups.push(() => transport.close());
+      // A direct host closes with exactly the kick's code.
+      return { baseUrl: `ws://127.0.0.1:${port}`, code, key, room, kicks: undefined, closeCodes: (code: number) => [code] };
+    }
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    const baseUrl = `ws://127.0.0.1:${port}`;
+    const transport = new RelayTransport(baseUrl);
+    const { code } = await transport.open();
+    const key = sessionKey(secret, code);
+    const send = vi.spyOn((transport as unknown as { socket: WebSocket }).socket, "send");
+    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extra });
+    cleanups.push(() => relay.close(), () => transport.close());
+    const kicks = () => send.mock.calls.flatMap(([data]) => typeof data === "string" ? [JSON.parse(data) as HostControl] : []).filter((control) => control.t === "kick");
+    // Until the Node relay adopts the close-code table (relay-close-codes), it closes every kick with 4003.
+    return { baseUrl, code, key, room, kicks, closeCodes: (code: number) => [code, closeCode.kicked] };
+  }
+
+  async function join(baseUrl: string, code: string, key: Buffer, extra: Partial<ParticipantHelloFields> = {}) {
+    const client = await Client.join(roomJoinUrl(baseUrl, code), key, "Lin", undefined, undefined, extra);
+    cleanups.push(() => client.socket.terminate());
+    return client;
+  }
+
+  function watch(baseUrl: string, code: string, reviewerSecret?: string) {
+    const watched = watchedClient(baseUrl, code, reviewerSecret);
+    cleanups.push(() => watched.client.close());
+    return watched.seen;
+  }
+
+  it("asks participants to catch up with 4021 after a resync, and a RoomClient reconnects silently", async () => {
+    const { baseUrl, code, key, room, kicks, closeCodes } = await hostRoom();
+    const seen = watch(baseUrl, code);
+    await vi.waitFor(() => expect(seen.welcomes).toBe(1));
+    const lin = await join(baseUrl, code, key, { history: {} });
+    room.resync();
+    const closed = await lin.closed;
+    expect(closeCodes(closeCode.catchUp)).toContain(closed.code);
+    expect(closed.reason).toBe("The host reconnected; catching you up");
+    expect(lin.notices).toEqual([]);
+    if (kicks) expect(kicks()).toContainEqual(expect.objectContaining({ fatal: false, code: closeCode.catchUp }));
+    await vi.waitFor(() => expect(seen.welcomes).toBe(2));
+    expect(seen.statuses.slice(-2)).toEqual(["reconnecting", "connected"]);
+    expect(seen.notices).toEqual([]);
+    expect(seen.fatals).toEqual([]);
+  });
+
+  it("asks reviewers to reconnect with 4022 when the invite is replaced, which a RoomClient shows once", async () => {
+    const { baseUrl, code, key, room, kicks, closeCodes } = await hostRoom();
+    const reviewerSecret = newReviewerSecret();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const seen = watch(baseUrl, code, reviewerSecret);
+    await vi.waitFor(() => expect(room.participants().find((participant) => participant.name === "Grace")?.capabilities).toContain("reviewer"));
+    const lin = await join(baseUrl, code, key, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code } });
+    await vi.waitFor(() => expect(room.participants().find((participant) => participant.name === "Lin")?.capabilities).toContain("reviewer"));
+    room.setReviewerInvite({ secret: newReviewerSecret(), code });
+    const closed = await lin.closed;
+    expect(closeCodes(closeCode.reconnect)).toContain(closed.code);
+    expect(closed.reason).toBe("The host replaced the reviewer invite");
+    expect(lin.notices).toEqual([]);
+    if (kicks) expect(kicks()).toContainEqual(expect.objectContaining({ fatal: false, code: closeCode.reconnect }));
+    await vi.waitFor(() => expect(seen.welcomes).toBe(2));
+    expect(errorNotices(seen.notices).filter((message) => message === "The host replaced the reviewer invite")).toHaveLength(1);
+    expect(seen.fatals).toEqual([]);
+  });
+
+  it("ends the room with 4005, which a RoomClient reports as fatal", async () => {
+    const { baseUrl, code, key, room, kicks, closeCodes } = await hostRoom();
+    const seen = watch(baseUrl, code);
+    await vi.waitFor(() => expect(seen.welcomes).toBe(1));
+    const lin = await join(baseUrl, code, key);
+    room.close();
+    const closed = await lin.closed;
+    expect(closeCodes(closeCode.ended)).toContain(closed.code);
+    expect(closed.reason).toBe("The host ended the room");
+    expect(lin.notices).toEqual([expect.objectContaining({ t: "error", message: "The host ended the room", fatal: true })]);
+    if (kicks) expect(kicks()).toContainEqual({ t: "kick", conn: expect.any(Number), reason: "The host ended the room", code: closeCode.ended });
+    else expect(lin.notices).toEqual([{ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }]);
+    await vi.waitFor(() => expect(seen.fatals).toEqual(["The host ended the room"]));
+  });
+
+  it("turns away a participant over the limit with a sealed room.error coded 4007", async () => {
+    const { baseUrl, code, key } = await hostRoom({ maxParticipants: 1 });
+    await join(baseUrl, code, key);
+    const extra = await Client.connect(roomJoinUrl(baseUrl, code), key, "Mallory");
+    cleanups.push(() => extra.socket.terminate());
+    expect(await extra.next("room.error")).toEqual({ type: "room.error", message: "Room participant limit of 1 reached", fatal: true, code: closeCode.full });
+    expect((await extra.closed).reason).toBe("Room participant limit reached");
+  });
+});
+
+describe("DirectTransport close codes", () => {
+  const code = "K7MNP-4XQ2R";
+  const cleanups: Array<() => unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  async function listen(maxConnections?: number) {
+    const transport = new DirectTransport(code, maxConnections);
+    const conns: number[] = [];
+    transport.attach({ open: (conn) => { conns.push(conn); }, data: () => undefined, close: () => undefined });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    cleanups.push(() => transport.close());
+    const connect = async () => {
+      const socket = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+      cleanups.push(() => socket.terminate());
+      const controls: unknown[] = [];
+      socket.on("message", (data, isBinary) => { if (!isBinary) controls.push(JSON.parse(data.toString())); });
+      const closed = new Promise<{ code: number; reason: string }>((resolve) => socket.once("close", (closeCode, reason) => resolve({ code: closeCode, reason: reason.toString() })));
+      await new Promise((resolve) => socket.once("open", resolve));
+      return { socket, controls, closed };
+    };
+    return { transport, conns, connect };
+  }
+
+  it("refuses a participant over its connection limit with a coded control and 4007", async () => {
+    const { connect } = await listen(1);
+    await connect();
+    const extra = await connect();
+    expect(await extra.closed).toEqual({ code: closeCode.full, reason: "Room participant limit of 1 reached" });
+    expect(extra.controls).toEqual([{ t: "error", message: "Room participant limit of 1 reached", fatal: true, code: closeCode.full }]);
+  });
+
+  it("refuses text frames with 4006, closes a flood with 4008 and a slow reader with 4012", async () => {
+    const { transport, conns, connect } = await listen();
+    const text = await connect();
+    text.socket.send("hello");
+    expect(await text.closed).toEqual({ code: closeCode.binaryOnly, reason: "Room messages must be binary" });
+    expect(text.controls).toEqual([{ t: "error", message: "Room messages must be binary", fatal: true, code: closeCode.binaryOnly }]);
+
+    const flood = await connect();
+    for (let index = 0; index < 400; index += 1) flood.socket.send(new Uint8Array([index % 256]));
+    expect(await flood.closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
+    expect(flood.controls).toEqual([]);
+
+    const slow = await connect();
+    await vi.waitFor(() => expect(conns).toHaveLength(3));
+    const socket = (transport as unknown as { sockets: Map<number, WebSocket> }).sockets.get(conns[2] as number) as WebSocket;
+    Object.defineProperty(socket, "bufferedAmount", { get: () => 9 * 1024 * 1024 });
+    transport.send(conns[2] as number, new Uint8Array([1]));
+    expect(await slow.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
+  });
+
+  it("closes with 1012 on a pause and with a coded 4005 when the room ends", async () => {
+    const paused = await listen();
+    const restarting = await paused.connect();
+    await paused.transport.pause();
+    expect(await restarting.closed).toEqual({ code: 1012, reason: "The host is restarting" });
+    expect(restarting.controls).toEqual([]);
+
+    const ended = await listen();
+    const leaving = await ended.connect();
+    await ended.transport.close();
+    expect(await leaving.closed).toEqual({ code: closeCode.ended, reason: "The host ended the room" });
+    expect(leaving.controls).toEqual([{ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }]);
+  });
+});
+
+describe("RelayTransport resume", () => {
+  const cleanups: Array<() => unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  /** A relay that creates one room, then answers every resume with `answer`. */
+  async function fakeRelay(answer: (socket: WebSocket) => void) {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise((resolve) => server.once("listening", resolve));
+    let host: WebSocket | undefined;
+    let resumes = 0;
+    server.on("connection", (socket) => socket.once("message", (data) => {
+      const message = JSON.parse(data.toString()) as HostControl;
+      if (message.t === "create") { host = socket; socket.send(JSON.stringify({ t: "created", code: "K7MNP-4XQ2R", resumeToken: "token" })); return; }
+      resumes += 1;
+      answer(socket);
+    }));
+    cleanups.push(() => new Promise<void>((resolve) => { for (const client of server.clients) client.terminate(); server.close(() => resolve()); }));
+    const address = server.address() as { port: number };
+    return { url: `ws://127.0.0.1:${address.port}`, resumes: () => resumes, dropHost: () => host?.terminate() };
+  }
+
+  async function hostThrough(url: string) {
+    const transport = new RelayTransport(url, () => undefined, 30_000);
+    cleanups.push(() => transport.close());
+    const lost = new Promise<Error>((resolve) => transport.onLost(resolve));
+    await transport.open();
+    return { transport, lost };
+  }
+
+  it("stops after one attempt when the relay has dropped the room", async () => {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    const restarted = new RelayServer({ logger: () => undefined });
+    const { port: restartedPort } = await restarted.listen({ host: "127.0.0.1", port: 0 });
+    cleanups.push(() => relay.close(), () => restarted.close());
+    const { transport, lost } = await hostThrough(`ws://127.0.0.1:${port}`);
+    const connects = vi.spyOn(transport as unknown as { connectOnce: (code?: string) => Promise<WebSocket> }, "connectOnce");
+    // The same relay address, now served by a relay that restarted and has no rooms.
+    (transport as unknown as { relayUrl: string }).relayUrl = `ws://127.0.0.1:${restartedPort}`;
+    (transport as unknown as { socket: WebSocket }).socket.terminate();
+    const error = await lost;
+    expect(error).toBeInstanceOf(RelayRefusal);
+    expect(error.message).toBe("This room has closed or the resume credentials are invalid");
+    expect(connects).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after one attempt on a legacy relay's uncoded refusal, by its frozen reason", async () => {
+    const relay = await fakeRelay((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "This room has closed or the resume credentials are invalid", fatal: true }));
+      socket.close(1008, "This room has closed or the resume credentials are invalid");
+    });
+    const { lost } = await hostThrough(relay.url);
+    relay.dropHost();
+    const error = await lost;
+    expect(error).toMatchObject({ message: "This room has closed or the resume credentials are invalid" });
+    expect((error as RelayRefusal).code).toBeUndefined();
+    expect(relay.resumes()).toBe(1);
+  });
+
+  it("stops after one attempt on a coded refusal or a coded close, whatever the reason says", async () => {
+    for (const answer of [
+      (socket: WebSocket) => { socket.send(JSON.stringify({ t: "error", message: "Gone", fatal: true, code: closeCode.notFound })); socket.close(closeCode.notFound, "Gone"); },
+      (socket: WebSocket) => socket.close(closeCode.ended),
+      (socket: WebSocket) => { socket.send(JSON.stringify({ t: "error", message: "Update this host", fatal: true, code: closeCode.outdated })); socket.close(closeCode.outdated, "Update this host"); },
+    ]) {
+      const relay = await fakeRelay(answer);
+      const { lost } = await hostThrough(relay.url);
+      relay.dropHost();
+      const error = await lost;
+      expect(error).toBeInstanceOf(RelayRefusal);
+      expect([closeCode.notFound, closeCode.ended, closeCode.outdated]).toContain((error as RelayRefusal).code);
+      expect(relay.resumes()).toBe(1);
+    }
+  });
+
+  it("keeps retrying when the relay closes without saying the room is gone", async () => {
+    const relay = await fakeRelay((socket) => socket.close(1011, "Internal error"));
+    await hostThrough(relay.url);
+    relay.dropHost();
+    await vi.waitFor(() => expect(relay.resumes()).toBeGreaterThanOrEqual(2), { timeout: 3_000 });
+  });
+
+  it("rejects a refused reopen with a RelayRefusal the host recognises as a closed room", async () => {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    cleanups.push(() => relay.close());
+    const first = new RelayTransport(`ws://127.0.0.1:${port}`);
+    cleanups.push(() => first.close());
+    const { code } = await first.open();
+    const restarted = new RelayTransport(`ws://127.0.0.1:${port}`);
+    cleanups.push(() => restarted.close());
+    const error = await restarted.reopen(code, "not-the-token").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RelayRefusal);
+    expect(isRoomGoneClose((error as RelayRefusal).code, (error as RelayRefusal).message)).toBe(true);
   });
 });
