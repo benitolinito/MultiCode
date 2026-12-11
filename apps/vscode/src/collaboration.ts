@@ -1,3 +1,5 @@
+import { readFile, realpath } from "node:fs/promises";
+import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
@@ -11,7 +13,11 @@ import type {
   WorkspaceAction,
   WorkspaceDiff,
 } from "@multicode/protocol";
-import { MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
+import { gitDiffArgs, gitRaw, MirrorReceiver, sanitizeRoomId, type MirroredWorkspaceState } from "@multicode/workspace";
+import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
+
+/** A synchronized mirror, with a note for the status bar when the checkpoint changed control files in an untrusted mirror. */
+export type SynchronizedWorkspace = MirroredWorkspaceState & { controlFilesNote?: string };
 
 const hostAwayMessage = (waitMs?: number) => waitMs
   ? `Host connection interrupted; the room waits up to ${Math.max(1, Math.round(waitMs / 60_000))} min for the host to come back`
@@ -53,11 +59,14 @@ export class CollaborationBridge implements vscode.Disposable {
   private mirrorWorkspace = true;
   /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
   private readonly mirror: MirrorReceiver | undefined;
+  /** The commit the mirror held before the checkpoint being applied, for the control-file check. */
+  private previousMirrorCommit: string | undefined;
+  private readonly mirrorWarnings = new MirrorChangeWarnings();
 
   constructor(
     private readonly onRoomMessage?: (message: RoomServerMessage) => void,
     private readonly onAgentPreview?: (turnId: string, revision: number, diff: WorkspaceDiff) => void,
-    private readonly onWorkspaceSynchronized?: (workspace: MirroredWorkspaceState) => void | Promise<void>,
+    private readonly onWorkspaceSynchronized?: (workspace: SynchronizedWorkspace) => void | Promise<void>,
     private readonly workspaceDataDirectory?: string,
     private readonly onDiagnostic?: (event: string, details: Record<string, unknown>) => void,
     private readonly onFatalRoomError?: (message: string, info?: RoomClientFatalInfo) => void | Promise<void>,
@@ -68,7 +77,7 @@ export class CollaborationBridge implements vscode.Disposable {
         roomId: () => this.roomId || undefined,
         checkpointKey: () => this.room?.contentKeys.checkpoint,
         send: (message) => this.send(message),
-        onApplied: (workspace) => this.onWorkspaceSynchronized?.(workspace),
+        onApplied: (workspace) => this.mirrorApplied(workspace),
         onDiagnostic: (event, details) => this.diagnostic(event, details),
       })
       : undefined;
@@ -299,10 +308,69 @@ export class CollaborationBridge implements vscode.Disposable {
       return;
     }
     if (message.type === "workspace.checkpoint.complete") {
-      await this.checkpointReceiver().complete(message.sequence);
+      const receiver = this.checkpointReceiver();
+      this.previousMirrorCommit = await this.mirrorCommit();
+      await receiver.complete(message.sequence);
       return;
     }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
+  }
+
+  /**
+   * The commit the mirror is synchronized to, from the marker that
+   * applyPortableWorkspaceCheckpoint keeps beside it (`mirrors/<room>/.multicode-mirror.json`,
+   * versions 1 and 2), so a window reloaded into the mirror still compares against it.
+   */
+  private async mirrorCommit(): Promise<string | undefined> {
+    if (!this.workspaceDataDirectory || !this.roomId) return undefined;
+    try {
+      const markerPath = path.join(await realpath(this.workspaceDataDirectory), "mirrors", sanitizeRoomId(this.roomId), ".multicode-mirror.json");
+      const marker = JSON.parse(await readFile(markerPath, "utf8")) as { commit?: unknown };
+      return typeof marker.commit === "string" && /^[0-9a-f]{40,64}$/.test(marker.commit) ? marker.commit : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * After a checkpoint is applied: when it changed control files (.vscode/,
+   * .devcontainer/, .envrc and the rest of policy's list), warn in a trusted
+   * mirror, where VS Code may run them, and leave a status-bar note otherwise.
+   */
+  private async mirrorApplied(workspace: MirroredWorkspaceState): Promise<void> {
+    const previous = this.previousMirrorCommit;
+    this.previousMirrorCommit = undefined;
+    let controlFilesNote: string | undefined;
+    if (previous && previous !== workspace.commit) {
+      try {
+        const changed = nullSeparatedPaths(await gitRaw(workspace.root, gitDiffArgs(["--name-only", "-z", previous, workspace.commit])));
+        // Windows paths compare without case: Uri.fsPath lowercases the drive letter, realpath does not.
+        const comparable = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+        const trusted = vscode.workspace.isTrusted && (vscode.workspace.workspaceFolders ?? []).some((folder) => comparable(folder.uri.fsPath) === comparable(workspace.root));
+        const warning = this.mirrorWarnings.next({ roomId: workspace.roomId, sequence: workspace.sequence, changed, trusted });
+        if (warning?.kind === "note") controlFilesNote = warning.note;
+        if (warning?.kind === "warning") {
+          this.diagnostic("workspace.control_files_changed", { sequence: workspace.sequence, files: warning.files.length });
+          void vscode.window.showWarningMessage(warning.message, reviewChangesAction, manageTrustAction).then((choice) => {
+            if (choice === reviewChangesAction) return this.reviewMirrorChanges(workspace.root, previous, workspace.commit, warning.files);
+            if (choice === manageTrustAction) return vscode.commands.executeCommand("workbench.trust.manage");
+            return undefined;
+          }).then(undefined, (error: unknown) => this.diagnostic("workspace.control_files_review_failed", { message: error instanceof Error ? error.message : String(error) }));
+        }
+      } catch (error) {
+        this.diagnostic("workspace.control_files_check_failed", { message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    await this.onWorkspaceSynchronized?.(controlFilesNote ? { ...workspace, controlFilesNote } : workspace);
+  }
+
+  /** Open the changed control files as one multi-diff, the previous checkpoint against the new one, through the Git extension's `git:` documents. */
+  private async reviewMirrorChanges(root: string, previous: string, next: string, files: readonly string[]): Promise<unknown> {
+    const at = (file: string, ref: string) => {
+      const uri = vscode.Uri.file(path.join(root, file));
+      return uri.with({ scheme: "git", query: JSON.stringify({ path: uri.fsPath, ref }) });
+    };
+    return vscode.commands.executeCommand("vscode.changes", "MultiCode: changed workspace settings", files.map((file) => [vscode.Uri.file(path.join(root, file)), at(file, previous), at(file, next)]));
   }
 
   /** Show a room error that reconnecting cannot fix, then leave the room. When this MultiCode is too old for the room, offer the update. */

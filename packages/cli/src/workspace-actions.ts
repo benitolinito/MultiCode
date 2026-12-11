@@ -70,13 +70,23 @@ export class TurnHistory {
 
   private policy: Promise<AgentPolicy> | undefined;
 
-  constructor(private readonly cwd: string, private readonly lock: WorkspaceLock = (operation) => operation(), policy?: Promise<AgentPolicy>) {
+  /**
+   * `capture` writes the workspace as a tree; the host passes its persistent
+   * WorkspaceSnapshotter, which must serialize its own calls (beforePrompt
+   * and turnCompleted run outside `lock`).
+   */
+  constructor(
+    private readonly cwd: string,
+    private readonly lock: WorkspaceLock = (operation) => operation(),
+    policy?: Promise<AgentPolicy>,
+    private readonly capture: () => Promise<string> = () => captureWorkspaceTree(cwd),
+  ) {
     this.policy = policy;
   }
 
   /** Call right before a prompt is handed to the agent. */
   async beforePrompt(author?: string): Promise<void> {
-    this.pendingBefore = await captureWorkspaceTree(this.cwd).catch(() => undefined);
+    this.pendingBefore = await this.capture().catch(() => undefined);
     this.pendingAuthor = author;
   }
 
@@ -138,7 +148,7 @@ export class TurnHistory {
     this.activeTurns.delete(turnId);
     const record = this.turns.get(turnId);
     if (!record) return;
-    const after = await captureWorkspaceTree(this.cwd).catch(() => undefined);
+    const after = await this.capture().catch(() => undefined);
     if (after) {
       record.after = after;
       record.changed = (await changedPathsBetween(this.cwd, record.before, after).catch(() => [])).length > 0;
@@ -169,7 +179,7 @@ export class TurnHistory {
     const changed = await changedPathsBetween(this.cwd, record.before, record.after);
     if (!changed.length) throw new Error("This turn didn't change any files.");
     // Leave alone any file someone edited after the turn ended.
-    const current = await captureWorkspaceTree(this.cwd);
+    const current = await this.capture();
     const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after, changed), treeEntries(this.cwd, current, changed)]);
     const restorable = changed.filter((file) => afterEntries.get(file) === currentEntries.get(file));
     const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));

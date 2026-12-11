@@ -1,18 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostSession, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
-import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
+import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
 
-const { showErrorMessage, executeCommand } = vi.hoisted(() => ({
+const { showErrorMessage, showWarningMessage, executeCommand, trust } = vi.hoisted(() => ({
   showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+  showWarningMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   executeCommand: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+  /** The window's Workspace Trust and open folders, as VS Code reports them. */
+  trust: { isTrusted: false, folders: [] as string[] },
 }));
 
 vi.mock("vscode", () => {
@@ -26,22 +29,28 @@ vi.mock("vscode", () => {
     dispose(): void { this.listeners = []; }
   }
   const disposable = { dispose: () => undefined };
+  const file = (value: string) => ({ fsPath: value, toString: () => value, with: (change: object) => ({ fsPath: value, ...change }) });
   return {
     EventEmitter,
-    Uri: { parse: (value: string) => ({ toString: () => value }) },
+    Uri: { parse: (value: string) => ({ toString: () => value }), file },
     ViewColumn: { Beside: -2 },
     window: {
       createOutputChannel: () => ({ append: () => undefined, clear: () => undefined, dispose: () => undefined }),
       showErrorMessage,
+      showWarningMessage,
       showTextDocument: () => Promise.resolve(undefined),
     },
-    workspace: { registerTextDocumentContentProvider: () => disposable },
+    workspace: {
+      registerTextDocumentContentProvider: () => disposable,
+      get isTrusted() { return trust.isTrusted; },
+      get workspaceFolders() { return trust.folders.map((folder) => ({ uri: file(folder) })); },
+    },
     commands: { executeCommand },
   };
 });
 
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
-import { CollaborationBridge } from "./collaboration.js";
+import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 
 const secret = randomBytes(32).toString("base64url");
 const startHost = (roomSecret = secret) => startTestHost(roomSecret);
@@ -72,7 +81,13 @@ const checkpoint = (sequence: number): WorkspaceCheckpointDescriptor => ({
 });
 
 const cleanups: (() => unknown)[] = [];
-beforeEach(() => { showErrorMessage.mockClear(); executeCommand.mockClear(); });
+beforeEach(() => {
+  showErrorMessage.mockClear();
+  showWarningMessage.mockClear();
+  executeCommand.mockClear();
+  trust.isTrusted = false;
+  trust.folders = [];
+});
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
@@ -231,7 +246,7 @@ async function mirroringBridge() {
   const host = await startHost();
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-bridge-data-"));
   const messages: RoomServerMessage[] = [];
-  const synchronized: MirroredWorkspaceState[] = [];
+  const synchronized: SynchronizedWorkspace[] = [];
   const diagnostics: string[] = [];
   const bridge = new CollaborationBridge(
     (message) => messages.push(message),
@@ -349,5 +364,131 @@ describe("CollaborationBridge workspace checkpoints", () => {
     // The request was forgotten too, so the host's next announcement is requested again.
     announce(descriptor);
     await vi.waitFor(() => expect(requests()).toHaveLength(2));
+  });
+});
+
+/**
+ * Consecutive checkpoints from one host repository, sharing its base commit the
+ * way a host's checkpoints do; `steps[i]` is the files written before checkpoint i + 1.
+ */
+async function hostCheckpointChain(steps: Record<string, string>[]) {
+  const repository = await mkdtemp(path.join(tmpdir(), "multicode-bridge-chain-"));
+  cleanups.push(() => rm(repository, { recursive: true, force: true }));
+  await execFileAsync("git", ["init", "-q", repository]);
+  await git(repository, "config", "user.email", "multicode@example.invalid");
+  await git(repository, "config", "user.name", "MultiCode");
+  await writeFile(path.join(repository, "file.txt"), "base\n");
+  await git(repository, "add", "file.txt");
+  await git(repository, "commit", "-qm", "base");
+  const baseCommit = await git(repository, "rev-parse", "HEAD");
+  const checkpoints: { descriptor: WorkspaceCheckpointDescriptor; chunks: string[] }[] = [];
+  let parentCommit: string | undefined;
+  for (const [index, files] of steps.entries()) {
+    const sequence = index + 1;
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(repository, file)), { recursive: true });
+      await writeFile(path.join(repository, file), text);
+    }
+    const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
+    if (!internal) throw new Error("Expected a checkpoint");
+    parentCommit = internal.commit;
+    const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, sourceCommit: internal.commit });
+    const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, Buffer.from(portable.bundle, "base64"));
+    checkpoints.push({
+      chunks: [encrypted.toString("base64")],
+      descriptor: {
+        sequence,
+        baseCommit,
+        commit: portable.commit,
+        ref: portable.ref,
+        bundleBytes: encrypted.byteLength,
+        bundleHash: createHash("sha256").update(encrypted).digest("hex"),
+        chunkCount: 1,
+        createdAt: portable.createdAt,
+      },
+    });
+  }
+  return checkpoints;
+}
+
+describe("CollaborationBridge control-file changes in the mirror", () => {
+  const steps = [{ "file.txt": "first\n" }, { "file.txt": "second\n", ".vscode/settings.json": "{\"task.allowAutomaticTasks\": \"on\"}\n" }];
+  const warnings = () => showWarningMessage.mock.calls.map(([message]) => message as string);
+
+  it("warns once per checkpoint when a trusted mirror's settings change", async () => {
+    const [first, second] = await hostCheckpointChain(steps);
+    if (!first || !second) throw new Error("Expected two checkpoints");
+    const { host, synchronized, requests, announce, transfer, messages } = await mirroringBridge();
+
+    announce(first.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(first.descriptor, first.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    // The window now has the mirror open, and its folder is trusted.
+    trust.isTrusted = true;
+    trust.folders = [synchronized[0]?.root as string];
+    expect(warnings()).toEqual([]);
+
+    announce(second.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(second.descriptor, second.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(2));
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain(".vscode/settings.json");
+    expect(warnings()[0]).not.toContain("file.txt");
+    expect(showWarningMessage.mock.calls[0]?.slice(1)).toEqual(["Review Changes", "Manage Workspace Trust"]);
+    expect(synchronized[1]?.controlFilesNote).toBeUndefined();
+
+    // The host goes away and comes back: the same checkpoint is requested and applied again, without a second warning.
+    host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    announce(second.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(3));
+    transfer(second.descriptor, second.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(3));
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it("opens the changed settings as a diff of the two checkpoints", async () => {
+    const [first, second] = await hostCheckpointChain(steps);
+    if (!first || !second) throw new Error("Expected two checkpoints");
+    const { synchronized, requests, announce, transfer } = await mirroringBridge();
+    announce(first.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(first.descriptor, first.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    trust.isTrusted = true;
+    trust.folders = [synchronized[0]?.root as string];
+    showWarningMessage.mockImplementationOnce(() => Promise.resolve("Review Changes"));
+
+    announce(second.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(second.descriptor, second.chunks);
+    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("vscode.changes", expect.any(String), expect.any(Array)));
+    const resources = executeCommand.mock.calls.find(([command]) => command === "vscode.changes")?.[2] as { fsPath: string; scheme?: string; query?: string }[][];
+    expect(resources).toHaveLength(1);
+    const [resource, before, after] = resources[0] ?? [];
+    expect(resource?.fsPath).toBe(path.join(synchronized[0]?.root as string, ".vscode/settings.json"));
+    expect(before).toMatchObject({ scheme: "git" });
+    expect(JSON.parse(before?.query as string)).toMatchObject({ ref: first.descriptor.commit });
+    expect(JSON.parse(after?.query as string)).toMatchObject({ ref: second.descriptor.commit });
+  });
+
+  it("only notes the change in an untrusted mirror", async () => {
+    const [first, second] = await hostCheckpointChain(steps);
+    if (!first || !second) throw new Error("Expected two checkpoints");
+    const { synchronized, requests, announce, transfer } = await mirroringBridge();
+    announce(first.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(first.descriptor, first.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    trust.folders = [synchronized[0]?.root as string];
+
+    announce(second.descriptor);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(second.descriptor, second.chunks);
+    await vi.waitFor(() => expect(synchronized).toHaveLength(2));
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(synchronized[1]?.controlFilesNote).toContain(".vscode/settings.json");
   });
 });

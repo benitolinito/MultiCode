@@ -451,3 +451,4 @@ export * from "./reasoning.js";
 export * from "./session.js";
 export * from "./session-status.js";
 export * from "./usage.js";
+export * from "./version.js";

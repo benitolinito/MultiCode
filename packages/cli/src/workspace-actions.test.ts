@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WorkspaceSnapshotter } from "@multicode/workspace";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
@@ -110,6 +111,30 @@ describe("TurnHistory", () => {
     await turns.beforePrompt("Ada");
     turns.turnStarted("t4");
     await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben")).rejects.toThrow(/current turn/);
+  });
+
+  it("undoes correctly with the host's snapshotter while a checkpoint capture overlaps", async () => {
+    const root = await repository();
+    const session = await mkdtemp(path.join(tmpdir(), "multicode-actions-session-"));
+    repositories.push(session);
+    const snapshotter = await WorkspaceSnapshotter.open({ root, indexPath: path.join(session, "snapshot.index") });
+    let tail: Promise<unknown> = Promise.resolve();
+    const lock = <T>(operation: () => Promise<T>): Promise<T> => { const result = tail.then(operation); tail = result.catch(() => undefined); return result; };
+    // What publishCheckpoint does: capture under the workspace lock.
+    const publish = () => lock(() => snapshotter.capture());
+    const turns = new TurnHistory(root, lock, undefined, async () => (await snapshotter.capture()).tree);
+    await writeFile(path.join(root, "a.txt"), "before the turn\n");
+    await Promise.all([turns.beforePrompt("Ada"), publish(), publish()]);
+    turns.turnStarted("t1");
+    await writeFile(path.join(root, "a.txt"), "agent edit\n");
+    await writeFile(path.join(root, "new.txt"), "agent file\n");
+    await Promise.all([publish(), turns.turnCompleted("t1"), publish()]);
+
+    const [event] = await Promise.all([turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben"), publish()]);
+    expect(event.paths.sort()).toEqual(["a.txt", "new.txt"]);
+    expect(event.skipped).toEqual([]);
+    expect(await read(root, "a.txt")).toBe("before the turn\n");
+    expect(await read(root, "new.txt")).toBeUndefined();
   });
 
   it("reverts and accepts single files", async () => {

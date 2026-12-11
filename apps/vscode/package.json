@@ -43,6 +43,20 @@
     "code review",
     "workspace sharing"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Joining and viewing rooms works in Restricted Mode. Hosting a room requires a trusted folder.",
+      "restrictedConfigurations": [
+        "multicode.claudeProjectSettings",
+        "multicode.claudeMode",
+        "multicode.relayUrl",
+        "multicode.defaultAgent",
+        "multicode.promptLimit"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
   "main": "./dist/extension.js",
   "files": [
     "dist/extension.js",

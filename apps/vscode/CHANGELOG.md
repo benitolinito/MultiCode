@@ -9,6 +9,9 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - An idle room no longer sends everyone an update every two seconds.
 - `multicode status`, `prompt`, `undo` and the other host-machine commands find a relay room from its checkout again, without `--session`.
 - A participant asked to reconnect by the host (to catch up after the host's connection dropped) no longer leaves the room instead.
+- **Hosting needs a trusted folder.** In Restricted Mode, **Host** and **Resume Room** ask you to trust the folder first, because hosting runs an agent with the folder's code. Joining and watching still work without trust. If a host's checkpoint changes files such as `.vscode/`, `.devcontainer/`, `.envrc` or CI workflows in a trusted mirror, you get one warning with **Review Changes**.
+- `multicode --version` and `multicode doctor` now report the real MultiCode version (the same as the extension).
+- Checkpoints are faster in large repositories, and the host notices changes more reliably when file watching fails.
 
 ## 0.4.18
 

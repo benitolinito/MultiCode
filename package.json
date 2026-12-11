@@ -1,6 +1,5 @@
 {
   "name": "multicode",
-  "version": "0.4.0",
   "private": true,
   "description": "A CLI-first collaboration layer for local coding agents.",
   "type": "module",
@@ -20,7 +19,8 @@
     "lint": "tsc -b && oxlint --type-aware --deny-warnings packages apps",
     "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
     "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker",
-    "compat:capture": "node packages/e2e/dist/compat/capture-room-state.js"
+    "compat:capture": "node packages/e2e/dist/compat/capture-room-state.js",
+    "release:prepare": "node scripts/prepare-release.mjs"
   },
   "engines": {
     "node": ">=22.5"

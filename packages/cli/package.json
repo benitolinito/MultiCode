@@ -1,10 +1,11 @@
 {
   "name": "@multicode/cli",
   "version": "0.1.0",
+  "private": true,
   "license": "MIT",
-  "files": ["dist", "!dist/**/*.test.*", "!dist/**/*.tsbuildinfo"],
-  "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "type": "module",
   "bin": {
     "multicode": "./dist/index.js"
@@ -12,8 +13,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "dev": "tsx src/index.ts",
-    "prepack": "tsc -b"
+    "dev": "tsx src/index.ts"
   },
   "dependencies": {
     "@multicode/agent-adapters": "0.1.0",

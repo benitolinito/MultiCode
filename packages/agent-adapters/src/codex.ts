@@ -14,7 +14,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
-import { planItemStatus } from "@multicode/protocol";
+import { planItemStatus, productVersion } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
@@ -765,7 +765,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   private async initialize(): Promise<void> {
     await this.request("initialize", {
-      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? "0.1.0" },
+      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? productVersion },
       capabilities: { experimentalApi: true },
     } satisfies CodexInitializeParams);
     this.notify("initialized", {});

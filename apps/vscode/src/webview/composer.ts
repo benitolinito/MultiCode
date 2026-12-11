@@ -54,7 +54,7 @@ export function renderModelControls() {
   elements.effort.disabled = !enabled || !efforts.length;
   const modeLabels: Record<string, string> = { ask: 'Ask first', 'auto-edit': 'Auto-edit', plan: 'Plan' };
   const modeTitles: Record<string, string> = { ask: 'Ask before every edit and command', 'auto-edit': 'Edit workspace files without asking; commands still ask', plan: 'Read-only until someone approves the plan' };
-  fillSelect(elements.agentMode, Object.keys(modeLabels).map(mode => [mode, modeLabels[mode], modeTitles[mode]]));
+  fillSelect(elements.agentMode, Object.keys(modeLabels).map(mode => [mode, modeLabels[mode], modeTitles[mode] ?? '']));
   elements.modePicker.classList.toggle('hidden', !config?.permissionMode);
   elements.agentMode.value = config?.permissionMode || 'ask';
   elements.agentMode.title = ((config?.permissionMode ? modeTitles[config.permissionMode] : undefined) || 'Approval mode') + (isHost ? '' : ' (the host sets this)');

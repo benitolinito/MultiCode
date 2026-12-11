@@ -24,26 +24,26 @@ export type WebviewMessage =
   | { type: "ready" }
   | { type: "back" }
   | { type: "host" }
-  | { type: "join"; token?: string }
+  | { type: "join"; token?: string | undefined }
   | { type: "stop" }
   | { type: "interrupt" }
-  | { type: "undoTurn"; turnId?: string }
-  | { type: "revertFile"; file?: string }
-  | { type: "acceptFile"; file?: string }
-  | { type: "fileSearch"; requestId?: number; query?: string }
-  | { type: "submit"; text?: string; model?: string; effort?: string }
-  | { type: "agentSettings"; model?: string; effort?: string }
-  | { type: "queueUpdate"; promptId?: string; text?: string; model?: string; effort?: string }
-  | { type: "queueRemove"; promptId?: string }
-  | { type: "queueSteer"; promptId?: string }
-  | { type: "agentMode"; mode?: string }
-  | { type: "setRole"; participantIds?: string[]; capability?: string; grant?: boolean }
-  | { type: "approval"; requestId?: string | number; decision?: ApprovalDecision }
-  | { type: "input"; requestId?: string; answers?: AgentInputAnswers | null }
+  | { type: "undoTurn"; turnId?: string | undefined }
+  | { type: "revertFile"; file?: string | undefined }
+  | { type: "acceptFile"; file?: string | undefined }
+  | { type: "fileSearch"; requestId?: number | undefined; query?: string | undefined }
+  | { type: "submit"; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
+  | { type: "agentSettings"; model?: string | undefined; effort?: string | undefined }
+  | { type: "queueUpdate"; promptId?: string | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
+  | { type: "queueRemove"; promptId?: string | undefined }
+  | { type: "queueSteer"; promptId?: string | undefined }
+  | { type: "agentMode"; mode?: string | undefined }
+  | { type: "setRole"; participantIds?: string[] | undefined; capability?: string | undefined; grant?: boolean | undefined }
+  | { type: "approval"; requestId?: string | number | undefined; decision?: ApprovalDecision | undefined }
+  | { type: "input"; requestId?: string | undefined; answers?: AgentInputAnswers | null | undefined }
   | { type: "copyInvite" }
   | { type: "openOutput" }
   | { type: "reviewChanges" }
   | { type: "openPullRequest" }
   | { type: "setPromptLimit" }
-  | { type: "openChangedFile"; file?: string }
-  | { type: "openLink"; href?: string };
+  | { type: "openChangedFile"; file?: string | undefined }
+  | { type: "openLink"; href?: string | undefined };

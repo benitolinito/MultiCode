@@ -43,7 +43,7 @@ export const commandPresentation = (command: string | undefined, running: boolea
   if (isRead && cleanPath && !cleanPath.startsWith('-')) return { glyph: 'read', category: 'read', label: (running ? 'Reading ' : 'Read ') + baseName(cleanPath), detail: compact };
   const searchMatch = /(?:^|\s|&&\s*|\|\s*)(rg|grep|git grep|fd|find)\s+(.*)$/.exec(compact);
   if (searchMatch) {
-    const query = searchMatch[2].split(' ').find(token => token && !token.startsWith('-'))?.replace(/^['\"]+|['\",;]+$/g, '');
+    const query = searchMatch[2]!.split(' ').find(token => token && !token.startsWith('-'))?.replace(/^['\"]+|['\",;]+$/g, '');
     return { glyph: 'search', category: 'search', label: (running ? 'Searching for ' : 'Searched for ') + (query || 'matches'), detail: compact };
   }
   return { glyph: 'terminal', category: 'command', label: (running ? 'Running ' : 'Ran ') + compact, detail: compact };
@@ -96,5 +96,5 @@ export const activitySummary = (items: WebviewTimelineItem[], diff: WebviewTimel
   if (counts.command) parts.push('ran ' + plural(counts.command, 'command', 'commands'));
   if (counts.other) parts.push(plural(counts.other, 'other step', 'other steps'));
   const label = parts.length ? parts.join(', ') : (counts.thinking ? 'thought' : 'worked');
-  return label[0].toUpperCase() + label.slice(1);
+  return label.charAt(0).toUpperCase() + label.slice(1);
 };

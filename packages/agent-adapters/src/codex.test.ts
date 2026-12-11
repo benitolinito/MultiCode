@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { AgentEvent } from "@multicode/protocol";
+import { type AgentEvent, productVersion } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, type CodexSpawn, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
@@ -95,6 +95,15 @@ describe("normalizeCodexMessage", () => {
     expect(await fake.nextWrite()).toEqual({ id: 91, result: { decision: "accept" } });
     await expect(events.next()).resolves.toEqual({ value: { type: "approval.resolved", requestId: 91, decision: "accept" }, done: false });
     await expect(adapter.resolveApproval(91, "decline")).rejects.toThrow("no longer pending");
+    await adapter.stop();
+  });
+
+  it("reports the product version as clientInfo", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    expect(fake.written().find((message) => message.method === "initialize")?.params).toMatchObject({
+      clientInfo: { name: "multicode", version: productVersion },
+    });
     await adapter.stop();
   });
 

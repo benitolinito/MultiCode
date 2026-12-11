@@ -199,7 +199,7 @@ function renderWorking(since: number, label: string) {
   return wrap;
 }
 // A conversation segment: one timeline item, or a run of consecutive agent work.
-type Segment = { item: WebviewTimelineItem; activity?: undefined } | { item?: undefined; activity: WebviewTimelineItem[] };
+type Segment = { item: WebviewTimelineItem; activity?: undefined } | { item?: undefined; activity: [WebviewTimelineItem, ...WebviewTimelineItem[]] };
 export function renderConversation() {
   const box = elements.conversation;
   rememberActivityScrollState(box);

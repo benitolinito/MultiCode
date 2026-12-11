@@ -2,7 +2,7 @@
 import { userInfo } from "node:os";
 import { Command } from "commander";
 import { claudePermissionMode } from "@multicode/agent-adapters";
-import { type Capability } from "@multicode/protocol";
+import { type Capability, productVersion } from "@multicode/protocol";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom, pullRequestLines, reviewerInvite, usageLines } from "./host.js";
@@ -24,7 +24,7 @@ const defaultName = (() => {
 const program = new Command()
   .name("multicode")
   .description("Collaborate around a local coding-agent session")
-  .version("0.2.0");
+  .version(productVersion);
 
 program.command("doctor").description("Check local prerequisites")
   .option("--agent <agent>", "agent provider: codex or claude", "codex")

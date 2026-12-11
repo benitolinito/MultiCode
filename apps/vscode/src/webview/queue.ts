@@ -19,7 +19,7 @@ export function renderQueue() {
   if (signature === queueSignature) return;
   queueSignature = signature;
   const activeEditor = elements.queue.querySelector('textarea');
-  const selection = activeEditor && document.activeElement === activeEditor ? [activeEditor.selectionStart, activeEditor.selectionEnd] : undefined;
+  const selection: [number, number] | undefined = activeEditor && document.activeElement === activeEditor ? [activeEditor.selectionStart, activeEditor.selectionEnd] : undefined;
   elements.queue.className = count ? 'visible' : '';
   elements.queue.replaceChildren();
   if (!count) return;

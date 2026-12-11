@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkpointChunkBytes, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { checkpointChunkBytes, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -71,5 +71,12 @@ describe("room protocol", () => {
     }).chunkCount).toBe(1);
     expect(workspaceCheckpointChunkSchema.safeParse({ sequence: 1, index: 0, data: "a".repeat(checkpointChunkBytes * 2) }).success).toBe(false);
     expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 1 }).type).toBe("workspace.checkpoint.request");
+  });
+});
+
+describe("productVersion", () => {
+  it("is a plain x.y.z release number, also served zod-free from ./version", async () => {
+    expect(productVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect((await import("./version.js")).productVersion).toBe(productVersion);
   });
 });

@@ -1,8 +1,11 @@
 import { execFile } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import chalk from "chalk";
 import { CodexAppServerAdapter } from "@multicode/agent-adapters";
-import { inspectRepository } from "@multicode/workspace";
+import { productVersion } from "@multicode/protocol";
+import { git, inspectRepository } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentPolicyOptions, agentProvider, claudeAuthDetail } from "./agent.js";
@@ -18,6 +21,21 @@ export async function versionOf(command: string, args: string[]): Promise<string
   } catch {
     return null;
   }
+}
+
+/**
+ * The first doctor line. A source checkout reports the same version for every
+ * commit after a release, so it adds the short commit when git can find one.
+ */
+export async function productVersionLine(moduleUrl: string = import.meta.url): Promise<string> {
+  if (moduleUrl.endsWith("multicode-cli.mjs")) return `MultiCode ${productVersion} (bundled with the VS Code extension)`;
+  let sha = "";
+  try {
+    sha = await git(dirname(fileURLToPath(moduleUrl)), ["rev-parse", "--short", "HEAD"]);
+  } catch {
+    // No git or not a checkout: the version alone is still useful.
+  }
+  return `MultiCode ${productVersion} (source checkout${sha ? ` ${sha}` : ""})`;
 }
 
 /** Git, with a warning for each hardening an older git cannot give. */
@@ -69,10 +87,12 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
 export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string } = {}): Promise<void> {
   const provider = agentProvider(options.agent ?? "codex");
   const executable = agentExecutable(provider, options.agentExecutable);
-  const [gitVersion, agentVersion] = await Promise.all([
+  const [versionLine, gitVersion, agentVersion] = await Promise.all([
+    productVersionLine(),
     versionOf("git", ["--version"]),
     versionOf(executable, ["--version"]),
   ]);
+  console.log(out.label(versionLine));
 
   const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split(".").map(Number);
   let loginCheck: DoctorCheck | undefined;

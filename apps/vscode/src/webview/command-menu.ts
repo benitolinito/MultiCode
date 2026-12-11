@@ -68,7 +68,7 @@ export function updateTypedCommand() {
   if (/^\/[a-z-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
   else if (commandMenu.typed) closeCommands();
 }
-export const commandKeydown = (event: KeyboardEvent) => menuKeydown(event, commandMenu, commandMenu.items.length, elements.commands, 'command-', () => runCommand(commandMenu.items[commandMenu.active]), closeCommands);
+export const commandKeydown = (event: KeyboardEvent) => menuKeydown(event, commandMenu, commandMenu.items.length, elements.commands, 'command-', () => { const item = commandMenu.items[commandMenu.active]; if (item) runCommand(item); }, closeCommands);
 registerPopover('commands', closeCommands);
 export function installCommandMenuListeners() {
   elements.commandsButton.addEventListener('mousedown', event => event.preventDefault());

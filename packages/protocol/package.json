@@ -1,22 +1,12 @@
 {
   "name": "@multicode/protocol",
   "version": "0.1.0",
+  "private": true,
   "license": "MIT",
-  "files": [
-    "dist",
-    "!dist/**/*.test.*",
-    "!dist/**/*.tsbuildinfo"
-  ],
-  "publishConfig": {
-    "access": "public"
-  },
   "engines": {
     "node": ">=22.5"
   },
   "type": "module",
-  "scripts": {
-    "prepack": "tsc -b"
-  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -31,6 +21,10 @@
     "./policy": {
       "types": "./dist/policy.d.ts",
       "import": "./dist/policy.js"
+    },
+    "./version": {
+      "types": "./dist/version.d.ts",
+      "import": "./dist/version.js"
     }
   },
   "dependencies": {

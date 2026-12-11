@@ -22,7 +22,7 @@ import {
   type WorkspaceCheckpoint,
   newReviewerSecret,
 } from "@multicode/protocol";
-import { closeDirectHostedWorkspace, createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, resumeDirectHostedWorkspace, type DirectHostedWorkspace } from "@multicode/workspace";
+import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, structuredAnswerCommand } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
@@ -32,7 +32,7 @@ import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from 
 import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
 import { liveSessionRequest } from "./session-commands.js";
 import { DirectTransport, RelayRefusal, RelayTransport } from "./room/transports.js";
-import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, readWorkspaceDiff } from "./room-workspace.js";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -371,7 +371,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const checkpointKey = roomContentKeys(secret, code).checkpoint;
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hostedWorkspace.sessionDirectory });
     const adapter = await adapterFor(options, { roomId });
-    const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy);
+    // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
+    const snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hostedWorkspace.sessionDirectory, "snapshot.index") });
+    const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.
     let checkpointSequence = saved ? saved.checkpoint.sequence + 1_000 : 0;
@@ -519,9 +521,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     });
     await ipc.listen(process.platform === "win32" ? `\\\\.\\pipe\\multicode-${roomId}` : path.join(hostedWorkspace.sessionDirectory, "daemon.sock"));
 
+    // One fs.watch of the workspace serves both the preview and the checkpoint watcher.
+    const workspaceWatch = new WorkspaceWatch(workspacePath);
     const previewWatcher = new AgentPreviewWatcher(workspacePath, async (turnId, revision, diff) => {
       room.publishCollaborationEvent(authority.previewEvent(turnId, revision, diff));
-    }, { consent: safety.consent, handled: (error) => safety.pausedBy(error) });
+    }, { consent: safety.consent, handled: (error) => safety.pausedBy(error), watch: workspaceWatch });
     publishCheckpoint = serializeWorkspaceCheckpointPublisher(async (force = false, targetParticipantId?: string): Promise<void> => {
       if (targetParticipantId) {
         if (!latestSharedCheckpoint) throw new Error("No workspace checkpoint is available yet");
@@ -529,7 +533,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         return;
       }
       const published = await authority.withWorkspaceLock(async () => {
-        const checkpoint = await createWorkspaceCheckpoint({ cwd: workspacePath, roomId, sequence: checkpointSequence + 1, baseCommit, parentCommit: checkpointParent, force, filterTree: safety.checkpointFilter });
+        const tree = await safety.checkpointFilter(snapshotter.root, (await snapshotter.capture()).tree);
+        const checkpoint = await commitWorkspaceTree({ root: snapshotter.root, roomId, sequence: checkpointSequence + 1, baseCommit, tree, parent: checkpointParent, force });
         safety.resumed();
         if (!checkpoint) return undefined;
         checkpointSequence = checkpoint.sequence;
@@ -541,7 +546,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       latestSharedCheckpoint = published;
       room.publishWorkspaceCheckpoint(published);
     });
-    const workspaceWatcher = new HostWorkspaceWatcher(workspacePath, () => publishUnlessPaused());
+    const workspaceWatcher = new HostWorkspaceWatcher(workspacePath, () => publishUnlessPaused(), workspaceWatch);
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     release = async (pausing) => {
       if (heartbeat) clearInterval(heartbeat);
@@ -563,11 +568,13 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
         if (event.type === "approval.resolved" && agentModeChanged(adapter)) publishConfig();
         if (event.type === "turn.completed") {
+          previewWatcher.endTurn();
           // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
           const warn = (error: unknown) => { if (!safety.pausedBy(error)) console.error(err.warning(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`)); };
           await turns.turnCompleted(event.turnId).then(() => publishCheckpoint()).catch(warn);
           await readWorkspaceDiff(workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warn);
-        } else if (event.type === "command.exited") previewWatcher.reconcileNow();
+        } else if (event.type === "command.exited") { previewWatcher.reconcileNow(); workspaceWatcher.nudge(); }
+        else if (event.type === "tool.completed") workspaceWatcher.nudge();
         room.publishAgentEvent(event);
         if (event.type === "turn.completed") publishUndoTarget();
       }

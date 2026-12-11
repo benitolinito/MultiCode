@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { AgentProvider } from "@multicode/protocol";
+import { productVersion, type AgentProvider } from "@multicode/protocol";
 import { z } from "zod";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -42,7 +42,7 @@ export interface SavedRoom {
 }
 
 /** The version of the CLI recorded in the rooms it saves (the same string `multicode --version` prints). */
-export const roomStateWriterVersion = "0.2.0";
+export const roomStateWriterVersion = productVersion;
 
 /**
  * What `RoomStateStore.load` found for a checkout:

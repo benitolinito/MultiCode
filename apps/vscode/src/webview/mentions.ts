@@ -9,7 +9,8 @@ function mentionAtCaret() {
   const caret = elements.prompt.selectionStart;
   if (caret !== elements.prompt.selectionEnd) return undefined;
   const match = /(^|\s)@([\w.\-\/]*)$/.exec(elements.prompt.value.slice(0, caret));
-  return match ? { start: caret - match[2].length - 1, query: match[2] } : undefined;
+  const query = match?.[2];
+  return query === undefined ? undefined : { start: caret - query.length - 1, query };
 }
 function closeMentions() {
   if (!mention.open && elements.mentions.hidden) return;
@@ -51,7 +52,7 @@ function chooseMention(file: string) {
   closeMentions();
   elements.prompt.focus();
 }
-export const mentionKeydown = (event: KeyboardEvent) => menuKeydown(event, mention, mention.files.length, elements.mentions, 'mention-', () => chooseMention(mention.files[mention.active]), closeMentions);
+export const mentionKeydown = (event: KeyboardEvent) => menuKeydown(event, mention, mention.files.length, elements.mentions, 'mention-', () => { const file = mention.files[mention.active]; if (file !== undefined) chooseMention(file); }, closeMentions);
 registerPopover('mentions', closeMentions);
 export function receiveFileResults(requestId: number | undefined, files: string[]) {
   if (!mention.open || requestId !== mention.requestId) return;

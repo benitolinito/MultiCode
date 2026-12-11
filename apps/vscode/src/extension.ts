@@ -9,19 +9,22 @@ import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
 import { hostApprovalCliArgs } from "./approval.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
-import { CollaborationBridge } from "./collaboration.js";
+import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { inviteShareText } from "./invite.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
 import { hostPromptFallbackArgs } from "./host-prompt.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { buildWorkspaceHandoff, readWorkspaceHandoffs, withWorkspaceHandoff, workspaceHandoffId, workspaceHandoffsKey, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
+import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { describeUsage, parseInvite, parseSessionStatusEvent, promptCount, publicRelayUrl, sessionStatusFdEnv, usageTotals } from "@multicode/protocol";
 import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, ParticipantUsage, RoomAlert, SessionStatusEvent, WorkspaceAction } from "@multicode/protocol";
-import { inspectManagedRoomWorktree, inspectRepository, type MirroredWorkspaceState } from "@multicode/workspace";
+import { inspectManagedRoomWorktree, inspectRepository } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
 const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
+/** Set once the participant has been told that a shared mirror needs no trust. */
+const mirrorTrustNoticeKey = "multicode.mirrorTrustNoticeShown";
 class MultiCodeController implements vscode.Disposable {
   private readonly output = vscode.window.createOutputChannel("MultiCode");
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 25);
@@ -108,6 +111,7 @@ class MultiCodeController implements vscode.Disposable {
 
   async host(): Promise<void> {
     if (!this.ensureIdle()) return;
+    if (!await this.trustedToHost()) return;
     await this.refreshAuthor();
     await this.signIn.migrateClaudeAuthentication();
     const workspaceDirectory = this.workspaceDirectory();
@@ -155,6 +159,15 @@ class MultiCodeController implements vscode.Disposable {
     });
   }
 
+  /** Hosting runs an agent on this folder, so it needs Workspace Trust; joining and viewing work in Restricted Mode. */
+  private trustedToHost(): Promise<boolean> {
+    return ensureTrustedToHost({
+      isTrusted: vscode.workspace.isTrusted,
+      showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
+      executeCommand: (command) => vscode.commands.executeCommand(command),
+    });
+  }
+
   /** `multicode host` arguments from the settings; the caller adds any resume flags. */
   private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, name?: string): string[] {
     const config = vscode.workspace.getConfiguration("multicode");
@@ -183,6 +196,7 @@ class MultiCodeController implements vscode.Disposable {
   private async resumeHostedRoom(handoff: WorkspaceHandoff, workspace: string): Promise<void> {
     const age = Date.now() - handoff.updatedAt;
     if (age > 11 * 60_000) { await this.forgetWorkspaceHandoff(workspace); return; }
+    if (!await this.trustedToHost()) return;
     if (age > 90_000) {
       const choice = await vscode.window.showInformationMessage(`Your MultiCode room ${handoff.roomLabel} is paused. It stays open for participants for up to 10 minutes.`, "Resume Room", "End Room");
       if (choice === "End Room") {
@@ -751,7 +765,7 @@ class MultiCodeController implements vscode.Disposable {
     }
   }
 
-  private async workspaceSynchronized(workspace: MirroredWorkspaceState): Promise<void> {
+  private async workspaceSynchronized(workspace: SynchronizedWorkspace): Promise<void> {
     if (this.mode !== "join") return;
     const previousWorkspace = this.roomWorkspace;
     if (previousWorkspace && path.resolve(previousWorkspace) !== path.resolve(workspace.root)) {
@@ -762,12 +776,17 @@ class MultiCodeController implements vscode.Disposable {
     this.roomWorkspaceReady = true;
     if (this.activeCollaboration) await this.persistWorkspaceHandoff(this.activeCollaboration);
     this.status.text = `$(check) MultiCode: synced ${workspace.commit.slice(0, 8)}`;
-    this.status.tooltip = `Shared workspace synchronized at version ${workspace.sequence}`;
+    this.status.tooltip = `Shared workspace synchronized at version ${workspace.sequence}${workspace.controlFilesNote ? `\n${workspace.controlFilesNote}` : ""}`;
 
     const uri = vscode.Uri.file(workspace.root);
     const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
     if (shouldOpenAsSoleWorkspaceRoot(roots, workspace.root)) {
       this.status.text = "$(sync~spin) MultiCode: opening shared workspace";
+      // VS Code may ask whether to trust the mirror as it opens; say first that it need not be.
+      if (!this.context.globalState.get<boolean>(mirrorTrustNoticeKey)) {
+        await this.context.globalState.update(mirrorTrustNoticeKey, true);
+        await vscode.window.showInformationMessage(mirrorTrustNotice, { modal: true, detail: "If VS Code asks whether you trust the authors of the folder it opens next, you can say no: prompts, approvals and previews still work." });
+      }
       await vscode.commands.executeCommand("vscode.openFolder", uri, { forceNewWindow: false });
       return;
     }

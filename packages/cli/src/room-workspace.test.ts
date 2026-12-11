@@ -5,7 +5,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } from "@multicode/workspace";
-import { AgentPreviewWatcher, HostGitSafety, readWorkspaceDiff } from "./room-workspace.js";
+import { EventEmitter } from "node:events";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
 
 const fsSpy = vi.hoisted(() => ({ readFile: [] as string[] }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -40,6 +41,134 @@ describe("AgentPreviewWatcher", () => {
       watcher.close();
     }
   }, 15_000);
+});
+
+/** An injected fs.watch: `emit(file)` reports a change, `fail()` emits an 'error'. */
+function fakeWatch(): { factory: WatchFactory & ReturnType<typeof vi.fn>; emit: (file: string) => void; fail: () => void } {
+  const emitter = new EventEmitter();
+  let onChange: ((filename: string | null) => void) | undefined;
+  const factory = vi.fn((_root: string, listener: (filename: string | null) => void) => {
+    onChange = listener;
+    return Object.assign(emitter, { close: vi.fn() });
+  });
+  return { factory, emit: (file) => onChange?.(file), fail: () => { emitter.emit("error", new Error("ENOSPC: System limit for number of file watchers reached")); } };
+}
+
+describe("workspace watchers", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  const setup = () => {
+    vi.useFakeTimers();
+    const fake = fakeWatch();
+    const watch = new WorkspaceWatch("/workspace", fake.factory);
+    const publishes: number[] = [];
+    const host = new HostWorkspaceWatcher("/workspace", async () => { publishes.push(Date.now()); }, watch);
+    const reads: number[] = [];
+    const preview = new AgentPreviewWatcher("/workspace", () => undefined, {
+      watch,
+      read: async (_cwd, revision) => { reads.push(Date.now()); return { revision, text: "diff", truncated: false, createdAt: "", additions: 0, deletions: 0, files: [] }; },
+    });
+    return { fake, watch, host, preview, publishes, reads };
+  };
+
+  it("opens one fs.watch for both watchers", () => {
+    const { fake, host, preview } = setup();
+    host.start();
+    preview.start();
+    expect(fake.factory).toHaveBeenCalledTimes(1);
+    host.close();
+    preview.close();
+  });
+
+  it("survives a watch error, falls back to polling in both watchers, and warns once", async () => {
+    const { fake, watch, host, preview, publishes, reads } = setup();
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    host.start();
+    preview.start();
+    expect(() => { fake.fail(); fake.fail(); }).not.toThrow();
+    expect(watch.healthy).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(publishes.length).toBe(3);
+    // The preview polls every 2 s during a turn while the watch is broken.
+    preview.beginTurn("t1");
+    reads.length = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length).toBeGreaterThanOrEqual(10);
+    host.close();
+    preview.close();
+  });
+
+  it("publishes within 5 s while events keep arriving every 500 ms", async () => {
+    const { fake, host, publishes } = setup();
+    host.start();
+    const start = Date.now();
+    for (let index = 0; index < 10; index += 1) {
+      fake.emit("src/app.ts");
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(publishes.length).toBe(1);
+    expect((publishes[0] as number) - start).toBeLessThanOrEqual(5_000);
+    host.close();
+  });
+
+  it("reconciles every 30 s, not every 2 s, while the watch is healthy and quiet", async () => {
+    const { host, publishes } = setup();
+    host.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(publishes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(publishes.length).toBe(2);
+    host.close();
+  });
+
+  it("publishes for build output that may be tracked, but not for .git or sensitive files", async () => {
+    const { fake, host, publishes } = setup();
+    host.start();
+    fake.emit(".git/index");
+    fake.emit("sub/.git/HEAD");
+    fake.emit(".env");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes).toEqual([]);
+    fake.emit("dist/app.js");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(publishes.length).toBe(1);
+    host.close();
+  });
+
+  it("coalesces a burst of nudges into one publish", async () => {
+    const { host, publishes } = setup();
+    host.nudge();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes).toEqual([]);
+    host.start();
+    for (let index = 0; index < 20; index += 1) {
+      host.nudge();
+      await vi.advanceTimersByTimeAsync(45);
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes.length).toBe(1);
+    host.close();
+  });
+
+  it("paces the preview by idle, in-turn and broken-watch states", async () => {
+    const { fake, preview, reads } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    preview.start();
+    const readsDuring = async (ms: number) => { reads.length = 0; await vi.advanceTimersByTimeAsync(ms); return reads.length / 2; };
+    // Two reads per reconcile (the stability check): one on start, then every 30 s while idle.
+    expect(await readsDuring(60_000)).toBe(2);
+    preview.beginTurn("t1");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await readsDuring(20_000)).toBe(4);
+    preview.endTurn();
+    expect(await readsDuring(30_500)).toBe(1);
+    preview.beginTurn("t2");
+    fake.fail();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await readsDuring(20_000)).toBe(10);
+    preview.close();
+  });
 });
 
 async function repository(files: Record<string, string> = { "a.txt": "one\n" }): Promise<string> {

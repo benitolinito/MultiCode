@@ -11,3 +11,4 @@ export { repositoryControlFiles, repositoryGitDirectories } from "./control-file
 export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, egressConsent, egressTreeFilter, createMirrorCommit, createMirrorBundle, MirrorBundleEmptyError, MirrorTooLargeError, createPortableWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint } from "./checkpoints.js";
 export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, stageFile } from "./restore.js";
 export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";
+export { WorkspaceSnapshotter } from "./snapshotter.js";
