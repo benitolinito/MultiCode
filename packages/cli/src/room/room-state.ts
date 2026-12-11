@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 
 import { homedir } from "node:os";
 import path from "node:path";
 import { productVersion, type AgentProvider } from "@multicode/protocol";
+import { relayDefaults } from "@multicode/protocol/limits";
 import { z } from "zod";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -65,7 +66,7 @@ export type LoadedRoom =
 interface RoomPointer { roomId: string; aliveAt: number }
 
 /** How long after the host was last alive a room can still be resumed: the relays' away window, plus a margin. */
-export const resumableForMs = 10 * 60_000 + 60_000;
+export const resumableForMs = relayDefaults.hostResumeWindowMs + 60_000;
 
 const roomIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const pointerSchema = z.object({ roomId: z.string().regex(roomIdPattern), aliveAt: z.number() });

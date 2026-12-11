@@ -3,6 +3,8 @@ import {
   HostChannel,
   HostSession,
   decisionDigest,
+  decisionKey,
+  trackDecisions,
   SessionKeyError,
   checkpointChunkBytes,
   closeCode,
@@ -14,6 +16,7 @@ import {
   type AgentInputAnswers,
   type ApprovalDecision,
   type CollaborationEvent,
+  type DecisionKey,
   type KickKind,
   type ParticipantUsage,
   type QueuedPrompt,
@@ -157,7 +160,7 @@ export class RoomHost {
   private readonly returning = new Map<string, Remembered>();
   private reviewer: ReviewerCredential | undefined;
   /** `decisionDigest` of each open approval and question, by request ID. */
-  private readonly decisionDigests = new Map<string, string>();
+  private readonly decisionDigests = new Map<DecisionKey, string>();
   /** Whether prompts may start. A restored room waits for `resumeQueue`, so nothing reaches an agent that hasn't started. */
   private ready: boolean;
 
@@ -256,9 +259,10 @@ export class RoomHost {
       if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
     }
     const fitted = fitEvent(event);
-    this.trackDecision(fitted);
+    trackDecisions(this.decisionDigests, fitted, decisionDigest);
+    if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
-    if (event.type === "turn.completed" && event.status !== "pending-conflict") {
+    if (event.type === "turn.completed") {
       this.activePrompt = null;
       this.dispatchNext();
     } else if (event.type === "agent.exited") {
@@ -524,12 +528,12 @@ export class RoomHost {
         return;
       }
       case "approval.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, `a:${String(message.requestId)}`, message.digest, fail)) return;
+        if (!can("reviewer") || !this.matchesDecision(connection, decisionKey(message), message.digest, fail)) return;
         void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
         return;
       }
       case "input.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, `i:${message.requestId}`, message.digest, fail)) return;
+        if (!can("reviewer") || !this.matchesDecision(connection, decisionKey(message), message.digest, fail)) return;
         void this.options.onInput(participant, message.requestId, message.answers).catch(failWith(""));
         return;
       }
@@ -608,22 +612,13 @@ export class RoomHost {
    * send a digest must match; reviewers on an invite channel must send one.
    * Older clients, which never send one, are taken at their word.
    */
-  private matchesDecision(connection: Extract<Connection, { stage: "admitted" }>, key: string, digest: string | undefined, fail: (text: string) => void): boolean {
+  private matchesDecision(connection: Extract<Connection, { stage: "admitted" }>, key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
     if (digest === undefined && !connection.reviewerByInvite) return true;
     if (digest !== undefined && this.decisionDigests.get(key) === digest) return true;
     fail(digest === undefined
       ? "Update MultiCode to answer requests with a reviewer invite."
       : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
     return false;
-  }
-
-  private trackDecision(event: AgentEvent): void {
-    if (event.type === "approval.requested") this.decisionDigests.set(`a:${String(event.requestId)}`, decisionDigest(event));
-    else if (event.type === "input.requested") this.decisionDigests.set(`i:${event.requestId}`, decisionDigest(event));
-    else if (event.type === "approval.resolved") this.decisionDigests.delete(`a:${String(event.requestId)}`);
-    else if (event.type === "input.answered" || event.type === "input.cancelled") this.decisionDigests.delete(`i:${event.requestId}`);
-    else if (event.type === "turn.completed" || event.type === "agent.exited") this.decisionDigests.clear();
-    if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as string);
   }
 
   private disconnected(conn: number): void {

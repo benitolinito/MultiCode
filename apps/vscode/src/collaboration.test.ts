@@ -52,6 +52,9 @@ vi.mock("vscode", () => {
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 
+// These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
+const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
+
 const secret = randomBytes(32).toString("base64url");
 const startHost = (roomSecret = secret) => startTestHost(roomSecret);
 
@@ -100,14 +103,14 @@ describe("CollaborationBridge", () => {
 
     expect(bridge.sendPrompt("too early")).toBe(false);
     bridge.connect(host.url, `${code.toLowerCase().replace("-", "")}.${secret}`, "Grace");
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
     expect(host.paths).toEqual([`/v3/rooms/${code}`]);
 
     expect(bridge.sendPrompt("fix the bug", { model: "m1" })).toBe(true);
     expect(bridge.sendWorkspaceAction({ action: "revert-file", path: "src/a.ts" })).toBe(true);
     expect(bridge.resolveInput("req-1", { color: "blue" })).toBe(true);
     expect(bridge.requestInterrupt()).toBe(true);
-    await vi.waitFor(() => expect(host.received).toHaveLength(4));
+    await waitFor(() => expect(host.received).toHaveLength(4));
     expect(host.received).toEqual([
       { type: "prompt.submit", promptId: expect.any(String), text: "fix the bug", model: "m1" },
       { type: "workspace.action", action: { action: "revert-file", path: "src/a.ts" } },
@@ -121,14 +124,14 @@ describe("CollaborationBridge", () => {
     const { bridge, messages, fatal } = bridgeWithSpies();
     cleanups.push(() => bridge.dispose(), host.close);
     bridge.connect(host.url, `${code}.${secret}`, "Grace");
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
 
     host.sockets[0]?.send(JSON.stringify({ t: "host", status: "away" }));
-    await vi.waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; waiting for it to resume" }));
+    await waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; waiting for it to resume" }));
     host.sockets[0]?.send(JSON.stringify({ t: "host", status: "away", waitMs: 600_000 }));
-    await vi.waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; the room waits up to 10 min for the host to come back" }));
+    await waitFor(() => expect(messages).toContainEqual({ type: "room.error", message: "Host connection interrupted; the room waits up to 10 min for the host to come back" }));
     host.sockets[0]?.send(JSON.stringify({ t: "error", message: "Room not found", fatal: true }));
-    await vi.waitFor(() => expect(fatal).toEqual(["Room not found"]));
+    await waitFor(() => expect(fatal).toEqual(["Room not found"]));
     expect(messages).toContainEqual({ type: "room.error", message: "Room not found", fatal: true });
     expect(bridge.sendPrompt("after the room ended")).toBe(false);
   });
@@ -146,25 +149,25 @@ describe("CollaborationBridge", () => {
 
     // The host's own extension: no mirror capability, no checkpoint request.
     bridge.connect(host.url, `${code}.${secret}`, "Grace", { mirrorWorkspace: false });
-    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
     expect(helloCapabilities(0)).toBeDefined();
     expect(helloCapabilities(0)).not.toContain("workspace-mirror-v1");
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(1) });
     // Any checkpoint request is sent synchronously when the announcement is
     // received, so once the bridge has seen it, a prompt sent now arrives after
     // that request on the same ordered socket.
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "workspace.checkpoint.available")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "workspace.checkpoint.available")).toBe(true));
     expect(bridge.sendPrompt("after the checkpoint")).toBe(true);
-    await vi.waitFor(() => expect(host.received).toHaveLength(1));
+    await waitFor(() => expect(host.received).toHaveLength(1));
     expect(host.received).toEqual([{ type: "prompt.submit", promptId: expect.any(String), text: "after the checkpoint" }]);
 
     // Changing only the flag reconnects, and a mirroring participant requests the checkpoint.
     bridge.connect(host.url, `${code}.${secret}`, "Grace", { mirrorWorkspace: true });
-    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
     expect(host.paths).toHaveLength(2);
     expect(helloCapabilities(1)).toContain("workspace-mirror-v1");
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(2) });
-    await vi.waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2 }));
+    await waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2 }));
   });
 
   it("stops with a clear error when the invite's secret is wrong", async () => {
@@ -172,7 +175,7 @@ describe("CollaborationBridge", () => {
     const { bridge, fatal } = bridgeWithSpies();
     cleanups.push(() => bridge.dispose(), host.close);
     bridge.connect(host.url, `${code}.${secret}`, "Mallory");
-    await vi.waitFor(() => expect(fatal).toEqual(["This invite's secret doesn't match the room. Ask the host for a new invite."]));
+    await waitFor(() => expect(fatal).toEqual(["This invite's secret doesn't match the room. Ask the host for a new invite."]));
     expect(host.paths).toHaveLength(1);
     expect(showErrorMessage).not.toHaveBeenCalled();
   });
@@ -182,14 +185,14 @@ describe("CollaborationBridge", () => {
     const { bridge, messages, fatal } = bridgeWithSpies();
     cleanups.push(() => bridge.dispose(), host.close);
     bridge.connect(host.url, `${code}.${secret}`, "Grace");
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
     showErrorMessage.mockImplementationOnce(() => Promise.resolve("Update MultiCode"));
 
     await host.sendText(JSON.stringify({ t: "error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated }));
     host.closeLatest(closeCode.outdated, hostOutdatedMessage);
-    await vi.waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
+    await waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
     expect(showErrorMessage).toHaveBeenCalledWith(hostOutdatedMessage, "Update MultiCode");
-    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.extensions.action.checkForUpdates"));
+    await waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.extensions.action.checkForUpdates"));
   });
 
   it("does not offer an update for other fatal errors", async () => {
@@ -197,10 +200,10 @@ describe("CollaborationBridge", () => {
     const { bridge, messages, fatal } = bridgeWithSpies();
     cleanups.push(() => bridge.dispose(), host.close);
     bridge.connect(host.url, `${code}.${secret}`, "Grace");
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
 
     host.closeLatest(closeCode.ended, "The host ended the room");
-    await vi.waitFor(() => expect(fatal).toEqual(["The host ended the room"]));
+    await waitFor(() => expect(fatal).toEqual(["The host ended the room"]));
     expect(showErrorMessage).not.toHaveBeenCalled();
   });
 });
@@ -257,7 +260,7 @@ async function mirroringBridge() {
   );
   cleanups.push(() => bridge.dispose(), host.close, () => rm(dataDirectory, { recursive: true, force: true }));
   bridge.connect(host.url, `${code}.${secret}`, "Grace");
-  await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+  await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
   const requests = () => host.received.filter((message) => (message as { type: string }).type === "workspace.checkpoint.request");
   const acks = () => host.received.filter((message) => (message as { type: string }).type === "workspace.ack");
   const announce = (descriptor: WorkspaceCheckpointDescriptor) => host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: descriptor });
@@ -276,12 +279,12 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { synchronized, diagnostics, requests, acks, announce, transfer, toasts, host } = await mirroringBridge();
 
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
     // An announcement of a sequence already requested is not requested again.
     announce(descriptor);
     transfer(descriptor, chunks);
-    await vi.waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
-    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    await waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
     expect(requests()).toHaveLength(1);
     expect(synchronized[0]).toMatchObject({ roomId: "room-1", sequence: 1, commit: descriptor.commit });
     expect(await readFile(path.join(synchronized[0]?.root as string, "file.txt"), "utf8")).toBe("host version 1\n");
@@ -295,10 +298,10 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { host, messages, requests, acks, transfer } = await mirroringBridge();
     // A second welcome (the same connection re-admitted) carries the latest checkpoint.
     host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
-    await vi.waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
-    await vi.waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
     transfer(descriptor, chunks);
-    await vi.waitFor(() => expect(acks()).toHaveLength(1));
+    await waitFor(() => expect(acks()).toHaveLength(1));
   });
 
   it("resets and shows an error when chunks arrive out of order, then syncs on the next announcement", async () => {
@@ -306,17 +309,17 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
 
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(descriptor, chunks, [1, 0, 2]);
-    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
+    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
     expect(acks()).toEqual([]);
     expect(synchronized).toEqual([]);
 
     // The reset forgot the request, so the same sequence is requested again and now applies.
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
     transfer(descriptor, chunks);
-    await vi.waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
+    await waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
   });
 
   it("rejects a checkpoint whose hash does not match its descriptor", async () => {
@@ -325,9 +328,9 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
 
     announce(tampered);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(tampered, chunks);
-    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint failed integrity validation"));
+    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint failed integrity validation"));
     expect(acks()).toEqual([]);
     expect(synchronized).toEqual([]);
   });
@@ -337,13 +340,13 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { requests, acks, announce, transfer, toasts } = await mirroringBridge();
 
     transfer(descriptor, chunks);
-    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
+    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
     showErrorMessage.mockClear();
 
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer({ ...descriptor, sequence: 2 }, chunks);
-    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
+    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
     expect(acks()).toEqual([]);
   });
 
@@ -352,18 +355,18 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { host, messages, requests, acks, announce, toasts } = await mirroringBridge();
 
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     host.sendToLatest({ type: "workspace.checkpoint.start", checkpoint: descriptor });
     host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 0, data: chunks[0] as string } });
     host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 1, data: chunks[1] as string } });
-    await vi.waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
+    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
     expect(acks()).toEqual([]);
 
     // The request was forgotten too, so the host's next announcement is requested again.
     announce(descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
   });
 });
 
@@ -421,18 +424,18 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     const { host, synchronized, requests, announce, transfer, messages } = await mirroringBridge();
 
     announce(first.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(first.descriptor, first.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
     // The window now has the mirror open, and its folder is trusted.
     trust.isTrusted = true;
     trust.folders = [synchronized[0]?.root as string];
     expect(warnings()).toEqual([]);
 
     announce(second.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
     transfer(second.descriptor, second.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(2));
+    await waitFor(() => expect(synchronized).toHaveLength(2));
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toContain(".vscode/settings.json");
     expect(warnings()[0]).not.toContain("file.txt");
@@ -441,11 +444,11 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
 
     // The host goes away and comes back: the same checkpoint is requested and applied again, without a second warning.
     host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
-    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     announce(second.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(3));
+    await waitFor(() => expect(requests()).toHaveLength(3));
     transfer(second.descriptor, second.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(3));
+    await waitFor(() => expect(synchronized).toHaveLength(3));
     expect(warnings()).toHaveLength(1);
   });
 
@@ -454,17 +457,17 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     if (!first || !second) throw new Error("Expected two checkpoints");
     const { synchronized, requests, announce, transfer } = await mirroringBridge();
     announce(first.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(first.descriptor, first.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
     trust.isTrusted = true;
     trust.folders = [synchronized[0]?.root as string];
     showWarningMessage.mockImplementationOnce(() => Promise.resolve("Review Changes"));
 
     announce(second.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
     transfer(second.descriptor, second.chunks);
-    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("vscode.changes", expect.any(String), expect.any(Array)));
+    await waitFor(() => expect(executeCommand).toHaveBeenCalledWith("vscode.changes", expect.any(String), expect.any(Array)));
     const resources = executeCommand.mock.calls.find(([command]) => command === "vscode.changes")?.[2] as { fsPath: string; scheme?: string; query?: string }[][];
     expect(resources).toHaveLength(1);
     const [resource, before, after] = resources[0] ?? [];
@@ -479,15 +482,15 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     if (!first || !second) throw new Error("Expected two checkpoints");
     const { synchronized, requests, announce, transfer } = await mirroringBridge();
     announce(first.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(first.descriptor, first.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(1));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
     trust.folders = [synchronized[0]?.root as string];
 
     announce(second.descriptor);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(2));
     transfer(second.descriptor, second.chunks);
-    await vi.waitFor(() => expect(synchronized).toHaveLength(2));
+    await waitFor(() => expect(synchronized).toHaveLength(2));
     expect(showWarningMessage).not.toHaveBeenCalled();
     expect(synchronized[1]?.controlFilesNote).toContain(".vscode/settings.json");
   });

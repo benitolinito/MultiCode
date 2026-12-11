@@ -301,9 +301,6 @@ export interface CollaborationEvent {
   committedAt?: string | undefined;
   actorId?: string | undefined;
   recipientId?: string | undefined;
-  transactionId?: string | undefined;
-  partIndex?: number | undefined;
-  partCount?: number | undefined;
 }
 
 /** A conversation message the host kept, so late joiners and reconnecting participants see it. */
@@ -375,6 +372,7 @@ export type RoomServerMessage = { seq?: number } & (
 );
 
 export * from "./alerts.js";
+export * from "./approval-view.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";

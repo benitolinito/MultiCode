@@ -5,6 +5,7 @@ import {
   closeReason,
   decodePipeData,
   encodePipeData,
+  generateRoomCode,
   kickDisposition,
   maxPipeFrameBytes,
   maxSealedPayloadBytes,
@@ -16,6 +17,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol/pipe";
+import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 
 /**
  * The MultiCode relay on Cloudflare Workers.
@@ -39,7 +41,6 @@ export interface Env {
   RELAY_BUILD?: string;
 }
 
-const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const setupTimeoutMs = 5_000;
 // Set by the Worker for the room it routes to; a client cannot reach a Durable Object directly.
 const routeHeader = "x-multicode-route";
@@ -57,12 +58,6 @@ interface Route {
 function numberVar(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function generateRoomCode(): string {
-  // 32 symbols divide 256 evenly, so every symbol is equally likely.
-  const raw = [...crypto.getRandomValues(new Uint8Array(10))].map((value) => roomCodeAlphabet[value % roomCodeAlphabet.length]).join("");
-  return `${raw.slice(0, 5)}-${raw.slice(5)}`;
 }
 
 function randomToken(): string {
@@ -134,21 +129,6 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/** A token bucket kept in memory; it resets when an idle room hibernates, which only ever loosens it. */
-class TokenBucket {
-  private tokens: number;
-  private updatedAt = Date.now();
-  constructor(private readonly capacity: number, private readonly refillPerSecond: number) { this.tokens = capacity; }
-  take(count = 1): boolean {
-    const now = Date.now();
-    this.tokens = Math.min(this.capacity, this.tokens + ((now - this.updatedAt) / 1_000) * this.refillPerSecond);
-    this.updatedAt = now;
-    if (this.tokens < count) return false;
-    this.tokens -= count;
-    return true;
-  }
-}
-
 interface RoomState {
   code: string;
   resumeToken: string;
@@ -168,8 +148,9 @@ type Attachment =
 /** One room: the host's connection and its participants. */
 export class Room extends DurableObject<Env> {
   private room: RoomState | undefined;
+  // Token buckets are kept in memory; they reset when an idle room hibernates, which only ever loosens them.
   private readonly participantLimits = new Map<number, { frames: TokenBucket; bytes: TokenBucket }>();
-  private readonly hostBytes = new TokenBucket(96 * 1024 * 1024, 16 * 1024 * 1024);
+  private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -184,9 +165,9 @@ export class Room extends DurableObject<Env> {
     });
   }
 
-  private get maxParticipants(): number { return Math.max(1, numberVar(this.env.MAX_PARTICIPANTS_PER_ROOM, 32)); }
-  private get maxRoomsPerIp(): number { return numberVar(this.env.MAX_ROOMS_PER_IP, 5); }
-  private get hostResumeWindowMs(): number { return numberVar(this.env.HOST_RESUME_WINDOW_MS, 600_000); }
+  private get maxParticipants(): number { return Math.max(1, numberVar(this.env.MAX_PARTICIPANTS_PER_ROOM, relayDefaults.maxParticipantsPerRoom)); }
+  private get maxRoomsPerIp(): number { return numberVar(this.env.MAX_ROOMS_PER_IP, relayDefaults.maxRoomsPerIp); }
+  private get hostResumeWindowMs(): number { return numberVar(this.env.HOST_RESUME_WINDOW_MS, relayDefaults.hostResumeWindowMs); }
 
   override async fetch(request: Request): Promise<Response> {
     const route = JSON.parse(request.headers.get(routeHeader) ?? "null") as Route | null;
@@ -341,10 +322,10 @@ export class Room extends DurableObject<Env> {
     if (typeof message === "string") { this.dropParticipant(socket, conn, "Room messages must be binary", closeCode.binaryOnly, true); return; }
     let limits = this.participantLimits.get(conn);
     if (!limits) {
-      limits = { frames: new TokenBucket(200, 50), bytes: new TokenBucket(2 * 1024 * 1024, 512 * 1024) };
+      limits = { frames: new TokenBucket(relayLimits.participantFrames), bytes: new TokenBucket(relayLimits.participantBytes) };
       this.participantLimits.set(conn, limits);
     }
-    if (!limits.frames.take() || !limits.bytes.take(Math.max(1, message.byteLength))) {
+    if (!limits.frames.take().allowed || !limits.bytes.take(Math.max(1, message.byteLength)).allowed) {
       this.dropParticipant(socket, conn, "Rate limit exceeded", closeCode.rateLimited, false);
       return;
     }
@@ -367,7 +348,7 @@ export class Room extends DurableObject<Env> {
       }
       return;
     }
-    if (!this.hostBytes.take(Math.max(1, message.byteLength))) {
+    if (!this.hostBytes.take(Math.max(1, message.byteLength)).allowed) {
       socket.serializeAttachment({ role: "gone" } satisfies Attachment);
       closeSocket(socket, closeCode.rateLimited, "Rate limit exceeded");
       void this.hostAway();

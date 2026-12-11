@@ -8,6 +8,7 @@ import {
   keepAlive,
   kickControl,
   maxPipeFrameBytes,
+  maxSealedPayloadBytes,
   pipeOp,
   relayHostUrl,
   roomCodeFromPath,
@@ -16,7 +17,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol";
-import { TokenBucket } from "@multicode/relay";
+import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 import WebSocket, { WebSocketServer } from "ws";
 import type { RoomTransport, RoomTransportEvents } from "./room-host.js";
 
@@ -76,7 +77,7 @@ export class RelayTransport implements RoomTransport {
   constructor(
     private readonly relayUrl: string,
     private readonly onStatus: (message: string) => void = () => undefined,
-    private readonly resumeWindowMs = 10 * 60_000,
+    private readonly resumeWindowMs = relayDefaults.hostResumeWindowMs,
   ) {}
 
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
@@ -298,7 +299,7 @@ export class DirectTransport implements RoomTransport {
   private readonly sockets = new Map<number, WebSocket>();
   private nextConnection = 1;
 
-  constructor(private readonly code: string, private readonly maxConnections = 32) {}
+  constructor(private readonly code: string, private readonly maxConnections = relayDefaults.maxParticipantsPerRoom) {}
 
   async listen(options: { host: string; port: number }): Promise<{ port: number }> {
     const server = new WebSocketServer({
@@ -357,12 +358,16 @@ export class DirectTransport implements RoomTransport {
       return;
     }
     const conn = this.nextConnection++;
-    const frames = new TokenBucket({ capacity: 200, refillPerSecond: 50 });
+    // The same per-participant limits a relay applies, with the same codes and reasons: here the host is the relay.
+    const frames = new TokenBucket(relayLimits.participantFrames);
+    const bytes = new TokenBucket(relayLimits.participantBytes);
     this.sockets.set(conn, socket);
     socket.on("message", (data, isBinary) => {
       if (!isBinary) { refuse(socket, "Room messages must be binary", closeCode.binaryOnly); return; }
-      if (!frames.take().allowed) { socket.close(closeCode.rateLimited, "Rate limit exceeded"); return; }
-      this.events?.data(conn, toBytes(data));
+      const payload = toBytes(data);
+      if (payload.byteLength > maxSealedPayloadBytes) { socket.close(closeCode.tooLarge, "Message is too large"); return; }
+      if (!frames.take().allowed || !bytes.take(Math.max(1, payload.byteLength)).allowed) { socket.close(closeCode.rateLimited, "Rate limit exceeded"); return; }
+      this.events?.data(conn, payload);
     });
     const gone = () => {
       if (this.sockets.get(conn) !== socket) return;

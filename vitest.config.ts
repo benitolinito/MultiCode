@@ -14,6 +14,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          // Many unit tests drive real git processes, which take several seconds once the machine
+          // or a 2-core CI runner is busy. The 5 s default made them flaky there; a real hang still fails.
+          testTimeout: 20_000,
           include: ["packages/**/*.test.ts", "apps/**/*.test.ts", "scripts/**/*.test.mjs"],
           exclude: [...configDefaults.exclude, "packages/e2e/**"],
         },

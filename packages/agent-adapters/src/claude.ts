@@ -35,6 +35,7 @@ import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, termina
 import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
 import { mcpDisplayName, safePreview } from "./tools.js";
+import { compareVersions } from "./versions.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -48,7 +49,14 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   setModel(model?: string): Promise<void>;
   applyFlagSettings(settings: Parameters<Query["applyFlagSettings"]>[0]): Promise<unknown>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** Resolves to the interrupt receipt (`{ still_queued }`) on CLIs advertising interrupt_receipt_v1. */
   interrupt(): Promise<unknown>;
+  /**
+   * Drops a queued user message by uuid; resolves true when it was still
+   * queued. The 0.3.239 SDK has it at runtime but not in its types, so the
+   * adapter feature-detects it.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<unknown>;
   close(): void;
   /** Absent from older SDKs; the context meter then stays hidden. */
   getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
@@ -108,6 +116,40 @@ export function claudePermissionMode(value: string | undefined): ClaudePermissio
   throw new Error(`Unsupported Claude permission mode: ${value}. Use ${claudePermissionModes.join(", ")}.`);
 }
 
+/**
+ * How a collaborator's steer reaches a running Claude turn. `interrupt` (the
+ * default, and the permanent path for older Claude Code) interrupts the run
+ * and resends the steer. `inject` queues it with priority 'next' so Claude
+ * Code folds it into the running turn; it is dogfood-only (the CLI sets it
+ * from MULTICODE_CLAUDE_STEERING=inject) and still falls back to `interrupt`
+ * unless the running Claude Code passes canInject().
+ */
+export type ClaudeSteering = "interrupt" | "inject";
+
+/**
+ * The oldest Claude Code on which the binary spike in claude.binary.test.ts
+ * validated in-loop steering: a steer queued with priority 'next' during a
+ * tool call folds into the running turn. Capabilities gate everything they
+ * advertise; this floor covers the fold behaviour that none does. It must not
+ * be lower than agentVersionContracts.claude.minimum (versions.ts).
+ */
+export const claudeInjectSteeringSince = "2.1.239";
+
+/** How long a steer may wait for Claude Code's queued acknowledgement before injection is turned off. */
+const injectAckTimeoutMs = 3_000;
+/** How long a run's completion is held for a steer that has not started yet. */
+const injectHoldTimeoutMs = 5_000;
+
+/**
+ * An in-loop steer, by uuid: `sent`, then `received` when Claude Code queues
+ * it, then `folded` into the running turn (or removed when it runs as the
+ * turn's continuation). `cancel-on-start` marks one that survived an
+ * interrupt: if it starts, its run is interrupted and dropped.
+ */
+type InjectState = "sent" | "received" | "folded" | "cancel-on-start";
+
+type TurnCompleted = Extract<AgentEvent, { type: "turn.completed" }>;
+
 export interface ClaudeAgentAdapterOptions {
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
@@ -131,6 +173,8 @@ export interface ClaudeAgentAdapterOptions {
   onDiagnostic?: AgentDiagnosticSink;
   /** Host paths and repository facts for the agent policy. Defaults keep only `~/.multicode` off limits. */
   policy?: AgentPolicyOptions;
+  /** How steers reach a running turn; see ClaudeSteering. Defaults to `interrupt`. */
+  steering?: ClaudeSteering;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -234,6 +278,9 @@ export interface ClaudeNormalizationState {
   tools: Map<string, ToolState>;
   /** The session's running total_cost_usd, so each turn reports only its own share. */
   costUsd?: number;
+  /** From system/init, which Claude Code re-sends each run: what the running binary is and can do. */
+  claudeCodeVersion?: string;
+  capabilities?: string[];
 }
 
 export function createClaudeNormalizationState(): ClaudeNormalizationState {
@@ -251,6 +298,9 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
   const turnId = state.turnId ?? "";
 
   if (type === "system" && frame.subtype === "init") {
+    const version = text(frame.claude_code_version);
+    if (version) state.claudeCodeVersion = version;
+    if (Array.isArray(frame.capabilities)) state.capabilities = frame.capabilities.filter((value): value is string => typeof value === "string");
     return threadId ? [{ type: "agent.started", threadId }] : [];
   }
 
@@ -567,6 +617,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
   private readonly pendingSteers: string[] = [];
+  /** In-loop steers (inject mode) Claude Code has not finished with. */
+  private readonly injected = new Map<string, InjectState>();
+  /** Set when Claude Code did not acknowledge a steer; later steers interrupt and resend. */
+  private injectDisabled = false;
+  /** A run's completion, held while a steer is still to run as the turn's continuation. */
+  private heldCompletion: { event: TurnCompleted; timer: ReturnType<typeof setTimeout> } | undefined;
+  /** True while the run of a steer cancelled by an interrupt is being interrupted again; none of it reaches the room. */
+  private droppingRun = false;
   private stopped = false;
   private cwd = "";
   private policy: AgentPolicy | undefined;
@@ -631,6 +689,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       settingSources: loadProjectSettings ? ["project"] : [],
       systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
       persistSession: true,
+      // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
+      ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
       ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
       ...(options.model ? { model: options.model } : {}),
       ...(effort ? { effort } : {}),
@@ -717,14 +777,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Redirects the active turn. Claude has no in-place steer, so MultiCode
-   * interrupts the current run and continues the same MultiCode turn with the
-   * new instruction once the interrupted run reports its result. Room
-   * participants see one uninterrupted turn, as with Codex.
+   * Redirects the active turn. Room participants see one uninterrupted turn,
+   * as with Codex, whichever way it happens. When canInject() holds, the steer
+   * is queued with priority 'next' and Claude Code folds it into the running
+   * turn; pending approvals stay pending. Otherwise MultiCode interrupts the
+   * current run and continues the same turn with the new instruction once the
+   * interrupted run reports its result.
    */
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
     const turnId = this.activeTurnId;
+    if (this.canInject()) {
+      this.injectSteer(prompt);
+      return { turnId };
+    }
     const alreadyInterrupting = this.pendingSteers.length > 0;
     this.pendingSteers.push(prompt.text);
     if (!alreadyInterrupting) {
@@ -736,8 +802,36 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return { turnId };
   }
 
+  /**
+   * Whether a steer can be folded into the running turn: inject mode, no
+   * interrupt-and-resend steer already under way, and a Claude Code that
+   * returns interrupt receipts, reports its command lifecycle (the queued
+   * acknowledgement and the fold signal) and is at least
+   * claudeInjectSteeringSince.
+   */
+  private canInject(): boolean {
+    const { capabilities = [], claudeCodeVersion } = this.normalizer;
+    return this.options.steering === "inject" && !this.injectDisabled && !this.droppingRun && this.pendingSteers.length === 0
+      && this.interruptedTurnId === undefined
+      && capabilities.includes("interrupt_receipt_v1") && capabilities.includes("msg_lifecycle_v1")
+      && claudeCodeVersion !== undefined && compareVersions(claudeCodeVersion, claudeInjectSteeringSince) >= 0;
+  }
+
+  private injectSteer(prompt: AgentPrompt): void {
+    const uuid = uuidPattern.test(prompt.promptId) && !this.injected.has(prompt.promptId) ? prompt.promptId : randomUUID();
+    this.injected.set(uuid, "sent");
+    this.pushUserMessage(prompt.text, uuid, "next");
+    const timer = setTimeout(() => {
+      if (this.injected.get(uuid) !== "sent") return;
+      // It is already queued, so it is not resent; only later steers change path.
+      this.injectDisabled = true;
+      this.diagnose({ level: "notice", text: `Claude Code did not acknowledge an in-loop steer within ${injectAckTimeoutMs / 1000} s; later steers interrupt and resend instead.` });
+    }, injectAckTimeoutMs);
+    timer.unref?.();
+  }
+
   /** Pushes text a room member typed. See humanOrigin for why it is stamped human. */
-  private pushUserMessage(text: string, uuid: string = randomUUID()): void {
+  private pushUserMessage(text: string, uuid: string = randomUUID(), priority?: "next"): void {
     this.inputQueue.push({
       type: "user",
       message: { role: "user", content: text },
@@ -745,6 +839,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       origin: humanOrigin,
       session_id: this.threadId ?? "",
       uuid: uuid as `${string}-${string}-${string}-${string}-${string}`,
+      ...(priority ? { priority } : {}),
     } satisfies SDKUserMessage);
   }
 
@@ -755,8 +850,120 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Set before awaiting: the SDK may abort a request's signal while the
     // interrupt is in flight, and its abort handler reports this reason.
     this.withdrawReason = "Turn interrupted";
-    await this.query.interrupt();
+    // A steer still in Claude Code's queue survives an interrupt and would run
+    // as a turn of its own. Mark it before the abort lands: Claude Code starts
+    // the next queued command as soon as the interrupted run ends.
+    for (const [uuid, state] of this.injected) if (state === "sent" || state === "received") this.injected.set(uuid, "cancel-on-start");
+    const receipt = await this.query.interrupt();
+    await this.cancelQueuedSteers(receipt);
     this.cancelPending("Turn interrupted");
+  }
+
+  /**
+   * Cancels the marked steers the interrupt receipt lists as still queued.
+   * Without the SDK's cancel API, or when the cancel loses the race with
+   * Claude Code's drain loop, they stay cancel-on-start: their run is
+   * interrupted as it starts. That re-interrupt is the dogfood-phase
+   * workaround; default inject mode requires the cancel API instead.
+   */
+  private async cancelQueuedSteers(receipt: unknown): Promise<void> {
+    const marked = [...this.injected].flatMap(([uuid, state]) => state === "cancel-on-start" ? [uuid] : []);
+    if (!marked.length) return;
+    const listed = object(receipt)?.still_queued;
+    // Without a receipt, assume every marked steer will still run.
+    const stillQueued = new Set(Array.isArray(listed) ? listed.filter((value): value is string => typeof value === "string") : marked);
+    for (const uuid of marked) {
+      // Not listed: it was folded into the run the interrupt aborted.
+      if (!stillQueued.has(uuid)) { this.injected.delete(uuid); continue; }
+      const query = this.query;
+      if (typeof query?.cancelAsyncMessage !== "function") continue;
+      const result = await query.cancelAsyncMessage(uuid).catch(() => false);
+      if ((result === true || object(result)?.cancelled === true) && this.injected.get(uuid) === "cancel-on-start") this.injected.delete(uuid);
+    }
+    this.releaseHeldCompletion();
+  }
+
+  /** True while a steer may still run after the current run's result. */
+  private injectPending(): boolean {
+    for (const state of this.injected.values()) if (state !== "folded") return true;
+    return false;
+  }
+
+  /**
+   * Follows in-loop steers through Claude Code's command lifecycle (the
+   * msg_lifecycle_v1 capability). The spike showed that a steer `started`
+   * before the run's result was folded into it, and one `started` after it
+   * runs as a turn of its own; the replayed user frame only comes when the
+   * steer is dequeued, so it counts as an acknowledgement at most.
+   */
+  private trackInjected(message: unknown): void {
+    if (!this.injected.size) return;
+    const frame = object(message);
+    const lifecycle = frame?.type === "command_lifecycle" ? text(frame.state) : frame?.type === "user" && frame.isReplay === true ? "replayed" : undefined;
+    const uuid = lifecycle === "replayed" ? text(frame?.uuid) : text(frame?.command_uuid);
+    const state = uuid ? this.injected.get(uuid) : undefined;
+    if (!uuid || !state || !lifecycle) return;
+    if (lifecycle === "queued" || lifecycle === "replayed") {
+      if (state === "sent") this.injected.set(uuid, "received");
+    } else if (lifecycle === "started") {
+      // A steer starting after its turn completed must not run as a turn the room never sees.
+      if (state === "cancel-on-start" || !this.activeTurnId) {
+        this.injected.delete(uuid);
+        this.droppingRun = true;
+        void this.query?.interrupt().catch(() => undefined);
+      } else if (this.heldCompletion) {
+        // The turn's run already reported its result: this run continues the turn.
+        clearTimeout(this.heldCompletion.timer);
+        this.heldCompletion = undefined;
+        this.injected.delete(uuid);
+      } else {
+        this.injected.set(uuid, "folded");
+      }
+    } else if (lifecycle === "completed" || lifecycle === "cancelled") {
+      this.injected.delete(uuid);
+      this.releaseHeldCompletion();
+    }
+  }
+
+  private holdCompletion(event: TurnCompleted): void {
+    if (this.heldCompletion) clearTimeout(this.heldCompletion.timer);
+    const timer = setTimeout(() => {
+      // Whatever has not started by now must not run as part of a finished turn.
+      for (const [uuid, state] of this.injected) if (state !== "folded") this.injected.set(uuid, "cancel-on-start");
+      this.diagnose({ level: "notice", text: `A steer queued with Claude Code had not started ${injectHoldTimeoutMs / 1000} s after the run ended; completing the turn without it.` });
+      this.releaseHeldCompletion(true);
+    }, injectHoldTimeoutMs);
+    timer.unref?.();
+    this.heldCompletion = { event, timer };
+  }
+
+  /** Completes the held run once no steer can still continue it (or at once when `force`). */
+  private releaseHeldCompletion(force = false): void {
+    const held = this.heldCompletion;
+    if (!held || (!force && (this.droppingRun || this.injectPending()))) return;
+    clearTimeout(held.timer);
+    this.heldCompletion = undefined;
+    this.finishRun(held.event);
+  }
+
+  /** A run reported its result: continue the turn with resent steering, or complete it. */
+  private finishRun(event: TurnCompleted): void {
+    if (this.pendingSteers.length && event.turnId === this.activeTurnId) {
+      // The interrupted run finished; continue the same turn with the
+      // steering instruction instead of reporting a completion.
+      const steering = this.pendingSteers.splice(0).join("\n\n");
+      this.interruptedTurnId = undefined;
+      this.withdrawReason = undefined;
+      this.cancelPending("Turn redirected by a collaborator");
+      this.pushUserMessage(steering);
+      return;
+    }
+    if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
+    this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
+    for (const [uuid, state] of this.injected) if (state === "folded") this.injected.delete(uuid);
+    this.cancelPending("Turn completed before the request was answered");
+    this.emit(event);
+    void this.reportContextUsage(event.threadId);
   }
 
   async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
@@ -827,31 +1034,27 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const query = this.query;
       if (!query) return;
       for await (const message of query) {
+        this.trackInjected(message);
         const normalized = normalizeClaudeMessage(message, this.normalizer);
         for (let event of normalized) {
           if (event.type === "agent.started") continue;
+          if (this.droppingRun) {
+            // The run of a steer the room cancelled (see interrupt()): none of it is shown.
+            if (event.type === "turn.completed") { this.droppingRun = false; this.releaseHeldCompletion(); }
+            continue;
+          }
           // The SDK currently reports an internal diagnostic error as part of
           // some successful interrupt sequences. The requested interruption is
           // represented by the terminal turn event, not as an agent failure.
           if (event.type === "agent.error" && this.interruptedTurnId === this.normalizer.turnId) continue;
           if (event.type === "agent.error") event = { ...event, message: this.redact(event.message) };
-          if (event.type === "turn.completed" && this.pendingSteers.length && event.turnId === this.activeTurnId) {
-            // The interrupted run finished; continue the same turn with the
-            // steering instruction instead of reporting a completion.
-            const steering = this.pendingSteers.splice(0).join("\n\n");
-            this.interruptedTurnId = undefined;
-            this.withdrawReason = undefined;
-            this.cancelPending("Turn redirected by a collaborator");
-            this.pushUserMessage(steering);
+          if (event.type === "turn.completed" && event.turnId === this.activeTurnId && this.injectPending()) {
+            // A steer is still queued and will run next as this turn's continuation.
+            this.holdCompletion(event);
             continue;
           }
-          if (event.type === "turn.completed") {
-            if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
-            this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
-            this.cancelPending("Turn completed before the request was answered");
-          }
+          if (event.type === "turn.completed") { this.finishRun(event); continue; }
           this.eventQueue.push(event);
-          if (event.type === "turn.completed") void this.reportContextUsage(event.threadId);
         }
       }
     } catch (error) {
@@ -867,6 +1070,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Open requests settle before the turn and process end, the order every client expects.
       this.cancelPending("Claude process exited");
       this.withdrawReason = undefined;
+      if (this.heldCompletion) clearTimeout(this.heldCompletion.timer);
+      this.heldCompletion = undefined;
+      this.injected.clear();
+      this.droppingRun = false;
       const exitedThreadId = this.stopped ? undefined : this.threadId;
       if (exitedThreadId) {
         if (this.activeTurnId) {
@@ -904,6 +1111,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const policy = verdict?.decision === "ask" ? verdict : undefined;
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
+    // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
+    if (this.droppingRun) return { behavior: "deny", message: "Turn interrupted" };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
     if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
     const requestId = options.requestId || randomUUID();

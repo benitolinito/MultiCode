@@ -2,11 +2,12 @@ import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HookCallbackMatcher, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@multicode/protocol";
 import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
+  claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
   type ClaudePermissionMode,
@@ -19,6 +20,7 @@ import {
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
 import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
+import { agentVersionContracts, compareVersions } from "./versions.js";
 
 describe("normalizeClaudeMessage", () => {
   it("turns TodoWrite into a checklist instead of a tool step", () => {
@@ -502,6 +504,222 @@ describe("ClaudeAgentAdapter", () => {
     const questionId = requested.value && requested.value.type === "input.requested" ? requested.value.questions[0]?.id : undefined;
     await adapter.resolveInput("question-1", { [questionId as string]: "Simple" });
     await expect(response).resolves.toMatchObject({ behavior: "allow", updatedInput: { answers: { "Which style?": "Simple" } } });
+    await adapter.stop();
+  });
+});
+
+/** A Claude Code that returns interrupt receipts (interrupt_receipt_v1). */
+class ReceiptQuery extends FakeQuery {
+  /** The uuids the next receipt lists as still queued. */
+  stillQueued: string[] = [];
+  // FakeQuery types interrupt() as Promise<void>; the adapter reads the receipt as unknown.
+  override interrupt(): Promise<void> {
+    return super.interrupt().then(() => ({ still_queued: [...this.stillQueued] })) as Promise<unknown> as Promise<void>;
+  }
+}
+
+/** A ReceiptQuery whose SDK exposes cancelAsyncMessage. */
+class CancellingQuery extends ReceiptQuery {
+  readonly cancelled: string[] = [];
+  cancelResult = true;
+  async cancelAsyncMessage(uuid: string): Promise<boolean> { this.cancelled.push(uuid); return this.cancelResult; }
+}
+
+describe("Claude in-loop steering (inject mode)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const steerId = "00000000-0000-4000-8000-0000000005e1";
+  const capableInit = (overrides: Record<string, unknown> = {}) => ({ type: "system", subtype: "init", session_id: "s", claude_code_version: "2.1.345", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"], ...overrides });
+  const lifecycle = (state: string, uuid = steerId) => ({ type: "command_lifecycle", command_uuid: uuid, state, uuid: "00000000-0000-4000-8000-00000000ffff", session_id: "s" });
+  const result = (overrides: Record<string, unknown> = {}) => ({ type: "result", subtype: "success", is_error: false, session_id: "s", ...overrides });
+  const reply = (id: string, text: string) => ({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const flush = async () => { for (let index = 0; index < 5; index += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+  async function injecting(query: FakeQuery = new ReceiptQuery(), options: { steering?: "inject" | "interrupt"; init?: Record<string, unknown> } = { steering: "inject" }) {
+    const fake = fakeQueryFactory(query);
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => { diagnostics.push(entry); }, ...(options.steering ? { steering: options.steering } : {}) });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-inject-")) });
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) events.push(event); })();
+    const prompts = fake.prompts();
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000501", text: "Run the tests" });
+    await prompts.next();
+    query.push(options.init ?? capableInit());
+    await flush();
+    const completions = () => events.filter((event) => event.type === "turn.completed");
+    return { fake, query, adapter, events, prompts, turnId, diagnostics, completions };
+  }
+
+  it("records the Claude Code version and capabilities from system/init", () => {
+    const state = createClaudeNormalizationState();
+    normalizeClaudeMessage(capableInit(), state);
+    expect(state).toMatchObject({ claudeCodeVersion: "2.1.345", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"] });
+  });
+
+  it("gates on a version the contract supports", () => {
+    expect(compareVersions(claudeInjectSteeringSince, agentVersionContracts.claude.minimum)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("queues the steer with priority 'next', never interrupts, keeps approvals pending, and completes once when it folds", async () => {
+    const { fake, query, adapter, events, prompts, turnId, completions } = await injecting();
+    expect(fake.options().extraArgs).toEqual({ "replay-user-messages": null });
+    const canUseTool = fake.options().canUseTool!;
+    const approval = canUseTool("Write", { file_path: "notes.txt" }, { signal: new AbortController().signal, toolUseID: "tool-1", requestId: "approval-1" });
+    await vi.waitFor(() => expect(events.some((event) => event.type === "approval.requested")).toBe(true));
+
+    await expect(adapter.steer({ promptId: steerId, text: "Also lint" })).resolves.toEqual({ turnId });
+    const steer = await prompts.next();
+    expect(steer.value).toMatchObject({ type: "user", message: { role: "user", content: "Also lint" }, priority: "next", origin: { kind: "human" }, uuid: steerId, parent_tool_use_id: null });
+    expect(query.interrupts).toBe(0);
+    // Unlike interrupt-and-resend, the open approval is not withdrawn.
+    expect(events.filter((event) => event.type === "approval.resolved")).toEqual([]);
+    await adapter.resolveApproval("approval-1", "accept");
+    await expect(approval).resolves.toMatchObject({ behavior: "allow" });
+
+    query.push(lifecycle("queued"));
+    query.push(lifecycle("started"));
+    query.push({ type: "user", message: { role: "user", content: "Also lint" }, uuid: steerId, isReplay: true, session_id: "s", parent_tool_use_id: null });
+    query.push(reply("m1", "Tests pass; lint is clean."));
+    query.push(lifecycle("completed"));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([{ type: "turn.completed", threadId: expect.any(String), turnId, status: "completed" }]);
+    expect(events.find((event) => event.type === "agent.message.completed")).toMatchObject({ turnId, text: "Tests pass; lint is clean." });
+    await adapter.stop();
+  });
+
+  it("continues the turn across two results with one completion when the steer runs after the result", async () => {
+    const { query, adapter, events, turnId, completions } = await injecting();
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    query.push(reply("m1", "Tests pass."));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([]);
+    query.push(lifecycle("started"));
+    query.push(reply("m2", "Lint is clean."));
+    query.push(result());
+    query.push(lifecycle("completed"));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    expect(events.filter((event) => event.type === "agent.message.completed").map((event) => event.type === "agent.message.completed" && event.turnId)).toEqual([turnId, turnId]);
+    // The turn is over: a new prompt starts a new one.
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000502", text: "Next" })).resolves.toEqual({ turnId: expect.any(String) });
+    await adapter.stop();
+  });
+
+  it("releases a held completion after the safety timeout, and drops a steer that starts later", async () => {
+    const { query, adapter, events, turnId, diagnostics, completions } = await injecting();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    expect(diagnostics).toEqual([expect.objectContaining({ level: "notice", text: expect.stringMatching(/had not started/) })]);
+
+    query.push(lifecycle("started"));
+    query.push(reply("late", "Late run"));
+    query.push(result());
+    await flush();
+    expect(query.interrupts).toBe(1);
+    expect(completions()).toHaveLength(1);
+    expect(events.some((event) => event.type === "agent.message.completed" && event.text === "Late run")).toBe(false);
+    await adapter.stop();
+  });
+
+  it("interrupts a queued steer again when it starts without a cancel API, and reports one interrupted completion", async () => {
+    const query = new ReceiptQuery();
+    const { fake, adapter, events, turnId, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    await flush();
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    expect(query.interrupts).toBe(1);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([]);
+    // Claude Code starts the surviving steer at once; the adapter stops it again.
+    query.push(lifecycle("started"));
+    await flush();
+    expect(query.interrupts).toBe(2);
+    // The cancelled steer's run may not use tools before the interrupt lands.
+    const zombieTool = fake.options().canUseTool!("Write", { file_path: "zombie.txt" }, { signal: new AbortController().signal, toolUseID: "tool-z", requestId: "approval-z" });
+    await expect(zombieTool).resolves.toMatchObject({ behavior: "deny" });
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    query.push(reply("zombie", "Should not show"));
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "interrupted" })]);
+    expect(events.filter((event) => event.type === "agent.message.completed" || event.type === "agent.error")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("cancels a queued steer through the SDK's cancel API instead of interrupting twice", async () => {
+    const query = new CancellingQuery();
+    const { adapter, turnId, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    await flush();
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    expect(query.cancelled).toEqual([steerId]);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "interrupted" })]);
+    expect(query.interrupts).toBe(1);
+    await adapter.stop();
+  });
+
+  it("falls back to the re-interrupt when the cancel loses the race with Claude Code's queue", async () => {
+    const query = new CancellingQuery();
+    query.cancelResult = false;
+    const { adapter, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    query.push(lifecycle("started"));
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(query.interrupts).toBe(2);
+    expect(completions()).toEqual([expect.objectContaining({ status: "interrupted" })]);
+    await adapter.stop();
+  });
+
+  it.each([
+    ["the default mode", { }],
+    ["a Claude Code without interrupt receipts", { steering: "inject" as const, init: capableInit({ capabilities: ["msg_lifecycle_v1"] }) }],
+    ["a Claude Code without the command lifecycle", { steering: "inject" as const, init: capableInit({ capabilities: ["interrupt_receipt_v1"] }) }],
+    ["a Claude Code older than the validated floor", { steering: "inject" as const, init: capableInit({ claude_code_version: "2.1.238" }) }],
+  ])("interrupts and resends for %s", async (_name, options) => {
+    const { query, adapter, prompts, turnId, completions } = await injecting(new ReceiptQuery(), options);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    expect(query.interrupts).toBe(1);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    const resent = await prompts.next();
+    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" } });
+    expect(resent.value).not.toHaveProperty("priority");
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    await adapter.stop();
+  });
+
+  it("turns injection off when Claude Code does not acknowledge a steer", async () => {
+    const { query, adapter, prompts, diagnostics } = await injecting();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    await prompts.next();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(diagnostics).toEqual([expect.objectContaining({ level: "notice", text: expect.stringMatching(/did not acknowledge/) })]);
+    // Not resent: it is already queued. The next steer takes the interrupt path.
+    await adapter.steer({ promptId: "00000000-0000-4000-8000-0000000005e2", text: "And format" });
+    expect(query.interrupts).toBe(1);
     await adapter.stop();
   });
 });

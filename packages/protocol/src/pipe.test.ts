@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
 import {
+  canonicalRoomCode,
   closeCode,
   closeDisposition,
   closeReason,
@@ -10,6 +11,7 @@ import {
   type Disposition,
   fatalCloseReason,
   fatalKickCodes,
+  generateRoomCode,
   hostOutdatedMessage,
   isRoomGoneClose,
   kickControl,
@@ -20,6 +22,8 @@ import {
   reconnectKickCodes,
   relayOutdatedMessage,
   relayReaderInFlightBudgetBytes,
+  roomCodeAlphabet,
+  roomCodeFromBytes,
 } from "./pipe.js";
 import { HostChannel } from "./session.js";
 
@@ -315,5 +319,33 @@ describe("isRoomGoneClose", () => {
     expect(isRoomGoneClose(1001, "The relay is restarting")).toBe(false);
     expect(isRoomGoneClose(4008, "Rate limit exceeded")).toBe(false);
     expect(isRoomGoneClose(undefined, "")).toBe(false);
+  });
+});
+
+describe("room codes", () => {
+  it("use 32 unique symbols, so byte % 32 is unbiased", () => {
+    expect(new Set(roomCodeAlphabet).size).toBe(32);
+    expect(roomCodeAlphabet).toHaveLength(32);
+    expect(256 % roomCodeAlphabet.length).toBe(0);
+  });
+
+  it("are accepted by canonicalRoomCode for exactly the alphabet's symbols", () => {
+    for (const symbol of roomCodeAlphabet) expect(canonicalRoomCode(symbol.repeat(10))).toBe(`${symbol.repeat(5)}-${symbol.repeat(5)}`);
+    for (const symbol of ["I", "O", "0", "1"]) expect(canonicalRoomCode(`ABCD${symbol}FGHJK`)).toBeUndefined();
+  });
+
+  it("map bytes to symbols deterministically", () => {
+    expect(roomCodeFromBytes(new Uint8Array(10))).toBe("AAAAA-AAAAA");
+    expect(roomCodeFromBytes(new Uint8Array(10).fill(0xff))).toBe("99999-99999");
+    expect(roomCodeFromBytes(Uint8Array.from({ length: 10 }, (_, index) => index))).toBe("ABCDE-FGHJK");
+    expect(() => roomCodeFromBytes(new Uint8Array(9))).toThrow();
+    expect(() => roomCodeFromBytes(new Uint8Array(11))).toThrow();
+  });
+
+  it("are generated in canonical form", () => {
+    for (let index = 0; index < 1_000; index += 1) {
+      const code = generateRoomCode();
+      expect(canonicalRoomCode(code)).toBe(code);
+    }
   });
 });

@@ -1,4 +1,5 @@
 // Approvals and questions in the conversation, and the pill that jumps to one waiting off-screen.
+import type { ApprovalView } from "@multicode/protocol";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { elements, icon, markdownNode, node } from "./dom.js";
 import { plural } from "./format.js";
@@ -20,13 +21,10 @@ function decisionShell(item: WebviewTimelineItem, iconName: string, title: strin
 
 /** `expanded`: someone opened this item before, so a settled plan still shows its text. */
 export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
-  const approval: Partial<NonNullable<WebviewTimelineItem['approval']>> = item.approval || {};
+  const approval: Partial<ApprovalView> = item.approval || {};
   const pending = item.status === 'pending';
-  const command = typeof approval.command === 'string' && approval.command ? approval.command : '';
-  const isPlan = approval.toolName === 'ExitPlanMode';
-  const title = isPlan ? (pending ? 'Approve this plan?' : 'Plan')
-    : command ? (pending ? 'Run this command?' : 'Command')
-    : (approval.title || (agentName() + ' wants to continue'));
+  const command = approval.command || '', isPlan = approval.isPlan === true;
+  const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
   if (command) body.append(node('pre', 'decision-command', command));
   else if (approval.summary && approval.summary !== approval.title) body.append(node('div', 'decision-meta', approval.summary));

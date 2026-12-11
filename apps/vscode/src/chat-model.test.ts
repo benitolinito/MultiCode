@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentConfig, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import { approvalView, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: new Date(0).toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
@@ -451,6 +451,29 @@ describe("ChatModel", () => {
     // A send that fails after the approval was resolved elsewhere does not reopen it.
     model.approvalFailed(91, "relay closed");
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
+  });
+
+  it("reads approvals with the shared approvalView, as the CLI does", () => {
+    const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
+      { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["npm", "test"], cwd: " /repo " } },
+      { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } },
+      { type: "approval.requested", requestId: 3, approvalKind: "claude.tool.Write", details: { toolName: "Write", summary: "Write file: x", truncated: true } },
+    ];
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    for (const event of events) model.handle({ type: "agent.event", event });
+    const approvals = model.snapshot().timeline.filter((item) => item.kind === "approval");
+    expect(approvals[0]?.text).toBe("Command: npm test\nWorking directory: /repo");
+    expect(approvals.map((item) => item.approval)).toMatchObject([
+      { command: "npm test", isPlan: false, kind: "command" },
+      { plan: "1. Fix", isPlan: true, kind: "plan" },
+      { summary: "Write file: x", isPlan: false, kind: "file-change", truncated: true },
+    ]);
+    for (const [index, event] of events.entries()) {
+      const view = approvalView(event);
+      expect(approvals[index]?.approval).toMatchObject({ isPlan: view.isPlan, kind: view.kind, ...(view.command ? { command: view.command } : {}), ...(view.plan ? { plan: view.plan } : {}) });
+    }
   });
 
   it("stops showing a turn as running when the agent exits mid-turn", () => {

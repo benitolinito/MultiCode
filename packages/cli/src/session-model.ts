@@ -1,4 +1,6 @@
 import {
+  approvalOutcome,
+  approvalView,
   canCompactAgent,
   canonicalRoomCode,
   promptCount,
@@ -304,14 +306,15 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     case "tool.completed":
       return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
     case "approval.requested": {
-      const approval = approvalFrom(event, state.agent?.displayName ?? "The agent");
+      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated: _truncated, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
+      const approval: PendingApproval = { ...view, title: heading };
       return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
     }
     case "approval.resolved": {
       const approval = state.approvals.find((item) => item.requestId === event.requestId);
-      const subject = approval?.command ?? approval?.summary ?? approval?.title ?? "Request";
-      const outcome = event.decision === "accept" ? "approved" : event.decision === "cancel" ? "stopped" : "denied";
-      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text: approval?.isPlan ? "Plan" : subject });
+      // The TUI has no 'expired' state yet (client-settle-backstop adds it), so a withdrawn request still reads as stopped.
+      const outcome = ({ approved: "approved", denied: "denied", stopped: "stopped", expired: "stopped" } as const)[approvalOutcome(event).outcome];
+      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text: approval?.isPlan ? "Plan" : approval?.command ?? approval?.summary ?? approval?.title ?? "Request" });
     }
     case "input.requested":
       return { ...state, questions: [...state.questions.filter((item) => item.requestId !== event.requestId), { requestId: event.requestId, questions: event.questions }] };
@@ -386,22 +389,6 @@ export function filesFromPatch(text: string): WorkspaceDiffFile[] {
     else if (line.startsWith("-")) current.deletions += 1;
   }
   return files;
-}
-
-function approvalFrom(event: Extract<AgentEvent, { type: "approval.requested" }>, agentName: string): PendingApproval {
-  const details = event.details;
-  const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
-  const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
-  const toolName = text(details.toolName);
-  const rawCommand = Array.isArray(details.command) ? details.command.filter((part) => typeof part === "string").join(" ") : details.command;
-  const command = text(rawCommand) ?? (toolName === "Bash" ? text(input?.command) : undefined);
-  const isPlan = toolName === "ExitPlanMode";
-  const plan = isPlan ? text(input?.plan) : undefined;
-  const title = isPlan ? "Approve this plan?" : command ? "Run this command?" : text(details.title) ?? `${agentName} wants to continue`;
-  const summary = command ? undefined : text(details.summary);
-  const cwd = text(details.cwd);
-  const reason = text(details.reason) ?? text(details.description);
-  return { requestId: event.requestId, title, isPlan, ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(summary && summary !== title ? { summary } : {}), ...(reason ? { reason } : {}), ...(plan ? { plan } : {}) };
 }
 
 /** Codex runs commands through a login shell; show the command itself. */

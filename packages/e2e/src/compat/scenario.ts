@@ -480,7 +480,7 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
 
   // A diff, a preview, and a checkpoint Bob downloads and acknowledges.
   host.publishWorkspaceDiff({ revision: "rev-1", text: "diff --git a/notes.md b/notes.md\n+# Notes\n", truncated: false, createdAt: new Date().toISOString(), additions: 1, deletions: 0, files: [{ path: "notes.md", additions: 1, deletions: 0 }] });
-  host.publishCollaborationEvent({ id: "preview-1", kind: "agent.preview", payload: "c2VhbGVk", sequence: 1, committedAt: new Date().toISOString(), actorId: "host", transactionId: "tx-1", partIndex: 0, partCount: 1 });
+  host.publishCollaborationEvent({ id: "preview-1", kind: "agent.preview", payload: "c2VhbGVk", sequence: 1, committedAt: new Date().toISOString(), actorId: "host" });
   host.publishWorkspaceCheckpoint(checkpoint);
   await tick();
   await bob.send({ type: "workspace.checkpoint.request", sequence: checkpoint.sequence });

@@ -1,5 +1,5 @@
 import chalk, { chalkStderr } from "chalk";
-import { canonicalRoomCode, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { approvalText, approvalView, canonicalRoomCode, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -90,6 +90,7 @@ function writeAgentEvent(event: AgentEvent): void {
       break;
     case "approval.requested":
       console.error(`\n${err.warning(`${err.label("Approval required on the host")} ${err.muted(`(${event.approvalKind}, request ${event.requestId})`)}`)}`);
+      for (const line of approvalText(approvalView(event)).split("\n")) console.error(`  ${line}`);
       console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel, or grant a participant reviewer capability.`));
       break;
     case "approval.resolved":

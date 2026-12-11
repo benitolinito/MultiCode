@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionStatusEvent } from "@multicode/protocol";
-import { adapterFor, agentPolicyOptions, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { adapterFor, agentPolicyOptions, claudeSteering, claudeSteeringVariable, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
 
@@ -49,6 +49,47 @@ describe.skipIf(process.platform === "win32")("adapterFor", () => {
     expect(lines.filter((line) => line.endsWith("] error: failed to load config.toml"))).toHaveLength(2);
     expect(lines.some((line) => line.includes("Sandbox partial: Codex did not start with MultiCode's permission profile"))).toBe(true);
     await adapter.stop();
+  });
+});
+
+describe("claudeSteering", () => {
+  it("injects only when the host opts in, and otherwise interrupts and resends", () => {
+    expect(claudeSteering({})).toBe("interrupt");
+    expect(claudeSteering({ [claudeSteeringVariable]: "inject" })).toBe("inject");
+    expect(claudeSteering({ [claudeSteeringVariable]: " Inject " })).toBe("inject");
+    expect(claudeSteering({ [claudeSteeringVariable]: "interrupt" })).toBe("interrupt");
+    expect(claudeSteering({ [claudeSteeringVariable]: "yes" })).toBe("interrupt");
+  });
+
+  describe.skipIf(process.platform === "win32")("adapterFor", () => {
+    const previous = process.env[claudeSteeringVariable];
+    afterEach(() => {
+      if (previous === undefined) delete process.env[claudeSteeringVariable];
+      else process.env[claudeSteeringVariable] = previous;
+    });
+
+    /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
+    async function claudeArguments(): Promise<string> {
+      const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
+      process.env.HOME = home;
+      const executable = path.join(home, "claude");
+      await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
+      await chmod(executable, 0o755);
+      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key" });
+      await expect(adapter.start({ cwd: home })).rejects.toThrow();
+      await adapter.stop();
+      return readFile(path.join(home, "arguments"), "utf8");
+    }
+
+    it("passes MULTICODE_CLAUDE_STEERING=inject to the Claude adapter", async () => {
+      process.env[claudeSteeringVariable] = "inject";
+      expect(await claudeArguments()).toContain("--replay-user-messages");
+    });
+
+    it("leaves Claude's arguments as before by default", async () => {
+      delete process.env[claudeSteeringVariable];
+      expect(await claudeArguments()).not.toContain("--replay-user-messages");
+    });
   });
 });
 

@@ -3,6 +3,7 @@ import { userInfo } from "node:os";
 import { Command } from "commander";
 import { claudePermissionMode } from "@multicode/agent-adapters";
 import { type GrantableCapability, productVersion } from "@multicode/protocol";
+import { relayDefaults } from "@multicode/protocol/limits";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
@@ -167,9 +168,9 @@ relay
   .description("Serve authenticated rooms for remote hosts and participants")
   .option("--host <address>", "address to listen on", process.env.MULTICODE_RELAY_HOST ?? "127.0.0.1")
   .option("--port <port>", "port to listen on", process.env.MULTICODE_RELAY_PORT ?? "7337")
-  .option("--max-rooms <count>", "maximum concurrent rooms", process.env.MULTICODE_MAX_ROOMS ?? "100")
-  .option("--rooms-per-ip <count>", "maximum active rooms per originating IP", process.env.MULTICODE_ROOMS_PER_IP ?? "5")
-  .option("--max-participants-per-room <count>", "maximum participants per room, including the host", process.env.MULTICODE_MAX_PARTICIPANTS_PER_ROOM ?? "32")
+  .option("--max-rooms <count>", "maximum concurrent rooms", process.env.MULTICODE_MAX_ROOMS ?? String(relayDefaults.maxRooms))
+  .option("--rooms-per-ip <count>", "maximum active rooms per originating IP", process.env.MULTICODE_ROOMS_PER_IP ?? String(relayDefaults.maxRoomsPerIp))
+  .option("--max-participants-per-room <count>", "maximum participants per room, not counting the host", process.env.MULTICODE_MAX_PARTICIPANTS_PER_ROOM ?? String(relayDefaults.maxParticipantsPerRoom))
   .action(serveRelay);
 
 const shouldLaunchInteractiveUi = process.argv.length === 2

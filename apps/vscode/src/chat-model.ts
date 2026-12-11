@@ -1,4 +1,4 @@
-import { canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalText, approvalView, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 import type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
@@ -448,20 +448,18 @@ export class ChatModel {
     this.timeline.splice(insertionIndex, 0, item);
   }
 
-  approvalSubmitting(requestId: string | number): void {
-    const item = this.find(`approval:${requestId}`);
-    if (item) item.status = "resolving";
-  }
+  approvalSubmitting(requestId: string | number): void { this.decisionSending("approval", requestId); }
+  approvalFailed(requestId: string | number, message: string): void { this.decisionSending("approval", requestId, message); }
+  inputSubmitting(requestId: string): void { this.decisionSending("input", requestId); }
+  inputFailed(requestId: string, message: string): void { this.decisionSending("input", requestId, message); }
 
-  approvalFailed(requestId: string | number, message: string): void {
-    const item = this.find(`approval:${requestId}`);
-    // It may have been resolved elsewhere while this submit was in flight.
+  /** Marks a decision as being sent, or, given the error, as pending again (unless it was resolved elsewhere meanwhile). */
+  private decisionSending(kind: "approval" | "input", requestId: string | number, failure?: string): void {
+    const item = this.find(`${kind}:${requestId}`);
+    if (failure === undefined) { if (item) item.status = "resolving"; return; }
     if (item?.status === "resolving") item.status = "pending";
-    this.add("error", `Approval ${requestId} was not sent: ${message}`, "Approval");
+    this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
-
-  inputSubmitting(requestId: string): void { const item = this.find(`input:${requestId}`); if (item) item.status = "resolving"; }
-  inputFailed(requestId: string, message: string): void { const item = this.find(`input:${requestId}`); if (item?.status === "resolving") item.status = "pending"; this.add("error", `Input ${requestId} was not sent: ${message}`, "Input"); }
 
   private handleAgent(event: AgentEvent): void {
     const agentName = this.agentConfig?.displayName ?? "Agent";
@@ -529,13 +527,7 @@ export class ChatModel {
         this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
         break;
       }
-      case "approval.requested":
-        this.upsert(`approval:${event.requestId}`, "approval", this.approvalText(event), "Approval required", "pending", {
-          requestId: event.requestId,
-          approvalKind: event.approvalKind,
-          ...this.approvalDetails(event),
-        });
-        break;
+      case "approval.requested": { const view = approvalView(event, this.agentConfig?.displayName || "the agent"); this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view); break; }
       case "approval.resolved": {
         const current = this.find(`approval:${event.requestId}`);
         const status = event.decision === "accept" ? "approved" : event.decision === "decline" ? "declined" : "cancelled";
@@ -663,42 +655,6 @@ export class ChatModel {
 
   private find(id: string): TimelineItem | undefined {
     return this.timeline.find((item) => item.id === id);
-  }
-
-  private approvalText(event: Extract<AgentEvent, { type: "approval.requested" }>): string {
-    const { command, cwd, reason, title, summary } = this.approvalDetails(event);
-    return [title, command ? `Command: ${command}` : summary, cwd ? `Working directory: ${cwd}` : undefined, reason, !title && !command && !summary && !cwd && !reason ? event.approvalKind : undefined].filter(Boolean).join("\n");
-  }
-
-  private approvalDetails(event: Extract<AgentEvent, { type: "approval.requested" }>): {
-    command?: string;
-    cwd?: string;
-    reason?: string;
-    title?: string;
-    summary?: string;
-    toolName?: string;
-    plan?: string;
-  } {
-    const details = event.details;
-    const textValue = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
-    const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
-    const toolName = textValue(details.toolName);
-    // Claude reports shell commands inside the tool input rather than as a top-level field.
-    const command = textValue(details.command) ?? (toolName === "Bash" ? textValue(input?.command) : undefined);
-    const cwd = textValue(details.cwd);
-    const reason = textValue(details.reason) ?? textValue(details.description);
-    const title = textValue(details.title);
-    const summary = command ? undefined : textValue(details.summary);
-    const plan = toolName === "ExitPlanMode" ? textValue(input?.plan) : undefined;
-    return {
-      ...(command ? { command } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(reason ? { reason } : {}),
-      ...(title ? { title } : {}),
-      ...(summary ? { summary } : {}),
-      ...(toolName ? { toolName } : {}),
-      ...(plan ? { plan } : {}),
-    };
   }
 
   private upsert(id: string, kind: TimelineKind, text: string, title?: string, status?: string, approval?: TimelineItem["approval"], metadata?: TimelineMetadata): void {

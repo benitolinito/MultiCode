@@ -1,4 +1,4 @@
-import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
+import { decisionKey, trackDecisions, type AgentEvent, type DecisionKey, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 
 /** Roughly what a late joiner is sent, in UTF-8 bytes: small enough for the relay's per-socket buffer. */
 export const defaultTranscriptBytes = 1_500_000;
@@ -57,7 +57,7 @@ export class RoomTranscript {
   private seq = 0;
   /** The highest `seq` dropped for space, so a replay that reaches back past it says so. */
   private droppedThrough = 0;
-  private readonly openDecisions = new Set<string>();
+  private readonly openDecisions = new Map<DecisionKey, true>();
   /** Turns that started and haven't completed, so a restarted host can tell they were cut short. */
   private readonly openTurns = new Set<string>();
 
@@ -195,12 +195,7 @@ export class RoomTranscript {
     if (event.type === "turn.started") this.openTurns.add(event.turnId);
     else if (event.type === "turn.completed") this.openTurns.delete(event.turnId);
     else if (event.type === "agent.exited") this.openTurns.clear();
-    if (event.type === "approval.requested") this.openDecisions.add(`a:${String(event.requestId)}`);
-    else if (event.type === "approval.resolved") this.openDecisions.delete(`a:${String(event.requestId)}`);
-    else if (event.type === "input.requested") this.openDecisions.add(`i:${event.requestId}`);
-    else if (event.type === "input.answered" || event.type === "input.cancelled") this.openDecisions.delete(`i:${event.requestId}`);
-    // A turn that ends (stopped, steered, failed) takes its unanswered requests with it.
-    else if (event.type === "turn.completed" || event.type === "agent.exited") this.openDecisions.clear();
+    trackDecisions(this.openDecisions, event, () => true);
   }
 
   /** A decision still waiting on someone, or the start of a turn still running. */
@@ -208,8 +203,7 @@ export class RoomTranscript {
     if (entry.message.type !== "agent.event") return false;
     const event = entry.message.event;
     if (event.type === "turn.started") return this.openTurns.has(event.turnId);
-    if (event.type === "approval.requested") return this.openDecisions.has(`a:${String(event.requestId)}`);
-    if (event.type === "input.requested") return this.openDecisions.has(`i:${event.requestId}`);
+    if (event.type === "approval.requested" || event.type === "input.requested") return this.openDecisions.has(decisionKey(event));
     return false;
   }
 

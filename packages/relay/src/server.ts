@@ -8,6 +8,7 @@ import {
   closeReason,
   decodePipeData,
   encodePipeData,
+  generateRoomCode,
   kickDisposition,
   maxPipeFrameBytes,
   maxSealedPayloadBytes,
@@ -19,7 +20,7 @@ import {
   type RelayControl,
 } from "@multicode/protocol";
 import WebSocket, { WebSocketServer } from "ws";
-import { TokenBucket } from "./rate-limit.js";
+import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 
 /**
  * The MultiCode relay: a pipe between a host and the people in its room.
@@ -31,16 +32,13 @@ import { TokenBucket } from "./rate-limit.js";
  * limits, frame size, per-connection rate limits, and backpressure.
  */
 
-/** Long enough to close a laptop lid or change networks without ending the room for everyone. */
-export const defaultHostResumeWindowMs = 10 * 60_000;
-
 export interface RelayServerOptions {
   maxRooms?: number;
   maxRoomsPerIp?: number;
   /** Connections per room, not counting the host. */
   maxParticipantsPerRoom?: number;
   authenticationTimeoutMs?: number;
-  /** How long a room survives its host dropping before it closes. */
+  /** How long a room survives its host dropping before it closes; the default is long enough to close a laptop lid or change networks. */
   hostResumeWindowMs?: number;
   logger?: RelayLogger;
 }
@@ -56,13 +54,6 @@ const defaultLogger: RelayLogger = (level, event, details) => {
 };
 
 const maxSocketBufferedBytes = 4 * 1024 * 1024;
-const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-function generateRoomCode(): string {
-  const raw = [...randomBytes(10)].map((value) => roomCodeAlphabet[value % roomCodeAlphabet.length]).join("");
-  return `${raw.slice(0, 5)}-${raw.slice(5)}`;
-}
-
 function originatingIp(request: IncomingMessage): string {
   const cloudflareIp = request.headers["cf-connecting-ip"];
   const forwardedIp = request.headers["x-forwarded-for"];
@@ -116,7 +107,7 @@ class PipeRoom {
   private hostSocket: WebSocket | undefined;
   private hostAwayTimer: ReturnType<typeof setTimeout> | undefined;
   private hostAwayUntil = 0;
-  private hostBytes = new TokenBucket({ capacity: 96 * 1024 * 1024, refillPerSecond: 16 * 1024 * 1024 });
+  private hostBytes = new TokenBucket(relayLimits.hostBytes);
   private closed = false;
 
   constructor(
@@ -148,8 +139,8 @@ class PipeRoom {
     const conn = this.nextConnection++;
     const connection: Connection = {
       socket,
-      frames: new TokenBucket({ capacity: 200, refillPerSecond: 50 }),
-      bytes: new TokenBucket({ capacity: 2 * 1024 * 1024, refillPerSecond: 512 * 1024 }),
+      frames: new TokenBucket(relayLimits.participantFrames),
+      bytes: new TokenBucket(relayLimits.participantBytes),
     };
     this.connections.set(conn, connection);
     socket.on("message", (data, isBinary) => this.guarded(() => {
@@ -269,11 +260,11 @@ export class RelayServer {
   private readonly log: RelayLogger;
 
   constructor(private readonly options: RelayServerOptions = {}) {
-    this.maxRooms = options.maxRooms ?? 100;
-    this.maxRoomsPerIp = options.maxRoomsPerIp ?? 5;
-    this.maxParticipantsPerRoom = Math.max(1, options.maxParticipantsPerRoom ?? 32);
+    this.maxRooms = options.maxRooms ?? relayDefaults.maxRooms;
+    this.maxRoomsPerIp = options.maxRoomsPerIp ?? relayDefaults.maxRoomsPerIp;
+    this.maxParticipantsPerRoom = Math.max(1, options.maxParticipantsPerRoom ?? relayDefaults.maxParticipantsPerRoom);
     this.authenticationTimeoutMs = options.authenticationTimeoutMs ?? 5_000;
-    this.hostResumeWindowMs = options.hostResumeWindowMs ?? defaultHostResumeWindowMs;
+    this.hostResumeWindowMs = options.hostResumeWindowMs ?? relayDefaults.hostResumeWindowMs;
     this.log = options.logger ?? defaultLogger;
   }
 

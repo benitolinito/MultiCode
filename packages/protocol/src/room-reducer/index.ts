@@ -4,7 +4,7 @@
  * session model and VS Code's chat model.
  *
  * It must stay browser-safe: values come only from this folder and the pure
- * protocol modules (agent-config, reasoning); `../index.js` is imported as
+ * protocol modules (agent-config, approval-view, reasoning); `../index.js` is imported as
  * types only, because the main entry pulls in zod and node:crypto.
  * apps/vscode/src/protocol-browser-bundle.test.ts bundles it for the browser
  * to prove that.
@@ -31,4 +31,5 @@
 export { createRoomView, hostingView, reduceRoom } from "./reduce.js";
 export type { LocalRole, OpenStream, PendingApproval, PendingQuestion, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 export { canCompactAgent } from "../agent-config.js";
+export { approvalOutcome, approvalText, approvalView, decisionKey, decisionTransition, trackDecisions, type ApprovalKind, type ApprovalView, type DecisionKey } from "../approval-view.js";
 export { reasoningHeadline } from "../reasoning.js";

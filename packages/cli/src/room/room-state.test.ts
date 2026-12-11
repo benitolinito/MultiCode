@@ -105,6 +105,8 @@ describe("RoomStateStore", () => {
     expect((await store.load(workspace, 5_000 + resumableForMs)).status).toBe("ok");
     expect(await store.load(workspace, 5_001 + resumableForMs)).toEqual({ status: "expired" });
     await expect(readFile(file)).rejects.toThrow();
+    // The relays' 10-minute away window plus a minute's margin; saved rooms depend on it.
+    expect(resumableForMs).toBe(660_000);
   });
 
   it("deletes a room when it ends, and prunes rooms nobody resumed", async () => {

@@ -20,3 +20,6 @@ apps/vscode/release-notes.md
 
 # tsc output for packages that keep it outside dist/ (e.g. apps/vscode/out)
 out/
+
+# VS Code downloads for the activation e2e (apps/vscode/e2e/run.mjs)
+apps/vscode/.vscode-test/

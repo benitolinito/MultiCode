@@ -42,13 +42,21 @@ export function InteractiveCli({
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
   const [suggestion, setSuggestion] = useState(0);
   const [approvalChoice, setApprovalChoice] = useState(0);
-  const [question, setQuestion] = useState<QuestionProgress>(freshProgress);
+  // Progress is keyed by the question's request, so a new question starts fresh in the same render
+  // that shows it. Resetting in an effect instead dropped keys pressed before the effect ran.
+  const [questionState, setQuestionState] = useState<{ requestId?: string | undefined; progress: QuestionProgress }>({ progress: freshProgress });
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const sentDecisions = useRef(new Set<string>());
   const leaveArmedAt = useRef(0);
 
   const approval = session.approvals[0];
   const pendingQuestion = approval ? undefined : session.questions[0];
+  const questionId = pendingQuestion?.requestId;
+  const question = questionState.requestId === questionId ? questionState.progress : freshProgress;
+  const setQuestion = (next: QuestionProgress | ((current: QuestionProgress) => QuestionProgress)): void => setQuestionState((state) => {
+    const current = state.requestId === questionId ? state.progress : freshProgress;
+    return { requestId: questionId, progress: typeof next === "function" ? next(current) : next };
+  });
   const canApprove = can(session, "reviewer");
   const canPrompt = can(session, "prompter");
   const working = Boolean(session.activePrompt || session.tools.length || session.streaming.length || session.thinking);
@@ -59,7 +67,6 @@ export function InteractiveCli({
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
   useEffect(() => { setApprovalChoice(0); }, [approval?.requestId]);
-  useEffect(() => { setQuestion(freshProgress); }, [pendingQuestion?.requestId]);
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
     if (!notice) return;

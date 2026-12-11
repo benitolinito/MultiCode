@@ -2,6 +2,7 @@ import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { HostControlClient, sessionEndpoint } from "@multicode/session-core";
 import { parseApprovalRequestId, type AgentInputAnswers, type GrantableCapability } from "@multicode/protocol";
+// The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
 import { RelayServer } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
 import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";

@@ -151,18 +151,32 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   if (provider !== "claude") {
     return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
-  return createAgentAdapter({
-    provider,
+  const steering = claudeSteering();
+  if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
+  // Built directly rather than through createAgentAdapter, whose `claude` options do not carry `steering`.
+  return new ClaudeAgentAdapter({
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
     onDiagnostic,
     policy,
-    claude: {
-      permissionMode: claudePermissionMode(options.claudeMode),
-      ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
-      ...(resumeSessionId ? { resumeSessionId } : {}),
-    },
+    permissionMode: claudePermissionMode(options.claudeMode),
+    ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+    steering,
   });
+}
+
+/** Opts the host into Claude in-loop steering while it is dogfooded. There is no UI for it. */
+export const claudeSteeringVariable = "MULTICODE_CLAUDE_STEERING";
+
+/**
+ * How Claude steers reach a running turn: `inject` (priority 'next', folded
+ * into the turn when the running Claude Code passes the adapter's capability
+ * and version gate) only when the variable says so; otherwise the default
+ * interrupt-and-resend.
+ */
+export function claudeSteering(environment: NodeJS.ProcessEnv = process.env): "inject" | "interrupt" {
+  return environment[claudeSteeringVariable]?.trim().toLowerCase() === "inject" ? "inject" : "interrupt";
 }
 
 /** Records a started conversation so `--resume` can continue it. */

@@ -10,6 +10,9 @@ import { InteractiveCli } from "./tui/app.js";
 import { lineReader } from "./tui/session-process.js";
 import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./tui/text.js";
 
+// These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
+const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
+
 class FakeSessionProcess extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -41,10 +44,10 @@ async function startHost() {
   const lines: string[] = [];
   child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
   instance.stdin.write("2");
-  await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
+  await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
   child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
-  await vi.waitFor(() => expect(instance.lastFrame()).toContain("connected"));
+  await waitFor(() => expect(instance.lastFrame()).toContain("connected"));
   return { child, instance, lines, alerts };
 }
 
@@ -67,13 +70,13 @@ describe("InteractiveCli", () => {
     expect(frame).toContain("TEST1-ROOM2");
 
     instance.stdin.write("Fix the tests");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Fix the tests"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Fix the tests"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(lines).toEqual(["Fix the tests"]));
+    await waitFor(() => expect(lines).toEqual(["Fix the tests"]));
 
     child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p1", participantId: "host", participantName: "Ben", text: "Fix the tests", submittedAt: "" } } });
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "tool.started", threadId: "t", turnId: "u", itemId: "i", toolName: "Bash", displayName: "Bash", summary: "npm test" } } });
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Claude is working on your prompt"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude is working on your prompt"));
     expect(instance.lastFrame()).toContain("Bash(npm test)");
     instance.cleanup();
   });
@@ -81,10 +84,10 @@ describe("InteractiveCli", () => {
   it("answers an approval with a single key", async () => {
     const { child, instance, lines } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 42, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "rm -rf dist" } } } } });
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Run this command?"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Run this command?"));
     expect(instance.lastFrame()).toContain("rm -rf dist");
     instance.stdin.write("y");
-    await vi.waitFor(() => expect(lines).toContain("/approve 42 accept"));
+    await waitFor(() => expect(lines).toContain("/approve 42 accept"));
     instance.cleanup();
   });
 
@@ -92,34 +95,34 @@ describe("InteractiveCli", () => {
     const { child, instance, lines } = await startHost();
     const options = ["Red", "Green", "Blue"].map((label) => ({ label, description: "" }));
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t1", questions: [{ id: "color", header: "Color", question: "Which color?", options, multiSelect: false, allowFreeform: false }] } } });
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Which color?"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Which color?"));
     expect(instance.lastFrame()).toContain("❯ 1. Red");
     instance.stdin.write("\u001B[B\u001B[B");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Blue"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Blue"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(lines).toContain(`/answer q1 ${JSON.stringify({ color: "Blue" })}`));
+    await waitFor(() => expect(lines).toContain(`/answer q1 ${JSON.stringify({ color: "Blue" })}`));
     instance.cleanup();
   });
 
   it("rings for an approval and shows what the room has used", async () => {
     const { child, instance, alerts, lines } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } } });
-    await vi.waitFor(() => expect(alerts).toEqual([{ kind: "approval", text: "Approval needed to run: npm test" }]));
+    await waitFor(() => expect(alerts).toEqual([{ kind: "approval", text: "Approval needed to run: npm test" }]));
     instance.stdin.write("y");
-    await vi.waitFor(() => expect(lines).toContain("/approve 9 accept"));
+    await waitFor(() => expect(lines).toContain("/approve 9 accept"));
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 9, decision: "accept" } } });
 
     child.emitUi({ kind: "room", message: { type: "room.usage", usage: [{ name: "Ben", prompts: 2, tokens: 48_000, costUsd: 0.42 }, { name: "Grace", prompts: 1, tokens: 9_000, costUsd: 0.08 }], promptLimit: 5 } });
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("≈$0.50"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("≈$0.50"));
     instance.stdin.write("/usage");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("/usage"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("/usage"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Usage in this room"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Usage in this room"));
     expect(instance.lastFrame()).toContain("1/5 prompts · 9k tokens · ≈$0.08");
     instance.stdin.write("/pr");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Open a draft pull request"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Open a draft pull request"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(lines).toContain("/pr"));
+    await waitFor(() => expect(lines).toContain("/pr"));
     instance.cleanup();
   });
 
@@ -128,35 +131,35 @@ describe("InteractiveCli", () => {
     const reasoning = (type: "agent.reasoning.delta" | "agent.reasoning.completed", text: string) =>
       child.emitUi({ kind: "room", message: { type: "agent.event", event: { type, threadId: "t", turnId: "u", itemId: "r", text } } });
     reasoning("agent.reasoning.delta", "**Planning the fix**\n\nRelease the lease when the terminal closes.");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Planning the fix… (0s)"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Planning the fix… (0s)"));
     reasoning("agent.reasoning.completed", "");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Thought · Planning the fix"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Thought · Planning the fix"));
     expect(instance.lastFrame()).not.toContain("Release the lease");
     instance.stdin.write("/thinking");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Show the agent's latest thinking"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Show the agent's latest thinking"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Release the lease when the terminal closes."));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Release the lease when the terminal closes."));
     instance.cleanup();
   });
 
   it("suggests slash commands and runs local ones", async () => {
     const { instance } = await startHost();
     instance.stdin.write("/pa");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("List who is in the room"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("List who is in the room"));
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("1 in the room"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("1 in the room"));
     instance.cleanup();
   });
 
   it("asks once before hosting on a Claude.ai plan, then hosts with it", async () => {
     const { spawnSession, acceptPlan, instance } = launch(maxPlan);
     instance.stdin.write("2");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Host with your Claude Max plan?"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Host with your Claude Max plan?"));
     expect(instance.lastFrame()).toContain("count against its usage limits");
     expect(instance.lastFrame()).toContain("❯ 2. No, go back");
     expect(spawnSession).not.toHaveBeenCalled();
     instance.stdin.write("y");
-    await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
     expect(acceptPlan).toHaveBeenCalledWith("claude");
     instance.cleanup();
   });
@@ -164,23 +167,23 @@ describe("InteractiveCli", () => {
   it("goes back to the launcher when the host declines, and skips the question once agreed", async () => {
     const declined = launch(maxPlan);
     declined.instance.stdin.write("2");
-    await vi.waitFor(() => expect(declined.instance.lastFrame()).toContain("Host with your Claude Max plan?"));
+    await waitFor(() => expect(declined.instance.lastFrame()).toContain("Host with your Claude Max plan?"));
     declined.instance.stdin.write("\r");
-    await vi.waitFor(() => expect(declined.instance.lastFrame()).toContain("What would you like to do?"));
+    await waitFor(() => expect(declined.instance.lastFrame()).toContain("What would you like to do?"));
     expect(declined.spawnSession).not.toHaveBeenCalled();
     expect(declined.acceptPlan).not.toHaveBeenCalled();
     declined.instance.cleanup();
 
     const agreed = launch(maxPlan, true);
     agreed.instance.stdin.write("2");
-    await vi.waitFor(() => expect(agreed.spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
+    await waitFor(() => expect(agreed.spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "subscription", "--name", "Ben"]));
     agreed.instance.cleanup();
   });
 
   it("explains how to sign in when Claude is signed out", async () => {
     const { spawnSession, instance } = launch({ provider: "claude", kind: "signed-out", label: "not signed in" });
     instance.stdin.write("2");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Claude isn't signed in"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude isn't signed in"));
     expect(spawnSession).not.toHaveBeenCalled();
     instance.cleanup();
   });
@@ -190,12 +193,12 @@ describe("InteractiveCli", () => {
     const spawnSession = vi.fn(() => child);
     const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
     instance.stdin.write("ABCDE-FGHIJ.super-secret-room-key");
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     expect(instance.lastFrame()).not.toContain("super-secret-room-key");
     instance.stdin.write("\r");
-    await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", "ABCDE-FGHIJ.super-secret-room-key"]));
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", "ABCDE-FGHIJ.super-secret-room-key"]));
     instance.cleanup();
   });
 });

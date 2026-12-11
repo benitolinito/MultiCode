@@ -30,9 +30,12 @@ describe("room alerts", () => {
   });
 
   it("alerts reviewers about approvals and the author about their prompt", () => {
-    const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { input: { command: "npm test" } } } };
+    const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } };
     expect(roomAlert(approval, context())).toBeUndefined();
     expect(roomAlert(approval, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
+    // Codex's legacy array command reads the same as everywhere else (approvalView).
+    const arrayCommand = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 2, approvalKind: "execCommandApproval", details: { command: ["npm", "test"] } } };
+    expect(roomAlert(arrayCommand, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
 
     expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it") }, context(), now)).toMatchObject({ kind: "prompt-started" });
     expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it", "2026-12-07T12:00:59.000Z") }, context(), now)).toBeUndefined();

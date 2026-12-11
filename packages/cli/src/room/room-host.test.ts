@@ -284,6 +284,31 @@ describe("RoomHost over the relay", () => {
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
   });
 
+  it("accepts an answer only while decisionTransition keeps the request open: a turn end closes it", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code, calls } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const grace = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code } });
+    await grace.welcome;
+    const ask = (requestId: number) => ({ type: "approval.requested" as const, requestId, approvalKind: "command", details: { command: ["npm", "test"] } });
+    const question = { type: "input.requested" as const, requestId: "q", toolUseId: "tool", questions: [{ id: "c", header: "", question: "Color?", options: [], multiSelect: false, allowFreeform: true }] };
+
+    room.publishAgentEvent({ type: "turn.started", threadId: "th", turnId: "t1" });
+    room.publishAgentEvent(ask(8));
+    grace.send({ type: "approval.resolve", requestId: 8, decision: "accept", digest: decisionDigest(ask(8)) });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 8, decision: "accept" }]));
+
+    room.publishAgentEvent(ask(9));
+    room.publishAgentEvent(question);
+    room.publishAgentEvent({ type: "turn.completed", threadId: "th", turnId: "t1", status: "interrupted" });
+    grace.send({ type: "approval.resolve", requestId: 9, decision: "accept", digest: decisionDigest(ask(9)) });
+    expect((await grace.next("room.error")).message).toMatch(/no longer open/);
+    grace.send({ type: "input.resolve", requestId: "q", answers: { c: "blue" }, digest: decisionDigest(question) });
+    expect((await grace.next("room.error")).message).toMatch(/no longer open/);
+    expect(calls.approvals).toEqual([{ requestId: 8, decision: "accept" }]);
+    expect(calls.inputs).toEqual([]);
+  });
+
   it("welcomes a newcomer even when the room's diff, preview, and queue are too large for one frame", async () => {
     const { room, join } = await setUp();
     room.publishWorkspaceDiff({ revision: "turn-1", text: "x".repeat(96_000), truncated: true, createdAt: new Date(0).toISOString(), additions: 1, deletions: 0, files: [] });

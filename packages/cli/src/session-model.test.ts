@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import { approvalView, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, shellCommand, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
@@ -99,6 +99,26 @@ describe("session model", () => {
     state = agent(state, { type: "approval.resolved", requestId: 7, decision: "decline" });
     expect(state.approvals).toEqual([]);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
+  });
+
+  it("reads approvals with the shared approvalView, shell-quoting an array command", () => {
+    const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
+      { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["bash", "-lc", "rm -rf x; ls"], cwd: " /repo " } },
+      { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } },
+      { type: "approval.requested", requestId: 3, approvalKind: "item/fileChange/requestApproval", details: { title: "Edit files", summary: "Edit files", description: "Needs write access" } },
+    ];
+    let state = hosting();
+    for (const event of events) state = agent(state, event);
+    expect(state.approvals[0]).toEqual({ requestId: 1, title: "Run this command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/repo", isPlan: false });
+    expect(state.approvals[1]).toEqual({ requestId: 2, title: "Approve this plan?", plan: "1. Fix", isPlan: true });
+    expect(state.approvals[2]).toEqual({ requestId: 3, title: "Edit files", reason: "Needs write access", isPlan: false });
+    for (const [index, event] of events.entries()) {
+      const view = approvalView(event, "Codex");
+      expect(state.approvals[index]).toMatchObject({ isPlan: view.isPlan, title: view.heading, ...(view.command ? { command: view.command } : {}), ...(view.plan ? { plan: view.plan } : {}) });
+    }
+    // Nobody decided a withdrawn request; until the TUI shows 'expired' it still reads as stopped.
+    state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "turn ended" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "stopped", text: "bash -lc 'rm -rf x; ls'" });
   });
 
   it("follows the queue, participants, and roles for a joining participant", () => {

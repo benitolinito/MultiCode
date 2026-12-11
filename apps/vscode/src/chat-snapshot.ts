@@ -3,7 +3,7 @@
  * the extension host and the webview. Type-only, so the webview type program
  * compiles this file instead of all of chat-model.ts.
  */
-import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion } from "@multicode/protocol";
+import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, ApprovalView } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -23,17 +23,7 @@ export interface TimelineItem {
   /** For thinking: a short headline, such as "Planning the fix". */
   headline?: string;
   authorId?: string;
-  approval?: {
-    requestId: string | number;
-    approvalKind: string;
-    command?: string;
-    cwd?: string;
-    reason?: string;
-    title?: string;
-    summary?: string;
-    toolName?: string;
-    plan?: string;
-  };
+  approval?: ApprovalView;
   input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
   changes?: {
     additions: number;

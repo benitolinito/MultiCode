@@ -211,6 +211,18 @@ export function decodePipeData(frame: Uint8Array): { op: PipeOp; conn: number; p
   return { op, conn: view.getUint32(1), payload: frame.subarray(pipeDataHeaderBytes) };
 }
 
+/** 32 symbols divide 256 evenly, so `byte % 32` is unbiased. `roomCodePattern` must accept exactly these symbols. */
+export const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** Ten random bytes → `K7MNP-4XQ2R`. Pure, for tests; use `generateRoomCode` for real codes. */
+export function roomCodeFromBytes(bytes: Uint8Array): string {
+  if (bytes.length !== 10) throw new Error("A room code takes exactly 10 bytes");
+  const raw = Array.from(bytes, (byte) => roomCodeAlphabet[byte % 32]).join("");
+  return `${raw.slice(0, 5)}-${raw.slice(5)}`;
+}
+/** A new room code from the platform CSPRNG (Node and Workers alike). */
+export function generateRoomCode(): string { return roomCodeFromBytes(crypto.getRandomValues(new Uint8Array(10))); }
+
 const roomCodePattern = /^[A-HJ-NP-Z2-9]{10}$/;
 
 /** `K7MNP4XQ2R`, `k7mnp-4xq2r` → `K7MNP-4XQ2R`, or undefined when it is not a room code. */
