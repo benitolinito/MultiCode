@@ -102,6 +102,8 @@ export interface AgentLaunchOptions {
   /** The older, Claude-only spelling of `agentMode`, still passed by the VS Code extension. */
   claudeMode?: string;
   claudeProjectSettings?: boolean;
+  /** Run Claude's Bash commands in Claude Code's sandbox, which cannot read `~/.multicode` or credentials (--claude-sandbox). */
+  claudeSandbox?: boolean;
   /** Continue the agent's previous conversation in this workspace. */
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
@@ -140,9 +142,9 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
  * alias --claude-mode; undefined leaves the agent's default. Throws when the
  * two disagree, or when the agent cannot take the flags it was given.
  */
-export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings">): AgentPermissionMode | undefined {
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox">): AgentPermissionMode | undefined {
   const provider = agentProvider(options.agent);
-  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings)) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
+  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox)) throw new Error("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
   const agentMode = options.agentMode === undefined ? undefined : parseAgentPermissionMode(options.agentMode);
   const claudeMode = options.claudeMode === undefined ? undefined : parseAgentPermissionMode(options.claudeMode);
   if (agentMode && claudeMode && agentMode !== claudeMode) throw new Error(`--agent-mode ${agentMode} and --claude-mode ${claudeMode} disagree; pass one of them`);
@@ -174,13 +176,15 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   const steering = claudeSteering();
+  if (options.claudeSandbox) console.log(out.muted("Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials"));
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
   return hostAgent = createAgentAdapter({
     provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
     onDiagnostic,
-    policy,
+    // The sandbox rides in the policy options, which the adapter factory passes through whole.
+    policy: { ...policy, ...(options.claudeSandbox ? { claudeSandbox: true } : {}) },
     ...(permissionMode ? { permissionMode } : {}),
     claude: {
       ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
@@ -210,12 +214,13 @@ export async function rememberAgentSession(adapter: AgentAdapter, threadId: stri
   });
 }
 
-/** The mode and model each adapter's room last heard about. */
+/** The mode, model and policy enforcement each adapter's room last heard about. */
 const publishedAgentConfigs = new WeakMap<AgentAdapter, string>();
 
 const publishedKey = (adapter: AgentAdapter) => {
-  const { permissionMode, model } = adapter.configuration();
-  return JSON.stringify([permissionMode ?? null, model ?? null]);
+  const { permissionMode, model, policy } = adapter.configuration();
+  // Enforcement too: Claude's sandbox can turn out unavailable after the room started.
+  return JSON.stringify([permissionMode ?? null, model ?? null, policy?.enforcement ?? null]);
 };
 
 /** Records that the room now has the adapter's current mode and model. */

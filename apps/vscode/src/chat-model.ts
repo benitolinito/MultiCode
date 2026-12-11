@@ -1,6 +1,6 @@
 import { approvalOutcome, approvalText, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentPlanItem, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff } from "@multicode/protocol";
-import { activeTurnIds, createRoomView, decisionExpiryNotice, historyTruncatedNotice, isTurnRunning, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import type { AgentConfig, AgentEvent, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
+import { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, planView, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
@@ -29,15 +29,10 @@ export class ChatModel {
   private connection: ConnectionState = "idle";
   private mode: "host" | "join" | undefined;
   private roomLabel: string | undefined;
-  /** Who is here, usage and the limit, the agent's config and context, the queue and what is running: the shared room reducer's view. */
+  /** Who is here, usage and the limit, the agent's config and context, the queue, what is running, the plan and the undo target: the shared room reducer's view. */
   private room: RoomView = createRoomView();
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
-  /** What the host says an undo would revert next; undefined when the host predates saying so. */
-  private undoTarget: { turnId: string | null; author?: string } | undefined;
-  private readonly undoneTurnIds = new Set<string>();
-  private readonly acceptedFiles = new Set<string>();
-  private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
   private agentStatus: AgentStatusView | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
@@ -76,10 +71,6 @@ export class ChatModel {
     this.roomLabel = undefined;
     this.room = createRoomView(mode ? { localRole: mode === "host" ? "host" : "participant" } : {});
     this.reasoningItems.clear();
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
     this.agentStatus = undefined;
   }
 
@@ -127,7 +118,7 @@ export class ChatModel {
         // What the host said is running wins over a replayed turn that looks unfinished.
         if (fact.activePrompt) this.addPrompt(fact.activePrompt);
         // Only a welcome without history settles itself; its latest diff follows the running prompt.
-        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
+        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(message.latestDiff, diffTurnId(this.room, message.latestDiff.revision));
         break;
       case "participantJoined":
         // One person on two connections (the CLI handing over to the extension) is not news.
@@ -142,6 +133,8 @@ export class ChatModel {
       case "turnEnded": this.agentStatus = undefined; this.settleReasoning(fact.turnId); break;
       // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
       case "agentExited": for (const turnId of fact.abandonedTurnIds) this.settleReasoning(turnId); break;
+      case "diff": this.handleWorkspaceDiff(fact.diff, fact.turnId, fact.files); break;
+      case "workspaceAction": this.add("system", workspaceActionText(fact.event)); break;
       case "approvalRequested": this.upsert(`approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
       case "approvalResolved": {
         // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
@@ -183,9 +176,6 @@ export class ChatModel {
       case "agent.event":
         this.handleAgent(message.event);
         break;
-      case "workspace.diff":
-        this.handleWorkspaceDiff(message.diff);
-        break;
       case "room.error":
         if (message.fatal) this.connection = "error";
         this.addError(message.message);
@@ -193,16 +183,8 @@ export class ChatModel {
     }
   }
 
-  private undoableTurnId(): string | undefined {
-    if (this.undoTarget) return this.undoTarget.turnId ?? undefined;
-    const { lastCompletedTurnId } = this.room;
-    return lastCompletedTurnId && !this.undoneTurnIds.has(lastCompletedTurnId) ? lastCompletedTurnId : undefined;
-  }
-
   /** Who prompted the turn an undo would revert, when the host says. */
-  undoAuthor(turnId: string): string | undefined {
-    return this.undoTarget?.turnId === turnId ? this.undoTarget.author : undefined;
-  }
+  undoAuthor(turnId: string): string | undefined { return undoAuthor(this.room, turnId); }
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
   usageReport(): UsageReport {
@@ -260,8 +242,7 @@ export class ChatModel {
     }
     const totals = usageTotals(room.usage);
     const usageBadge = this.usageBadge(selfName, totals);
-    const plan = this.planView();
-    const undoable = isTurnRunning(room) ? undefined : this.undoableTurnId();
+    const plan = planView(room), undoable = undoableTurnId(room);
     const canManageQueue = this.mode === "host" || Boolean(self?.capabilities.includes("prompter"));
     const context = room.context ? { ...room.context, percentUsed: Math.min(100, Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) } : undefined;
     return {
@@ -288,20 +269,12 @@ export class ChatModel {
       canCompact: canCompactAgent(room.agentConfig) && canManageQueue,
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(undoable ? { undoableTurnId: undoable } : {}),
-      undoneTurnIds: [...this.undoneTurnIds],
-      acceptedFiles: [...this.acceptedFiles],
+      undoneTurnIds: [...room.undoneTurnIds],
+      acceptedFiles: [...room.acceptedFiles],
       ...(plan ? { plan } : {}),
       ...(this.agentStatus ? { agentStatus: { ...this.agentStatus } } : {}),
       ...(context ? { context, contextSummary: `${formatTokens(context.usedTokens)} of ${formatTokens(context.windowTokens)} tokens (${context.percentUsed}%)` } : {}),
     };
-  }
-
-  private planView(): ChatSnapshot["plan"] {
-    if (!this.plan?.items.length) return undefined;
-    const running = isTurnRunning(this.room, this.plan.turnId);
-    // A finished list is done with once its turn ends, as in Claude Code.
-    if (!running && this.plan.items.every((item) => item.status === "completed")) return undefined;
-    return { turnId: this.plan.turnId, items: this.plan.items.map((item) => ({ ...item })), ...(this.plan.explanation ? { explanation: this.plan.explanation } : {}), running };
   }
 
   private cloneAgentConfig(config: AgentConfig): AgentConfig {
@@ -336,9 +309,9 @@ export class ChatModel {
     return true;
   }
 
-  private handleWorkspaceDiff(diff: WorkspaceDiff, explicitTurnId?: string): void {
-    const turnId = explicitTurnId ?? activeTurnIds(this.room).find((candidate) => diff.revision === candidate || diff.revision.startsWith(`${candidate}:`));
-    const files = diff.files?.map((file) => ({ ...file })) ?? [];
+  /** `files`: per-file counts, from the patch text when an older host sent none. */
+  private handleWorkspaceDiff(diff: WorkspaceDiff, turnId: string | undefined, counted: WorkspaceDiffFile[] = diff.files?.length ? diff.files : filesFromPatch(diff.text ?? "")): void {
+    const files = counted.map((file) => ({ ...file }));
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
     // A report that nothing changed isn't worth an empty "Workspace changes" card.
@@ -405,9 +378,6 @@ export class ChatModel {
       case "agent.message.completed":
         this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
         break;
-      case "plan.updated":
-        this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
-        break;
       case "command.started":
         this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, { turnId: event.turnId, command: event.command, ...this.turnStart(event.turnId) });
         break;
@@ -430,23 +400,6 @@ export class ChatModel {
         this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
         break;
       }
-      case "workspace.undoable":
-        this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
-        break;
-      case "workspace.action.applied": {
-        const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-        if (event.action === "undo-turn") {
-          if (event.turnId) this.undoneTurnIds.add(event.turnId);
-          this.add("system", `${event.actorName} undid the last turn · restored ${files(event.paths.length)}${event.skipped.length ? ` · kept ${files(event.skipped.length)} changed since` : ""}`);
-        } else if (event.action === "revert-file") {
-          for (const file of event.paths) this.acceptedFiles.delete(file);
-          this.add("system", `${event.actorName} reverted ${event.paths.join(", ")}`);
-        } else {
-          for (const file of event.paths) this.acceptedFiles.add(file);
-          this.add("system", `${event.actorName} accepted ${event.paths.join(", ")}`);
-        }
-        break;
-      }
       case "agent.error":
         this.add("error", event.message, agentName);
         break;
@@ -464,9 +417,6 @@ export class ChatModel {
       case "agent.exited":
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
         this.agentStatus = undefined;
-        break;
-      case "turn.started":
-        this.acceptedFiles.clear();
         break;
     }
   }

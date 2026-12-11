@@ -117,9 +117,6 @@ export class TurnHistory {
     for (const turnId of snapshot.active ?? []) if (this.turns.has(turnId) && !this.completed.includes(turnId)) await this.turnCompleted(turnId);
   }
 
-  /** The turn an undo would revert next, if any. */
-  get lastTurnId(): string | undefined { return this.undoTarget()?.turnId; }
-
   /**
    * The newest turn that changed files and is not yet undone. Turns that
    * changed nothing are skipped, so undoing again walks back past them.

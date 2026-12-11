@@ -60,11 +60,13 @@ export type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
 export function parseSlashCommand(text: string): SlashCommand {
   if (text === "/interrupt" || text === "/stop") return { command: { type: "interrupt" } };
-  if (text === "/undo") return { command: { type: "workspace.action", action: { action: "undo-turn" } } };
   if (text === "/end") return { command: { type: "end" } };
   if (text === "/usage") return { command: { type: "usage" } };
   if (text === "/participants") return { command: { type: "status" }, view: "participants" };
-  let match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
+  // `/undo <turnId>` (the TUI's) undoes the turn the person saw; a bare /undo takes the latest turn.
+  let match = /^\/undo(?:\s+(\S+))?$/.exec(text);
+  if (match) return { command: { type: "workspace.action", action: { action: "undo-turn", ...(match[1] ? { turnId: match[1] } : {}) } } };
+  match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
   if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
   if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
   if ((match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text))) return { command: { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision } };

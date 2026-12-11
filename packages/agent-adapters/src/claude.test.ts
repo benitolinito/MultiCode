@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HookCallbackMatcher, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
@@ -12,6 +12,7 @@ import {
   claudeModels,
   claudePermissionMode,
   type ClaudePermissionMode,
+  claudeSandboxUnavailableReason,
   claudeToolAccesses,
   createClaudeNormalizationState,
   grepGlobMayMatchSensitive,
@@ -20,7 +21,7 @@ import {
 } from "./claude.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
-import { agentPolicySummary } from "./policy.js";
+import { agentPolicySummary, claudeSandboxUnavailableWarning } from "./policy.js";
 import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
 
@@ -1092,5 +1093,109 @@ describe("Claude agent policy enforcement", () => {
     }
     expect(grepWithoutSensitiveFiles("Read", { file_path: "a" })).toBeUndefined();
     expect(grepWithoutSensitiveFiles("Grep", { pattern: "x", glob: "*.ts" })).toBeUndefined();
+  });
+});
+
+describe("Claude Bash sandbox (--claude-sandbox)", () => {
+  /** A Linux-looking host whose PATH has stand-ins for bubblewrap and socat, so the probe finds the sandbox. */
+  async function sandboxHost(options: { claudeSandbox?: boolean; platform?: NodeJS.Platform; tools?: string[] } = {}) {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-")));
+    const cwd = path.join(base, "workspace");
+    const bin = path.join(base, "bin");
+    const dataDirectory = path.join(base, "data");
+    const storage = path.join(base, "storage");
+    await mkdir(cwd); await mkdir(bin); await mkdir(dataDirectory); await mkdir(storage);
+    for (const tool of options.tools ?? ["bwrap", "socat"]) { await writeFile(path.join(bin, tool), "#!/bin/sh\n"); await chmod(path.join(bin, tool), 0o755); }
+    const fake = fakeQueryFactory();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({
+      queryFactory: fake.factory,
+      onDiagnostic: (entry) => { diagnostics.push(entry); },
+      environment: { PATH: bin },
+      policy: { dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux", ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }) },
+    });
+    const { threadId } = await adapter.start({ cwd });
+    return { adapter, fake, diagnostics, base, cwd, dataDirectory, storage, threadId };
+  }
+
+  it("is off by default: no SDK sandbox option, and the statement says commands run unsandboxed", async () => {
+    const { adapter, fake } = await sandboxHost({ claudeSandbox: false });
+    expect(fake.options().sandbox).toBeUndefined();
+    expect(adapter.sandboxStatus()).toBe("off");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "ask"));
+    await adapter.stop();
+  });
+
+  it("maps the flag to the SDK sandbox option, denying reads of the data directory, host-control and credential paths", async () => {
+    const { adapter, fake, base, dataDirectory, storage, diagnostics } = await sandboxHost();
+    const sandbox = fake.options().sandbox;
+    expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true });
+    expect(sandbox?.network).toBeUndefined();
+    expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining([dataDirectory, storage, path.join(base, ".ssh"), path.join(base, ".claude", ".credentials.json")]));
+    expect(new Set(sandbox?.filesystem?.denyRead).size).toBe(sandbox?.filesystem?.denyRead?.length);
+    expect(adapter.sandboxStatus()).toBe("on");
+    const policy = adapter.configuration().policy;
+    expect(policy).toEqual(agentPolicySummary("claude", "ask", "full", [], "sandboxed"));
+    expect(policy?.enforcement).toBe("full");
+    expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
+    expect(policy?.alwaysAsks.join("\n")).not.toMatch(/without a sandbox/);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("puts every command Claude wants to run outside the sandbox to the room, without session grants", async () => {
+    const { adapter, fake, cwd, threadId } = await sandboxHost();
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls", dangerouslyDisableSandbox: true } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/outside the sandbox/) } });
+    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls" } }, "tool-1", { signal })).resolves.toEqual({});
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
+    void fake.options().canUseTool?.("Bash", { command: "ls", dangerouslyDisableSandbox: true }, { signal, toolUseID: "bash-1", requestId: "outside", suggestions });
+    const outside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] } });
+    void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal, toolUseID: "bash-2", requestId: "inside", suggestions });
+    const inside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(inside.details.suggestions).toEqual(suggestions);
+    await adapter.stop();
+  });
+
+  it("reports partial enforcement and tells the host when the platform has no sandbox", async () => {
+    const { adapter, fake, diagnostics, cwd, threadId } = await sandboxHost({ platform: "freebsd" });
+    // Still passed, in case Claude Code can start it after all.
+    expect(fake.options().sandbox).toMatchObject({ enabled: true, failIfUnavailable: false });
+    expect(adapter.sandboxStatus()).toBe("unavailable");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "ask", "partial", [claudeSandboxUnavailableWarning]));
+    expect(diagnostics).toEqual([{ level: "notice", text: expect.stringMatching(/Claude's sandbox is not available on this host \(it supports macOS, Linux and WSL2, not freebsd\)/) }]);
+    // Should Claude Code start the sandbox after all, a request to leave it still goes to the room.
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    await expect(guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Bash", tool_input: { command: "ls", dangerouslyDisableSandbox: true } }, "tool-1", { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    await adapter.stop();
+  });
+
+  it("reports partial enforcement when Claude Code says the sandbox cannot start", async () => {
+    const { adapter, fake, diagnostics } = await sandboxHost();
+    expect(adapter.configuration().policy?.enforcement).toBe("full");
+    fake.options().stderr?.("sandbox is enabled but dependencies are missing: bwrap\n");
+    expect(adapter.sandboxStatus()).toBe("unavailable");
+    expect(adapter.configuration().policy?.enforcement).toBe("partial");
+    expect(adapter.configuration().policy?.warnings).toEqual([claudeSandboxUnavailableWarning]);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([{ level: "notice", text: expect.stringMatching(/Claude Code reported: sandbox is enabled but dependencies are missing/) }]);
+    await adapter.stop();
+  });
+
+  it("probes the platform for what the sandbox needs", async () => {
+    const bin = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-probe-")));
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBe("it needs bubblewrap and socat (for example, apt install bubblewrap socat)");
+    await writeFile(path.join(bin, "bwrap"), "#!/bin/sh\n"); await chmod(path.join(bin, "bwrap"), 0o755);
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBe("it needs socat (for example, apt install bubblewrap socat)");
+    await writeFile(path.join(bin, "socat"), "#!/bin/sh\n"); await chmod(path.join(bin, "socat"), 0o755);
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBeUndefined();
+    await expect(claudeSandboxUnavailableReason("win32", {})).resolves.toMatch(/not win32/);
+    if (process.platform === "darwin") await expect(claudeSandboxUnavailableReason("darwin", {})).resolves.toBeUndefined();
   });
 });

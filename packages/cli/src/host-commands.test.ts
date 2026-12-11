@@ -41,6 +41,8 @@ describe("parseSlashCommand", () => {
     ["/interrupt", { command: { type: "interrupt" } }],
     ["/stop", { command: { type: "interrupt" } }],
     ["/undo", { command: { type: "workspace.action", action: { action: "undo-turn" } } }],
+    ["/undo t1", { command: { type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } } }],
+    ["/undo is a word", { prompt: "/undo is a word" }],
     ["/end", { command: { type: "end" } }],
     ["/reviewer-invite", { command: { type: "reviewer-invite", rotate: false } }],
     ["/reviewer-invite new", { command: { type: "reviewer-invite", rotate: true } }],

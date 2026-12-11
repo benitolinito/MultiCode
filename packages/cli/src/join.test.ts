@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode } from "../../room-client/src/test-host.js";
 import { productVersion } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
-import { approveCommand, joinRoom, outdatedHint } from "./join.js";
+import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
+import { joinRoom, outdatedHint, participantCommand } from "./join.js";
 
 const secret = randomBytes(32).toString("base64url");
 const cleanups: (() => unknown)[] = [];
@@ -57,11 +58,35 @@ describe("joinRoom", () => {
   });
 });
 
-describe("approveCommand", () => {
+describe("participantCommand approvals", () => {
+  const approveCommand = (text: string) => participantCommand(text, createRoomView());
   it("acknowledges a partly shown request only with --partial", () => {
     expect(approveCommand("/approve 7 accept --partial")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true });
     expect(approveCommand("/approve 7 accept")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept" });
     expect(approveCommand("/approve toolu_1 decline --partial")).toEqual({ type: "approval.resolve", requestId: "toolu_1", decision: "decline" });
-    expect(approveCommand("/approve 7 accept --everything")).toBeUndefined();
+    expect(approveCommand("/approve 7 accept --everything")).toEqual({ prompt: "/approve 7 accept --everything" });
+  });
+});
+
+describe("participantCommand", () => {
+  const empty = createRoomView();
+
+  it("undoes the named turn, or the one the room says is next", () => {
+    expect(participantCommand("/undo abc", empty)).toEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "abc" } });
+    const view = reduceRoom(empty, { type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Bob" } }, 1).view;
+    expect(participantCommand("/undo", view)).toEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } });
+    expect(participantCommand("/undo", empty)).toEqual({ error: "No turn to undo" });
+  });
+
+  it("parses approvals, answers, stops and prompts as before", () => {
+    expect(participantCommand("/approve 7 accept", empty)).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept" });
+    // Approving whatever is first, without an id, is not offered.
+    expect(participantCommand("/approve", empty)).toEqual({ prompt: "/approve" });
+    expect(participantCommand("/stop", empty)).toEqual({ type: "agent.interrupt.request" });
+    expect(participantCommand("/interrupt", empty)).toEqual({ type: "agent.interrupt.request" });
+    expect(participantCommand('/answer q1 {"pick":"Yes"}', empty)).toEqual({ type: "input.resolve", requestId: "q1", answers: { pick: "Yes" } });
+    expect(participantCommand("/answer q1 cancel", empty)).toEqual({ type: "input.resolve", requestId: "q1", answers: null });
+    expect(participantCommand("/answer q1 {nope", empty)).toHaveProperty("error");
+    expect(participantCommand("Fix the tests", empty)).toEqual({ prompt: "Fix the tests" });
   });
 });

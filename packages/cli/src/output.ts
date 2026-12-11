@@ -3,7 +3,7 @@ import { approvalText, approvalView, canonicalRoomCode, describeAgentStatus, typ
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
-import { historyTruncatedNotice, promptLimitNotice, welcomeLimitNotice } from "@multicode/protocol/room-reducer";
+import { historyTruncatedNotice, promptLimitNotice, welcomeLimitNotice, workspaceActionSummary } from "@multicode/protocol/room-reducer";
 
 export let activeAgentDisplayName = "Agent";
 export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = name; }
@@ -228,14 +228,4 @@ function writeWorkspaceDiff(diff: WorkspaceDiff): void {
   console.error(`\n${chalkStderr.cyan("──")} ${err.label("Workspace changes")} ${err.muted(`after ${diff.revision}${diff.truncated ? " · truncated" : ""}`)} ${chalkStderr.cyan("──")}`);
   console.error(diff.text || "No tracked workspace changes.");
   console.error(chalkStderr.cyan("────────────────────────"));
-}
-
-/** One-line description of an applied workspace action, shared by the terminal and tests. */
-export function workspaceActionSummary(event: { action: string; paths: string[]; skipped: string[] }): string {
-  const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-  if (event.action === "undo-turn") {
-    return `undid the last turn, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
-  }
-  if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
-  return `accepted ${event.paths.join(", ")} (staged)`;
 }

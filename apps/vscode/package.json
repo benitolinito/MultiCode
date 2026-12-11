@@ -321,6 +321,12 @@
           "default": false,
           "description": "Load the repository's .claude/settings.json in Claude rooms. Its allow rules and hooks take effect without room approval, so enable this only for repositories you trust. CLAUDE.md is always included."
         },
+        "multicode.claudeSandbox": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+        },
         "multicode.claudeExecutable": {
           "type": "string",
           "scope": "machine",

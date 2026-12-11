@@ -31,6 +31,12 @@ export interface AgentPolicyOptions {
   gitDirectories?: string[];
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
+  /**
+   * Claude only (codex ignores it): run Claude's Bash commands in Claude
+   * Code's sandbox, which cannot read the data directory, the host-control
+   * paths or the credential paths. The host's --claude-sandbox; off by default.
+   */
+  claudeSandbox?: boolean;
 }
 
 export type PolicyOperation = "read" | "write" | "search" | "list";
@@ -183,6 +189,15 @@ export class AgentPolicy {
 
   /** The credential paths agents may never use, as real paths. */
   credentialPaths(): string[] { return this.credentials.map((entry) => entry.real); }
+
+  /**
+   * What Claude's Bash sandbox must not read: MultiCode's data directory, the
+   * other host-control paths and the credential paths, each as configured and
+   * as its real path, since the sandbox may match either spelling.
+   */
+  sandboxDenyRead(): string[] {
+    return [...new Set([...this.hostControl, ...this.credentials].flatMap((entry) => [entry.configured, entry.real]))];
+  }
 
   /** The repository's git directories, as real paths. */
   gitDirectoryPaths(): string[] { return this.gitDirectories.map((entry) => entry.real); }
@@ -341,10 +356,19 @@ export class AgentPolicy {
       : verdict({ decision: "default", bestEffort: true });
   }
 
-  summary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", warnings: readonly string[] = []): AgentPolicySummary {
-    return agentPolicySummary(provider, mode, enforcement, warnings);
+  summary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", warnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed"): AgentPolicySummary {
+    return agentPolicySummary(provider, mode, enforcement, warnings, claudeShell);
   }
 }
+
+/**
+ * Where Claude's approved shell commands run: `sandboxed` once the host opted
+ * into Claude Code's Bash sandbox (--claude-sandbox) and it is available.
+ */
+export type ClaudeShell = "unsandboxed" | "sandboxed";
+
+/** The policy-statement warning for a host that asked for Claude's sandbox and cannot have it. */
+export const claudeSandboxUnavailableWarning = "Claude's sandbox is not available on the host, so approved shell commands run without it and can read MultiCode's room secrets";
 
 const workspaceEdits = "File edits inside the workspace (not protected paths)";
 const outsideSandbox = "Commands that need network or files outside the sandbox (approved ones get that access)";
@@ -357,9 +381,10 @@ const secretApprovals = "Approval requests that name MultiCode's room secrets or
  * strings: the statement the room shows and the README's "What the agent may
  * do" table. Each claim must hold on the host that sends it, so Claude never
  * promises that room secrets are unreachable (an approved shell command runs
- * unsandboxed), and partial Codex enforcement says what the older sandbox lets through.
+ * unsandboxed) unless its Bash sandbox is on (`claudeShell`), and partial
+ * Codex enforcement says what the older sandbox lets through.
  */
-export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = []): AgentPolicySummary {
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed"): AgentPolicySummary {
   if (provider === "codex") {
     const partial = enforcement === "partial";
     const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
@@ -379,6 +404,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   }
   const reading = "Reading and searching workspace files (not credential-like files or .git/config)";
   const autoEdit = mode === "auto-edit";
+  const sandboxed = claudeShell === "sandboxed";
   return {
     version: 1,
     enforcement,
@@ -386,11 +412,13 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
     alwaysAsks: [
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),
-      "Shell commands (approved ones run as the host user without a sandbox)",
+      ...(sandboxed
+        ? ["Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)", "Shell commands outside the sandbox (approved ones run as the host user)"]
+        : ["Shell commands (approved ones run as the host user without a sandbox)"]),
       protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets"],
+    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
 }

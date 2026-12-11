@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
-import { activeTurnIds, createRoomView, hostingView, isTurnRunning, isWorking, reduceRoom, type RoomFact, type RoomView } from "./index.js";
+import { activeTurnIds, createRoomView, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "2026-01-01T00:00:00.000Z", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 
@@ -396,5 +396,67 @@ describe("reduceRoom family 3: pending approvals and questions", () => {
     const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {} } as unknown as AgentConfig;
     const { view } = run([[welcomeWith({ agentConfig: config })], [agentEvent({ type: "approval.requested", requestId: 1, approvalKind: "x", details: {} })]]);
     expect(view.approvals[0]?.view.heading).toBe("Claude wants to continue");
+  });
+});
+
+describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", () => {
+  const turn = (turnId: string) => ({ threadId: "t", turnId });
+  const started = (turnId: string) => agentEvent({ type: "turn.started", ...turn(turnId) });
+  const completed = (turnId: string) => agentEvent({ type: "turn.completed", ...turn(turnId), status: "completed" });
+  const plan = (turnId: string, ...statuses: Array<"pending" | "in_progress" | "completed">) => agentEvent({ type: "plan.updated", ...turn(turnId), items: statuses.map((status, index) => ({ text: `Step ${index + 1}`, status })) });
+  const applied = (action: "undo-turn" | "revert-file" | "accept-file", paths: string[], turnId?: string) => agentEvent({ type: "workspace.action.applied", action, actorName: "Grace", ...(turnId ? { turnId } : {}), paths, skipped: [] });
+
+  it("replaces the plan whole, copies it, and hands it to the turn's end", () => {
+    const first = run([[started("t1")], [plan("t1", "in_progress", "pending")]]).view;
+    const { view, facts } = run([[agentEvent({ type: "plan.updated", ...turn("t1"), items: [{ text: "Only", status: "in_progress" }], explanation: "Why" })], [completed("t1")]], first);
+    expect(view.plan).toEqual({ turnId: "t1", items: [{ text: "Only", status: "in_progress" }], explanation: "Why" });
+    expect(facts.find((fact) => fact.kind === "turnEnded")).toMatchObject({ plan: view.plan });
+    // Another turn's plan is not this turn's.
+    expect(run([[started("t2")], [completed("t2")]], view).facts.find((fact) => fact.kind === "turnEnded")).not.toHaveProperty("plan");
+  });
+
+  it("shows the plan while its turn runs, and after it only while steps remain", () => {
+    const running = run([[started("t1")], [plan("t1", "completed", "in_progress")]]).view;
+    expect(planView(running)).toMatchObject({ turnId: "t1", running: true });
+    expect(livePlan(running)).toHaveLength(2);
+    const ended = run([[completed("t1")]], running).view;
+    expect(planView(ended)).toMatchObject({ running: false });
+    expect(livePlan(ended)).toBeUndefined();
+    const done = run([[started("t2")], [plan("t2", "completed", "completed")]]).view;
+    expect(planView(done)).toMatchObject({ running: true });
+    expect(planView(run([[completed("t2")]], done).view)).toBeUndefined();
+    expect(planView(run([[started("t3")], [plan("t3")]]).view)).toBeUndefined();
+  });
+
+  it("undoes what the host names, falls back to the last turn for older hosts, and offers nothing while a turn runs", () => {
+    const old = run([[started("t1")], [completed("t1")], [started("t2")], [completed("t2")]]).view;
+    expect(undoableTurnId(old)).toBe("t2");
+    expect(undoableTurnId(run([[applied("undo-turn", ["a.ts"], "t2")]], old).view)).toBeUndefined();
+    const named = run([[agentEvent({ type: "workspace.undoable", turnId: "t1", author: "Bob" })]], old).view;
+    expect(undoableTurnId(named)).toBe("t1");
+    expect(undoAuthor(named, "t1")).toBe("Bob");
+    expect(undoAuthor(named, "t2")).toBeUndefined();
+    expect(undoableTurnId(run([[agentEvent({ type: "workspace.undoable", turnId: null })]], named).view)).toBeUndefined();
+    expect(undoableTurnId(run([[started("t3")]], named).view)).toBeUndefined();
+  });
+
+  it("records undone turns and accepted files, which a new turn clears", () => {
+    const { view, facts } = run([[applied("undo-turn", ["a.ts"], "t1")], [applied("undo-turn", ["a.ts"], "t1")], [applied("accept-file", ["a.ts"])], [applied("accept-file", ["b.ts"])], [applied("revert-file", ["a.ts"])]]);
+    expect(view.undoneTurnIds).toEqual(["t1"]);
+    expect(view.acceptedFiles).toEqual(["b.ts"]);
+    expect(facts.filter((fact) => fact.kind === "workspaceAction")).toHaveLength(5);
+    expect(run([[started("t2")]], view).view.acceptedFiles).toEqual([]);
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: ["b.ts"] })).toBe("Grace undid the last turn, restoring 1 file; kept 1 file changed since then (b.ts)");
+  });
+
+  it("attributes a diff to the running turn its revision names, and counts files from the patch for older hosts", () => {
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n";
+    const diff = (revision: string, files?: Array<{ path: string; additions: number; deletions: number }>) => ({ type: "workspace.diff", diff: { revision, text: patch, truncated: false, createdAt: "2026-01-01T00:00:00.000Z", ...(files ? { files } : {}) } }) as RoomServerMessage;
+    const running = run([[started("t1")]]).view;
+    expect(run([[diff("t1:3")]], running).facts).toMatchObject([{ kind: "diff", turnId: "t1", files: [{ path: "src/a.ts", additions: 2, deletions: 1 }] }]);
+    expect(run([[diff("t1")]], running).facts[0]).toMatchObject({ turnId: "t1" });
+    expect(run([[diff("t10:1")]], running).facts[0]).not.toHaveProperty("turnId");
+    expect(run([[diff("t1", [{ path: "x", additions: 9, deletions: 0 }])]], running).facts[0]).toMatchObject({ files: [{ path: "x", additions: 9 }] });
+    expect(filesFromPatch("diff --git a/i.png b/i.png\nBinary files differ\n")).toEqual([{ path: "i.png", additions: 0, deletions: 0, binary: true }]);
   });
 });

@@ -3,6 +3,7 @@ import { userInfo } from "node:os";
 import { Command, InvalidArgumentError } from "commander";
 import { type AgentPermissionMode, type GrantableCapability, type HostCommand, parseAgentPermissionMode, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
+import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
@@ -10,7 +11,7 @@ import { isApprovalDecision } from "./agent.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
 import { parseSlashCommand, pullRequestLines, usageLines } from "./host-commands.js";
 import { joinRoom } from "./join.js";
-import { err, out, workspaceActionSummary } from "./output.js";
+import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
 
@@ -39,6 +40,7 @@ const hostOptions = (command: Command) => command
   .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
+  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")
@@ -84,6 +86,7 @@ room
   .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
+  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
   .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
   .option("--resume-claude", "same as --resume (older spelling)")
   .option("--prompt <prompt>", "send an initial prompt")

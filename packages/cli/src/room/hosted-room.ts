@@ -256,7 +256,7 @@ export class HostedRoom implements HostEngine {
   }
 
   async interrupt(): Promise<void> { this.room.noteHostInterrupt(); await this.adapter.interrupt(); }
-  applyWorkspaceAction(action: Parameters<HostEngine["applyWorkspaceAction"]>[0]): ReturnType<HostEngine["applyWorkspaceAction"]> { return this.applyAction(withLastTurn(action, this.turns.lastTurnId), this.options.name); }
+  applyWorkspaceAction(action: Parameters<HostEngine["applyWorkspaceAction"]>[0]): ReturnType<HostEngine["applyWorkspaceAction"]> { return this.applyAction(withLastTurn(action, this.turns.undoTarget()?.turnId), this.options.name); }
   changeMode(mode: string): Promise<{ mode: string }> { return changeAgentMode(this.adapter, mode, () => this.publishConfig()); }
   resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> { return this.adapter.resolveApproval(requestId, decision, { actorName: this.options.name }); }
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> { return this.adapter.resolveInput(requestId, answers, { actorName: this.options.name }); }

@@ -65,6 +65,16 @@ describe("agentConfigChanged", () => {
     expect(agentConfigChanged(adapter)).toBe(true);
     expect(agentConfigChanged(adapter)).toBe(false);
   });
+
+  it("is true when policy enforcement drops to partial, as when Claude's sandbox turns out unavailable", () => {
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {}, permissionMode: "ask", policy: { version: 1, enforcement: "full", withoutApproval: [], alwaysAsks: [], neverAllowed: [] } } as unknown as AgentConfig;
+    const adapter = { configuration: () => config } as unknown as AgentAdapter;
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+    config.policy = { ...config.policy!, enforcement: "partial" };
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+  });
 });
 
 function fakeAdapter(provider: "claude" | "codex", modes: boolean): AgentAdapter & { modes: string[] } {
@@ -119,8 +129,10 @@ describe("resolveAgentMode", () => {
   it("rejects conflicting, unknown and unsupported modes", () => {
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");
-    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode and --claude-project-settings require --agent claude");
+    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
     expect(() => resolveAgentMode({ agent: "codex", claudeProjectSettings: true })).toThrow(/require --agent claude/);
+    expect(() => resolveAgentMode({ agent: "codex", claudeSandbox: true })).toThrow(/require --agent claude/);
+    expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
     expect(() => resolveAgentMode({ agent: "codex", agentMode: "ask" })).toThrow("Codex approval modes are not available in this version");
   });
 });
@@ -142,13 +154,13 @@ describe("claudeSteering", () => {
     });
 
     /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
-    async function claudeArguments(): Promise<string> {
+    async function claudeArguments(launch: { claudeSandbox?: boolean } = {}): Promise<string> {
       const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
       process.env.HOME = home;
       const executable = path.join(home, "claude");
       await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
       await chmod(executable, 0o755);
-      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key" });
+      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key", ...launch });
       await expect(adapter.start({ cwd: home })).rejects.toThrow();
       await adapter.stop();
       return readFile(path.join(home, "arguments"), "utf8");
@@ -161,7 +173,17 @@ describe("claudeSteering", () => {
 
     it("leaves Claude's arguments as before by default", async () => {
       delete process.env[claudeSteeringVariable];
-      expect(await claudeArguments()).not.toContain("--replay-user-messages");
+      const args = await claudeArguments();
+      expect(args).not.toContain("--replay-user-messages");
+      expect(args).not.toContain("sandbox");
+    });
+
+    it("passes --claude-sandbox to Claude Code as its sandbox settings, denying reads of ~/.multicode", async () => {
+      delete process.env[claudeSteeringVariable];
+      const args = await claudeArguments({ claudeSandbox: true });
+      expect(args).toContain("\"sandbox\"");
+      expect(args).toContain("\"autoAllowBashIfSandboxed\":false");
+      expect(args).toMatch(/"denyRead":\[[^\]]*\.multicode/);
     });
   });
 });

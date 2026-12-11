@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, agentPolicySummary, ancestorIdentities, codexRoomProfile, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -308,6 +308,22 @@ describe("agentPolicySummary", () => {
     expect(agentPolicySummary("codex", undefined, "full").neverAllowed.every((item) => /^(Sandboxed commands|Approval requests that name)/.test(item))).toBe(true);
   });
 
+  it("says Claude's approved commands are sandboxed only when the sandbox runs, and partial when it cannot", () => {
+    for (const mode of ["ask", "auto-edit", "plan"]) {
+      const sandboxed = agentPolicySummary("claude", mode, "full", [], "sandboxed");
+      expect(sandboxed.enforcement).toBe("full");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands outside the sandbox (approved ones run as the host user)");
+      expect(sandboxed.alwaysAsks.join(" ")).not.toContain("without a sandbox");
+      expect(sandboxed.neverAllowed).toContain("Sandboxed commands reading MultiCode's room secrets or the host's credentials");
+      // The default and the unavailable case are the unsandboxed statement, the latter marked partial.
+      expect(agentPolicySummary("claude", mode, "full", [], "unsandboxed")).toEqual(agentPolicySummary("claude", mode));
+      const unavailable = agentPolicySummary("claude", mode, "partial", [claudeSandboxUnavailableWarning]);
+      expect(unavailable).toMatchObject({ enforcement: "partial", warnings: [claudeSandboxUnavailableWarning] });
+      expect(unavailable.alwaysAsks.some((item) => item.includes("without a sandbox"))).toBe(true);
+    }
+  });
+
   it("lists every protected path the policy asks about", () => {
     const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, "")));
     for (const summary of [agentPolicySummary("claude", "ask"), agentPolicySummary("codex", undefined, "full")]) {
@@ -444,5 +460,22 @@ describe("agentPolicySummary warnings", () => {
   it("adds extra warnings without changing enforcement", () => {
     expect(agentPolicySummary("codex", undefined, "full", ["Some files may not be protected"])).toMatchObject({ enforcement: "full", warnings: ["Some files may not be protected"] });
     expect(agentPolicySummary("codex", undefined, "partial", ["x"]).warnings).toHaveLength(2);
+  });
+});
+
+describe("AgentPolicy.sandboxDenyRead", () => {
+  it.skipIf(process.platform === "win32")("lists the data directory, host-control and credential paths, as configured and as real paths", async () => {
+    const paths = await fixture();
+    const linkedHome = path.join(paths.base, "linked-home");
+    await symlink(paths.home, linkedHome);
+    const policy = await AgentPolicy.create({ workspace: paths.workspace, home: linkedHome, hostControlPaths: [paths.hostControl] });
+    const denied = policy.sandboxDenyRead();
+    expect(denied).toEqual(expect.arrayContaining([
+      path.join(linkedHome, ".multicode"), paths.dataDirectory, paths.hostControl,
+      path.join(linkedHome, ".ssh"), path.join(paths.home, ".ssh"),
+      ...credentialPathNames.map((name) => path.join(linkedHome, name)),
+    ]));
+    expect(new Set(denied).size).toBe(denied.length);
+    expect(denied.some((entry) => entry.startsWith(paths.workspace))).toBe(false);
   });
 });

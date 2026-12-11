@@ -13,8 +13,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, welcomeLimitNotice, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
-import { workspaceActionSummary } from "./output.js";
+import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -51,12 +50,10 @@ export interface RunningTool { itemId: string; name: string; detail: string; sta
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
-  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running and the open approvals and questions: the shared room reducer's view. */
+  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running, the open approvals and questions, the plan and the undo target: the shared room reducer's view. */
   room: RoomView;
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
-  /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
-  plan?: AgentPlanItem[];
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   tools: RunningTool[];
@@ -66,22 +63,23 @@ export interface SessionState {
   billing?: string;
 }
 
-export interface SlashCommand { name: string; args?: string; description: string; hostOnly?: boolean }
+/** `requires`: who may use it; the host may use everything. */
+export interface SlashCommand { name: string; args?: string; description: string; requires?: "prompter" | "reviewer" | "host" }
 
 export const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn" },
-  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", hostOnly: true },
-  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", hostOnly: true },
+  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", requires: "reviewer" },
+  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", requires: "host" },
   { name: "/participants", description: "List who is in the room and what they can do" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
   { name: "/compact", description: "Summarize the conversation so far to free context" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
-  { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", hostOnly: true },
-  { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", hostOnly: true },
-  { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", hostOnly: true },
-  { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", hostOnly: true },
-  { name: "/invite", description: "Show the invite again", hostOnly: true },
+  { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", requires: "host" },
+  { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", requires: "host" },
+  { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", requires: "host" },
+  { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", requires: "host" },
+  { name: "/invite", description: "Show the invite again", requires: "host" },
   { name: "/quit", description: "Leave the room" },
 ];
 
@@ -112,7 +110,7 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
 
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
-    if (command.hostOnly && room.localRole !== "host") return false;
+    if (command.requires && !can({ room }, command.requires)) return false;
     if (command.name === "/mode" && !room.agentConfig?.permissionMode) return false;
     if (command.name === "/compact" && !canCompactAgent(room.agentConfig)) return false;
     return true;
@@ -137,14 +135,22 @@ export function self({ room }: Pick<SessionState, "room">): RoomParticipant | un
   return room.participants.find((participant) => participant.id === room.selfId);
 }
 
-export function can(state: Pick<SessionState, "room">, capability: "prompter" | "reviewer"): boolean {
+export function can(state: Pick<SessionState, "room">, capability: NonNullable<SlashCommand["requires"]>): boolean {
   if (state.room.localRole === "host") return true;
+  // Host commands run on the host's own stdin; a participant's process cannot run them.
+  if (capability === "host") return false;
   const capabilities = self(state)?.capabilities ?? [];
   return capabilities.includes(capability) || capabilities.includes("host");
 }
 
 const maxToolOutput = 8_000;
 const tail = (value: string): string => value.length > maxToolOutput ? value.slice(-maxToolOutput) : value;
+
+/** `/undo`: the line to send the room process for the turn the reducer says an undo would revert, and what to tell the person. */
+export function undoRequest({ room }: Pick<SessionState, "room">): { line?: string; notice: string } {
+  const turnId = undoableTurnId(room), author = turnId && undoAuthor(room, turnId);
+  return turnId ? { line: `/undo ${turnId}`, notice: author ? `Undoing the turn ${author} prompted…` : "Undoing the last turn…" } : { notice: "Nothing to undo" };
+}
 
 /** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. */
 export function applyLogLine(state: SessionState, raw: string): SessionState {
@@ -206,10 +212,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
     case "turnEnded":
       // Settle what the turn left on screen, then mark its end.
-      return append(settleTurnOutput(state, fact.turnId, fact.status === "interrupted" ? "interrupted" : "completed", fact.at), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
+      return append(settleTurnOutput(state, fact.turnId, fact.status === "interrupted" ? "interrupted" : "completed", fact.at, fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
     case "agentExited": {
       // Nothing will finish the turns that were running: settle what they left on screen.
-      const settled = settleTurnOutput(state, undefined, "interrupted", fact.at), agentName = state.room.agentConfig?.displayName ?? "The agent";
+      const { plan } = state.room, settled = settleTurnOutput(state, undefined, "interrupted", fact.at, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (fact.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${fact.exitCode !== null ? ` (exit ${fact.exitCode})` : fact.signal ? ` (${fact.signal})` : ""}` });
     }
@@ -240,6 +246,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${fact.to}` });
     case "agentConfigChanged":
       return append(state, ...policyItems(fact.previous, fact.config, fact.newWarnings));
+    case "diff":
+      return appendDiff(state, fact.files, fact.diff.additions, fact.diff.deletions);
+    case "workspaceAction":
+      return append(state, { kind: "event", tone: "muted", text: workspaceActionText(fact.event) });
     default:
       return state;
   }
@@ -251,8 +261,6 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
   switch (message.type) {
     case "agent.event":
       return applyAgentEvent(state, message.event, now);
-    case "workspace.diff":
-      return appendDiff(state, message.diff.files, message.diff.text, message.diff.additions, message.diff.deletions);
     case "room.error":
       return append(state, { kind: "log", level: "error", text: message.message });
     default:
@@ -284,8 +292,6 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const durationMs = same ? now - same.startedAt : undefined;
       return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
     }
-    case "plan.updated":
-      return { ...state, plan: event.items.map((item) => ({ ...item })) };
     case "command.started":
       return startTool(state, event.itemId, "Shell", shellCommand(event.command), now);
     case "command.output":
@@ -305,8 +311,6 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       if (!event.transient) return event.text ? append(state, { kind: "event", tone: event.tone === "warning" ? "warning" : "muted", text: event.text }) : state;
       return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
     }
-    case "workspace.action.applied":
-      return append(state, { kind: "event", tone: "muted", text: `${event.actorName} ${workspaceActionSummary(event)}` });
     default:
       return state;
   }
@@ -324,11 +328,11 @@ function completeMessage(state: SessionState, itemId: string, text: string): Ses
 }
 
 /** A turn ended (or, with no turnId, the agent exited): flush its streamed text, finish the running tools, and show its plan. */
-function settleTurnOutput(state: SessionState, turnId: string | undefined, toolStatus: ToolStatus, now: number): SessionState {
+function settleTurnOutput(state: SessionState, turnId: string | undefined, toolStatus: ToolStatus, now: number, plan?: AgentPlanItem[]): SessionState {
   let next = state;
   for (const item of state.streaming) if (turnId === undefined || item.turnId === turnId) next = completeMessage(next, item.itemId, "");
   for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: toolStatus }, now);
-  const { thinking: _thinking, plan, status: _status, ...rest } = next;
+  const { thinking: _thinking, status: _status, ...rest } = next;
   return plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
 }
 
@@ -346,30 +350,9 @@ function finishTool(state: SessionState, itemId: string, result: { status: ToolS
   );
 }
 
-function appendDiff(state: SessionState, files: WorkspaceDiffFile[] | undefined, text: string, additions?: number, deletions?: number): SessionState {
-  const counted = files?.length ? files : filesFromPatch(text);
-  if (!counted.length) return state;
-  return append(state, {
-    kind: "diff",
-    files: counted,
-    additions: additions ?? counted.reduce((sum, file) => sum + file.additions, 0),
-    deletions: deletions ?? counted.reduce((sum, file) => sum + file.deletions, 0),
-  });
-}
-
-/** Count changed lines per file from a unified diff, for rooms that do not send per-file totals. */
-export function filesFromPatch(text: string): WorkspaceDiffFile[] {
-  const files: WorkspaceDiffFile[] = [];
-  let current: WorkspaceDiffFile | undefined;
-  for (const line of text.split("\n")) {
-    const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    if (header) { current = { path: header[2] as string, additions: 0, deletions: 0 }; files.push(current); continue; }
-    if (!current || line.startsWith("+++") || line.startsWith("---")) continue;
-    if (line.startsWith("Binary files")) current.binary = true;
-    else if (line.startsWith("+")) current.additions += 1;
-    else if (line.startsWith("-")) current.deletions += 1;
-  }
-  return files;
+function appendDiff(state: SessionState, files: WorkspaceDiffFile[], additions?: number, deletions?: number): SessionState {
+  if (!files.length) return state;
+  return append(state, { kind: "diff", files, additions: additions ?? files.reduce((sum, file) => sum + file.additions, 0), deletions: deletions ?? files.reduce((sum, file) => sum + file.deletions, 0) });
 }
 
 /** Codex runs commands through a login shell; show the command itself. */

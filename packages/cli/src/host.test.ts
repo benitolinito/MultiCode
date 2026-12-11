@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig } from "@multicode/protocol";
 import { agentPolicySummary } from "@multicode/agent-adapters";
+import { parseSlashCommand } from "./host-commands.js";
 import { printPolicyStatement } from "./room/host-reporter.js";
+import { withLastTurn } from "./workspace-actions.js";
 
 describe("printPolicyStatement", () => {
   const config: AgentConfig = {
@@ -24,5 +26,15 @@ describe("printPolicyStatement", () => {
     const lines: string[] = [];
     printPolicyStatement(older, (line) => lines.push(line), (line) => lines.push(line));
     expect(lines).toEqual([]);
+  });
+});
+
+describe("parseSlashCommand /undo", () => {
+  it("keeps the turn /undo names, and leaves a bare /undo to the latest turn", () => {
+    const named = parseSlashCommand("/undo t1");
+    expect(named).toEqual({ command: { type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } } });
+    expect(withLastTurn("command" in named && named.command.type === "workspace.action" ? named.command.action : undefined, "t2")).toEqual({ action: "undo-turn", turnId: "t1" });
+    expect(parseSlashCommand("/undo")).toEqual({ command: { type: "workspace.action", action: { action: "undo-turn" } } });
+    expect(parseSlashCommand("/undo is a word")).toEqual({ prompt: "/undo is a word" });
   });
 });

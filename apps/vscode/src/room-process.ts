@@ -4,6 +4,9 @@ import type { Readable } from "node:stream";
 import { parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
 import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 
+/** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
+const unknownOption = /unknown option '(--[a-z0-9-]+)'/;
+
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
 /** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */
@@ -31,8 +34,12 @@ export class RoomProcess {
     });
     this.child = child;
     const log = (data: Buffer) => this.output.append(data.toString());
+    let refusedOption: string | undefined;
     child.stdout?.on("data", log);
-    child.stderr?.on("data", log);
+    child.stderr?.on("data", (data: Buffer) => {
+      log(data);
+      refusedOption ??= unknownOption.exec(data.toString())?.[1];
+    });
     createInterface({ input: child.stdio[3] as Readable }).on("line", (line) => {
       const event = parseSessionStatusEvent(line);
       if (event && this.child === child) this.events.onStatus(event);
@@ -42,6 +49,7 @@ export class RoomProcess {
       if (this.child !== child) return;
       this.child = undefined;
       this.output.append(`\nMultiCode ${mode} session ended (${signal ?? `code ${code ?? "unknown"}`}).\n`);
+      if (refusedOption) this.output.append(`This MultiCode CLI does not support ${refusedOption}, which a MultiCode setting turned on. Update the CLI that multicode.executable names, or turn the setting off.\n`);
       this.events.onExit({ code, signal, stopping: this.stopping });
     });
   }

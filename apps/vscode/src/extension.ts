@@ -167,6 +167,8 @@ export class MultiCodeController implements vscode.Disposable {
       const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
       if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
+      // Machine-scoped, so a workspace's settings cannot turn it off. An older CLI refuses the flag; RoomProcess explains that.
+      if (config.get<boolean>("claudeSandbox", false)) args.push("--claude-sandbox");
     }
     const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { parseApprovalRequestId, parseInvite, productVersion, type RoomClientMessage } from "@multicode/protocol";
+import { parseApprovalRequestId, parseInvite, productVersion, type ApprovalDecision, type RoomClientMessage } from "@multicode/protocol";
+import { createRoomView, reduceRoom, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
@@ -11,14 +12,25 @@ import { readGitAuthor } from "./pull-request.js";
 export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
 
 /**
- * `/approve <id> accept|decline|cancel [--partial]`. `--partial` says the user was told part of the request wasn't
- * shown and allowed it anyway; the host needs that to accept a truncated approval.
+ * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|decline|cancel
+ * [--partial]` always needs an id (approving whatever is first is a review risk); `--partial` says the user was told part
+ * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names.
  */
-export function approveCommand(text: string): Extract<RoomClientMessage, { type: "approval.resolve" }> | undefined {
-  const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)(\s+--partial)?$/.exec(text);
-  if (!approval) return undefined;
-  const decision = approval[2] as "accept" | "decline" | "cancel";
-  return { type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision, ...(approval[3] && decision === "accept" ? { acknowledgeTruncated: true as const } : {}) };
+export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
+  let match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)(\s+--partial)?$/.exec(text);
+  if (match) return { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision, ...(match[3] && match[2] === "accept" ? { acknowledgeTruncated: true as const } : {}) };
+  if (text === "/stop" || text === "/interrupt") return { type: "agent.interrupt.request" };
+  if ((match = /^\/undo(?:\s+(\S+))?$/.exec(text))) {
+    const turnId = match[1] ?? undoableTurnId(view);
+    return turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" };
+  }
+  if (!text.startsWith("/answer ")) return { prompt: text };
+  try {
+    const answer = structuredAnswerCommand(text);
+    return answer ? { type: "input.resolve", ...answer } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
@@ -32,6 +44,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   let connectedOnce = false;
   let warnedUnavailable = false;
   let input: Interface | undefined;
+  let view = createRoomView();
   let finish: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
 
@@ -45,8 +58,8 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
     },
     clientVersion: productVersion,
     onMessage: (message) => {
-      if (message.type === "room.welcome" && message.agentConfig) setActiveAgentDisplayName(message.agentConfig.displayName);
-      if (message.type === "agent.config") setActiveAgentDisplayName(message.config.displayName);
+      view = reduceRoom(view, message, Date.now()).view;
+      if (view.agentConfig) setActiveAgentDisplayName(view.agentConfig.displayName);
       printRoomMessage(message);
       // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
       if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
@@ -90,19 +103,9 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
     input = promptInput((text) => {
-      const approval = approveCommand(text);
-      if (approval) { send(approval); return; }
-      if (text === "/stop" || text === "/interrupt") { send({ type: "agent.interrupt.request" }); return; }
-      if (text.startsWith("/answer ")) {
-        try {
-          const answer = structuredAnswerCommand(text);
-          if (answer) send({ type: "input.resolve", requestId: answer.requestId, answers: answer.answers });
-        } catch (error) {
-          console.error(err.error(error instanceof Error ? error.message : String(error)));
-        }
-        return;
-      }
-      send({ type: "prompt.submit", promptId: randomUUID(), text });
+      const command = participantCommand(text, view);
+      if ("error" in command) console.error(err.error(command.error));
+      else send("prompt" in command ? { type: "prompt.submit", promptId: randomUUID(), text: command.prompt } : command);
     });
   };
 

@@ -1,6 +1,6 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { ApprovalView } from "../approval-view.js";
-import type { AgentEvent, AgentInputAnswers, AgentPlanItem, ApprovalDecision, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+import type { AgentEvent, AgentInputAnswers, AgentPlanItem, ApprovalDecision, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiff, WorkspaceDiffFile } from "../index.js";
 
 /** Whether this client runs the room or joined it. */
 export type LocalRole = "host" | "participant";
@@ -69,8 +69,10 @@ export interface RoomView {
   /** Decision keys (`a:`/`i:` + request ID) that expired unresolved, oldest first and capped, so a late resolution is flagged. */
   expiredDecisionKeys: string[];
   // Workspace.
-  undoTarget?: { turnId: string; author?: string };
+  /** What the host last said an undo would revert (`turnId` null: nothing); absent from hosts that predate saying so. */
+  undoTarget?: { turnId: string | null; author?: string };
   undoneTurnIds: string[];
+  /** Files someone accepted (staged) since the current turn started. */
   acceptedFiles: string[];
   /** Set while a welcome's `room.history` replay is still arriving. */
   replay?: {
@@ -116,7 +118,8 @@ export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "interruptRequested"; participantId: string; name: string; self: boolean }
   | { kind: "turnStarted"; turnId: string }
   /** `durationMs`: since the running prompt started, or else the turn. */
-  | { kind: "turnEnded"; turnId: string; status?: string; durationMs?: number }
+  /** `plan`: the agent's checklist, when it belongs to this turn. */
+  | { kind: "turnEnded"; turnId: string; status?: string; durationMs?: number; plan?: NonNullable<RoomView["plan"]> }
   /** `abandonedTurnIds`: the turns that were running; none of them will complete. */
   | { kind: "agentExited"; exitCode: number | null; signal: string | null; abandonedTurnIds: string[] }
   | { kind: "approvalRequested"; approval: PendingApproval }
@@ -125,6 +128,9 @@ export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "approvalResolved"; requestId: string | number; decision: ApprovalDecision; event: Extract<AgentEvent, { type: "approval.resolved" }>; approval?: PendingApproval; afterExpiry: boolean }
   | { kind: "questionAnswered"; requestId: string; answers: AgentInputAnswers; event: Extract<AgentEvent, { type: "input.answered" }>; question?: PendingQuestion; afterExpiry: boolean }
   | { kind: "questionCancelled"; requestId: string; reason?: string; event: Extract<AgentEvent, { type: "input.cancelled" }>; question?: PendingQuestion; afterExpiry: boolean }
+  | { kind: "workspaceAction"; event: Extract<AgentEvent, { type: "workspace.action.applied" }> }
+  /** `turnId`: the running turn whose revision this is; `files`: the per-file counts, from the patch text when an older host sent none. */
+  | { kind: "diff"; diff: WorkspaceDiff; turnId?: string; files: WorkspaceDiffFile[] }
   /** Every decision still open when a turn ended or the agent exited, before its turnEnded/agentExited. Only when there were some. */
   | { kind: "decisionsExpired"; approvals: PendingApproval[]; questions: PendingQuestion[]; reason: DecisionExpiry }
 );

@@ -1,5 +1,5 @@
 import type { AgentConfig } from "../agent-config.js";
-import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiffFile } from "../index.js";
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
@@ -48,7 +48,8 @@ type Emit = (fact: FactBody) => void;
  * read with fallbacks.
  *
  * Decided here: family 1 (identity, replay settlement, membership, usage, agent config and context), family 2 (queue,
- * prompt start and steer, interrupts, turns and agent exit) and family 3 (pending approvals and questions).
+ * prompt start and steer, interrupts, turns and agent exit), family 3 (pending approvals and questions) and family 4
+ * (plan, undo target, workspace actions and diff attribution).
  */
 export function reduceRoom(view: RoomView, message: RoomServerMessage, now: number): RoomReduction {
   const facts: RoomFact[] = [];
@@ -113,6 +114,11 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
       return setAgentConfig(view, message.config, emit);
     case "agent.event":
       return agentEvent(view, message.event, at, emit);
+    case "workspace.diff": {
+      const { diff } = message, turnId = diffTurnId(view, diff.revision);
+      emit({ kind: "diff", diff, ...(turnId ? { turnId } : {}), files: diff.files?.length ? diff.files : filesFromPatch(diff.text ?? "") });
+      return view;
+    }
     default:
       return view;
   }
@@ -169,10 +175,10 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     case "turn.started":
       if (isTurnRunning(view, event.turnId)) return view;
       emit({ kind: "turnStarted", turnId: event.turnId });
-      return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }], activePromptStartedAt: view.activePromptStartedAt ?? at };
+      return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }], activePromptStartedAt: view.activePromptStartedAt ?? at, acceptedFiles: [] };
     case "turn.completed": {
       const startedAt = view.activePromptStartedAt ?? view.activeTurns.find((turn) => turn.turnId === event.turnId)?.startedAt;
-      emit({ kind: "turnEnded", turnId: event.turnId, ...(event.status ? { status: event.status } : {}), ...(startedAt !== undefined ? { durationMs: at - startedAt } : {}) });
+      emit({ kind: "turnEnded", turnId: event.turnId, ...(event.status ? { status: event.status } : {}), ...(startedAt !== undefined ? { durationMs: at - startedAt } : {}), ...(view.plan?.turnId === event.turnId ? { plan: view.plan } : {}) });
       const activeTurns = view.activeTurns.filter((turn) => turn.turnId !== event.turnId);
       // As the host does: a turn waiting on a conflict keeps its prompt.
       if (event.status === "pending-conflict") return { ...view, activeTurns };
@@ -184,6 +190,16 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
       emit({ kind: "agentExited", exitCode: event.exitCode ?? null, signal: event.signal ?? null, abandonedTurnIds: activeTurnIds(view) });
       const { activePromptStartedAt: _ended, ...rest } = view;
       return { ...rest, activePrompt: null, activeTurns: [] };
+    }
+    case "plan.updated":
+      return { ...view, plan: { turnId: event.turnId, items: (event.items ?? []).map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) } };
+    case "workspace.undoable":
+      return { ...view, undoTarget: { turnId: event.turnId ?? null, ...(event.author ? { author: event.author } : {}) } };
+    case "workspace.action.applied": {
+      emit({ kind: "workspaceAction", event });
+      const paths = event.paths ?? [], others = view.acceptedFiles.filter((file) => !paths.includes(file));
+      if (event.action === "undo-turn") return event.turnId && !view.undoneTurnIds.includes(event.turnId) ? { ...view, undoneTurnIds: [...view.undoneTurnIds, event.turnId].slice(-200) } : view;
+      return { ...view, acceptedFiles: event.action === "revert-file" ? others : [...others, ...paths] };
     }
     default:
       return view;
@@ -265,6 +281,47 @@ export const welcomeLimitNotice = (limit: number): string => `Each participant c
 export const historyTruncatedNotice = "Earlier conversation not shown";
 /** Why a decision nobody made expired, as both clients label it. */
 export const decisionExpiryNotice: Record<DecisionExpiry, string> = { "turn-ended": "Turn ended", "turn-stopped": "Turn stopped", "agent-exited": "Agent exited" };
+
+// Plan, undo and workspace selectors and text.
+/** The running turn a diff revision (`<turnId>` or `<turnId>:<n>`) belongs to. */
+export const diffTurnId = (view: RoomView, revision: string | undefined): string | undefined => activeTurnIds(view).find((id) => revision === id || revision?.startsWith(`${id}:`));
+/** The checklist to show (VS Code's rule): while its turn runs, and after it while items remain undone, as in Claude Code. */
+export function planView(view: RoomView): (NonNullable<RoomView["plan"]> & { running: boolean }) | undefined {
+  const { plan } = view, running = Boolean(plan && isTurnRunning(view, plan.turnId));
+  return plan?.items.length && (running || plan.items.some((item) => item.status !== "completed")) ? { ...plan, items: plan.items.map((item) => ({ ...item })), running } : undefined;
+}
+/** The checklist under the working line: only while its turn runs. */
+export const livePlan = (view: RoomView): AgentPlanItem[] | undefined => view.plan && isTurnRunning(view, view.plan.turnId) && view.plan.items.length ? view.plan.items : undefined;
+/** The turn an undo would revert: what the host names, or with a host that predates naming it, the last turn unless undone. None while a turn runs. */
+export function undoableTurnId(view: RoomView): string | undefined {
+  const last = view.undoTarget ? view.undoTarget.turnId : view.lastCompletedTurnId;
+  return last && !isTurnRunning(view) && (view.undoTarget || !view.undoneTurnIds.includes(last)) ? last : undefined;
+}
+/** Who prompted the turn an undo would revert, when the host says. */
+export const undoAuthor = (view: RoomView, turnId: string): string | undefined => view.undoTarget?.turnId === turnId ? view.undoTarget.author : undefined;
+/** What an applied workspace action did, without who did it. */
+export function workspaceActionSummary(event: { action: string; paths: string[]; skipped: string[] }): string {
+  const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+  if (event.action === "undo-turn") return `undid the last turn, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
+  if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
+  return `accepted ${event.paths.join(", ")} (staged)`;
+}
+/** One line for an applied workspace action, as both clients show it. */
+export const workspaceActionText = (event: { actorName: string; action: string; paths: string[]; skipped: string[] }): string => `${event.actorName} ${workspaceActionSummary(event)}`;
+/** Count changed lines per file from a unified diff, for hosts that send no per-file totals. */
+export function filesFromPatch(text: string): WorkspaceDiffFile[] {
+  const files: WorkspaceDiffFile[] = [];
+  let current: WorkspaceDiffFile | undefined;
+  for (const line of text.split("\n")) {
+    const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (header) { current = { path: header[2] as string, additions: 0, deletions: 0 }; files.push(current); continue; }
+    if (!current || line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("Binary files")) current.binary = true;
+    else if (line.startsWith("+")) current.additions += 1;
+    else if (line.startsWith("-")) current.deletions += 1;
+  }
+  return files;
+}
 
 export function roleName(participant: RoomParticipant): string {
   if (participant.host || participant.capabilities.includes("host")) return "the host";

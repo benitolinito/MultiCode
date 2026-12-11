@@ -16,6 +16,7 @@ status(JSON.stringify({ kind: "joined", roomCode: "K7MNP-4XQ2R" }));
 status(JSON.stringify({ kind: "from-a-newer-cli" }));
 status(JSON.stringify({ kind: "resume-failed", reason: process.env.ROOM_TEST_ENV ?? "unset" }));
 if (behaviour === "exit") process.exit(Number(code));
+if (behaviour === "refuse") { process.stderr.write("error: unknown option '" + code + "'\\n"); process.exit(1); }
 process.on("SIGINT", () => process.stdout.write("got SIGINT\\n"));
 process.on("SIGTERM", () => { process.stdout.write("got SIGTERM\\n"); process.exit(0); });
 setInterval(() => {}, 1000);
@@ -59,6 +60,19 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
     expect(child.exits).toEqual([{ code: 3, signal: null, stopping: false }]);
     expect(child.room.running).toBe(false);
     expect(child.output()).toContain("MultiCode host session ended (code 3).");
+  });
+
+  it("tells the host to update a CLI that refuses a flag a setting added", async () => {
+    const child = launch(["refuse", "--claude-sandbox"]);
+    await child.until(() => child.exits.length > 0);
+    expect(child.output()).toContain("error: unknown option '--claude-sandbox'");
+    expect(child.output()).toContain("This MultiCode CLI does not support --claude-sandbox, which a MultiCode setting turned on. Update the CLI");
+  });
+
+  it("adds no update hint when the CLI exits for another reason", async () => {
+    const child = launch(["exit", "3"]);
+    await child.until(() => child.exits.length > 0);
+    expect(child.output()).not.toContain("does not support");
   });
 
   it("stop() sends SIGINT and escalates to SIGKILL after 10 seconds", async () => {

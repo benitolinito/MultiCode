@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -12,6 +13,7 @@ import type {
   PermissionUpdate,
   Query,
   query as sdkQuery,
+  SandboxSettings,
   SDKControlGetContextUsageResponse,
   SDKMessage,
   SDKMessageOrigin,
@@ -35,7 +37,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
 import { mcpDisplayName, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
@@ -176,6 +178,48 @@ export interface ClaudeAgentAdapterOptions {
   /** How steers reach a running turn; see ClaudeSteering. Defaults to `interrupt`. */
   steering?: ClaudeSteering;
 }
+
+/**
+ * The SDK `sandbox` option for a host that opted into --claude-sandbox.
+ * autoAllowBashIfSandboxed:false keeps every command prompting the room;
+ * allowUnsandboxedCommands:true lets Claude ask to run one outside the
+ * sandbox, which the adapter always puts to the room; failIfUnavailable:false
+ * runs commands unsandboxed where the sandbox cannot start, and the policy
+ * statement then says enforcement is partial. No network rules: the SDK
+ * defaults apply until the owner decides on them.
+ */
+export function claudeSandboxSettings(policy: AgentPolicy): SandboxSettings {
+  return { enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true, filesystem: { denyRead: policy.sandboxDenyRead() } };
+}
+
+const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
+  for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    if (await access(path.join(directory, name), constants.X_OK).then(() => true, () => false)) return true;
+  }
+  return false;
+};
+
+/**
+ * Why Claude Code's Bash sandbox cannot run on this host, or undefined when it
+ * can as far as the host can tell: Seatbelt on macOS, bubblewrap and socat on
+ * Linux and WSL2. Claude Code's own startup warning (seen on its stderr) is
+ * the second check, for what this one misses, such as WSL1.
+ */
+export async function claudeSandboxUnavailableReason(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (platform === "darwin") return await access("/usr/bin/sandbox-exec", constants.X_OK).then(() => undefined, () => "macOS's sandbox-exec is missing");
+  if (platform === "linux") {
+    const missing = [];
+    for (const tool of ["bwrap", "socat"]) if (!await executableOnPath(tool, environment)) missing.push(tool === "bwrap" ? "bubblewrap" : tool);
+    return missing.length ? `it needs ${missing.join(" and ")} (for example, apt install bubblewrap socat)` : undefined;
+  }
+  return `it supports macOS, Linux and WSL2, not ${platform}`;
+}
+
+/** Claude Code's stderr when sandbox.enabled is set and the sandbox cannot start. */
+const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies not available|sandbox (?:configuration|policy) unavailable/i;
+
+/** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
+const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -801,6 +845,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private stopped = false;
   private cwd = "";
   private policy: AgentPolicy | undefined;
+  /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
+  private sandbox: "off" | "on" | "unavailable" = "off";
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
@@ -815,7 +861,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
-    this.policy = await AgentPolicy.create({ ...this.options.policy, workspace: this.cwd });
+    const policy = this.policy = await AgentPolicy.create({ ...this.options.policy, workspace: this.cwd });
+    if (this.options.policy?.claudeSandbox) {
+      const unavailable = await claudeSandboxUnavailableReason(policy.platform, this.options.environment ?? process.env);
+      this.sandbox = "on";
+      if (unavailable) this.sandboxUnavailable(unavailable);
+    }
     const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
@@ -831,8 +882,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (verdict?.decision === "deny") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal(hookInput.tool_name, verdict) } };
       }
-      if (verdict?.decision === "ask") {
-        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: verdict.why ?? "MultiCode's agent policy asks the room first." } };
+      // A command Claude wants to run outside the sandbox always goes to the room, even one Claude counts as read-only.
+      if (verdict?.decision === "ask" || this.outsideSandbox(hookInput.tool_name, input)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first." : outsideSandboxWhy } };
       }
       const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
       return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
@@ -864,6 +916,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       persistSession: true,
       // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
       ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
+      // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
+      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy) } : {}),
       ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
       ...(options.model ? { model: options.model } : {}),
       ...(effort ? { effort } : {}),
@@ -926,7 +980,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   configuration(): AgentConfig {
     // The statement follows the mode, so a mode change republishes it with the config.
-    const policy = this.policy?.summary("claude", this.permissionMode);
+    const unavailable = this.sandbox === "unavailable";
+    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? "sandboxed" : "unsandboxed");
     return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
@@ -1280,6 +1335,26 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
   }
 
+  /** How Claude Code's Bash sandbox stands on this host: `off` unless the host opted in. Host-local apart from the policy statement. */
+  sandboxStatus(): "off" | "on" | "unavailable" {
+    return this.sandbox;
+  }
+
+  /**
+   * A Bash call asking to skip the sandbox. Checked whenever the host opted in,
+   * including after the probe found no sandbox, since Claude Code may start it anyway.
+   */
+  private outsideSandbox(toolName: string, input: JsonObject): boolean {
+    return this.sandbox !== "off" && toolName === "Bash" && input.dangerouslyDisableSandbox === true;
+  }
+
+  /** Marks the sandbox unavailable and tells the host; the next published statement reports partial enforcement. */
+  private sandboxUnavailable(reason: string): void {
+    if (this.sandbox !== "on") return;
+    this.sandbox = "unavailable";
+    this.diagnose({ level: "notice", text: `Claude's sandbox is not available on this host (${reason}), so approved shell commands run without it and can read MultiCode's room secrets. The room's policy statement says enforcement is partial.` });
+  }
+
   /** The agent policy's strictest verdict on a tool call; a failed check refuses (fails closed). */
   private async policyVerdict(toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
     try {
@@ -1318,10 +1393,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
-      // A policy prompt is for this one call: Claude's "always allow" suggestions are not offered with it.
-      const suggestions = policy ? undefined : options.suggestions;
+      // A policy prompt, or a command outside the sandbox, is for this one call: Claude's "always allow" suggestions are not offered with it.
+      const outside = this.outsideSandbox(toolName, input);
+      const suggestions = policy || outside ? undefined : options.suggestions;
       this.pendingPermissions.set(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      const reason = policy?.why ?? options.decisionReason;
+      const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
       // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
       this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
         toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
@@ -1404,7 +1480,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // A line that never ends is still logged once it is long enough to matter.
     if (this.stderrBuffer.length > 8_192) { lines.push(this.stderrBuffer); this.stderrBuffer = ""; }
     for (const line of lines) {
-      if (line.trim()) this.diagnose({ level: "log", text: capDiagnosticLine(this.redact(line.trimEnd())) });
+      if (!line.trim()) continue;
+      const logged = capDiagnosticLine(this.redact(line.trimEnd()));
+      this.diagnose({ level: "log", text: logged });
+      if (sandboxUnavailableOutput.test(line)) this.sandboxUnavailable(`Claude Code reported: ${logged.slice(0, 300)}`);
     }
   }
 }

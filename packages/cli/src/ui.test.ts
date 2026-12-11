@@ -244,6 +244,37 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("offers a reviewer /undo, and sends it for the turn the host names", async () => {
+    const child = new FakeSessionProcess();
+    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const lines: string[] = [];
+    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    const me = { id: "me", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"] as Array<"viewer" | "prompter" | "reviewer"> };
+    child.emitUi({ kind: "room", message: { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, me], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], agentConfig } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Joined room"));
+    instance.stdin.write("/un");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Undo the files the agent changed"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Nothing to undo"));
+    expect(lines).toEqual([]);
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.undoable", turnId: "turn-7", author: "Bob" } } });
+    instance.stdin.write("/undo");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Undo the files the agent changed"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/undo turn-7"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Undoing the turn Bob prompted"));
+    instance.stdin.write("/help");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Show the commands you can use"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Undo the files the agent changed"));
+    instance.cleanup();
+  });
+
   it("suggests slash commands and runs local ones", async () => {
     const { instance } = await startHost();
     instance.stdin.write("/pa");

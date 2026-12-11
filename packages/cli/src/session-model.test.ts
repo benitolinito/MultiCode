@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
-import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, policyNotice, shellCommand, type SessionState } from "./session-model.js";
+import { filesFromPatch, livePlan } from "@multicode/protocol/room-reducer";
+import { applyLogLine, applyUiEvent, availableCommands, can, initialSession, latestThinking, ownUsage, policyNotice, shellCommand, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -79,9 +80,9 @@ describe("session model", () => {
     state = agent(state, { type: "turn.started", ...base });
     state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
     state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }] });
-    expect(state.plan).toEqual([{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }]);
+    expect(livePlan(state.room)).toEqual([{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }]);
     state = agent(state, { type: "turn.completed", ...base });
-    expect(state.plan).toBeUndefined();
+    expect(livePlan(state.room)).toBeUndefined();
     expect(state.transcript.slice(-2)).toMatchObject([{ kind: "plan", items: [{ text: "Fix" }, { text: "Test" }] }, { kind: "turn" }]);
   });
 
@@ -274,6 +275,27 @@ describe("session model", () => {
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
   });
 
+  it("offers /undo to a reviewer, for the turn the host names, and says when there is nothing to undo", () => {
+    const reviewer: RoomParticipant = { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
+    let state = room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, reviewer], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] });
+    const names = availableCommands(state).map((command) => command.name);
+    expect(names).toContain("/undo");
+    expect(names).not.toContain("/limit");
+    expect(undoRequest(state)).toEqual({ notice: "Nothing to undo" });
+    state = agent(state, { type: "turn.started", ...base });
+    state = agent(state, { type: "turn.completed", ...base });
+    // A host that predates naming the target: the last turn.
+    expect(undoRequest(state)).toEqual({ line: "/undo turn", notice: "Undoing the last turn…" });
+    state = agent(state, { type: "workspace.undoable", turnId: "turn", author: "Bob" });
+    expect(undoRequest(state)).toEqual({ line: "/undo turn", notice: "Undoing the turn Bob prompted…" });
+    state = agent(state, { type: "workspace.action.applied", action: "undo-turn", actorName: "Grace", turnId: "turn", paths: ["a.ts"], skipped: [] });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "Grace undid the last turn, restoring 1 file" });
+    state = agent(state, { type: "workspace.undoable", turnId: null });
+    expect(undoRequest(state)).toEqual({ notice: "Nothing to undo" });
+    state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
+    expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
   it("follows room usage and announces prompt limit changes", () => {
     let state = hosting();
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });
@@ -309,6 +331,9 @@ describe("session model", () => {
   });
 
   it("reads per-file totals from a patch when the room does not send them", () => {
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n";
+    const state = room(initialSession(), { type: "workspace.diff", diff: { revision: "r", text: patch, truncated: false, createdAt: "" } });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "diff", files: [{ path: "src/a.ts", additions: 2, deletions: 1 }], additions: 2, deletions: 1 });
     expect(filesFromPatch("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n")).toEqual([{ path: "src/a.ts", additions: 2, deletions: 1 }]);
   });
 

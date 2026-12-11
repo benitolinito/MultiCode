@@ -102,11 +102,11 @@ describe("TurnHistory", () => {
     expect(await read(root, "t2.txt")).toBeUndefined();
     // Undoing again walks back to the turn before.
     expect(turns.undoTarget()).toEqual({ turnId: "t1", author: "Ada" });
-    expect(withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toEqual({ action: "undo-turn", turnId: "t1" });
+    expect(withLastTurn({ action: "undo-turn" }, turns.undoTarget()?.turnId)).toEqual({ action: "undo-turn", turnId: "t1" });
     await turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben");
     expect(await read(root, "t1.txt")).toBeUndefined();
     expect(turns.undoTarget()).toBeUndefined();
-    expect(() => withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toThrow(/no turn left/);
+    expect(() => withLastTurn({ action: "undo-turn" }, turns.undoTarget()?.turnId)).toThrow(/no turn left/);
 
     await turns.beforePrompt("Ada");
     turns.turnStarted("t4");

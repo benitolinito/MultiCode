@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import type { AgentProvider, RoomAlert } from "@multicode/protocol";
-import { isWorking, type PendingQuestion } from "@multicode/protocol/room-reducer";
+import { isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { append, availableCommands, can, initialSession, latestThinking, type SlashCommand } from "../session-model.js";
+import { append, availableCommands, can, initialSession, latestThinking, undoRequest, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
@@ -64,10 +64,10 @@ export function InteractiveCli({
   const canPrompt = can(session, "prompter");
   // The CLI still keeps its own streams, tools and thinking until the reducer owns them.
   const working = isWorking(session.room) || Boolean(session.tools.length || session.streaming.length || session.thinking);
-  const ended = session.connection === "ended";
+  const ended = session.connection === "ended", plan = livePlan(session.room);
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
-  const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig]);
+  const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig, session.room.participants, session.room.selfId]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
   // A new approval starts fresh in the render that shows it: an effect ran too late and undid a press made before it.
@@ -161,6 +161,7 @@ export function InteractiveCli({
         send("/stop");
         setNotice("Stopping the turn…");
         return;
+      case "/undo": { const { line, notice: said } = undoRequest(session); if (line) send(line); setNotice(said); return; }
       default:
         if (command.args && !command.args.startsWith("[") && !rest.length) { setDraft({ text: `${command.name} `, cursor: command.name.length + 1 }); return; }
         send(text);
@@ -365,7 +366,7 @@ export function InteractiveCli({
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} /> : null}
-            {working && !decisionOpen && session.plan?.length ? <Box paddingLeft={2}><Result><PlanList items={session.plan} width={width - 8} /></Result></Box> : null}
+            {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />
           </Box>
           {!decisionOpen ? (

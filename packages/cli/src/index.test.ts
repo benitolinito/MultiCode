@@ -66,6 +66,20 @@ describe("--agent-mode", () => {
   });
 });
 
+describe("--claude-sandbox", () => {
+  const commands = [["room", "create"], ["room", "host"], ["host"]];
+
+  it("is offered by every hosting command and refused for Codex before signing in", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-"));
+    for (const command of commands) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
+      expect(stdout).toContain("--claude-sandbox");
+      await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "codex", "--claude-sandbox", "--agent-executable", "/nonexistent/codex"], { cwd: home, env: { ...process.env, HOME: home } }))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("--claude-sandbox require --agent claude") });
+    }
+  });
+});
+
 describe("relay serve", () => {
   it("documents and validates --trust-proxy before binding a port", async () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "relay", "serve", "--help"]);
