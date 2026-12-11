@@ -30,7 +30,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
-import { agentStatus, formatTokens, planItemStatus } from "@multicode/protocol";
+import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
@@ -106,14 +106,11 @@ const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
  */
 export type ClaudePermissionMode = AgentPermissionMode;
 
-export const claudePermissionModes: readonly ClaudePermissionMode[] = ["ask", "auto-edit", "plan"];
-
 const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
 
+/** The mode named by `value`, `ask` when there is none; throws on an unknown mode. */
 export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
-  if (value === undefined) return "ask";
-  if ((claudePermissionModes as readonly string[]).includes(value)) return value as ClaudePermissionMode;
-  throw new Error(`Unsupported Claude permission mode: ${value}. Use ${claudePermissionModes.join(", ")}.`);
+  return value === undefined ? "ask" : parseAgentPermissionMode(value);
 }
 
 /**
@@ -721,6 +718,7 @@ interface PendingInput {
 }
 
 export class ClaudeAgentAdapter implements AgentAdapter {
+  readonly provider = "claude" as const;
   private readonly eventQueue = new AgentEventQueue();
   private readonly inputQueue = new AsyncPushQueue<SDKUserMessage>();
   private readonly normalizer = createClaudeNormalizationState();
@@ -861,9 +859,6 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
   }
-
-  /** Current host-selected approval policy. */
-  currentPermissionMode(): ClaudePermissionMode { return this.permissionMode; }
 
   /** Changes the approval policy for later tool calls, including mid-turn. */
   async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {

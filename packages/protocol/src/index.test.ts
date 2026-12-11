@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentStatus, agentStatusMaxText, checkpointChunkBytes, describeAgentStatus, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentStatus, agentStatusMaxText, checkpointChunkBytes, describeAgentStatus, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -78,6 +78,15 @@ describe("productVersion", () => {
   it("is a plain x.y.z release number, also served zod-free from ./version", async () => {
     expect(productVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect((await import("./version.js")).productVersion).toBe(productVersion);
+  });
+});
+
+describe("parseAgentPermissionMode", () => {
+  it("accepts each mode and rejects anything else", () => {
+    for (const mode of ["ask", "auto-edit", "plan"]) expect(parseAgentPermissionMode(mode)).toBe(mode);
+    for (const value of [undefined, null, "", "Ask", "default", 1]) expect(() => parseAgentPermissionMode(value)).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(isAgentPermissionMode("plan")).toBe(true);
+    expect(isAgentPermissionMode("bogus")).toBe(false);
   });
 });
 

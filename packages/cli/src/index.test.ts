@@ -32,6 +32,40 @@ describe("public join command", () => {
   });
 });
 
+describe("--agent-mode", () => {
+  const commands = [["room", "create"], ["room", "host"], ["host"]];
+
+  it("is offered by every hosting command, with --claude-mode as its Claude alias", async () => {
+    for (const command of commands) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
+      expect(stdout).toContain("--agent-mode <mode>");
+      expect(stdout).toContain("same as --agent-mode, for Claude rooms");
+    }
+  });
+
+  it("rejects an unknown mode before anything starts", async () => {
+    for (const command of commands) {
+      for (const flag of ["--agent-mode", "--claude-mode"]) {
+        await expect(execFileAsync(process.execPath, [cli, ...command, flag, "bypass"]))
+          .rejects.toMatchObject({ stderr: expect.stringContaining("Mode must be ask, auto-edit, or plan") });
+      }
+    }
+    await expect(execFileAsync(process.execPath, [cli, "mode", "bypass"]))
+      .rejects.toMatchObject({ stderr: expect.stringContaining("Mode must be ask, auto-edit, or plan") });
+  });
+
+  it("refuses a mode for Codex and a conflicting pair before signing in", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-agent-mode-"));
+    const run = (args: string[]) => execFileAsync(process.execPath, [cli, ...args], { cwd: home, env: { ...process.env, HOME: home } });
+    for (const command of commands) {
+      await expect(run([...command, "--agent", "codex", "--agent-mode", "plan", "--agent-executable", "/nonexistent/codex"]))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("Codex approval modes are not available in this version") });
+      await expect(run([...command, "--agent", "claude", "--agent-mode", "plan", "--claude-mode", "ask", "--agent-executable", "/nonexistent/claude"]))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("disagree") });
+    }
+  });
+});
+
 describe("relay serve", () => {
   it("documents and validates --trust-proxy before binding a port", async () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "relay", "serve", "--help"]);

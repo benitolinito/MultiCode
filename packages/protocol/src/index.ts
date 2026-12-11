@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
-import type { AgentConfig } from "./agent-config.js";
+import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
 
@@ -167,7 +167,19 @@ export interface AgentStartOptions {
   effort?: string;
 }
 
+/** True for a mode every agent understands; saved and wire values are checked with it before use. */
+export function isAgentPermissionMode(value: unknown): value is AgentPermissionMode {
+  return typeof value === "string" && (agentPermissionModes as readonly string[]).includes(value);
+}
+
+/** The approval mode named by `value`; throws on anything else. */
+export function parseAgentPermissionMode(value: unknown): AgentPermissionMode {
+  if (isAgentPermissionMode(value)) return value;
+  throw new Error("Mode must be ask, auto-edit, or plan");
+}
+
 export interface AgentAdapter {
+  readonly provider: AgentProvider;
   start(options: AgentStartOptions): Promise<{ threadId: string }>;
   configuration(): AgentConfig;
   sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }>;
@@ -177,6 +189,8 @@ export interface AgentAdapter {
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
   events(): AsyncIterable<AgentEvent>;
   stop(): Promise<void>;
+  /** Present when the host can change the approval policy at runtime. */
+  setPermissionMode?(mode: AgentPermissionMode): Promise<void>;
 }
 
 /**

@@ -146,6 +146,8 @@ function instrument(inner: AgentAdapter, hooks: ProbeHooks): { adapter: AgentAda
   let stops = 0;
   const probe: Probe = { started: [], configuration: undefined, prompts: [], steers: [], ended: endedPromise, hasEnded: () => ended };
   const adapter: AgentAdapter = {
+    provider: inner.provider,
+    ...(inner.setPermissionMode ? { setPermissionMode: inner.setPermissionMode.bind(inner) } : {}),
     start: async (options) => {
       const started = await inner.start(options);
       probe.started.push(started);

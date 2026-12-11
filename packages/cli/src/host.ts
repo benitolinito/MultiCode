@@ -16,6 +16,8 @@ import {
   sessionKey,
   workspaceActionSchema,
   type AgentInputAnswers,
+  type AgentPermissionMode,
+  type AgentProvider,
   type ApprovalDecision,
   type Capability,
   type RoomParticipant,
@@ -25,11 +27,11 @@ import {
 } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, resolveAgentMode, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
-import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
+import { RoomStateStore, resumableForMs, savedAgentMode, savedAgentModeFields, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
 import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
 import { DirectTransport, RelayRefusal, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "./room-workspace.js";
@@ -61,6 +63,7 @@ export function pullRequestLines(result: PullRequestResult): string[] {
 /** Run an agent in the current workspace without a shared room. */
 export async function createRoom(requested: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
   const provider = agentProvider(requested.agent);
+  resolveAgentMode({ ...requested, agent: provider });
   const claudeAuth = requested.dryRun ? undefined : await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
   const options = { ...requested, ...(claudeAuth ? { claudeAuth } : {}) };
   const room = await prepareRoom(options.dryRun, options.includeSensitive);
@@ -153,6 +156,20 @@ function newerRoomReason(loaded: Extract<LoadedRoom, { status: "newer" }>): stri
   return `the paused room was saved by a newer MultiCode (${writer}); update MultiCode or run \`multicode end\``;
 }
 
+/** The saved approval mode a resumed agent can start in; a mode it can't take is reported and left out. */
+function resumableAgentMode(provider: AgentProvider, agent: SavedRoom["agent"]): AgentPermissionMode | undefined {
+  const { mode, ignored } = savedAgentMode(agent);
+  if (ignored !== undefined) console.error(err.warning(`Ignoring the paused room's approval mode ${JSON.stringify(ignored)}, which this version does not know.`));
+  if (!mode) return undefined;
+  try {
+    resolveAgentMode({ agent: provider, agentMode: mode });
+    return mode;
+  } catch (error) {
+    console.error(err.warning(`Ignoring the paused room's approval mode ${mode}: ${error instanceof Error ? error.message : String(error)}.`));
+    return undefined;
+  }
+}
+
 /** Why `saved` can't be carried on with these options, if it can't. */
 function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): string | undefined {
   if (requested.agent && agentProvider(requested.agent) !== saved.agent.provider) return `the paused room runs ${saved.agent.provider === "claude" ? "Claude" : "Codex"}, not ${requested.agent}`;
@@ -237,6 +254,8 @@ export async function reviewerInvite(options: { session?: string; new?: boolean 
  */
 export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   if (requested.local && requested.relay) throw new Error("Use either --local or --relay, not both");
+  // Bad mode flags fail before a paused room is looked at; the check runs again once a resumed room's agent is known.
+  if (requested.agent) resolveAgentMode({ ...requested, agent: requested.agent });
   ignoreBrokenPipes();
   const store = new RoomStateStore();
   await store.prune().catch(() => undefined);
@@ -282,9 +301,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   }
 
   const provider = agentProvider(requested.agent ?? saved?.agent.provider ?? "codex");
+  resolveAgentMode({ ...requested, agent: provider });
   const reportAgentVersion = startAgentVersionWarning(provider, requested.agentExecutable);
   const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
   const resumeAgent = saved?.agent;
+  const resumeMode = resumeAgent && !requested.agentMode && !requested.claudeMode ? resumableAgentMode(provider, resumeAgent) : undefined;
   const options: HostRoomOptions & { agent: string } = {
     ...requested,
     agent: provider,
@@ -292,7 +313,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     ...(resumeAgent?.threadId ? { resumeSessionId: resumeAgent.threadId } : {}),
     ...(resumeAgent?.model && !requested.model ? { model: resumeAgent.model } : {}),
     ...(resumeAgent?.effort && !requested.effort ? { effort: resumeAgent.effort } : {}),
-    ...(resumeAgent?.mode && !requested.claudeMode ? { claudeMode: resumeAgent.mode } : {}),
+    ...(resumeMode ? { agentMode: resumeMode } : {}),
   };
   if (saved) {
     // The queue was saved with the room; an initial prompt would run again on every restart.
@@ -425,7 +446,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         provider,
         ...(threadId ? { threadId } : {}),
         ...room.agentSettings(),
-        ...(adapter.configuration().permissionMode ? { mode: adapter.configuration().permissionMode as string } : {}),
+        ...savedAgentModeFields(provider, adapter.configuration().permissionMode),
       },
       hostName: options.name,
       pid: process.pid,

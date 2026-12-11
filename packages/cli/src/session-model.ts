@@ -90,7 +90,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn" },
   { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", hostOnly: true },
-  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the Claude approval mode", hostOnly: true },
+  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", hostOnly: true },
   { name: "/participants", description: "List who is in the room and what they can do" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
   { name: "/compact", description: "Summarize the conversation so far to free context" },

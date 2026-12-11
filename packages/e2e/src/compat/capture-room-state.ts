@@ -44,7 +44,7 @@ import {
 import { RoomClient } from "@multicode/room-client";
 import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeRoomId, randomRoomCode, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "@multicode/cli/dist/room/room-host.js";
-import { RoomStateStore, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
+import { RoomStateStore, savedAgentModeFields, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
 import { currentRoomStateVersion } from "@multicode/cli/dist/room/room-state-schema.js";
 import { TurnHistory } from "@multicode/cli/dist/workspace-actions.js";
 import { EventLog, cleanup, makeMachine, makeRepo, savedRoomFiles, spawnHost, startRelay, temporaryDirectory, vscodeHostArgs, type HostProcess, type Machine } from "../harness/harness.js";
@@ -393,7 +393,7 @@ async function maximal(): Promise<Captured> {
     transport: { kind: "relay", url: "wss://relay.fixtures.invalid", resumeToken: newReviewerSecret() },
     workspace,
     baseCommit: hosted.baseCommit,
-    agent: { provider: "claude", threadId: thread.threadId, ...settings, mode: claudeConfig.permissionMode as string },
+    agent: { provider: "claude", threadId: thread.threadId, ...settings, ...savedAgentModeFields("claude", claudeConfig.permissionMode) },
     hostName: "Hana",
     pid: process.pid,
     checkpoint: { sequence: 1, parent: hosted.checkpointCommit },

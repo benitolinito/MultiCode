@@ -505,6 +505,8 @@ describe("CodexAppServerAdapter process seam", () => {
     await writeFile(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "cached-model", display_name: "Cached", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }] }] }));
     const fake = scriptedCodex();
     const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, environment: { CODEX_HOME: codexHome } });
+    expect(adapter.provider).toBe("codex");
+    expect("setPermissionMode" in adapter).toBe(false);
     const started = adapter.start({ cwd: codexHome });
     fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
     await fake.nextWrite();

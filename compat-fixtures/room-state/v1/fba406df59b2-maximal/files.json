@@ -1,0 +1,41 @@
+{
+  "trees": {
+    "TREE_1": {
+      "README.md": "# e2e\n"
+    },
+    "TREE_2": {
+      "README.md": "# e2e\n",
+      "notes.md": "# Notes\n"
+    },
+    "TREE_3": {
+      "README.md": "# e2e\n",
+      "draft.md": "draft\n",
+      "notes.md": "# Notes\n"
+    }
+  },
+  "commits": [
+    {
+      "id": "BASE_COMMIT",
+      "tree": "TREE_1",
+      "parents": [],
+      "message": "Initial commit\n"
+    },
+    {
+      "id": "COMMIT_1",
+      "tree": "TREE_1",
+      "parents": [
+        "BASE_COMMIT"
+      ],
+      "message": "MultiCode checkpoint 1\n"
+    }
+  ],
+  "refs": {
+    "refs/heads/main": "BASE_COMMIT",
+    "refs/multicode/checkpoints/{{SESSION_ID}}": "COMMIT_1"
+  },
+  "head": "refs/heads/main",
+  "worktree": {
+    "README.md": "# e2e\n",
+    "notes.md": "# Notes\n\nIn progress.\n"
+  }
+}

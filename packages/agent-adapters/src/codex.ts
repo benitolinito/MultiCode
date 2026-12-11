@@ -861,6 +861,7 @@ const diagnosticTailLength = 50;
 const stderrDrainMs = 200;
 
 export class CodexAppServerAdapter implements AgentAdapter {
+  readonly provider = "codex" as const;
   private process: CodexProcess | undefined;
   /** Processes replaced by a retry: their exit and output no longer concern the room. */
   private readonly superseded = new WeakSet<CodexProcess>();

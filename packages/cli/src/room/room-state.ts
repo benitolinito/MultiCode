@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { productVersion, type AgentProvider } from "@multicode/protocol";
+import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { z } from "zod";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
@@ -31,7 +31,16 @@ export interface SavedRoom {
   /** The checkout the room ran in, as a real path. */
   workspace: string;
   baseCommit: string;
-  agent: { provider: AgentProvider; threadId?: string; model?: string; effort?: string; mode?: string };
+  agent: {
+    provider: AgentProvider;
+    threadId?: string;
+    model?: string;
+    effort?: string;
+    /** Claude only; read by older CLIs as --claude-mode. */
+    mode?: string;
+    /** The approval mode, for any agent. Older CLIs ignore it. */
+    permissionMode?: AgentPermissionMode;
+  };
   hostName: string;
   /** The host process that saved it, so a restarted host can wait for it to exit. Missing or damaged means not running. */
   pid?: number;
@@ -40,6 +49,27 @@ export interface SavedRoom {
   turns: TurnHistorySnapshot;
   /** The build that saved it; informational, so a build that can't read the file can say which build can. */
   writer?: { version: string };
+}
+
+/**
+ * The saved form of the agent's approval mode. `mode` is written only for
+ * Claude, because an older CLI passes it back as --claude-mode, which it
+ * refuses for any other agent.
+ */
+export function savedAgentModeFields(provider: AgentProvider, permissionMode: AgentConfig["permissionMode"]): Pick<SavedRoom["agent"], "mode" | "permissionMode"> {
+  if (!permissionMode) return {};
+  return { permissionMode, ...(provider === "claude" ? { mode: permissionMode } : {}) };
+}
+
+/**
+ * The approval mode to resume a saved agent in: the provider-neutral field,
+ * else the legacy Claude one. A saved value this build does not know is
+ * reported in `ignored`, and never stops the room from resuming.
+ */
+export function savedAgentMode(agent: Pick<SavedRoom["agent"], "mode" | "permissionMode">): { mode?: AgentPermissionMode; ignored?: string } {
+  const mode = [agent.permissionMode, agent.mode].find(isAgentPermissionMode);
+  if (mode) return { mode };
+  return agent.mode === undefined ? {} : { ignored: agent.mode };
 }
 
 /** The version of the CLI recorded in the rooms it saves (the same string `multicode --version` prints). */

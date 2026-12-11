@@ -273,7 +273,6 @@ describe("ClaudeAgentAdapter", () => {
 
     await adapter.setPermissionMode("plan");
     expect(fake.query.permissionModes).toEqual(["plan"]);
-    expect(adapter.currentPermissionMode()).toBe("plan");
     expect(adapter.configuration().permissionMode).toBe("plan");
 
     const canUseTool = sdkOptions.canUseTool;
@@ -283,7 +282,7 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.resolveApproval("plan-request", "accept");
     await expect(planApproval).resolves.toMatchObject({ behavior: "allow" });
     expect(fake.query.permissionModes).toEqual(["plan", "default"]);
-    expect(adapter.currentPermissionMode()).toBe("ask");
+    expect(adapter.configuration().permissionMode).toBe("ask");
     await adapter.stop();
   });
 
@@ -298,7 +297,9 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
     expect(() => new ClaudeAgentAdapter({ resumeSessionId: "../../etc" })).toThrow(/UUID/);
     expect(claudePermissionMode(undefined)).toBe("ask");
-    expect(() => claudePermissionMode("bypass")).toThrow(/Unsupported/);
+    expect(claudePermissionMode("auto-edit")).toBe("auto-edit");
+    expect(() => claudePermissionMode("bypass")).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(adapter.provider).toBe("claude");
   });
 
   it("steers by interrupting the run and continuing the same turn", async () => {
@@ -863,6 +864,9 @@ describe("Claude adapter security and factory", () => {
     expect(createAgentAdapter({ provider: "codex" }).configuration().provider).toBe("codex");
     expect(createAgentAdapter({ provider: "claude" }).configuration().provider).toBe("claude");
     expect(() => createAgentAdapter({ provider: "unknown" as "claude" })).toThrow(/Unsupported/);
+    expect(createAgentAdapter({ provider: "claude", permissionMode: "plan", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("plan");
+    expect(createAgentAdapter({ provider: "claude", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("auto-edit");
+    expect(() => createAgentAdapter({ provider: "codex", permissionMode: "ask" })).toThrow("Codex approval modes are not available in this version");
   });
 });
 

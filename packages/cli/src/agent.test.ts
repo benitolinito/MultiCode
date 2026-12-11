@@ -3,9 +3,10 @@ import { chmod, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, claudeSteering, claudeSteeringVariable, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { readLastAgentSession } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
 
@@ -63,6 +64,64 @@ describe("agentConfigChanged", () => {
     config.model = "claude-b";
     expect(agentConfigChanged(adapter)).toBe(true);
     expect(agentConfigChanged(adapter)).toBe(false);
+  });
+});
+
+function fakeAdapter(provider: "claude" | "codex", modes: boolean): AgentAdapter & { modes: string[] } {
+  const config = { provider, displayName: provider === "claude" ? "Claude" : "Codex", models: [], capabilities: {}, ...(modes ? { permissionMode: "ask" } : {}) } as unknown as AgentConfig;
+  const modesSet: string[] = [];
+  return {
+    provider,
+    modes: modesSet,
+    configuration: () => config,
+    ...(modes ? { setPermissionMode: async (mode: NonNullable<AgentConfig["permissionMode"]>) => { modesSet.push(mode); config.permissionMode = mode; } } : {}),
+  } as unknown as AgentAdapter & { modes: string[] };
+}
+
+describe("changeAgentMode", () => {
+  it("refuses an agent without runtime approval modes", async () => {
+    const publish = vi.fn();
+    await expect(changeAgentMode(fakeAdapter("codex", false), "plan", publish)).rejects.toThrow("Codex does not support approval modes");
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("sets the mode through the adapter, records it as published and republishes", async () => {
+    const adapter = fakeAdapter("claude", true);
+    agentConfigChanged(adapter);
+    const publish = vi.fn();
+    await expect(changeAgentMode(adapter, "bogus", publish)).rejects.toThrow("Mode must be ask, auto-edit, or plan");
+    await expect(changeAgentMode(adapter, "plan", publish)).resolves.toEqual({ mode: "plan" });
+    expect(adapter.modes).toEqual(["plan"]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(agentConfigChanged(adapter)).toBe(false);
+  });
+});
+
+describe("rememberAgentSession", () => {
+  it("records the conversation under the adapter's provider", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-remember-"));
+    process.env.HOME = home;
+    await rememberAgentSession(fakeAdapter("codex", false), "thr_remembered");
+    expect(await readLastAgentSession("codex", process.cwd(), path.join(home, ".multicode"))).toBe("thr_remembered");
+    expect(await readLastAgentSession("claude", process.cwd(), path.join(home, ".multicode"))).toBeUndefined();
+  });
+});
+
+describe("resolveAgentMode", () => {
+  it("takes --agent-mode or its Claude alias, and agrees when both say the same", () => {
+    expect(resolveAgentMode({ agent: "claude" })).toBeUndefined();
+    expect(resolveAgentMode({ agent: "claude", agentMode: "plan" })).toBe("plan");
+    expect(resolveAgentMode({ agent: "claude", claudeMode: "auto-edit" })).toBe("auto-edit");
+    expect(resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "plan" })).toBe("plan");
+    expect(resolveAgentMode({ agent: "codex" })).toBeUndefined();
+  });
+
+  it("rejects conflicting, unknown and unsupported modes", () => {
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode and --claude-project-settings require --agent claude");
+    expect(() => resolveAgentMode({ agent: "codex", claudeProjectSettings: true })).toThrow(/require --agent claude/);
+    expect(() => resolveAgentMode({ agent: "codex", agentMode: "ask" })).toThrow("Codex approval modes are not available in this version");
   });
 });
 

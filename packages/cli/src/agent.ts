@@ -1,12 +1,14 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, ClaudeAgentAdapter, CodexAppServerAdapter, checkAgentVersion, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
   type AgentInputAnswers,
+  type AgentPermissionMode,
   type AgentProvider,
   type ApprovalDecision,
   type RoomParticipant,
   type SessionStatusEvent,
+  parseAgentPermissionMode,
 } from "@multicode/protocol";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
@@ -95,6 +97,9 @@ export interface AgentLaunchOptions {
   agent: string;
   agentExecutable?: string;
   claudeAuth?: string;
+  /** The starting approval mode: ask, auto-edit, or plan. */
+  agentMode?: string;
+  /** The older, Claude-only spelling of `agentMode`, still passed by the VS Code extension. */
   claudeMode?: string;
   claudeProjectSettings?: boolean;
   /** Continue the agent's previous conversation in this workspace. */
@@ -131,6 +136,23 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
 }
 
 /**
+ * The approval mode to start the agent in, from --agent-mode or its Claude
+ * alias --claude-mode; undefined leaves the agent's default. Throws when the
+ * two disagree, or when the agent cannot take the flags it was given.
+ */
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings">): AgentPermissionMode | undefined {
+  const provider = agentProvider(options.agent);
+  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings)) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
+  const agentMode = options.agentMode === undefined ? undefined : parseAgentPermissionMode(options.agentMode);
+  const claudeMode = options.claudeMode === undefined ? undefined : parseAgentPermissionMode(options.claudeMode);
+  if (agentMode && claudeMode && agentMode !== claudeMode) throw new Error(`--agent-mode ${agentMode} and --claude-mode ${claudeMode} disagree; pass one of them`);
+  const mode = agentMode ?? claudeMode;
+  // Until Codex takes approval modes, a mode for it fails rather than being ignored.
+  if (mode && provider === "codex") throw new Error("Codex approval modes are not available in this version");
+  return mode;
+}
+
+/**
  * Starts the room's agent. `diagnostics.roomId` labels its lines in the
  * host's agent log, where its stderr goes instead of the room.
  */
@@ -146,23 +168,25 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
     else console.log(out.muted(`No previous ${name} conversation for this workspace; starting a new one.`));
   }
-  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings)) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
+  const permissionMode = resolveAgentMode(options);
   const policy = await agentPolicyOptions();
   if (provider !== "claude") {
     return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   const steering = claudeSteering();
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
-  // Built directly rather than through createAgentAdapter, whose `claude` options do not carry `steering`.
-  return new ClaudeAgentAdapter({
+  return createAgentAdapter({
+    provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
     onDiagnostic,
     policy,
-    permissionMode: claudePermissionMode(options.claudeMode),
-    ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    steering,
+    ...(permissionMode ? { permissionMode } : {}),
+    claude: {
+      ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      steering,
+    },
   });
 }
 
@@ -181,9 +205,7 @@ export function claudeSteering(environment: NodeJS.ProcessEnv = process.env): "i
 
 /** Records a started conversation so `--resume` can continue it. */
 export async function rememberAgentSession(adapter: AgentAdapter, threadId: string): Promise<void> {
-  const provider = adapter instanceof ClaudeAgentAdapter ? "claude" : adapter instanceof CodexAppServerAdapter ? "codex" : undefined;
-  if (!provider) return;
-  await recordAgentSession(provider, process.cwd(), threadId).catch((error: unknown) => {
+  await recordAgentSession(adapter.provider, process.cwd(), threadId).catch((error: unknown) => {
     console.error(err.warning(`Could not record the conversation for --resume: ${error instanceof Error ? error.message : String(error)}`));
   });
 }
@@ -215,9 +237,8 @@ export function agentConfigChanged(adapter: AgentAdapter): boolean {
 
 /** Changes the host's agent approval policy and republishes the room configuration. */
 export async function changeAgentMode(adapter: AgentAdapter, value: unknown, publish: () => void): Promise<{ mode: string }> {
-  if (!(adapter instanceof ClaudeAgentAdapter)) throw new Error("This room's agent does not support approval modes");
-  if (typeof value !== "string") throw new Error("Mode must be ask, auto-edit, or plan");
-  const mode = claudePermissionMode(value);
+  if (!adapter.setPermissionMode || !adapter.configuration().permissionMode) throw new Error(`${adapter.configuration().displayName} does not support approval modes`);
+  const mode = parseAgentPermissionMode(value);
   await adapter.setPermissionMode(mode);
   markAgentConfigPublished(adapter);
   publish();

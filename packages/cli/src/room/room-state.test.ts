@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { RoomStateStore, resumableForMs, roomStateWriterVersion, type LoadedRoom, type SavedRoom } from "./room-state.js";
+import { RoomStateStore, resumableForMs, roomStateWriterVersion, savedAgentMode, savedAgentModeFields, type LoadedRoom, type SavedRoom } from "./room-state.js";
 import { migrate, parseSavedRoom } from "./room-state-schema.js";
 
 async function setUp(): Promise<{ store: RoomStateStore; data: string; workspace: string; room: SavedRoom; file: string }> {
@@ -46,7 +46,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
     transport: { kind: "local", listen: "0.0.0.0", port: 4321, publicUrl: "https://tunnel.example" },
     workspace,
     baseCommit: "a".repeat(64),
-    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit" },
+    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit", permissionMode: "auto-edit" },
     hostName: "Ada",
     pid: 4242,
     checkpoint: { sequence: 12, parent: "b".repeat(40) },
@@ -225,6 +225,44 @@ describe("RoomStateStore", () => {
     expect(loaded.version).toBe(2);
     expect(loaded.envelope).toMatchObject({ roomId: room.roomId, code: room.code, pid: 1, transport: room.transport, writer: { version: "9.9.9" } });
     expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, secret: { rotated: true } });
+  });
+
+  it("round-trips the provider-neutral approval mode, writing the legacy one only for Claude", async () => {
+    const { store, workspace, room } = await setUp();
+    expect(savedAgentModeFields("codex", "plan")).toEqual({ permissionMode: "plan" });
+    expect(savedAgentModeFields("claude", "plan")).toEqual({ permissionMode: "plan", mode: "plan" });
+    expect(savedAgentModeFields("codex", undefined)).toEqual({});
+    const codex: SavedRoom = { ...room, agent: { ...room.agent, ...savedAgentModeFields("codex", "ask") } };
+    await store.save(codex, 1_000);
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.room.agent).toEqual({ provider: "codex", threadId: "thread-1234", permissionMode: "ask" });
+    expect(loaded.room.agent).not.toHaveProperty("mode");
+    expect(savedAgentMode(loaded.room.agent)).toEqual({ mode: "ask" });
+  });
+
+  it("resumes a legacy Claude room's mode, saved before the provider-neutral field", async () => {
+    const { store, workspace, room, file } = await setUp();
+    await store.save(room, 1_000);
+    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", threadId: "00000000-0000-4000-8000-000000000001", mode: "plan" }; });
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    expect(loaded.warnings).toEqual([]);
+    expect(savedAgentMode(loaded.room.agent)).toEqual({ mode: "plan" });
+    // The provider-neutral field wins over the legacy one.
+    expect(savedAgentMode({ permissionMode: "auto-edit", mode: "plan" })).toEqual({ mode: "auto-edit" });
+  });
+
+  it("resumes a room whose saved mode this version does not know, with a warning", async () => {
+    const { store, workspace, room, file } = await setUp();
+    await store.save(room, 1_000);
+    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", mode: "bypass", permissionMode: "sandboxed" }; });
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    expect(loaded.warnings).toEqual(['ignored the saved approval mode "sandboxed", which this version does not know']);
+    expect(loaded.room.agent).toEqual({ provider: "claude", mode: "bypass" });
+    expect(savedAgentMode(loaded.room.agent)).toEqual({ ignored: "bypass" });
+    // A known legacy mode still applies when only the new field is unknown.
+    expect(savedAgentMode({ mode: "plan" })).toEqual({ mode: "plan" });
+    expect(savedAgentMode({})).toEqual({});
   });
 
   it("accepts a long host name: the CLI's --name has no limit", async () => {

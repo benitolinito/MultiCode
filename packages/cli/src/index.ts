@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { userInfo } from "node:os";
-import { Command } from "commander";
-import { claudePermissionMode } from "@multicode/agent-adapters";
-import { type GrantableCapability, productVersion } from "@multicode/protocol";
+import { Command, InvalidArgumentError } from "commander";
+import { type AgentPermissionMode, type GrantableCapability, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
@@ -20,6 +19,15 @@ const defaultName = (() => {
     return "participant";
   }
 })();
+
+/** Checks a mode flag while the command line is parsed, before anything starts. */
+const agentModeArgument = (value: string): AgentPermissionMode => {
+  try {
+    return parseAgentPermissionMode(value);
+  } catch (error) {
+    throw new InvalidArgumentError((error as Error).message);
+  }
+};
 
 const program = new Command()
   .name("multicode")
@@ -45,7 +53,8 @@ room
   .option("--agent <agent>", "agent adapter", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
+  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
   .option("--resume-claude", "same as --resume (older spelling)")
@@ -62,7 +71,8 @@ room
   .option("--agent <agent>", "agent adapter: codex (the default) or claude")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
+  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
@@ -97,7 +107,8 @@ program
   .option("--agent <agent>", "agent adapter: codex (the default) or claude")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--claude-mode <mode>", "Claude approval mode: ask (default), auto-edit, or plan")
+  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
@@ -133,7 +144,7 @@ program
 
 program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(showSessionStatus);
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await HostControlClient.forSession(options.session).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
-program.command("mode").description("Change the host agent's approval mode (Claude rooms)").argument("<mode>", "ask, auto-edit, or plan").option("--session <room-id>").action(async (mode: string, options: { session?: string }) => { const result = await HostControlClient.forSession(options.session).request({ type: "mode", mode: claudePermissionMode(mode) }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, or plan", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await HostControlClient.forSession(options.session).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
   const report = await HostControlClient.forSession(options.session).request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }
