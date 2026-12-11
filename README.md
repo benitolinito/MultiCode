@@ -55,7 +55,13 @@ build and install it from this checkout:
 npm install
 npm run build
 npm run package -w multicode-vscode
-code --install-extension apps/vscode/multicode-vscode-0.4.14.vsix
+code --install-extension "apps/vscode/multicode-vscode-$(node -p "require('./apps/vscode/package.json').version").vsix"
+```
+
+In PowerShell, the last line is:
+
+```powershell
+code --install-extension "apps/vscode/multicode-vscode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -121,7 +127,7 @@ Claude rooms:
 - **Warnings for a trusted mirror.** If you chose to trust the mirror, MultiCode warns you whenever a checkpoint changes files that can run code or change your tools there: `.vscode/`, `.idea/`, `.devcontainer/`, `.envrc`, `.husky/`, `.mcp.json`, `.claude/`, `.codex/`, `.agents/`, or `.github/workflows/`. **Review Changes** opens them as a diff between the previous checkpoint and the new one. In an untrusted mirror these files have no effect, so the change is only noted in the status bar tooltip.
 - Virtual workspaces aren't supported, because hosting and the mirror need a real folder on disk.
 
-Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [`apps/vscode`](apps/vscode) for extension development details.
+Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [Development](#development) for working on the extension.
 
 ## CLI setup
 
@@ -295,7 +301,7 @@ curl http://127.0.0.1:7337/health
 Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32). Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing; behind Cloudflare it uses the `CF-Connecting-IP` header for the per-IP limit.
 
 > [!IMPORTANT]
-> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode.
+> Self-hosted relays: update the relay before or together with clients; see [RELEASING.md](RELEASING.md#3-compatibility-rules) for the compatibility policy.
 
 The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 
@@ -321,32 +327,47 @@ VS Code participants receive encrypted, self-contained workspace checkpoints in 
 ## Development
 
 ```bash
-npm run build      # Compile every package
-npm run typecheck  # Run TypeScript project checks
+npm install
+npm run build      # Compile every package and bundle the webview
+npm run typecheck  # Run TypeScript project checks, including the relay Worker and webview
+npm run lint       # Build, then check for unhandled promises (oxlint, type-aware)
 npm test           # Build and run the Vitest suite
 npm run clean      # Remove TypeScript build outputs
 ```
 
-Build and package the VS Code extension:
+Run a single test file with `npx vitest run <file>` after a build.
+
+The packages import each other through their compiled `dist/` output, so an
+edit in one package is invisible to the others until it is rebuilt. For live
+development, keep TypeScript watching in one terminal:
 
 ```bash
-npm run build
+npx tsc -b -w
+```
+
+Then, in another:
+
+- **CLI:** `npm run dev -- <command>` runs the CLI from source with `tsx`, for
+  example `npm run dev -- doctor`. In VS Code, the **Debug CLI** launch
+  configuration runs `multicode doctor` from `packages/cli/dist` under the
+  debugger.
+- **VS Code extension:** press <kbd>F5</kbd> (**Run MultiCode extension**). It
+  bundles the extension with sourcemaps
+  (`npm run bundle:dev -w multicode-vscode`) and opens an Extension Development Host in which the
+  development build takes precedence over an installed MultiCode. The extension
+  runs its bundled CLI, `apps/vscode/dist/multicode-cli.mjs`, when it exists, so
+  re-run the dev bundle (or <kbd>F5</kbd> again) after changing CLI code.
+- **Relay:** `npm run relay:dev` runs the Cloudflare relay locally (see
+  [Run the relay](#run-the-relay)).
+
+Package the extension as a VSIX in `apps/vscode`:
+
+```bash
 npm run package -w multicode-vscode
 ```
 
-Publish a downloadable GitHub Release by updating the extension version and
-pushing it to `main`:
-
-```bash
-npm version 0.4.0 --workspace multicode-vscode --no-git-tag-version
-git add apps/vscode/package.json package-lock.json
-git commit -m "release: v0.4.0"
-git push
-```
-
-The workflow runs all checks and publishes the packaged VSIX when that version
-does not already exist on the repository's Releases page. Further commits at
-the same version only produce temporary Actions artifacts.
+Releases, relay deploys and the compatibility rules for protocol and saved-state
+changes are in [RELEASING.md](RELEASING.md).
 
 | Package                     | Responsibility                                                                                       |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -355,7 +376,9 @@ the same version only produce temporary Actions artifacts.
 | `@multicode/session-core`   | The host's room secret and the authenticated local socket for CLI and VS Code control                |
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
+| `@multicode/room-client`    | Participant connection to a room for the CLI and VS Code: the sealed session and reconnects          |
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
+| `@multicode/e2e`            | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`)                      |
 | `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
 | `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
 

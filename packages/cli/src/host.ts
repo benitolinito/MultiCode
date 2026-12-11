@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type Interface } from "node:readline";
 import chalk from "chalk";
-import { LocalIpcServer, roomSecret, writeSessionToken } from "@multicode/session-core";
+import { HostControlClient, LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import {
   canonicalRoomCode,
   describeUsage,
@@ -30,7 +30,6 @@ import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHa
 import { RoomHost } from "./room/room-host.js";
 import { RoomStateStore, resumableForMs, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
 import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
-import { liveSessionRequest } from "./session-commands.js";
 import { DirectTransport, RelayRefusal, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
@@ -180,7 +179,7 @@ export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvel
 /** `multicode end`: end the room hosted from this checkout, whether it is running or paused. */
 export async function endRoom(options: { session?: string }): Promise<void> {
   try {
-    await liveSessionRequest(options.session, { type: "end" }, 15_000);
+    await HostControlClient.forSession(options.session).request({ type: "end" });
     console.log(out.success("Room ended"));
     return;
   } catch (error) {
@@ -219,7 +218,7 @@ export async function restoringPausedRoom<T>(store: RoomStateStore, saved: Saved
 
 /** `multicode reviewer-invite`: print the running room's reviewer invite, or replace it with `--new`. */
 export async function reviewerInvite(options: { session?: string; new?: boolean }): Promise<void> {
-  const result = await liveSessionRequest<{ token: string; command: string }>(options.session, { type: "reviewer-invite", rotate: Boolean(options.new) });
+  const result = await HostControlClient.forSession(options.session).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
   if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
   console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}`);
   console.log(`  ${out.command(result.command)}`);
@@ -493,7 +492,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     };
     const endTheRoom = () => { setTimeout(() => void shutdown(false).then(() => process.exit(0)), 50).unref(); };
 
-    const ipcToken = await writeSessionToken(path.join(hostedWorkspace.sessionDirectory, "token"));
+    // The host passes its upper-case room code: pipe names are case-insensitive, so clients' lower-case ids reach it.
+    const control = endpointAt(roomId, hostedWorkspace.sessionDirectory);
+    const ipcToken = await writeSessionToken(control.tokenPath);
     const ipc = new LocalIpcServer(ipcToken, async (payload) => {
       const request = payload as { type?: string; mode?: unknown; text?: string; model?: string; effort?: string; participantId?: string; capabilities?: Capability[]; requestId?: string | number; decision?: unknown; answers?: AgentInputAnswers | null; rotate?: boolean };
       if (request.type === "status") return { roomId, mode: relay ? "remote" : "local", workspacePath, participants: room.participants(), ...(relay ? { relayConnected: relay.connected } : {}) };
@@ -520,7 +521,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       }
       throw new Error("Unsupported session command");
     });
-    await ipc.listen(process.platform === "win32" ? `\\\\.\\pipe\\multicode-${roomId}` : path.join(hostedWorkspace.sessionDirectory, "daemon.sock"));
+    await ipc.listen(control.socketPath);
 
     // One fs.watch of the workspace serves both the preview and the checkpoint watcher.
     const workspaceWatch = new WorkspaceWatch(workspacePath);

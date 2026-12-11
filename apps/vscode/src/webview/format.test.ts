@@ -43,6 +43,26 @@ describe("stepPresentation", () => {
     expect(stepPresentation(item, false)).toMatchObject({ category, label });
   });
 
+  it.each([
+    ["search", tool("w", "Web search", "vitest mocks"), true, "Searching the web for vitest mocks"],
+    ["search", step("tool:w", { title: "Web search", command: "Web search" }), false, "Searched the web"],
+    ["edit", tool("d", "Delete file", "src/old.ts"), true, "Deleting old.ts"],
+    ["edit", tool("d", "Delete file", "src/old.ts"), false, "Deleted old.ts"],
+    ["edit", step("tool:e", { title: "Edit files", command: "Edit 12 files: a.ts, b.ts, c.ts…" }), false, "Edited 12 files"],
+    ["edit", tool("m", "Edit file", "src/a.ts → src/b.ts"), false, "Edited a.ts → b.ts"],
+    ["read", tool("i", "View image", "shots/a.png"), false, "Viewed a.png"],
+    ["other", tool("p", "github · search_issues", '{"query":"bug"}'), false, 'github · search_issues · {"query":"bug"}'],
+  ] as const)("presents a Codex %s step", (category, item, running, label) => {
+    expect(stepPresentation(item, running)).toMatchObject({ category, label });
+  });
+
+  it("links a deleted or moved file by the path it started as", () => {
+    expect(stepPresentation(tool("d", "Delete file", "src/old.ts"), false)).toMatchObject({ glyph: "edit", file: "src/old.ts" });
+    expect(stepPresentation(tool("m", "Edit file", "src/a.ts → src/b.ts"), false)).toMatchObject({ file: "src/a.ts" });
+    expect(stepPresentation(tool("w", "Web search", "x"), false).glyph).toBe("search");
+    expect(stepPresentation(tool("i", "View image", "a.png"), false).glyph).toBe("read");
+  });
+
   it("uses the running verb and names subagent and reasoning steps", () => {
     expect(stepPresentation(tool("f", "Find files", "*.ts"), true)).toMatchObject({ category: "search", label: "Finding *.ts" });
     expect(stepPresentation(step("tool:a", { title: "Read file", command: "Subagent · Read file: a.md" }), false)).toMatchObject({ glyph: "agent", label: "Subagent · Read a.md" });

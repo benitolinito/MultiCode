@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
+import type { AgentConfig } from "./agent-config.js";
 import type { UsageReport } from "./usage.js";
 
+export * from "./agent-config.js";
 export * from "./policy.js";
 
 export interface AgentPrompt {
@@ -10,53 +12,6 @@ export interface AgentPrompt {
   text: string;
   model?: string;
   effort?: string;
-}
-
-export interface AgentModel {
-  id: string;
-  model: string;
-  displayName: string;
-  description: string;
-  isDefault: boolean;
-  defaultReasoningEffort: string;
-  supportedReasoningEfforts: Array<{ reasoningEffort: string; description: string }>;
-}
-
-export type AgentProvider = "codex" | "claude";
-
-/**
- * Host-selected approval policy: `ask` needs a room decision for every edit
- * and command, `auto-edit` lets the agent edit workspace files without asking,
- * and `plan` keeps the agent read-only until its plan is approved.
- */
-export type AgentPermissionMode = "ask" | "auto-edit" | "plan";
-export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan"];
-
-export interface AgentCapabilities {
-  modelSelection: boolean;
-  effortSelection: boolean;
-  steering: boolean;
-  interruption: boolean;
-  approvals: boolean;
-  structuredQuestions: boolean;
-  /** The adapter runs `/compact` itself. Absent from hosts that predate it, where only Claude could. */
-  compaction?: boolean;
-}
-
-/** Whether `/compact` works in a room with this agent. */
-export function canCompactAgent(config: Pick<AgentConfig, "provider" | "capabilities"> | undefined): boolean {
-  return Boolean(config && (config.capabilities.compaction ?? config.provider === "claude"));
-}
-
-export interface AgentConfig {
-  provider: AgentProvider;
-  displayName: string;
-  models: AgentModel[];
-  model?: string;
-  effort?: string;
-  /** Present only for agents whose approval policy the host can change. */
-  permissionMode?: AgentPermissionMode;
-  capabilities: AgentCapabilities;
 }
 
 export interface AgentQuestionOption {

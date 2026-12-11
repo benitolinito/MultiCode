@@ -1,4 +1,4 @@
-import { decodePipeData, encodePipeData, maxCloseReasonBytes, maxPipeFrameBytes, maxSealedPayloadBytes, pipeOp, type ParticipantControl, type RelayControl } from "@multicode/protocol";
+import { closeCode, decodePipeData, encodePipeData, maxCloseReasonBytes, maxPipeFrameBytes, maxSealedPayloadBytes, pipeOp, type ParticipantControl, type RelayControl } from "@multicode/protocol";
 import { afterEach, expect, it } from "vitest";
 import WebSocket from "ws";
 
@@ -147,20 +147,21 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(await bob.binary()).toEqual(bytes(7, 7));
 
     host.send({ t: "kick", conn: bobConn, reason: "Invalid room key" });
-    expect(await bob.control("error")).toMatchObject({ message: "Invalid room key", fatal: true });
-    expect((await bob.closed).reason).toBe("Invalid room key");
+    expect(await bob.control("error")).toEqual({ t: "error", message: "Invalid room key", fatal: true, code: closeCode.kicked });
+    expect(await bob.closed).toEqual({ code: closeCode.kicked, reason: "Invalid room key" });
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: bobConn });
 
     // Asked to reconnect: closed with the reason, but not told the room is over.
     const carol = await open(`/v3/rooms/${created.code}`);
     const carolConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
     host.send({ t: "kick", conn: carolConn, reason: "The host reconnected; catching you up", fatal: false });
-    expect((await carol.closed).reason).toBe("The host reconnected; catching you up");
+    expect(await carol.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
     expect(carol.texts().filter((message) => message.t === "error")).toEqual([]);
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: carolConn });
 
     alice.socket.send("not binary");
-    expect((await alice.closed).reason).toBe("Room messages must be binary");
+    expect(await alice.closed).toEqual({ code: closeCode.binaryOnly, reason: "Room messages must be binary" });
+    expect(errors(alice)).toEqual([{ t: "error", message: "Room messages must be binary", fatal: true, code: closeCode.binaryOnly }]);
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
   });
 
@@ -174,16 +175,19 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     // Participants are told how long the room will wait for its host.
     expect(await alice.control("host")).toMatchObject({ t: "host", status: "away", waitMs: expect.any(Number) });
     alice.socket.send(bytes(1));
-    expect(await alice.control("error")).toMatchObject({ message: expect.stringMatching(/reconnecting/) });
+    // Informational: no close follows, so it carries no code.
+    expect(await alice.control("error")).toEqual({ t: "error", message: expect.stringMatching(/reconnecting/) });
 
     const impostor = await resume(created.code);
     impostor.send({ t: "resume", code: created.code, resumeToken: "x".repeat(43) });
-    expect(await impostor.control("error")).toMatchObject({ fatal: true });
+    expect(await impostor.control("error")).toMatchObject({ fatal: true, code: closeCode.notFound });
+    expect((await impostor.closed).code).toBe(closeCode.notFound);
 
     // A connection opened to resume one room cannot create a room under that code.
     const squatter = await resume("K7MNP-4XQ2R");
     squatter.send({ t: "create" });
-    expect(await squatter.control("error")).toMatchObject({ fatal: true });
+    expect(await squatter.control("error")).toMatchObject({ fatal: true, code: closeCode.busy });
+    expect((await squatter.closed).code).toBe(closeCode.busy);
 
     const resumed = await resume(created.code);
     resumed.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
@@ -193,9 +197,11 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(decodePipeData(await resumed.binary()).payload).toEqual(bytes(5));
 
     resumed.socket.close(1000, "Host stopped room");
-    expect(await alice.control("error")).toMatchObject({ message: "The host ended the room", fatal: true });
+    expect(await alice.control("error")).toEqual({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended });
+    expect(await alice.closed).toEqual({ code: closeCode.ended, reason: "The host ended the room" });
     const late = await open(`/v3/rooms/${created.code}`);
-    expect(await late.control("error")).toMatchObject({ message: expect.stringMatching(/Room not found/) });
+    expect(await late.control("error")).toMatchObject({ message: expect.stringMatching(/Room not found/), fatal: true, code: closeCode.notFound });
+    expect((await late.closed).code).toBe(closeCode.notFound);
   });
 
   it("closes a room whose host never comes back", async () => {
@@ -204,11 +210,13 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const alice = await open(`/v3/rooms/${created.code}`);
     await host.control("open");
     host.socket.terminate();
-    expect(await alice.control("error")).toMatchObject({ message: "The host did not reconnect", fatal: true });
+    expect(await alice.control("error")).toEqual({ t: "error", message: "The host did not reconnect", fatal: true, code: closeCode.ended });
+    expect(await alice.closed).toEqual({ code: closeCode.ended, reason: "The host did not reconnect" });
     // Too late: even the right token cannot bring the room back.
     const late = await resume(created.code);
     late.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
-    expect(await late.control("error")).toMatchObject({ message: expect.stringMatching(/closed or the resume credentials/), fatal: true });
+    expect(await late.control("error")).toMatchObject({ message: expect.stringMatching(/closed or the resume credentials/), fatal: true, code: closeCode.notFound });
+    expect((await late.closed).code).toBe(closeCode.notFound);
   });
 
   it("enforces network, participant, and rate limits", async () => {
@@ -216,15 +224,19 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const { host, created } = await createWhenFree();
     const second = await open("/v3/host");
     second.send({ t: "create" });
-    expect(await second.control("error")).toMatchObject({ message: expect.stringMatching(/already has 1 open room/) });
+    expect(await second.control("error")).toMatchObject({ message: expect.stringMatching(/already has 1 open room/), fatal: true, code: closeCode.busy });
+    expect((await second.closed).code).toBe(closeCode.busy);
 
     const alice = await open(`/v3/rooms/${created.code}`);
     await host.control("open");
     const bob = await open(`/v3/rooms/${created.code}`);
-    expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/) });
+    expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/), fatal: true, code: closeCode.full });
+    expect((await bob.closed).code).toBe(closeCode.full);
 
     for (let index = 0; index < 400; index += 1) alice.socket.send(bytes(index % 256));
-    expect((await alice.closed).reason).toBe("Rate limit exceeded");
+    // A plain close: the participant reconnects with a fresh allowance.
+    expect(await alice.closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
+    expect(errors(alice)).toEqual([]);
     // Ending the room frees the network's room slot.
     await endRoom(host);
     // End the new room too, so the next test sharing this relay starts with a free slot.
@@ -309,7 +321,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     await alice.control("host");
 
     resumed.send({ t: "kick", conn: aliceConn, reason: "The host reconnected; catching you up", fatal: false });
-    expect(await alice.closed).toEqual({ code: 4003, reason: "The host reconnected; catching you up" });
+    expect(await alice.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
     expect(errors(alice)).toEqual([]);
     expect(await resumed.control("close")).toEqual({ t: "close", conn: aliceConn });
   });
@@ -322,7 +334,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
 
     const { host: replacement, resumed } = await resumeHost(created);
     expect(resumed.conns).toEqual([aliceConn]);
-    expect(await host.closed).toEqual({ code: 4000, reason: "Host connection replaced" });
+    expect(await host.closed).toEqual({ code: closeCode.hostReplaced, reason: "Host connection replaced" });
     // The old connection's close came after the replacement, so the room never waits for its host.
     alice.socket.send(bytes(4));
     expect(decodePipeData(await replacement.binary())).toEqual({ op: pipeOp.direct, conn: aliceConn, payload: bytes(4) });
@@ -352,6 +364,39 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(errors(alice)).toEqual([]);
   });
 
+  it("closes kicked participants with the host's code when the allowlist has it", async () => {
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const cases: Array<{ kick: { fatal?: boolean; code?: number }; code: number }> = [
+      { kick: {}, code: closeCode.kicked },
+      { kick: { fatal: false }, code: closeCode.catchUp },
+      { kick: { fatal: false, code: closeCode.reconnect }, code: closeCode.reconnect },
+      { kick: { code: closeCode.outdated }, code: closeCode.outdated },
+      { kick: { code: closeCode.ended }, code: closeCode.ended },
+      // Off the allowlist: the default for the kick's `fatal`.
+      { kick: { code: 4999 }, code: closeCode.kicked },
+      { kick: { fatal: false, code: closeCode.kicked }, code: closeCode.catchUp },
+      { kick: { code: closeCode.catchUp }, code: closeCode.kicked },
+    ];
+    const targets: Array<{ target: Peer; conn: number }> = [];
+    for (const _ of cases) {
+      const target = await open(`/v3/rooms/${created.code}`);
+      targets.push({ target, conn: await openConn(host) });
+    }
+    // Kick them all at once: wrangler dev ends a closed socket's TCP connection late, so `ws` reports
+    // each close only after its close timeout, and one at a time would outlast the test's timeout.
+    cases.forEach(({ kick }, index) => host.send({ t: "kick", conn: targets[index]!.conn, reason: "Kicked for the test", ...kick }));
+    const closes = await Promise.all(targets.map(({ target }) => target.closed));
+    cases.forEach(({ kick, code }, index) => {
+      expect(closes[index], JSON.stringify(kick)).toEqual({ code, reason: "Kicked for the test" });
+      // A fatal kick is announced with the same code; a reconnect kick is a plain close.
+      expect(errors(targets[index]!.target), JSON.stringify(kick)).toEqual(kick.fatal === false ? [] : [{ t: "error", message: "Kicked for the test", fatal: true, code }]);
+    });
+    const told: number[] = [];
+    for (const _ of cases) told.push((await host.control<Extract<RelayControl, { t: "close" }>>("close")).conn);
+    expect(told.sort((a, b) => a - b)).toEqual(targets.map(({ conn }) => conn).sort((a, b) => a - b));
+  });
+
   it("truncates a long multibyte kick reason by bytes and keeps serving", async () => {
     const { open, host: createHost } = await relay();
     const { host, created } = await createHost();
@@ -361,7 +406,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
       const conn = await openConn(host);
       host.send({ t: "kick", conn, reason, fatal });
       const closed = await target.closed;
-      expect(closed.code).toBe(4003);
+      expect(closed.code).toBe(fatal ? closeCode.kicked : closeCode.catchUp);
       expect(new TextEncoder().encode(closed.reason).byteLength).toBeLessThanOrEqual(maxCloseReasonBytes);
       expect(closed.reason.length).toBeGreaterThan(0);
       expect(reason.startsWith(closed.reason)).toBe(true);
@@ -471,8 +516,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     await stalling;
 
     const closed = await alice.closed;
-    // Today the Node relay closes with 1013; protocol-evolution's close codes update this pin.
-    expect(closed).toEqual({ code: 1013, reason: "Connection is too slow to keep up with the room" });
+    expect(closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
     expect(alice.texts().filter((message) => message.t === "error" && (message as { fatal?: boolean }).fatal === true)).toEqual([]);
     expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
@@ -490,7 +534,8 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(largest.payload.byteLength).toBe(maxSealedPayloadBytes);
 
     alice.socket.send(new Uint8Array(maxSealedPayloadBytes + 1));
-    expect((await alice.closed).reason).toBe("Message is too large");
+    expect(await alice.closed).toEqual({ code: closeCode.tooLarge, reason: "Message is too large" });
+    expect(errors(alice)).toEqual([]);
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
     // The host is still connected and still gets frames.
     const bob = await open(`/v3/rooms/${created.code}`);
@@ -503,8 +548,8 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const { open, host: createHost } = await relay();
     const hello = await open("/v3/host");
     hello.socket.send("null");
-    expect(await hello.control("error")).toMatchObject({ message: "Expected a room create or resume request", fatal: true });
-    await hello.closed;
+    expect(await hello.control("error")).toEqual({ t: "error", message: "Expected a room create or resume request", fatal: true, code: closeCode.badSetup });
+    expect((await hello.closed).code).toBe(closeCode.badSetup);
 
     const { host, created } = await createHost();
     host.socket.send("null");
@@ -527,6 +572,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     for (const path of ["/host", "/rooms/K7MNP-4XQ2R"]) {
       const legacy = await open(path);
       expect(await legacy.next()).toMatchObject({ type: "room.error", fatal: true, message: expect.stringMatching(/Update the MultiCode extension/) });
+      expect(await legacy.closed).toEqual({ code: closeCode.outdated, reason: "Update MultiCode" });
     }
   });
 }

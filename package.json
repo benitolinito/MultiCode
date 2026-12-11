@@ -20,6 +20,7 @@
     "relay:deploy": "node scripts/deploy-relay.mjs",
     "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker",
     "compat:capture": "node packages/e2e/dist/compat/capture-room-state.js",
+    "compat:cross": "node scripts/compat-cross.mjs",
     "release:prepare": "node scripts/prepare-release.mjs"
   },
   "engines": {

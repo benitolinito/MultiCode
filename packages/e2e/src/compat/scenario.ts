@@ -20,6 +20,8 @@ import {
   ParticipantSession,
   canonicalRoomCode,
   decisionDigest,
+  kickControl,
+  kickDisposition,
   newRejoinIdentity,
   newReviewerSecret,
   sessionKey,
@@ -387,12 +389,14 @@ class InMemoryTransport implements RoomTransport {
     for (const conn of [...this.endpoints.keys()]) this.send(conn, frame);
   }
 
-  /** As the relay does: a fatal kick (any kind but catch-up and reconnect) sends a fatal notice first; both close with 4003. */
+  /** As the relay does: a fatal kick sends a coded fatal notice first; each kind closes with its close code. */
   kick(conn: number, reason: string, kind: KickKind = "removed"): void {
     if (!this.endpoints.has(conn)) return;
-    const fatal = kind !== "catch-up" && kind !== "reconnect";
-    if (fatal) this.events.push({ kind: "text", side: "client", conn, dir: "down", text: JSON.stringify({ t: "error", message: reason, fatal: true }) });
-    this.events.push({ kind: "close", side: "client", conn, by: "relay", code: 4003, reason });
+    const control = kickControl(conn, reason, kind);
+    if (control.t !== "kick") return;
+    const { code, fatal } = kickDisposition(control);
+    if (fatal) this.events.push({ kind: "text", side: "client", conn, dir: "down", text: JSON.stringify({ t: "error", message: reason, fatal: true, code }) });
+    this.events.push({ kind: "close", side: "client", conn, by: "relay", code, reason });
     this.endpoints.delete(conn);
     queueMicrotask(() => this.host?.close(conn));
   }

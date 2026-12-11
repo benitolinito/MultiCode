@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, productVersion } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, type CodexSpawn, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { CodexAppServerAdapter, type CodexSpawn, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
@@ -21,11 +21,11 @@ describe("normalizeCodexMessage", () => {
       { step: "Patch it", status: "inProgress" },
       { step: "Test", status: "pending" },
       { step: "", status: "pending" },
-    ] } })).toEqual({ type: "plan.updated", threadId: "t", turnId: "u", explanation: "Two steps", items: [
+    ] } })).toEqual([{ type: "plan.updated", threadId: "t", turnId: "u", explanation: "Two steps", items: [
       { text: "Find the bug", status: "completed" },
       { text: "Patch it", status: "in_progress" },
       { text: "Test", status: "pending" },
-    ] });
+    ] }]);
   });
 
   it("reads the cached Codex model catalog shape used when refresh fails", () => {
@@ -54,13 +54,13 @@ describe("normalizeCodexMessage", () => {
         method: "item/agentMessage/delta",
         params: { threadId: "thr_1", turnId: "turn_1", itemId: "item_1", delta: "hello" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.message.delta",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "item_1",
       text: "hello",
-    });
+    }]);
   });
 
   it("preserves approval request IDs for a later response", () => {
@@ -70,12 +70,12 @@ describe("normalizeCodexMessage", () => {
         method: "item/commandExecution/requestApproval",
         params: { threadId: "thr_1", command: "npm test" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "approval.requested",
       requestId: 91,
       approvalKind: "item/commandExecution/requestApproval",
       details: { threadId: "thr_1", command: "npm test" },
-    });
+    }]);
   });
 
   it("responds to a pending approval once and publishes its resolution", async () => {
@@ -227,7 +227,7 @@ describe("normalizeCodexMessage", () => {
     expect(serverRequestRouteFor("item/future/requestApproval")).toBe("approval");
     expect(serverRequestRouteFor("future/request")).toBe("unsupported");
     expect(serverRequestRouteFor("toString")).toBe("unsupported");
-    expect(normalizeCodexMessage({ id: 9, method: "item/future/requestApproval", params: { threadId: "t" } })).toMatchObject({ type: "approval.requested", requestId: 9 });
+    expect(normalizeCodexMessage({ id: 9, method: "item/future/requestApproval", params: { threadId: "t" } })).toMatchObject([{ type: "approval.requested", requestId: 9 }]);
   });
 
   it("normalizes streamed Codex reasoning summaries", () => {
@@ -236,13 +236,13 @@ describe("normalizeCodexMessage", () => {
         method: "item/reasoning/summaryTextDelta",
         params: { threadId: "thr_1", turnId: "turn_1", itemId: "reason_1", delta: "Inspecting the code" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.reasoning.delta",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "reason_1",
       text: "Inspecting the code",
-    });
+    }]);
   });
 
   it("normalizes completed Codex reasoning summaries", () => {
@@ -255,13 +255,13 @@ describe("normalizeCodexMessage", () => {
           item: { type: "reasoning", id: "reason_1", summary: ["Inspecting", "Implementing"] },
         },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.reasoning.completed",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "reason_1",
       text: "Inspecting\nImplementing",
-    });
+    }]);
   });
 
   it("passes per-turn model and reasoning overrides to Codex", async () => {
@@ -281,6 +281,25 @@ describe("normalizeCodexMessage", () => {
     });
     fake.send({ id: request.id as number, result: { turn: { id: "turn_1" } } });
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+    await adapter.stop();
+  });
+
+  it("accepts the next prompt when a turn completes before turn/start's reply is handled", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const first = adapter.sendPrompt({ promptId: "prompt_1", text: "Quick" });
+    const request = await fake.nextWrite();
+    // Both lines reach the adapter before sendPrompt's await resumes.
+    fake.send({ id: request.id as number, result: { turn: { id: "turn_1" } } });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+    await expect(first).resolves.toEqual({ turnId: "turn_1" });
+    await fake.flush();
+
+    const second = adapter.sendPrompt({ promptId: "prompt_2", text: "Next" });
+    const next = await fake.nextWrite();
+    expect(next).toMatchObject({ method: "turn/start" });
+    fake.send({ id: next.id as number, result: { turn: { id: "turn_2" } } });
+    await expect(second).resolves.toEqual({ turnId: "turn_2" });
     await adapter.stop();
   });
 
@@ -385,8 +404,8 @@ lines.on("line", (line) => {
 
   it("shows a Codex compaction as a step", () => {
     const params = { threadId: "thr_1", turnId: "turn_9", item: { type: "contextCompaction", id: "c1" } };
-    expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject({ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" });
-    expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject({ type: "tool.completed", status: "completed" });
+    expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject([{ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" }]);
+    expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject([{ type: "tool.completed", status: "completed" }]);
   });
 });
 
@@ -823,6 +842,22 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  it("screens a file-change approval by the patch's files", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send({ method: "item/started", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "fileChange", id: "fc_1", status: "inProgress", changes: [{ path: path.join(paths.workspace, ".vscode", "settings.json"), kind: { type: "update", move_path: null }, diff: "" }] } } });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: `Edit file: ${path.join(".vscode", "settings.json")}` });
+    fake.send({ id: 80, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_1", startedAtMs: 0, reason: null, grantRoot: null } });
+    expect((await events.next()).value).toMatchObject({
+      type: "approval.requested",
+      requestId: 80,
+      details: { title: "Allow Codex to change files?", paths: [path.join(paths.workspace, ".vscode", "settings.json")], policy: { decision: "ask", rule: "protected-write" } },
+    });
+    await adapter.stop();
+  });
+
   it("reports the sandbox without starting a thread", async () => {
     const paths = await profileFixture();
     const fake = scriptedCodex();
@@ -836,5 +871,154 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
     expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
+  });
+});
+
+describe("Codex tool items", () => {
+  const base = { threadId: "thr_1", turnId: "turn_1" };
+  const item = (method: "item/started" | "item/completed", value: Record<string, unknown>) => ({ method, params: { ...base, item: value } });
+  const change = (file: string, kind: Record<string, unknown>) => ({ path: file, kind, diff: "@@ -1 +1 @@" });
+  const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) => events.filter((event): event is Extract<AgentEvent, { type: T }> => event.type === type);
+
+  it("shows each file of a patch as a step, with add, delete and move kinds parsed", () => {
+    const state = createCodexNormalizationState("/work");
+    const changes = [
+      change("/work/src/new.ts", { type: "add" }),
+      change("/work/src/old.ts", { type: "delete" }),
+      change("/work/src/a.ts", { type: "update", move_path: "/work/src/b.ts" }),
+      change("/elsewhere/c.ts", { type: "update", move_path: null }),
+    ];
+    const started = normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes }), state);
+    expect(started).toEqual([
+      { type: "tool.started", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", summary: "Write file: src/new.ts", preview: { path: "/work/src/new.ts", kind: "add" } },
+      { type: "tool.started", ...base, itemId: "fc:1", toolName: "apply_patch", displayName: "Delete file", summary: "Delete file: src/old.ts", preview: { path: "/work/src/old.ts", kind: "delete" } },
+      { type: "tool.started", ...base, itemId: "fc:2", toolName: "apply_patch", displayName: "Edit file", summary: "Edit file: src/a.ts → src/b.ts", preview: { path: "/work/src/a.ts", kind: "update", movePath: "/work/src/b.ts" } },
+      { type: "tool.started", ...base, itemId: "fc:3", toolName: "apply_patch", displayName: "Edit file", summary: "Edit file: /elsewhere/c.ts", preview: { path: "/elsewhere/c.ts", kind: "update" } },
+    ]);
+    expect(JSON.stringify(started)).not.toContain("@@");
+    const completed = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "completed", changes }), state);
+    expect(completed.map((event) => [event.type, (event as { itemId: string }).itemId, (event as { status?: string }).status])).toEqual([
+      ["tool.completed", "fc:0", "completed"], ["tool.completed", "fc:1", "completed"], ["tool.completed", "fc:2", "completed"], ["tool.completed", "fc:3", "completed"],
+    ]);
+  });
+
+  it("starts a step for a file patchUpdated adds after item/started", () => {
+    const state = createCodexNormalizationState();
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [change("a.ts", { type: "update", move_path: null })] }), state);
+    const updated = normalizeCodexMessage({ method: "item/fileChange/patchUpdated", params: { ...base, itemId: "fc", changes: [change("a.ts", { type: "update", move_path: null }), change("b.ts", { type: "add" })] } }, state);
+    expect(updated).toEqual([{ type: "tool.started", ...base, itemId: "fc:1", toolName: "apply_patch", displayName: "Write file", summary: "Write file: b.ts", preview: { path: "b.ts", kind: "add" } }]);
+    expect(state.fileChanges.get("fc")?.map((entry) => entry.path)).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("shows a patch of more than 10 files as one step", () => {
+    const state = createCodexNormalizationState();
+    const changes = Array.from({ length: 12 }, (_, index) => change(`f${index}.ts`, { type: "update", move_path: null }));
+    expect(normalizeCodexMessage(item("item/started", { type: "fileChange", id: "big", status: "inProgress", changes }), state)).toEqual([
+      { type: "tool.started", ...base, itemId: "big:all", toolName: "apply_patch", displayName: "Edit files", summary: "Edit 12 files: f0.ts, f1.ts, f2.ts…", preview: { files: 12 } },
+    ]);
+    expect(normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "big", status: "completed", changes }), state)).toEqual([
+      { type: "tool.completed", ...base, itemId: "big:all", toolName: "apply_patch", displayName: "Edit files", status: "completed" },
+    ]);
+  });
+
+  it("fails the steps of a declined patch, and starts the steps of one completed without started", () => {
+    const declined = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "declined", changes: [change("a.ts", { type: "add" })] }), createCodexNormalizationState());
+    expect(declined).toEqual([
+      { type: "tool.started", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", summary: "Write file: a.ts", preview: { path: "a.ts", kind: "add" } },
+      { type: "tool.completed", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", status: "failed", output: "Declined" },
+    ]);
+    const failed = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "failed", changes: [change("a.ts", { type: "add" })] }), createCodexNormalizationState());
+    expect(ofType(failed, "tool.completed")).toMatchObject([{ status: "failed" }]);
+    expect(ofType(failed, "tool.completed")[0]).not.toHaveProperty("output");
+  });
+
+  it("gives a file-change approval the patch's title, summary and paths, and leaves an unknown item's alone", () => {
+    const state = createCodexNormalizationState("/work");
+    const changes = [...Array.from({ length: 5 }, (_, index) => change(`/work/f${index}.ts`, { type: "add" })), change("/work/a.ts", { type: "update", move_path: "/work/b.ts" })];
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes }), state);
+    const params = { ...base, itemId: "fc", startedAtMs: 1, reason: "needs write", grantRoot: null };
+    expect(normalizeCodexMessage({ id: 7, method: "item/fileChange/requestApproval", params }, state)).toEqual([{
+      type: "approval.requested",
+      requestId: 7,
+      approvalKind: "item/fileChange/requestApproval",
+      details: {
+        ...params,
+        title: "Allow Codex to change files?",
+        summary: "Write file: f0.ts; Write file: f1.ts; Write file: f2.ts; Write file: f3.ts; Write file: f4.ts; …",
+        paths: ["/work/f0.ts", "/work/f1.ts", "/work/f2.ts", "/work/f3.ts", "/work/f4.ts", "/work/a.ts", "/work/b.ts"],
+      },
+    }]);
+    const unknown = { ...params, itemId: "other" };
+    expect(normalizeCodexMessage({ id: 8, method: "item/fileChange/requestApproval", params: unknown }, state)).toEqual([{ type: "approval.requested", requestId: 8, approvalKind: "item/fileChange/requestApproval", details: unknown }]);
+  });
+
+  it("shows MCP tool calls with their result, error and progress", () => {
+    const call = { type: "mcpToolCall", id: "m1", server: "github", tool: "search_issues", status: "inProgress", arguments: { query: "bug" }, result: null, error: null, durationMs: null };
+    expect(normalizeCodexMessage(item("item/started", call))).toEqual([{ type: "tool.started", ...base, itemId: "m1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", summary: 'github · search_issues: {"query":"bug"}', preview: { query: "bug" } }]);
+    expect(normalizeCodexMessage({ method: "item/mcpToolCall/progress", params: { ...base, itemId: "m1", message: "Fetching page 2" } })).toEqual([{ type: "tool.output", ...base, itemId: "m1", text: "Fetching page 2\n" }]);
+    const result = { content: [{ type: "text", text: "Issue 1" }, { type: "image", data: "x" }, { type: "text", text: "Issue 2" }], structuredContent: null, _meta: null };
+    expect(normalizeCodexMessage(item("item/completed", { ...call, status: "completed", result, durationMs: 42 }))).toEqual([{ type: "tool.completed", ...base, itemId: "m1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", status: "completed", durationMs: 42, output: "Issue 1\nIssue 2" }]);
+    expect(normalizeCodexMessage(item("item/completed", { ...call, status: "completed", error: { message: "rate limited" } }))).toMatchObject([{ type: "tool.completed", status: "failed", output: "rate limited" }]);
+    const long = normalizeCodexMessage(item("item/started", { ...call, arguments: { text: "x".repeat(500) } }));
+    expect(ofType(long, "tool.started")[0]!.summary.length).toBeLessThan(260);
+  });
+
+  it("shows dynamic tool calls by namespace", () => {
+    const call = { type: "dynamicToolCall", id: "d1", namespace: null, tool: "lookup", arguments: {}, status: "inProgress", contentItems: null, success: null, durationMs: null };
+    expect(normalizeCodexMessage(item("item/started", call))).toMatchObject([{ type: "tool.started", toolName: "lookup", displayName: "tool · lookup", summary: "tool · lookup" }]);
+    expect(normalizeCodexMessage(item("item/completed", { ...call, namespace: "docs", status: "completed", success: false, contentItems: [{ type: "inputText", text: "not found" }] }))).toMatchObject([{ type: "tool.completed", toolName: "docs__lookup", displayName: "docs · lookup", status: "failed", output: "not found" }]);
+  });
+
+  it.each([
+    ["a query", { query: "vitest mocks", action: { type: "search", query: "vitest mocks", queries: null } }, "Web search: vitest mocks"],
+    ["queries only", { query: "", action: { type: "search", query: null, queries: ["", "node streams"] } }, "Web search: node streams"],
+    ["an opened page", { query: "", action: { type: "openPage", url: "https://example.com/docs" } }, "Web search: https://example.com/docs"],
+    ["nothing yet", { query: "", action: null }, "Web search"],
+  ])("shows a web search with %s", (_name, fields, summary) => {
+    const search = { type: "webSearch", id: "w1", results: null, ...fields };
+    expect(normalizeCodexMessage(item("item/started", search))).toEqual([{ type: "tool.started", ...base, itemId: "w1", toolName: "web_search", displayName: "Web search", summary }]);
+    expect(normalizeCodexMessage(item("item/completed", search))).toMatchObject([{ type: "tool.completed", itemId: "w1", status: "completed" }]);
+  });
+
+  it("shows an image view with a workspace-relative path", () => {
+    const state = createCodexNormalizationState("/work");
+    expect(normalizeCodexMessage(item("item/started", { type: "imageView", id: "i1", path: "/work/shots/a.png" }), state)).toMatchObject([{ type: "tool.started", toolName: "view_image", displayName: "View image", summary: "View image: shots/a.png" }]);
+  });
+
+  it("streams a plan item as an agent message", () => {
+    expect(normalizeCodexMessage({ method: "item/plan/delta", params: { ...base, itemId: "p1", delta: "1. Read" } })).toEqual([{ type: "agent.message.delta", ...base, itemId: "p1", text: "1. Read" }]);
+    expect(normalizeCodexMessage(item("item/started", { type: "plan", id: "p1", text: "" }))).toEqual([]);
+    expect(normalizeCodexMessage(item("item/completed", { type: "plan", id: "p1", text: "1. Read\n2. Fix" }))).toEqual([{ type: "agent.message.completed", ...base, itemId: "p1", text: "1. Read\n2. Fix" }]);
+  });
+
+  it("produces nothing for unmapped and unknown items", () => {
+    for (const type of ["subAgentActivity", "collabAgentToolCall", "hookPrompt", "userMessage", "imageGeneration", "sleep", "futureThing"]) {
+      expect(normalizeCodexMessage(item("item/started", { type, id: "x" }))).toEqual([]);
+      expect(normalizeCodexMessage(item("item/completed", { type, id: "x" }))).toEqual([]);
+    }
+  });
+
+  it("forgets the oldest patches beyond 200", () => {
+    const state = createCodexNormalizationState();
+    for (let index = 0; index < 205; index += 1) normalizeCodexMessage(item("item/started", { type: "fileChange", id: `fc${index}`, status: "inProgress", changes: [change("a.ts", { type: "add" })] }), state);
+    expect(state.fileChanges.size).toBe(200);
+    expect(state.startedFileSteps.size).toBe(200);
+    expect(state.fileChanges.has("fc0")).toBe(false);
+    expect(state.fileChanges.has("fc204")).toBe(true);
+  });
+
+  it("routes a patch's steps through the adapter and enriches its approval", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [change("a.ts", { type: "add" }), change("b.ts", { type: "delete" })] }));
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc:0" });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc:1" });
+    fake.send({ id: 30, method: "item/fileChange/requestApproval", params: { ...base, itemId: "fc", startedAtMs: 0 } });
+    expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId: 30, details: { title: "Allow Codex to change files?", summary: "Write file: a.ts; Delete file: b.ts", paths: ["a.ts", "b.ts"] } });
+    await adapter.resolveApproval(30, "accept");
+    expect(await fake.nextWrite()).toEqual({ id: 30, result: { decision: "accept" } });
+    await adapter.stop();
   });
 });

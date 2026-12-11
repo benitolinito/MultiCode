@@ -1,11 +1,9 @@
-import { homedir } from "node:os";
 import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { requestLocalIpc } from "@multicode/session-core";
-import { parseApprovalRequestId, type AgentInputAnswers, type Capability, type RoomParticipant } from "@multicode/protocol";
+import { HostControlClient, sessionEndpoint } from "@multicode/session-core";
+import { parseApprovalRequestId, type AgentInputAnswers, type GrantableCapability } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
-import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw, sanitizeRoomId } from "@multicode/workspace";
-import { discoverLiveSessionForWorkspace } from "./live-session.js";
+import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
 import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";
 import { err, out, workspaceActionSummary } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
@@ -47,22 +45,8 @@ export async function cleanupRoomWorkspace(roomId: string, options: { force?: bo
   }
 }
 
-export interface LiveSessionStatus { roomId: string; mode: string; workspacePath: string; participants: RoomParticipant[]; relayConnected?: boolean }
-
-export async function sessionDirectoryFor(roomId?: string): Promise<{ roomId: string; directory: string }> {
-  const root = path.join(homedir(), ".multicode", "sessions");
-  if (roomId) { const safe = sanitizeRoomId(roomId); return { roomId: safe, directory: path.join(root, safe) }; }
-  return discoverLiveSessionForWorkspace(root, process.cwd());
-}
-
-export async function liveSessionRequest<T>(roomId: string | undefined, payload: unknown, timeoutMs = 5_000): Promise<T> {
-  const session = await sessionDirectoryFor(roomId); const token = (await readFile(path.join(session.directory, "token"), "utf8")).trim();
-  const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\multicode-${session.roomId}` : path.join(session.directory, "daemon.sock");
-  return requestLocalIpc<T>(socketPath, token, payload, timeoutMs);
-}
-
 export async function showSessionStatus(roomId?: string): Promise<void> {
-  const status = await liveSessionRequest<LiveSessionStatus>(roomId, { type: "status" });
+  const status = await HostControlClient.forSession(roomId).request({ type: "status" });
   console.log(`${out.label("Room")} ${out.value(status.roomId)} ${out.muted(status.mode)}`);
   console.log(`${out.label("Workspace")} ${status.workspacePath}`);
   console.log(`${out.label("Relay")} ${status.relayConnected === false ? err.error("reconnecting") : out.success("connected")}`);
@@ -72,32 +56,28 @@ export async function showSessionStatus(roomId?: string): Promise<void> {
 export async function resolveLiveApproval(roomId: string | undefined, requestId: string, decision: string): Promise<void> {
   if (!isApprovalDecision(decision)) throw new Error("Approval decision must be accept, decline, or cancel");
   const parsedRequestId = parseApprovalRequestId(requestId);
-  await liveSessionRequest(roomId, { type: "approval.resolve", requestId: parsedRequestId, decision });
+  await HostControlClient.forSession(roomId).request({ type: "approval.resolve", requestId: parsedRequestId, decision });
   console.log(out.success(`${out.label("Approval resolved")} ${out.muted(`request ${requestId}: ${decision}`)}`));
 }
 
 export async function applyLiveWorkspaceAction(roomId: string | undefined, action: { action: "undo-turn"; turnId?: string } | { action: "revert-file" | "accept-file"; path: string }): Promise<void> {
-  const event = await liveSessionRequest<{ actorName: string; action: string; paths: string[]; skipped: string[] }>(roomId, { type: "workspace.action", action }, 30_000);
+  const event = await HostControlClient.forSession(roomId).request({ type: "workspace.action", action });
   console.log(out.success(workspaceActionSummary(event)));
 }
 
 export async function resolveLiveInput(roomId: string | undefined, requestId: string, answerJson: string): Promise<void> {
   const command = structuredAnswerCommand(`/answer ${requestId} ${answerJson}`) as { requestId: string; answers: AgentInputAnswers | null };
-  await liveSessionRequest(roomId, { type: "input.resolve", requestId: command.requestId, answers: command.answers });
+  await HostControlClient.forSession(roomId).request({ type: "input.resolve", requestId: command.requestId, answers: command.answers });
   console.log(out.success(`${out.label("Input resolved")} ${out.muted(`request ${requestId}`)}`));
 }
 
-export async function updateParticipantCapability(roomId: string | undefined, participantQuery: string, capability: Capability, grant: boolean): Promise<void> {
-  const status = await liveSessionRequest<LiveSessionStatus>(roomId, { type: "status" });
-  const participant = status.participants.find((candidate) => candidate.id === participantQuery || candidate.name === participantQuery);
-  if (!participant) throw new Error("Participant not found"); const capabilities = new Set(participant.capabilities);
-  if (grant) capabilities.add(capability); else capabilities.delete(capability);
-  await liveSessionRequest(roomId, { type: "capabilities", participantId: participant.id, capabilities: [...capabilities] });
+export async function updateParticipantCapability(roomId: string | undefined, participantQuery: string, capability: GrantableCapability, grant: boolean): Promise<void> {
+  const participant = await HostControlClient.forSession(roomId).setRole(participantQuery, capability, grant);
   console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${participant.name}`));
 }
 
 export async function exportRoom(roomId: string, options: { format: "patch" | "branch" | "commit"; output?: string; branch?: string }): Promise<void> {
-  const session = await sessionDirectoryFor(roomId);
+  const session = sessionEndpoint(roomId);
   const marker = JSON.parse(await readFile(path.join(session.directory, ".multicode-session.json"), "utf8")) as { repositoryRoot?: unknown; workspacePath?: unknown; sharedPath?: unknown; baseCommit?: unknown };
   // Direct rooms (version 4) record workspacePath; older worktree rooms recorded sharedPath.
   const cwd = [marker.workspacePath, marker.sharedPath, marker.repositoryRoot].find((value): value is string => typeof value === "string" && value.length > 0);

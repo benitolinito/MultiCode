@@ -18,6 +18,7 @@ import { planItemStatus, productVersion } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
+import { compactPreview, mcpDisplayName, safePreview } from "./tools.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
 // these imports must stay `import type` so no bundle ever includes them.
 import type {
@@ -37,12 +38,18 @@ import type {
 import type { InitializeCapabilities } from "./generated/codex/InitializeCapabilities.js";
 import type { ReasoningEffort } from "./generated/codex/ReasoningEffort.js";
 import type { GrantedPermissionProfile } from "./generated/codex/v2/GrantedPermissionProfile.js";
+import type { DynamicToolCallOutputContentItem } from "./generated/codex/v2/DynamicToolCallOutputContentItem.js";
+import type { FileUpdateChange } from "./generated/codex/v2/FileUpdateChange.js";
+import type { McpToolCallError } from "./generated/codex/v2/McpToolCallError.js";
+import type { McpToolCallResult } from "./generated/codex/v2/McpToolCallResult.js";
+import type { PatchChangeKind } from "./generated/codex/v2/PatchChangeKind.js";
 import type { ThreadItem } from "./generated/codex/v2/ThreadItem.js";
 import type { ThreadTokenUsage } from "./generated/codex/v2/ThreadTokenUsage.js";
 import type { TokenUsageBreakdown } from "./generated/codex/v2/TokenUsageBreakdown.js";
 import type { Turn } from "./generated/codex/v2/Turn.js";
 import type { TurnPlanStep } from "./generated/codex/v2/TurnPlanStep.js";
 import type { UserInput } from "./generated/codex/v2/UserInput.js";
+import type { WebSearchAction } from "./generated/codex/v2/WebSearchAction.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -247,6 +254,9 @@ export function serverRequestRouteFor(method: string): ServerRequestRoute {
 export const handledNotifications = [
   "item/reasoning/summaryTextDelta",
   "item/agentMessage/delta",
+  "item/plan/delta",
+  "item/fileChange/patchUpdated",
+  "item/mcpToolCall/progress",
   "turn/started",
   "turn/completed",
   "turn/plan/updated",
@@ -257,51 +267,204 @@ export const handledNotifications = [
   "serverRequest/resolved",
 ] as const satisfies readonly ServerNotification["method"][];
 
-export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | undefined {
+/** One file in a Codex patch. */
+export interface CodexFileChange {
+  path: string;
+  kind: "add" | "delete" | "update";
+  movePath?: string;
+}
+
+/**
+ * What normalizeCodexMessage remembers between messages: each patch's files,
+ * for its steps and for the approval Codex asks for it, which names no file.
+ */
+export interface CodexNormalizationState {
+  /** Each file-change item's latest files, least recently updated first. */
+  fileChanges: Map<string, CodexFileChange[]>;
+  /** The step ids each file-change item has started. */
+  startedFileSteps: Map<string, Set<string>>;
+  /** The workspace, so steps show workspace-relative paths. */
+  cwd?: string;
+}
+
+export function createCodexNormalizationState(cwd?: string): CodexNormalizationState {
+  return { fileChanges: new Map(), startedFileSteps: new Map(), ...(cwd ? { cwd } : {}) };
+}
+
+/** File-change items remembered at once; older ones are forgotten first. */
+const rememberedFileChanges = 200;
+/** Above this many files a patch shows as one step, so it cannot flood the timeline. */
+const maxFileSteps = 10;
+const fileStepNames = { add: "Write file", delete: "Delete file", update: "Edit file" } as const;
+
+/** A patch's files from FileUpdateChange[]; `kind` is `{type, move_path}`. */
+function parseChanges(raw: unknown): CodexFileChange[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((entry) => {
+    const change = loose<FileUpdateChange>(entry);
+    const filePath = string(change?.path);
+    if (!filePath) return [];
+    const kind = object(change?.kind) as Loose<Extract<PatchChangeKind, { type: "update" }>> | undefined;
+    const type = string(kind?.type) ?? string(change?.kind);
+    const movePath = string(kind?.move_path);
+    return [{ path: filePath, kind: type === "add" || type === "delete" ? type : "update", ...(movePath ? { movePath } : {}) }];
+  });
+}
+
+/** A path as the room sees it: relative to the workspace when it is inside it. */
+function shownPath(filePath: string, cwd: string | undefined): string {
+  if (!cwd || !path.isAbsolute(filePath)) return filePath;
+  const relative = path.relative(cwd, filePath);
+  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
+}
+
+function fileChangeSummary(change: CodexFileChange, cwd: string | undefined): string {
+  const move = change.movePath ? ` → ${shownPath(change.movePath, cwd)}` : "";
+  return `${fileStepNames[change.kind]}: ${shownPath(change.path, cwd)}${move}`;
+}
+
+interface FileStep { itemId: string; displayName: string; summary: string; preview: JsonObject }
+
+/** A patch's steps: one per file, or a single `${id}:all` step above maxFileSteps files. Previews carry no diff; the turn diff has the content. */
+function fileSteps(id: string, changes: CodexFileChange[], cwd: string | undefined): FileStep[] {
+  if (changes.length > maxFileSteps) {
+    const names = changes.slice(0, 3).map((change) => shownPath(change.path, cwd)).join(", ");
+    return [{ itemId: `${id}:all`, displayName: "Edit files", summary: `Edit ${changes.length} files: ${names}…`, preview: { files: changes.length } }];
+  }
+  return changes.map((change, index) => ({
+    itemId: `${id}:${index}`,
+    displayName: fileStepNames[change.kind],
+    summary: fileChangeSummary(change, cwd),
+    preview: { path: change.path, kind: change.kind, ...(change.movePath ? { movePath: change.movePath } : {}) },
+  }));
+}
+
+function recordFileChanges(state: CodexNormalizationState, id: string, changes: CodexFileChange[]): void {
+  state.fileChanges.delete(id);
+  state.fileChanges.set(id, changes);
+  for (const oldest of state.fileChanges.keys()) {
+    if (state.fileChanges.size <= rememberedFileChanges) break;
+    state.fileChanges.delete(oldest);
+    state.startedFileSteps.delete(oldest);
+  }
+}
+
+/** tool.started for each of the patch's steps not started yet. */
+function startFileSteps(state: CodexNormalizationState, base: { threadId: string; turnId: string }, id: string): AgentEvent[] {
+  const started = state.startedFileSteps.get(id) ?? new Set<string>();
+  state.startedFileSteps.set(id, started);
+  return fileSteps(id, state.fileChanges.get(id) ?? [], state.cwd).flatMap((step): AgentEvent[] => {
+    if (started.has(step.itemId)) return [];
+    started.add(step.itemId);
+    return [{ type: "tool.started", ...base, itemId: step.itemId, toolName: "apply_patch", displayName: step.displayName, summary: step.summary, preview: step.preview }];
+  });
+}
+
+/** Missing starts, then tool.completed for every step the patch started. */
+function completeFileSteps(state: CodexNormalizationState, base: { threadId: string; turnId: string }, id: string, status: string | undefined): AgentEvent[] {
+  const events = startFileSteps(state, base, id);
+  const names = new Map(fileSteps(id, state.fileChanges.get(id) ?? [], state.cwd).map((step) => [step.itemId, step.displayName]));
+  const outcome = status === "failed" || status === "declined" ? "failed" : "completed";
+  for (const stepId of state.startedFileSteps.get(id) ?? []) {
+    events.push({
+      type: "tool.completed",
+      ...base,
+      itemId: stepId,
+      toolName: "apply_patch",
+      displayName: names.get(stepId) ?? (stepId.endsWith(":all") ? "Edit files" : "Edit file"),
+      status: outcome,
+      ...(status === "declined" ? { output: "Declined" } : {}),
+    });
+  }
+  return events;
+}
+
+/** What a file-change approval adds to Codex's params, which name no file, so the room sees what it approves. */
+function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | undefined): JsonObject {
+  const summaries = changes.map((change) => fileChangeSummary(change, cwd));
+  return {
+    title: "Allow Codex to change files?",
+    summary: summaries.slice(0, 5).join("; ") + (summaries.length > 5 ? "; …" : ""),
+    paths: changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]),
+  };
+}
+
+function durationField(value: unknown): { durationMs?: number } {
+  return typeof value === "number" ? { durationMs: value } : {};
+}
+
+/** The text parts of a tool result, capped. */
+function textParts(parts: unknown, type: string): string {
+  const texts = (Array.isArray(parts) ? parts : []).flatMap((part) => {
+    const entry = object(part);
+    return entry?.type === type && typeof entry.text === "string" ? [entry.text] : [];
+  });
+  return safePreview(texts.join("\n"));
+}
+
+/** A tool step's started and completed events: MCP and dynamic tool calls share them. */
+function callEvents(
+  started: boolean,
+  step: { threadId: string; turnId: string; itemId: string; toolName: string; displayName: string },
+  input: unknown,
+  completion: { failed: boolean; output: string; durationMs?: number },
+): AgentEvent[] {
+  if (started) {
+    const args = compactPreview(input);
+    return [{ type: "tool.started", ...step, summary: args ? `${step.displayName}: ${args}` : step.displayName, ...(input !== undefined ? { preview: input } : {}) }];
+  }
+  return [{
+    type: "tool.completed",
+    ...step,
+    status: completion.failed ? "failed" : "completed",
+    ...(completion.durationMs !== undefined ? { durationMs: completion.durationMs } : {}),
+    ...(completion.output ? { output: completion.output } : {}),
+  }];
+}
+
+/**
+ * Codex messages as room events. Plural because one patch is several steps,
+ * and stateful because a patch's files arrive before the approval for it.
+ *
+ * Not shown, on purpose: subAgentActivity, collabAgentToolCall, hookPrompt,
+ * functionCallOutput, enteredReviewMode/exitedReviewMode, sleep,
+ * imageGeneration and userMessage items (the room already has the prompt),
+ * and the deprecated v1 applyPatchApproval and execCommandApproval requests
+ * (serverRequestRoute answers those). Unknown items produce nothing.
+ */
+export function normalizeCodexMessage(message: JsonRpcMessage, state: CodexNormalizationState = createCodexNormalizationState()): AgentEvent[] {
   const params = object(message.params);
 
-  if (message.method === "item/reasoning/summaryTextDelta" && params) {
-    const p = params as Loose<NotificationParams<"item/reasoning/summaryTextDelta">>;
-    return {
-      type: "agent.reasoning.delta",
+  if ((message.method === "item/reasoning/summaryTextDelta" || message.method === "item/agentMessage/delta" || message.method === "item/plan/delta") && params) {
+    const p = params as Loose<NotificationParams<"item/reasoning/summaryTextDelta"> & NotificationParams<"item/agentMessage/delta"> & NotificationParams<"item/plan/delta">>;
+    return [{
+      type: message.method === "item/reasoning/summaryTextDelta" ? "agent.reasoning.delta" : "agent.message.delta",
       threadId: string(p.threadId) ?? "",
       turnId: string(p.turnId) ?? "",
       itemId: string(p.itemId) ?? "",
       text: string(p.delta) ?? "",
-    };
-  }
-
-  if (message.method === "item/agentMessage/delta" && params) {
-    const p = params as Loose<NotificationParams<"item/agentMessage/delta">>;
-    return {
-      type: "agent.message.delta",
-      threadId: string(p.threadId) ?? "",
-      turnId: string(p.turnId) ?? "",
-      itemId: string(p.itemId) ?? "",
-      text: string(p.delta) ?? "",
-    };
+    }];
   }
 
   if (message.method === "turn/started" && params) {
     const p = params as Loose<NotificationParams<"turn/started">>;
     const turn = loose<Turn>(p.turn);
-    return {
+    return [{
       type: "turn.started",
       threadId: string(p.threadId) ?? "",
       turnId: string(turn?.id) ?? "",
-    };
+    }];
   }
 
   if (message.method === "turn/completed" && params) {
     const p = params as Loose<NotificationParams<"turn/completed">>;
     const turn = loose<Turn>(p.turn);
     const status = string(turn?.status);
-    return {
+    return [{
       type: "turn.completed",
       threadId: string(p.threadId) ?? "",
       turnId: string(turn?.id) ?? "",
       ...(status ? { status } : {}),
-    };
+    }];
   }
 
   if (message.method === "turn/plan/updated" && params) {
@@ -313,106 +476,151 @@ export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | und
       return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
     }).slice(0, 50);
     const explanation = string(p.explanation)?.trim();
-    return {
+    return [{
       type: "plan.updated",
       threadId: string(p.threadId) ?? "",
       turnId: string(p.turnId) ?? "",
       items,
       ...(explanation ? { explanation } : {}),
-    };
+    }];
   }
 
   if (message.method === "item/commandExecution/outputDelta" && params) {
     const p = params as Loose<NotificationParams<"item/commandExecution/outputDelta">>;
-    return {
+    return [{
       type: "command.output",
       threadId: string(p.threadId) ?? "",
       turnId: string(p.turnId) ?? "",
       itemId: string(p.itemId) ?? "",
       text: string(p.delta) ?? "",
-    };
+    }];
+  }
+
+  if (message.method === "item/mcpToolCall/progress" && params) {
+    const p = params as Loose<NotificationParams<"item/mcpToolCall/progress">>;
+    const text = string(p.message);
+    return text ? [{ type: "tool.output", threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "", itemId: string(p.itemId) ?? "", text: `${text}\n` }] : [];
+  }
+
+  if (message.method === "item/fileChange/patchUpdated" && params) {
+    // The patch as Codex now has it: it can name files item/started did not.
+    const p = params as Loose<NotificationParams<"item/fileChange/patchUpdated">>;
+    const id = string(p.itemId);
+    if (!id) return [];
+    recordFileChanges(state, id, parseChanges(p.changes));
+    return startFileSteps(state, { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" }, id);
   }
 
   if ((message.method === "item/started" || message.method === "item/completed") && params) {
     // item/started and item/completed carry the same keys apart from their timestamps.
     const p = params as Loose<NotificationParams<"item/started"> & NotificationParams<"item/completed">>;
-    const threadId = string(p.threadId) ?? "";
-    const turnId = string(p.turnId) ?? "";
+    const base = { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" };
+    const started = message.method === "item/started";
     const kind = loose<ThreadItem>(p.item)?.type;
-    if (kind === "agentMessage") {
-      if (message.method === "item/completed") {
-        const item = loose<ItemOf<"agentMessage">>(p.item);
-        return {
-          type: "agent.message.completed",
-          threadId,
-          turnId,
-          itemId: string(item?.id) ?? "",
-          text: string(item?.text) ?? "",
-        };
-      }
-      return undefined;
+    const id = string(loose<ThreadItem>(p.item)?.id) ?? "";
+
+    if (kind === "agentMessage" || kind === "plan") {
+      if (started) return [];
+      const item = loose<ItemOf<"agentMessage"> | ItemOf<"plan">>(p.item);
+      return [{ type: "agent.message.completed", ...base, itemId: id, text: string(item?.text) ?? "" }];
     }
 
     if (kind === "reasoning") {
-      if (message.method === "item/completed") {
-        const item = loose<ItemOf<"reasoning">>(p.item);
-        const summary = Array.isArray(item?.summary)
-          ? item.summary.filter((part): part is string => typeof part === "string").join("\n")
-          : "";
-        return {
-          type: "agent.reasoning.completed",
-          threadId,
-          turnId,
-          itemId: string(item?.id) ?? "",
-          text: summary,
-        };
-      }
-      return undefined;
+      if (started) return [];
+      const item = loose<ItemOf<"reasoning">>(p.item);
+      const summary = Array.isArray(item?.summary)
+        ? item.summary.filter((part): part is string => typeof part === "string").join("\n")
+        : "";
+      return [{ type: "agent.reasoning.completed", ...base, itemId: id, text: summary }];
     }
 
     if (kind === "contextCompaction") {
-      const item = loose<ItemOf<"contextCompaction">>(p.item);
-      const base = { threadId, turnId, itemId: string(item?.id) ?? "", toolName: "compact", displayName: "Compact" };
-      return message.method === "item/started"
-        ? { type: "tool.started", ...base, summary: "Summarizing the conversation to free context" }
-        : { type: "tool.completed", ...base, status: "completed" };
+      const step = { ...base, itemId: id, toolName: "compact", displayName: "Compact" };
+      return [started
+        ? { type: "tool.started", ...step, summary: "Summarizing the conversation to free context" }
+        : { type: "tool.completed", ...step, status: "completed" }];
     }
 
     if (kind === "commandExecution") {
       const item = loose<ItemOf<"commandExecution">>(p.item);
-      if (message.method === "item/started") {
+      if (started) {
         const cwd = string(item?.cwd);
-        return {
-          type: "command.started",
-          threadId,
-          turnId,
-          itemId: string(item?.id) ?? "",
-          command: string(item?.command) ?? "",
-          ...(cwd ? { cwd } : {}),
-        };
+        return [{ type: "command.started", ...base, itemId: id, command: string(item?.command) ?? "", ...(cwd ? { cwd } : {}) }];
       }
       const output = string(item?.aggregatedOutput);
-      return {
-        type: "command.exited",
-        threadId,
-        turnId,
-        itemId: string(item?.id) ?? "",
-        exitCode: numberOrNull(item?.exitCode),
-        ...(output ? { output } : {}),
-      };
+      return [{ type: "command.exited", ...base, itemId: id, exitCode: numberOrNull(item?.exitCode), ...(output ? { output } : {}) }];
     }
+
+    if (kind === "fileChange") {
+      if (!id) return [];
+      const item = loose<ItemOf<"fileChange">>(p.item);
+      const changes = parseChanges(item?.changes);
+      // A completed item lists the patch as applied; an empty list keeps what was seen before.
+      if (started || changes.length || !state.fileChanges.has(id)) recordFileChanges(state, id, changes);
+      return started ? startFileSteps(state, base, id) : completeFileSteps(state, base, id, string(item?.status));
+    }
+
+    if (kind === "mcpToolCall") {
+      const item = loose<ItemOf<"mcpToolCall">>(p.item);
+      const server = string(item?.server) ?? "mcp";
+      const tool = string(item?.tool) ?? "tool";
+      const error = string(loose<McpToolCallError>(item?.error)?.message);
+      return callEvents(started, { ...base, itemId: id, toolName: `mcp__${server}__${tool}`, displayName: mcpDisplayName(server, tool) }, item?.arguments, {
+        failed: item?.status === "failed" || object(item?.error) !== undefined,
+        output: textParts(loose<McpToolCallResult>(item?.result)?.content, "text") || (error ? safePreview(error) : ""),
+        ...durationField(item?.durationMs),
+      });
+    }
+
+    if (kind === "dynamicToolCall") {
+      const item = loose<ItemOf<"dynamicToolCall">>(p.item);
+      const namespace = string(item?.namespace);
+      const tool = string(item?.tool) ?? "tool";
+      return callEvents(started, { ...base, itemId: id, toolName: namespace ? `${namespace}__${tool}` : tool, displayName: mcpDisplayName(namespace ?? "tool", tool) }, item?.arguments, {
+        failed: item?.status === "failed" || item?.success === false,
+        output: textParts(item?.contentItems, "inputText" satisfies DynamicToolCallOutputContentItem["type"]),
+        ...durationField(item?.durationMs),
+      });
+    }
+
+    if (kind === "webSearch") {
+      const item = loose<ItemOf<"webSearch">>(p.item);
+      const action = object(item?.action) as Loose<Omit<Extract<WebSearchAction, { type: "search" }>, "type"> & Omit<Extract<WebSearchAction, { type: "findInPage" }>, "type">> | undefined;
+      const queries = Array.isArray(action?.queries) ? action.queries : [];
+      const target = [item?.query, action?.query, queries.find((query) => string(query)?.trim()), action?.url, action?.pattern]
+        .map((value) => string(value)?.trim()).find(Boolean) ?? "";
+      const step = { ...base, itemId: id, toolName: "web_search", displayName: "Web search" };
+      // Codex often fills in the query only on completion, so the step's output names it.
+      return [started
+        ? { type: "tool.started", ...step, summary: target ? `Web search: ${target}` : "Web search" }
+        : { type: "tool.completed", ...step, status: "completed", ...(target ? { output: target } : {}) }];
+    }
+
+    if (kind === "imageView") {
+      const item = loose<ItemOf<"imageView">>(p.item);
+      const imagePath = string(item?.path) ?? "";
+      const step = { ...base, itemId: id, toolName: "view_image", displayName: "View image" };
+      return [started
+        ? { type: "tool.started", ...step, summary: imagePath ? `View image: ${shownPath(imagePath, state.cwd)}` : "View image", ...(imagePath ? { preview: { path: imagePath } } : {}) }
+        : { type: "tool.completed", ...step, status: "completed" }];
+    }
+    return [];
   }
 
-  if (message.method && message.id !== undefined && params && serverRequestRouteFor(message.method) === "approval") {
-    return {
+  const request = message.method;
+  if (request && message.id !== undefined && params && serverRequestRouteFor(request) === "approval") {
+    // Codex names no file in a file-change approval; the files come from the item it belongs to.
+    // The raw params stay for older parsers. An unknown item adds nothing.
+    const changes = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"] ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    return [{
       type: "approval.requested",
       requestId: message.id,
-      approvalKind: message.method,
-      details: params,
-    };
+      approvalKind: request,
+      details: changes?.length ? { ...params, ...fileChangeApprovalDetails(changes, state.cwd) } : params,
+    }];
   }
 
-  return undefined;
+  return [];
 }
 
 /**
@@ -618,10 +826,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** The last turn Codex reported finished; its turn/completed can arrive before turn/start's reply is handled. */
+  private lastCompletedTurnId: string | undefined;
   /** Waits for the turn Codex opens itself, such as a compaction. */
   private turnStartWaiter: ((turnId: string) => void) | undefined;
   /** Each thread's running token total, so usage events carry only what is new. */
   private readonly tokenTotals = new Map<string, number>();
+  /** Each patch's files, for its steps and its approval. */
+  private readonly normalization = createCodexNormalizationState();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
@@ -673,6 +885,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** The profile for this workspace, or undefined when the adapter has no policy (tests and replays). */
   private async prepareProfile(cwd: string): Promise<CodexRoomProfile | undefined> {
     this.cwd = cwd;
+    this.normalization.cwd = cwd;
     if (!this.options.policy) return undefined;
     const policy = await AgentPolicy.create({ ...this.options.policy, workspace: cwd });
     this.policy = policy;
@@ -959,7 +1172,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const turn = object(result.turn);
     const turnId = string(turn?.id);
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
-    this.activeTurnId = turnId;
+    if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
     return { turnId };
   }
 
@@ -1117,6 +1330,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.activeTurnId = undefined;
       // Backstop for Codex builds that do not send serverRequest/resolved.
       const completedTurnId = string(object(object(message.params)?.turn)?.id);
+      this.lastCompletedTurnId = completedTurnId;
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => !approval.params.turnId || String(approval.params.turnId) === completedTurnId);
     }
     if (message.method === "turn/started" && this.turnStartWaiter) {
@@ -1134,26 +1348,29 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (context) this.eventQueue.push(context);
       return;
     }
-    let event = normalizeCodexMessage(message);
-    if (event?.type === "approval.requested" && this.policy) {
-      const verdict = this.screenApproval(event.approvalKind, event.details);
+    const events = normalizeCodexMessage(message, this.normalization);
+    if (message.id !== undefined && message.method) {
+      let approval = events.find((event) => event.type === "approval.requested");
+      if (!approval) {
+        // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
+        // Codex blocks its turn until it gets a reply.
+        try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
+        this.eventQueue.push({ type: "agent.error", message: `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.` });
+        return;
+      }
+      const verdict = this.policy ? this.screenApproval(approval.approvalKind, approval.details) : undefined;
       if (verdict?.decision === "deny") {
         // Never reaches the room: no one may grant this.
-        try { this.write({ id: event.requestId, result: approvalResponse({ kind: event.approvalKind, params: event.details }, "decline") }); } catch { return; }
+        try { this.write({ id: approval.requestId, result: approvalResponse({ kind: approval.approvalKind, params: approval.details }, "decline") }); } catch { return; }
         this.eventQueue.push({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
         return;
       }
-      if (verdict?.decision === "ask") event = { ...event, details: { ...event.details, policy: verdict } };
-    }
-    if (event?.type === "approval.requested") this.pendingApprovals.set(event.requestId, { kind: event.approvalKind, params: event.details });
-    else if (message.id !== undefined && message.method) {
-      // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
-      // Codex blocks its turn until it gets a reply.
-      try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
-      this.eventQueue.push({ type: "agent.error", message: `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.` });
+      if (verdict?.decision === "ask") approval = { ...approval, details: { ...approval.details, policy: verdict } };
+      this.pendingApprovals.set(approval.requestId, { kind: approval.approvalKind, params: approval.details });
+      this.eventQueue.push(approval);
       return;
     }
-    if (event) this.eventQueue.push(event);
+    for (const event of events) this.eventQueue.push(event);
   }
 
   /**
@@ -1179,6 +1396,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (kind === "item/fileChange/requestApproval") {
       const root = string(params.grantRoot);
       if (root) verdicts.push(policy.screenPath(root, "write", cwd));
+      // The patch's files, which the normalizer adds from the item.
+      for (const entry of Array.isArray(params.paths) ? params.paths : []) if (typeof entry === "string") verdicts.push(policy.screenPath(entry, "write", cwd));
     }
     return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
   }

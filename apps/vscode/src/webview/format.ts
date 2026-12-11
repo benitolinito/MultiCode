@@ -48,7 +48,10 @@ export const commandPresentation = (command: string | undefined, running: boolea
   }
   return { glyph: 'terminal', category: 'command', label: (running ? 'Running ' : 'Ran ') + compact, detail: compact };
 };
-// Claude tools arrive as a display name plus a "Display name: value" summary.
+// A Codex move reads "from → to"; the step links the file it started as.
+const movedFrom = (value: string) => value.split(' → ')[0] || value;
+const fileLabel = (value: string) => value.split(' → ').map(part => baseName(part)).join(' → ') || 'a file';
+// Agent tools arrive as a display name plus a "Display name: value" summary.
 export const toolPresentation = (item: WebviewTimelineItem, running: boolean): StepPresentation => {
   const title = item.title || 'Tool';
   let summary = item.command || '';
@@ -59,8 +62,13 @@ export const toolPresentation = (item: WebviewTimelineItem, running: boolean): S
   switch (title) {
     case 'Shell command': presentation = commandPresentation(value, running); break;
     case 'Read file': presentation = { glyph: 'read', category: 'read', label: (running ? 'Reading ' : 'Read ') + (baseName(value) || 'a file') }; break;
-    case 'Edit file': presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Editing ' : 'Edited ') + (baseName(value) || 'a file'), file: value }; break;
-    case 'Write file': presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Writing ' : 'Wrote ') + (baseName(value) || 'a file'), file: value }; break;
+    case 'Edit file': presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Editing ' : 'Edited ') + fileLabel(value), file: movedFrom(value) }; break;
+    case 'Write file': presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Writing ' : 'Wrote ') + fileLabel(value), file: movedFrom(value) }; break;
+    case 'Delete file': presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Deleting ' : 'Deleted ') + fileLabel(value), file: movedFrom(value) }; break;
+    // Codex shows a patch of many files as one step: "Edit 12 files: a, b, c…".
+    case 'Edit files': { const count = /^Edit (\d+) files/.exec(value)?.[1]; presentation = { glyph: 'edit', category: 'edit', label: (running ? 'Editing ' : 'Edited ') + (count ? count + ' files' : 'files') }; break; }
+    case 'View image': presentation = { glyph: 'read', category: 'read', label: (running ? 'Viewing ' : 'Viewed ') + (baseName(value) || 'an image') }; break;
+    case 'Web search': presentation = { glyph: 'search', category: 'search', label: (running ? 'Searching the web' : 'Searched the web') + (value ? ' for ' + value : '') }; break;
     case 'Find files': presentation = { glyph: 'search', category: 'search', label: (running ? 'Finding ' : 'Found ') + (value || 'files') }; break;
     case 'Search files': presentation = { glyph: 'search', category: 'search', label: (running ? 'Searching for ' : 'Searched for ') + (value || 'matches') }; break;
     case 'Plan approval': presentation = { glyph: 'plan', category: 'other', label: running ? 'Proposing a plan' : 'Proposed a plan' }; break;

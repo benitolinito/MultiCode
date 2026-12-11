@@ -1,0 +1,181 @@
+# Releasing MultiCode
+
+This guide is for maintainers. It covers product releases, relay deploys, and
+the compatibility rules that let them ship in any order without locking anyone
+out. The [README](README.md) is the user-facing guide.
+
+Three things ship separately and are upgraded on their own schedules:
+
+- **Clients and hosts.** The VS Code extension (Marketplace and Open VSX) and
+  the CLI. Many CLI hosts are git clones that are updated only when their owner
+  pulls, so they can run months behind.
+- **The public relay** on Cloudflare (`apps/relay-worker`), deployed by hand.
+- **Self-hosted relays.** Node relays (`packages/relay`) and forks of the
+  Worker run by other people. They can stay behind indefinitely.
+
+## 1. Product releases
+
+MultiCode has one product version, `productVersion`. The extension, the CLI
+(`multicode --version`, `multicode doctor`) and the agent adapters all report
+it. It is stored in two places that must match, which
+`scripts/release-metadata.test.mjs` checks:
+
+- `apps/vscode/package.json` `version`
+- `packages/protocol/src/version.ts` `productVersion`
+
+To release:
+
+1. Make sure `apps/vscode/CHANGELOG.md` has a `## Unreleased` section that
+   describes the release for users. It becomes the release notes and the
+   Marketplace changelog.
+2. Run `npm run release:prepare -- x.y.z`. It refuses a version that is not a
+   plain `x.y.z` or is not greater than the current one. It sets the version in
+   `apps/vscode/package.json`, `package-lock.json` and
+   `packages/protocol/src/version.ts`, and renames `## Unreleased` to
+   `## x.y.z`. It never commits, tags or pushes.
+3. Add a wire capture for the new version (see the checklist below) and
+   review the diff. Stage everything, including the new, untracked capture
+   directory under `compat-fixtures/` (`git commit -a` would leave it out):
+   `git add -A && git commit -m "release: vx.y.z"`, then push to `main`.
+
+A push to `main` runs the **Build VS Code extension** workflow
+(`.github/workflows/build-vscode-extension.yml`). The release commit changes
+`apps/vscode/package.json`, which is in the workflow's path filters, so the
+workflow runs. Its jobs:
+
+- **Test and package VSIX** (`build`): type-check, lint, the unit suite, the
+  packaged-bundle smoke test, the e2e tests against the bundled CLI, and the
+  release notes. Extracting the notes
+  (`node scripts/changelog.mjs section <version> apps/vscode/CHANGELOG.md`)
+  fails the build when the CHANGELOG has no section for the version.
+- **Smoke-test VSIX** (`smoke`): unpacks the VSIX and runs it on Linux and
+  macOS across several Node versions.
+- **Unit tests (macos-latest)** (`test-macos`).
+- **Publish GitHub Release** (`release`): runs only on a push to `main`, and
+  needs `build`, `test-macos` and `smoke`. The Windows jobs (**Smoke-test VSIX
+  (windows-latest, Node 22)**, **Unit tests (windows-latest)**) and
+  **Lint workflows** run, but do not gate a release.
+
+The release job publishes to Open VSX (skipped while the `OVSX_PAT` secret is
+unset), then the Visual Studio Marketplace (Trusted Publishing, no stored
+token), and creates the GitHub Release `vx.y.z` with the VSIX last. The
+GitHub Release is the "fully shipped" marker: when it exists, the release job
+skips every step, so further commits at the same version publish nothing and
+only produce Actions artifacts. A manual `workflow_dispatch` run never
+publishes.
+
+**A failed publish.** If a store fails, the GitHub Release is not created. Fix
+the cause (an expired token, an outage) and use **Re-run failed jobs** on that
+workflow run. Both stores publish with `--skip-duplicate`, so a store that
+already has the version is a no-op, and the re-run finishes the partial
+release. Do not bump the version to retry.
+
+## 2. Relay deploys
+
+Deploy the Cloudflare relay with:
+
+```bash
+npm run relay:deploy -- --dry-run   # every check and `wrangler deploy --dry-run`; nothing is uploaded
+npm run relay:deploy
+```
+
+`scripts/deploy-relay.mjs` checks, in order:
+
+| Check | Fails when | Override |
+| --- | --- | --- |
+| Clean inputs | `apps/relay-worker`, `packages/protocol`, `package.json` or `package-lock.json` has uncommitted or untracked changes. Changes elsewhere only warn. | none: commit or stash |
+| Merged | HEAD is not on `main`'s upstream (fetched first), or `main` has no upstream | `--allow-unmerged` (for example a fork's branch) |
+| Tests | `packages/protocol` and `packages/relay` do not build, or the relay conformance tests fail | `--skip-tests` |
+| Protocol | the live relay's `/health` lists a pipe protocol this build no longer accepts | `--allow-protocol-change`, only after the support window (section 3) |
+| Rollback | HEAD is older than the live `build`. This only warns; for an emergency, `npx wrangler rollback` in `apps/relay-worker` is faster. | none needed |
+
+The live relay is the public one unless `--relay-url <wss|https URL>` or
+`MULTICODE_RELAY_URL` names another. When `/health` cannot be read (a first
+deploy), the protocol and rollback checks are skipped with a warning.
+
+The deploy records the commit in the Worker's version message and tag, and in
+`RELAY_BUILD`. After a deploy, read `/health`
+(`curl https://multicode-relay.blin97198.workers.dev/health`): `build` is the
+deployed commit, and `protocol` (or `protocols`, on a relay that accepts more
+than one) is what it accepts. Deploying drops every open connection; a host
+can resume its room within `HOST_RESUME_WINDOW_MS` (10 minutes by default),
+and participants reconnect.
+
+A raw `npx wrangler deploy` in `apps/relay-worker` is the unguarded escape
+hatch. It skips every check above and leaves `build` off `/health`, so use it
+only when the guard itself is broken.
+
+## 3. Compatibility rules
+
+Assume that every combination of host, participant and relay versions is in
+use: a new extension against last month's git-cloned host, a new host against
+a self-hosted relay from last year. Every combination must keep working, or
+fail with a clear "Update MultiCode" message (close code `outdated`, 4010).
+Saved room state from earlier versions must still resume.
+
+### Additive changes (the default)
+
+Almost every change is additive and ships in any order:
+
+- New wire fields are **optional**. Old peers ignore them, and new code must
+  work when they are missing, because the other side may be older.
+- New message or event types are ignored by old peers, and new code must
+  tolerate peers that never send them.
+- The relay paths `/v3/host` and `/v3/rooms/<code>` are **frozen**. Do not
+  add, rename or reinterpret them.
+- An additive change does **not** bump `pipeProtocolVersion`
+  (`packages/protocol/src/pipe.ts`). The version is part of the relay URL, so
+  a bump is a breaking change for every relay (see below).
+- Clients must also tolerate an older relay: one without a new `/health`
+  field, close code or relay control.
+
+### Breaking pipe changes: expand, migrate, contract
+
+A change that old relays or peers cannot handle (a `pipeProtocolVersion`
+bump, a new path, a different frame format) goes in three steps. **The relay
+always goes first**, because clients on protocol N+1 cannot reach a relay
+that only routes N.
+
+1. **Expand.** Deploy a relay that accepts both N and N+1, with
+   `npm run relay:deploy`. Check that `/health` lists both. Tell self-hosted
+   relay operators to update.
+2. **Migrate.** Release clients and hosts that speak N+1, and still fall back
+   to N, or say "Update MultiCode", when the relay or the peer is older.
+3. **Contract.** Remove N only after the support window: **no sooner than 3
+   months and 2 extension releases after the migrate release**, because
+   git-cloned CLI hosts lag. Deploy that relay with
+   `npm run relay:deploy -- --allow-protocol-change`.
+
+Never deploy a relay that refuses the protocol of the current Marketplace
+version, or of the last release a git-cloned host could still be on. Raising
+the wire floor (the oldest client a host admits) follows the retention rules
+in [`compat-fixtures/README.md`](compat-fixtures/README.md).
+
+### Saved room state
+
+A host saves room state so that `multicode host --resume` and **Resume Room**
+can pick a room up again. A change to the snapshot format needs a migration
+from every earlier format and committed room-state fixtures, so that state
+written by earlier versions still resumes. See the room-state section of
+[`compat-fixtures/README.md`](compat-fixtures/README.md) for when to capture
+(`npm run compat:capture -- room-state`) and the retention rules. The schema
+lives in `packages/cli/src/room/room-state-schema.ts`.
+
+## 4. Pre-release checklist
+
+- [ ] `## Unreleased` in `apps/vscode/CHANGELOG.md` describes every
+      user-visible change.
+- [ ] Any relay change this release depends on is already deployed, and
+      `/health` shows its `build` (section 2).
+- [ ] Wire changes are additive, or follow expand, migrate, contract
+      (section 3). `pipeProtocolVersion` is unchanged, or the expand relay is
+      live.
+- [ ] Room-state format changes have a migration and fixtures.
+- [ ] `npm run release:prepare -- x.y.z`.
+- [ ] `npm run build`, then the wire capture for the new version:
+      `npm run compat:capture -- --label x.y.z --host-root . --client-root . --same-as-if-unchanged`.
+- [ ] `npm test` passes locally.
+- [ ] Commit `release: vx.y.z` (with the new capture files) and push to `main`.
+- [ ] The workflow's release job is green, the GitHub Release `vx.y.z` exists,
+      and the Marketplace lists the version. If a store failed, use
+      **Re-run failed jobs**.

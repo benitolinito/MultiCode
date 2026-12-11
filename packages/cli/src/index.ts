@@ -2,16 +2,15 @@
 import { userInfo } from "node:os";
 import { Command } from "commander";
 import { claudePermissionMode } from "@multicode/agent-adapters";
-import { type Capability, productVersion } from "@multicode/protocol";
+import { type GrantableCapability, productVersion } from "@multicode/protocol";
+import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom, pullRequestLines, reviewerInvite, usageLines } from "./host.js";
-import type { PullRequestResult } from "./pull-request.js";
-import type { RoomHost } from "./room/room-host.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
-import { type LiveSessionStatus, applyLiveWorkspaceAction, cleanupRoomWorkspace, exportRoom, liveSessionRequest, resolveLiveApproval, resolveLiveInput, serveRelay, showSessionStatus, updateParticipantCapability } from "./session-commands.js";
+import { applyLiveWorkspaceAction, cleanupRoomWorkspace, exportRoom, resolveLiveApproval, resolveLiveInput, serveRelay, showSessionStatus, updateParticipantCapability } from "./session-commands.js";
 
 const defaultName = (() => {
   try {
@@ -132,33 +131,33 @@ program
   .action(cleanupRoomWorkspace);
 
 program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(showSessionStatus);
-program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await liveSessionRequest(options.session, { type: "prompt", text }); console.log(out.success("Prompt queued")); });
-program.command("mode").description("Change the host agent's approval mode (Claude rooms)").argument("<mode>", "ask, auto-edit, or plan").option("--session <room-id>").action(async (mode: string, options: { session?: string }) => { const result = await liveSessionRequest<{ mode: string }>(options.session, { type: "mode", mode: claudePermissionMode(mode) }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await HostControlClient.forSession(options.session).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
+program.command("mode").description("Change the host agent's approval mode (Claude rooms)").argument("<mode>", "ask, auto-edit, or plan").option("--session <room-id>").action(async (mode: string, options: { session?: string }) => { const result = await HostControlClient.forSession(options.session).request({ type: "mode", mode: claudePermissionMode(mode) }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
-  const report = await liveSessionRequest<ReturnType<RoomHost["usageReport"]>>(options.session, { type: "usage" });
+  const report = await HostControlClient.forSession(options.session).request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }
   for (const line of usageLines(report)) console.log(line);
 });
 program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
-  const report = await liveSessionRequest<ReturnType<RoomHost["usageReport"]>>(options.session, { type: "limit", limit: count });
+  const report = await HostControlClient.forSession(options.session).request({ type: "limit", limit: count });
   console.log(out.success(report.promptLimit ? `${out.label("Prompt limit")} ${out.value(String(report.promptLimit))} ${out.muted("per participant")}` : out.label("Prompt limit removed")));
 });
 program.command("pr").description("Open a draft pull request with the room's changes, crediting everyone who prompted").option("--title <title>", "pull request title (defaults to the first prompt)").option("--ready", "open it ready for review instead of as a draft").option("--json", "print JSON").option("--session <room-id>").action(async (options: { title?: string; ready?: boolean; json?: boolean; session?: string }) => {
-  const result = await liveSessionRequest<PullRequestResult>(options.session, { type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready }, 120_000);
+  const result = await HostControlClient.forSession(options.session).request({ type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready });
   if (options.json) { console.log(JSON.stringify(result)); return; }
   for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
 });
 program.command("end").description("End the room hosted from this checkout, whether it is running or paused").option("--session <room-id>").action(endRoom);
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(reviewerInvite);
-program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await liveSessionRequest(options.session, { type: "interrupt" }); console.log(out.success("Interrupt requested")); });
+program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await HostControlClient.forSession(options.session).request({ type: "interrupt" }); console.log(out.success("Interrupt requested")); });
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => applyLiveWorkspaceAction(options.session, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
 program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "revert-file", path: file }));
 program.command("accept").description("Accept one changed file by staging it in the host's Git index").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "accept-file", path: file }));
 program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => resolveLiveApproval(options.session, requestId, decision));
 program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => resolveLiveInput(options.session, requestId, answers));
-program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await liveSessionRequest<LiveSessionStatus>(options.session, { type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
-program.command("grant").description("Grant a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as Capability, true); });
-program.command("revoke").description("Revoke a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as Capability, false); });
+program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await HostControlClient.forSession(options.session).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
+program.command("grant").description("Grant a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as GrantableCapability, true); });
+program.command("revoke").description("Revoke a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as GrantableCapability, false); });
 program.command("export").description("Export a preserved room as a patch, branch, or commit").argument("<room-id>").option("--format <format>", "patch, branch, or commit", "patch").option("--output <path>").option("--branch <name>").action(async (roomId: string, options: { format: string; output?: string; branch?: string }) => { if (!["patch", "branch", "commit"].includes(options.format)) throw new Error("Invalid export format"); await exportRoom(roomId, options as { format: "patch" | "branch" | "commit"; output?: string; branch?: string }); });
 program.command("leave").description("Remove a preserved room workspace").argument("<room-id>").option("--force").action(cleanupRoomWorkspace);
 

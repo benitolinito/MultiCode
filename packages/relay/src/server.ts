@@ -4,12 +4,15 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import {
   canonicalRoomCode,
+  closeCode,
   closeReason,
   decodePipeData,
   encodePipeData,
+  kickDisposition,
   maxPipeFrameBytes,
   maxSealedPayloadBytes,
   pipeOp,
+  relayOutdatedMessage,
   roomCodeFromPath,
   type HostControl,
   type ParticipantControl,
@@ -54,7 +57,6 @@ const defaultLogger: RelayLogger = (level, event, details) => {
 
 const maxSocketBufferedBytes = 4 * 1024 * 1024;
 const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const outdatedClientMessage = "This MultiCode version is too old for the relay. Update the MultiCode extension or CLI, then try again.";
 
 function generateRoomCode(): string {
   const raw = [...randomBytes(10)].map((value) => roomCodeAlphabet[value % roomCodeAlphabet.length]).join("");
@@ -85,7 +87,7 @@ function toBytes(data: WebSocket.RawData): Uint8Array {
 function deliver(socket: WebSocket, data: Uint8Array | string): void {
   if (socket.readyState !== WebSocket.OPEN) return;
   if (socket.bufferedAmount > maxSocketBufferedBytes) {
-    socket.close(1013, "Connection is too slow to keep up with the room");
+    socket.close(closeCode.tooSlow, "Connection is too slow to keep up with the room");
     return;
   }
   socket.send(data);
@@ -95,11 +97,13 @@ function control(socket: WebSocket, message: RelayControl | ParticipantControl):
   deliver(socket, JSON.stringify(message));
 }
 
+/** A fatal error control carrying the code of the close that follows it. */
 function refuse(socket: WebSocket, message: string, code: number): void {
-  control(socket, { t: "error", message, fatal: true });
+  control(socket, { t: "error", message, fatal: true, code });
   socket.close(code, closeReason(message));
 }
 
+/** How to close a kicked participant: the host's code when the allowlist has it, otherwise the default for `fatal`. */
 interface Connection {
   socket: WebSocket;
   frames: TokenBucket;
@@ -131,7 +135,7 @@ class PipeRoom {
   get connectionCount(): number { return this.connections.size; }
 
   resume(socket: WebSocket): void {
-    if (this.hostSocket && this.hostSocket.readyState === WebSocket.OPEN) this.hostSocket.close(4000, "Host connection replaced");
+    if (this.hostSocket && this.hostSocket.readyState === WebSocket.OPEN) this.hostSocket.close(closeCode.hostReplaced, "Host connection replaced");
     this.attachHost(socket);
     control(socket, { t: "resumed", code: this.code, conns: [...this.connections.keys()] });
     for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "back" });
@@ -139,8 +143,8 @@ class PipeRoom {
   }
 
   addParticipant(socket: WebSocket): void {
-    if (this.closed) { refuse(socket, "Room is closed", 4004); return; }
-    if (this.connections.size >= this.maxConnections) { refuse(socket, `Room participant limit of ${this.maxConnections} reached`, 4004); return; }
+    if (this.closed) { refuse(socket, "Room is closed", closeCode.notFound); return; }
+    if (this.connections.size >= this.maxConnections) { refuse(socket, `Room participant limit of ${this.maxConnections} reached`, closeCode.full); return; }
     const conn = this.nextConnection++;
     const connection: Connection = {
       socket,
@@ -149,13 +153,13 @@ class PipeRoom {
     };
     this.connections.set(conn, connection);
     socket.on("message", (data, isBinary) => this.guarded(() => {
-      if (!isBinary) { socket.close(1003, "Room messages must be binary"); return; }
+      if (!isBinary) { refuse(socket, "Room messages must be binary", closeCode.binaryOnly); return; }
       const payload = toBytes(data);
       // The host gets this with a pipe header in front, so anything larger would not fit in its frame limit.
-      if (payload.byteLength > maxSealedPayloadBytes) { socket.close(1009, "Message is too large"); return; }
+      if (payload.byteLength > maxSealedPayloadBytes) { socket.close(closeCode.tooLarge, "Message is too large"); return; }
       if (!connection.frames.take().allowed || !connection.bytes.take(Math.max(1, payload.byteLength)).allowed) {
         this.log("warn", "connection.rate_limited", { room: this.code });
-        socket.close(1008, "Rate limit exceeded");
+        socket.close(closeCode.rateLimited, "Rate limit exceeded");
         return;
       }
       if (!this.hostSocket || this.hostSocket.readyState !== WebSocket.OPEN) {
@@ -175,11 +179,15 @@ class PipeRoom {
     else control(this.hostSocket, { t: "open", conn });
   }
 
+  /**
+   * End the room. Participants always get `ended`; the host socket gets `code`, so on a relay
+   * shutdown (1001) it tries to resume, finds no room (4004) and reports it lost.
+   */
   close(reason: string, code = 1001): void {
     if (this.closed) return;
     this.closed = true;
     if (this.hostAwayTimer) clearTimeout(this.hostAwayTimer);
-    for (const connection of this.connections.values()) refuse(connection.socket, reason, code === 1000 ? 4005 : code);
+    for (const connection of this.connections.values()) refuse(connection.socket, reason, closeCode.ended);
     this.connections.clear();
     if (this.hostSocket?.readyState === WebSocket.OPEN) this.hostSocket.close(code, closeReason(reason));
     this.onClosed(reason);
@@ -218,7 +226,7 @@ class PipeRoom {
   private forwardFromHost(frame: Uint8Array): void {
     if (!this.hostBytes.take(Math.max(1, frame.byteLength)).allowed) {
       this.log("warn", "host.rate_limited", { room: this.code });
-      this.hostSocket?.close(1008, "Rate limit exceeded");
+      this.hostSocket?.close(closeCode.rateLimited, "Rate limit exceeded");
       return;
     }
     let decoded: ReturnType<typeof decodePipeData>;
@@ -238,8 +246,10 @@ class PipeRoom {
     if (message.t === "kick" && Number.isInteger(message.conn) && typeof message.reason === "string") {
       const target = this.connections.get(message.conn);
       const reason = message.reason.slice(0, 200) || "Removed by the host";
-      if (target && message.fatal === false) target.socket.close(4003, closeReason(reason));
-      else if (target) refuse(target.socket, reason, 4003);
+      if (!target) return;
+      const { code, fatal } = kickDisposition(message);
+      if (fatal) refuse(target.socket, reason, code);
+      else target.socket.close(code, closeReason(reason));
     }
   }
 }
@@ -351,7 +361,7 @@ export class RelayServer {
 
   /** `resumeOnly`: the connection named a room to resume, so it may not create one. */
   private acceptHost(socket: WebSocket, ownerIp: string, resumeOnly: boolean): void {
-    const timer = setTimeout(() => refuse(socket, "Room setup timed out", 4001), this.authenticationTimeoutMs);
+    const timer = setTimeout(() => refuse(socket, "Room setup timed out", closeCode.setupTimeout), this.authenticationTimeoutMs);
     socket.once("close", () => clearTimeout(timer));
     socket.once("message", (data, isBinary) => {
       clearTimeout(timer);
@@ -364,24 +374,24 @@ export class RelayServer {
 
   private hostHello(socket: WebSocket, ownerIp: string, resumeOnly: boolean, data: WebSocket.RawData, isBinary: boolean): void {
     let message: HostControl;
-    try { message = JSON.parse(isBinary ? "" : data.toString()) as HostControl; } catch { refuse(socket, "Expected a room create or resume request", 4002); return; }
-    if (!message || typeof message !== "object") { refuse(socket, "Expected a room create or resume request", 4002); return; }
+    try { message = JSON.parse(isBinary ? "" : data.toString()) as HostControl; } catch { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
+    if (!message || typeof message !== "object") { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
     if (message.t === "resume") {
       const code = canonicalRoomCode(String(message.code ?? ""));
       const room = code ? this.rooms.get(code) : undefined;
       if (!room || typeof message.resumeToken !== "string" || !secretMatches(room.resumeToken, message.resumeToken)) {
         this.log("warn", "room.resume_rejected", { room: code });
-        refuse(socket, "This room has closed or the resume credentials are invalid", 4004);
+        refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound);
         return;
       }
       room.resume(socket);
       return;
     }
-    if (message.t !== "create") { refuse(socket, "Expected a room create or resume request", 4002); return; }
-    if (resumeOnly) { refuse(socket, "Could not create the room; try again", 4013); return; }
-    if (this.rooms.size >= this.maxRooms) { refuse(socket, "The relay has reached its room limit; try again later", 4013); return; }
+    if (message.t !== "create") { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
+    if (resumeOnly) { refuse(socket, "Could not create the room; try again", closeCode.busy); return; }
+    if (this.rooms.size >= this.maxRooms) { refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
     if ([...this.rooms.values()].filter((room) => room.ownerIp === ownerIp).length >= this.maxRoomsPerIp) {
-      refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, 4013);
+      refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, closeCode.busy);
       return;
     }
     let code = generateRoomCode();
@@ -399,7 +409,7 @@ export class RelayServer {
     const room = this.rooms.get(code);
     if (!room) {
       this.log("warn", "participant.room_not_found", { room: code });
-      refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", 4004);
+      refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound);
       return;
     }
     room.addParticipant(socket);
@@ -407,8 +417,8 @@ export class RelayServer {
 
   /** Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show. */
   private refuseOutdatedClient(socket: WebSocket): void {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "room.error", message: outdatedClientMessage, fatal: true }));
-    socket.close(4010, "Update MultiCode");
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "room.error", message: relayOutdatedMessage, fatal: true }));
+    socket.close(closeCode.outdated, "Update MultiCode");
   }
 
   private rejectUpgrade(socket: Duplex): void {

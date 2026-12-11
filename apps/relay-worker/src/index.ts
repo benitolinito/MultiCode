@@ -1,13 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   canonicalRoomCode,
+  closeCode,
   closeReason,
   decodePipeData,
   encodePipeData,
+  kickDisposition,
   maxPipeFrameBytes,
   maxSealedPayloadBytes,
   pipeOp,
   pipeProtocolVersion,
+  relayOutdatedMessage,
   roomCodeFromPath,
   type HostControl,
   type ParticipantControl,
@@ -36,26 +39,12 @@ export interface Env {
   RELAY_BUILD?: string;
 }
 
-const outdatedClientMessage = "This MultiCode version is too old for the relay. Update the MultiCode extension or CLI, then try again.";
 const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const setupTimeoutMs = 5_000;
 // Set by the Worker for the room it routes to; a client cannot reach a Durable Object directly.
 const routeHeader = "x-multicode-route";
 
-// The Workers runtime only accepts 1000 and 3000–4999 as close codes.
-const close = {
-  ended: 4005,
-  kicked: 4003,
-  full: 4004,
-  setup: 4002,
-  timeout: 4001,
-  busy: 4013,
-  binaryOnly: 4006,
-  rateLimited: 4008,
-  tooLarge: 4009,
-  replaced: 4000,
-  outdated: 4010,
-} as const;
+// The Workers runtime only accepts 1000 and 3000–4999 as close codes; every code in `closeCode` is in that range.
 
 interface Route {
   role: "host" | "participant";
@@ -94,11 +83,18 @@ function control(socket: WebSocket, message: RelayControl | ParticipantControl):
   send(socket, JSON.stringify(message));
 }
 
+/** A fatal error control carrying the code of the close that follows it. */
 function refuse(socket: WebSocket, message: string, code: number): void {
-  control(socket, { t: "error", message, fatal: true });
-  try { socket.close(code, closeReason(message)); } catch { /* already closing */ }
+  control(socket, { t: "error", message, fatal: true, code });
+  closeSocket(socket, code, message);
 }
 
+/** A close with no control first: the client reconnects (rate limit, too large, a host's reconnect kick). */
+function closeSocket(socket: WebSocket, code: number, reason: string): void {
+  try { socket.close(code, closeReason(reason)); } catch { /* already closing */ }
+}
+
+/** How to close a kicked participant: the host's code when the allowlist has it, otherwise the default for `fatal`. */
 /** Refuse a connection the Worker itself answers, without involving a room. */
 function refuseUpgrade(build: (socket: WebSocket) => void): Response {
   const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -121,8 +117,8 @@ export default {
     if (legacy) {
       // Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show.
       return refuseUpgrade((socket) => {
-        socket.send(JSON.stringify({ type: "room.error", message: outdatedClientMessage, fatal: true }));
-        socket.close(close.outdated, "Update MultiCode");
+        socket.send(JSON.stringify({ type: "room.error", message: relayOutdatedMessage, fatal: true }));
+        socket.close(closeCode.outdated, "Update MultiCode");
       });
     }
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
@@ -213,8 +209,8 @@ export class Room extends DurableObject<Env> {
     // A participant's frame reaches the host with a pipe header in front, so it must leave room for one.
     const limit = attachment.role === "participant" ? maxSealedPayloadBytes : maxPipeFrameBytes;
     if (size > limit) {
-      if (attachment.role === "participant") this.dropParticipant(socket, attachment.conn, "Message is too large", close.tooLarge);
-      else refuse(socket, "Message is too large", close.tooLarge);
+      if (attachment.role === "participant") this.dropParticipant(socket, attachment.conn, "Message is too large", closeCode.tooLarge, false);
+      else closeSocket(socket, closeCode.tooLarge, "Message is too large");
       return;
     }
     if (attachment.role === "pending") await this.hostHello(socket, attachment.route, message);
@@ -241,7 +237,7 @@ export class Room extends DurableObject<Env> {
       const attachment = socket.deserializeAttachment() as Attachment;
       if (attachment.role === "pending" && attachment.deadline <= now) {
         socket.serializeAttachment({ role: "gone" } satisfies Attachment);
-        refuse(socket, "Room setup timed out", close.timeout);
+        refuse(socket, "Room setup timed out", closeCode.setupTimeout);
       }
     }
     if (this.room?.hostAwayUntil != null && this.room.hostAwayUntil <= now && !this.host()) {
@@ -282,10 +278,10 @@ export class Room extends DurableObject<Env> {
   private async hostHello(socket: WebSocket, route: Route, message: string | ArrayBuffer): Promise<void> {
     let hello: HostControl;
     try { hello = JSON.parse(typeof message === "string" ? message : "") as HostControl; } catch {
-      refuse(socket, "Expected a room create or resume request", close.setup);
+      refuse(socket, "Expected a room create or resume request", closeCode.badSetup);
       return;
     }
-    if (!hello || typeof hello !== "object") { refuse(socket, "Expected a room create or resume request", close.setup); return; }
+    if (!hello || typeof hello !== "object") { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
     // From here the socket is no host yet, so a close during the awaits below is not seen by `disconnected`; check before using it.
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
 
@@ -296,13 +292,13 @@ export class Room extends DurableObject<Env> {
         && typeof hello.resumeToken === "string"
         && await secretMatches(room.resumeToken, hello.resumeToken);
       // `this.room !== room`: the room closed while the token was being checked.
-      if (!valid || !room || this.room !== room) { refuse(socket, "This room has closed or the resume credentials are invalid", close.full); return; }
+      if (!valid || !room || this.room !== room) { refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound); return; }
       // Closed while checking: leave the room as it was, waiting for its host.
       if (socket.readyState !== WebSocket.OPEN) return;
       const previous = this.host();
       if (previous) {
         previous.serializeAttachment({ role: "gone" } satisfies Attachment);
-        try { previous.close(close.replaced, "Host connection replaced"); } catch { /* already closing */ }
+        try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ }
       }
       socket.serializeAttachment({ role: "host" } satisfies Attachment);
       room.hostAwayUntil = null;
@@ -313,12 +309,12 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
-    if (hello.t !== "create") { refuse(socket, "Expected a room create or resume request", close.setup); return; }
+    if (hello.t !== "create") { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
     // A resume connection names an existing room; it may not create one under a code of its choosing.
-    if (route.intent !== "create" || this.room) { refuse(socket, "Could not create the room; try again", close.busy); return; }
+    if (route.intent !== "create" || this.room) { refuse(socket, "Could not create the room; try again", closeCode.busy); return; }
     const network = this.env.NETWORKS.get(this.env.NETWORKS.idFromName(route.ip));
     if (!(await network.claim(route.code, this.maxRoomsPerIp))) {
-      refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, close.busy);
+      refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, closeCode.busy);
       return;
     }
     // Closed while claiming: nobody will ever learn this room's code, so give the slot back.
@@ -331,8 +327,8 @@ export class Room extends DurableObject<Env> {
 
   private async addParticipant(socket: WebSocket): Promise<void> {
     const room = this.room;
-    if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", close.full); return; }
-    if (this.participants().length >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, close.full); return; }
+    if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); return; }
+    if (this.participants().length >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; }
     const conn = room.nextConnection++;
     await this.ctx.storage.put("room", room);
     socket.serializeAttachment({ role: "participant", conn } satisfies Attachment);
@@ -342,14 +338,14 @@ export class Room extends DurableObject<Env> {
   }
 
   private fromParticipant(socket: WebSocket, conn: number, message: string | ArrayBuffer): void {
-    if (typeof message === "string") { this.dropParticipant(socket, conn, "Room messages must be binary", close.binaryOnly); return; }
+    if (typeof message === "string") { this.dropParticipant(socket, conn, "Room messages must be binary", closeCode.binaryOnly, true); return; }
     let limits = this.participantLimits.get(conn);
     if (!limits) {
       limits = { frames: new TokenBucket(200, 50), bytes: new TokenBucket(2 * 1024 * 1024, 512 * 1024) };
       this.participantLimits.set(conn, limits);
     }
     if (!limits.frames.take() || !limits.bytes.take(Math.max(1, message.byteLength))) {
-      this.dropParticipant(socket, conn, "Rate limit exceeded", close.rateLimited);
+      this.dropParticipant(socket, conn, "Rate limit exceeded", closeCode.rateLimited, false);
       return;
     }
     const host = this.host();
@@ -364,13 +360,16 @@ export class Room extends DurableObject<Env> {
       if (!request || typeof request !== "object") return;
       if (request.t === "kick" && Number.isInteger(request.conn) && typeof request.reason === "string") {
         const target = this.participants().find((participant) => participant.conn === request.conn);
-        if (target) this.dropParticipant(target.socket, target.conn, request.reason.slice(0, 200) || "Removed by the host", close.kicked, request.fatal !== false);
+        if (target) {
+          const { code, fatal } = kickDisposition(request);
+          this.dropParticipant(target.socket, target.conn, request.reason.slice(0, 200) || "Removed by the host", code, fatal);
+        }
       }
       return;
     }
     if (!this.hostBytes.take(Math.max(1, message.byteLength))) {
       socket.serializeAttachment({ role: "gone" } satisfies Attachment);
-      try { socket.close(close.rateLimited, "Rate limit exceeded"); } catch { /* already closing */ }
+      closeSocket(socket, closeCode.rateLimited, "Rate limit exceeded");
       void this.hostAway();
       return;
     }
@@ -384,13 +383,15 @@ export class Room extends DurableObject<Env> {
     if (target) send(target.socket, frame.payload);
   }
 
-  /** Close a participant's connection and tell the host now, rather than when the close handshake finishes. */
-  /** `fatal: false` closes without telling the participant the room is over, so it reconnects. */
-  private dropParticipant(socket: WebSocket, conn: number, reason: string, code: number, fatal = true): void {
+  /**
+   * Close a participant's connection and tell the host now, rather than when the close handshake finishes.
+   * `fatal` refuses it (a coded error control, then the close); otherwise it only closes, so the participant reconnects.
+   */
+  private dropParticipant(socket: WebSocket, conn: number, reason: string, code: number, fatal: boolean): void {
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
     this.participantLimits.delete(conn);
     if (fatal) refuse(socket, reason, code);
-    else { try { socket.close(code, closeReason(reason)); } catch { /* already closing */ } }
+    else closeSocket(socket, code, reason);
     const host = this.host();
     if (host) control(host, { t: "close", conn });
   }
@@ -425,8 +426,8 @@ export class Room extends DurableObject<Env> {
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as Attachment;
       socket.serializeAttachment({ role: "gone" } satisfies Attachment);
-      if (attachment.role === "participant") refuse(socket, reason, close.ended);
-      else if (attachment.role === "host") { try { socket.close(close.ended, closeReason(reason)); } catch { /* already closing */ } }
+      if (attachment.role === "participant") refuse(socket, reason, closeCode.ended);
+      else if (attachment.role === "host") closeSocket(socket, closeCode.ended, reason);
     }
     this.participantLimits.clear();
     await this.ctx.storage.deleteAlarm();

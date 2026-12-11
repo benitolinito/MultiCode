@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@multicode/protocol": "0.1.0",
+    "@multicode/session-core": "0.1.0",
     "chokidar": "^4.0.3"
   }
 }

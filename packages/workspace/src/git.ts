@@ -3,9 +3,12 @@ import { realpathSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { sanitizeSessionId } from "@multicode/session-core";
 import { type ManagedRoomWorktree, type RepositoryInfo } from "./types.js";
 
 export const execFileAsync = promisify(execFile);
+/** The session directory name for a room id; the definition lives in session-core. */
+export const sanitizeRoomId = sanitizeSessionId;
 
 /**
  * Prepended to every git call MultiCode makes: no fsmonitor program and no
@@ -108,20 +111,6 @@ export function isGitLockContention(error: unknown): boolean {
 
 export async function gitWithEnv(cwd: string, args: string[], environment: NodeJS.ProcessEnv): Promise<string> {
   return (await runGit(cwd, args, { env: environment, maxBuffer: 40 * 1024 * 1024, guarded: true, retry: false })).trim();
-}
-
-export function sanitizeRoomId(roomId: string): string {
-  const sanitized = roomId
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-
-  if (!sanitized) {
-    throw new Error("Room ID must contain at least one letter or number");
-  }
-
-  return sanitized;
 }
 
 export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {

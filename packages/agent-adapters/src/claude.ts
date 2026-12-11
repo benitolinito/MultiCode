@@ -34,6 +34,7 @@ import { planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
+import { mcpDisplayName, safePreview } from "./tools.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -190,13 +191,10 @@ function object(value: unknown): JsonObject | undefined {
 function text(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
 function number(value: unknown): number | undefined { return typeof value === "number" ? value : undefined; }
 
-function safePreview(value: unknown, maximum = 2_000): string {
-  const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  if (!serialized) return "";
-  return serialized.length > maximum ? `${serialized.slice(0, maximum)}…` : serialized;
-}
-
 function toolDisplayName(name: string): string {
+  // `mcp__server__tool`, named as Codex's MCP steps are.
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return mcpDisplayName(mcp[1]!, mcp[2]!);
   const known: Record<string, string> = {
     Bash: "Shell command", Read: "Read file", Edit: "Edit file", Write: "Write file",
     Glob: "Find files", Grep: "Search files", AskUserQuestion: "Question", ExitPlanMode: "Plan approval",

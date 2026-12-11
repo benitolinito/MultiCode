@@ -293,6 +293,73 @@ jobs:
       - name: Run tests
         run: npx vitest run --exclude "apps/relay-worker/**"
 
+  # This tree's host against the previous release's RoomClient, and the
+  # previous release's host against this tree's RoomClient, over the Node relay
+  # and the Worker (wrangler dev). Git-cloned hosts lag the auto-updated VSIX,
+  # so both directions happen in the field. Runs only when the room protocol
+  # code changed. Non-gating at first: continue-on-error and not in
+  # release.needs. Add it to release.needs once it has been green for a while.
+  compat-n-1:
+    name: Cross-version compatibility (N-1)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+
+    steps:
+      # Full history, for the release tags and the changed-paths check.
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check for room protocol changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE_SHA" ;;
+            *) base="" ;;
+          esac
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "No base commit to compare with; running."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$base" HEAD -- \
+              packages/protocol packages/room-client packages/cli/src/room packages/relay \
+              apps/relay-worker packages/e2e scripts/compat-cross.mjs \
+              .github/workflows/build-vscode-extension.yml | grep -q .; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No room protocol changes since $base; skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.changes.outputs.run == 'true'
+        run: npm ci
+
+      # Only what the test imports: protocol, CLI, relay and room-client.
+      - name: Build
+        if: steps.changes.outputs.run == 'true'
+        run: npx tsc -b packages/e2e
+
+      # Extracts the newest earlier v* tag with git archive, builds only its
+      # CLI and RoomClient, and runs packages/e2e/src/compat/cross-version.test.ts.
+      - name: Run against the previous release
+        if: steps.changes.outputs.run == 'true'
+        run: npm run compat:cross
+
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

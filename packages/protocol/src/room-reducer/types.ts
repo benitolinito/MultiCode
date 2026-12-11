@@ -1,0 +1,106 @@
+import type { AgentConfig } from "../agent-config.js";
+import type { AgentEvent, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+
+/** Whether this client runs the room or joined it. */
+export type LocalRole = "host" | "participant";
+
+/** A streamed agent message or reasoning block that has not completed yet. */
+export interface OpenStream {
+  itemId: string;
+  turnId: string;
+  stream: "message" | "reasoning";
+  text: string;
+  startedAt: number;
+}
+
+/** A command or tool call that has started and not finished. */
+export interface RunningTool {
+  itemId: string;
+  turnId: string;
+  kind: "command" | "tool";
+  name: string;
+  detail: string;
+  cwd?: string;
+  startedAt: number;
+}
+
+/** An approval the agent asked for that nobody has resolved yet. */
+export interface PendingApproval {
+  requestId: string | number;
+  approvalKind: string;
+  event: Extract<AgentEvent, { type: "approval.requested" }>;
+  turnId?: string;
+  requestedAt: number;
+}
+
+/** A structured question the agent asked that nobody has answered yet. */
+export interface PendingQuestion {
+  requestId: string;
+  questions: AgentQuestion[];
+  turnId?: string;
+  requestedAt: number;
+}
+
+/**
+ * What a client knows about the room it is in, derived only from the messages
+ * the host sent it. JSON-serializable (arrays and records, never Maps), so it
+ * survives structuredClone and postMessage. Each field is filled in by the
+ * reducer family that owns it; until then it keeps its createRoomView value.
+ */
+export interface RoomView {
+  // Identity.
+  localRole?: LocalRole;
+  selfId?: string;
+  roomId?: string;
+  roomCode?: string;
+  epoch?: string;
+  // Membership and usage.
+  participants: RoomParticipant[];
+  usage: ParticipantUsage[];
+  promptLimit: number | null;
+  // Prompts.
+  queue: QueuedPrompt[];
+  activePrompt: QueuedPrompt | null;
+  activePromptStartedAt?: number;
+  // Turns.
+  activeTurns: Array<{ turnId: string; startedAt: number }>;
+  lastCompletedTurnId?: string;
+  // Agent.
+  agentConfig?: AgentConfig;
+  context?: { usedTokens: number; windowTokens: number };
+  // Streaming and tools.
+  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string };
+  streams: OpenStream[];
+  tools: RunningTool[];
+  // Decisions.
+  approvals: PendingApproval[];
+  questions: PendingQuestion[];
+  expiredDecisionKeys: string[];
+  // Workspace.
+  undoTarget?: { turnId: string; author?: string };
+  undoneTurnIds: string[];
+  acceptedFiles: string[];
+  /** Set while a welcome's `room.history` replay is still arriving. */
+  replay?: {
+    /** What the welcome said is running; it wins over a replayed turn that never finished. */
+    authority: { activePrompt: QueuedPrompt | null; startedAt?: number };
+    startedPromptIds: string[];
+    /** The view's activePrompt before the welcome replaced it, so a reconnect does not show it twice. */
+    priorActivePromptId?: string;
+  };
+}
+
+/**
+ * What a message meant, in order. Every message, top-level or replayed from
+ * `room.history`, first yields `received`, so a client can keep handling the
+ * types no reducer family owns yet from it, at the right time. `at` is when the
+ * message was sent: the `now` passed in, or the history entry's `at`.
+ */
+export type RoomFact = { at: number; replayed: boolean } & (
+  | { kind: "received"; message: RoomServerMessage }
+);
+
+export interface RoomReduction {
+  view: RoomView;
+  facts: RoomFact[];
+}

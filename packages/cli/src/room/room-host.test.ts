@@ -454,8 +454,7 @@ describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extra });
     cleanups.push(() => relay.close(), () => transport.close());
     const kicks = () => send.mock.calls.flatMap(([data]) => typeof data === "string" ? [JSON.parse(data) as HostControl] : []).filter((control) => control.t === "kick");
-    // Until the Node relay adopts the close-code table (relay-close-codes), it closes every kick with 4003.
-    return { baseUrl, code, key, room, kicks, closeCodes: (code: number) => [code, closeCode.kicked] };
+    return { baseUrl, code, key, room, kicks, closeCodes: (code: number) => [code] };
   }
 
   async function join(baseUrl: string, code: string, key: Buffer, extra: Partial<ParticipantHelloFields> = {}) {

@@ -22,10 +22,10 @@ export const maxSealedPayloadBytes = maxPipeFrameBytes - pipeDataHeaderBytes;
 /**
  * The most a host may keep in flight (sent and not yet acknowledged) to one
  * reader. Relays may close a reader whose backlog grows past 4 MiB (the Node
- * relay does, with 1013, or `closeCode.tooSlow` once it adopts the close-code
- * table); staying under this budget leaves room for the
- * room's broadcasts to the same reader. A host must treat such a close as
- * non-fatal: the reader reconnects and catches up.
+ * relay does, with `closeCode.tooSlow`; older Node relays used 1013); staying
+ * under this budget leaves room for the room's broadcasts to the same reader.
+ * A host must treat such a close as non-fatal: the reader reconnects and
+ * catches up.
  */
 export const relayReaderInFlightBudgetBytes = 2.5 * 1024 * 1024;
 /** The WebSocket limit on a close reason, in UTF-8 bytes. */
@@ -108,6 +108,14 @@ export const closeCode = {
 export const fatalKickCodes = [closeCode.kicked, closeCode.ended, closeCode.outdated] as const;
 /** Kick codes a relay honours for `fatal: false`; any other closes with `catchUp`. */
 export const reconnectKickCodes = [closeCode.catchUp, closeCode.reconnect] as const;
+
+/** The close code and fatality a relay applies to a host's kick, per the allowlists above. */
+export function kickDisposition(kick: Extract<HostControl, { t: "kick" }>): { code: number; fatal: boolean } {
+  const fatal = kick.fatal !== false;
+  const allowed: readonly number[] = fatal ? fatalKickCodes : reconnectKickCodes;
+  const code = typeof kick.code === "number" && allowed.includes(kick.code) ? kick.code : fatal ? closeCode.kicked : closeCode.catchUp;
+  return { code, fatal };
+}
 
 export type KickKind = "removed" | "ended" | "outdated" | "catch-up" | "reconnect";
 

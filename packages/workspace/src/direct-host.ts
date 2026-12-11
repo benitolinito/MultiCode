@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
-import { homedir } from "node:os";
 import path from "node:path";
+import { endpointAt, sessionEndpoint } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
 import { git, inspectRepository, sanitizeRoomId, tree } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace, type RepositoryInfo } from "./types.js";
@@ -29,10 +29,8 @@ export async function prepareDirectHostedWorkspace(options: {
   onStaleLease?: (roomId: string) => void;
 }): Promise<DirectHostedWorkspace> {
   const repository = await inspectDirectCheckout({ cwd: options.cwd });
-  const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const sessionDirectory = path.join(dataDirectory, roomId);
-  await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+  const { roomId, directory: sessionDirectory } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
+  await mkdir(path.dirname(sessionDirectory), { recursive: true, mode: 0o700 });
   try {
     await mkdir(sessionDirectory, { mode: 0o700 });
   } catch (error) {
@@ -102,9 +100,7 @@ export async function resumeDirectHostedWorkspace(options: {
   } catch {
     throw new Error(`The checkout no longer contains the room's base commit ${options.baseCommit.slice(0, 12)}`);
   }
-  const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const sessionDirectory = path.join(dataDirectory, roomId);
+  const { roomId, directory: sessionDirectory, socketPath } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
   const markerPath = path.join(sessionDirectory, ".multicode-session.json");
   let marker: Record<string, unknown>;
   try {
@@ -118,7 +114,6 @@ export async function resumeDirectHostedWorkspace(options: {
 
   const commonDirectory = await realpath(path.resolve(root, await git(root, ["rev-parse", "--git-common-dir"])));
   const leasePath = path.join(commonDirectory, "multicode", "checkout-lease.json");
-  const socketPath = path.join(sessionDirectory, "daemon.sock");
   let existing: Record<string, unknown> | undefined;
   try { existing = JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>; } catch { existing = undefined; }
   if (existing) {
@@ -193,9 +188,7 @@ export async function cleanupLegacyHostedWorkspace(options: {
   roomId: string;
   dataDirectory?: string;
 }): Promise<{ repositoryRoot: string; sharedPath: string; agentPath: string }> {
-  const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const sessionDirectory = path.join(dataDirectory, roomId);
+  const { roomId, directory: sessionDirectory } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
   const markerPath = path.join(sessionDirectory, ".multicode-session.json");
   let marker: Record<string, unknown>;
   try {
@@ -244,8 +237,7 @@ export async function isStaleCheckoutLease(existing: Record<string, unknown>, no
   const created = Date.parse(String(existing.createdAt));
   if (!Number.isFinite(created) || now - created < 2 * 60_000) return false;
   if (typeof existing.roomId !== "string" || typeof existing.sessionDirectory !== "string") return false;
-  const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\multicode-${existing.roomId}` : path.join(existing.sessionDirectory, "daemon.sock");
-  return !await controlSocketAnswers(socketPath);
+  return !await controlSocketAnswers(endpointAt(existing.roomId, existing.sessionDirectory).socketPath);
 }
 
 export async function acquireDirectCheckoutLease(options: {

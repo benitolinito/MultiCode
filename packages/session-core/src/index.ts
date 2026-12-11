@@ -3,11 +3,10 @@ import { chmod, mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 
-/**
- * Host-local session plumbing: the room secret kept on disk, and the
- * token-authenticated socket that `multicode status`, `approve`, and the VS
- * Code extension use to talk to a running host.
- */
+// Host-local session plumbing: the room secret on disk, and the token-gated socket the CLI and the VS Code extension use to control a running host.
+export * from "./endpoint.js";
+export * from "./discovery.js";
+export * from "./host-control.js";
 
 export function roomSecret(): string {
   return randomBytes(32).toString("base64url");
@@ -55,6 +54,8 @@ export async function requestLocalIpc<T = unknown>(socketPath: string, token: st
       catch (error) { reject(error); }
     });
     socket.once("error", (error) => { clearTimeout(timer); reject(error); });
+    // After a reply (or an error) this is a no-op; before one, the host hung up and waiting for the timeout gains nothing.
+    socket.once("close", () => { clearTimeout(timer); reject(new Error("The room's host closed the connection")); });
   });
 }
 

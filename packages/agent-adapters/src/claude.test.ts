@@ -94,6 +94,13 @@ describe("normalizeClaudeMessage", () => {
     ] } }, state)).toMatchObject([{ type: "tool.started", itemId: "grep-1", summary: "Subagent · Search files: TODO" }]);
   });
 
+  it("names MCP tools as Codex's MCP steps are", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "m", content: [
+      { type: "tool_use", id: "mcp-1", name: "mcp__github__search_issues", input: { query: "bug" } },
+    ] } }, state)).toMatchObject([{ type: "tool.started", itemId: "mcp-1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", summary: "github · search_issues: bug" }]);
+  });
+
   it("reports each turn's tokens and its share of the session's running cost", () => {
     const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
     const usage = (output: number) => ({ input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 100, cache_read_input_tokens: 1_000 });

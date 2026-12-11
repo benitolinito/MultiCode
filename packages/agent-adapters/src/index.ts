@@ -1,5 +1,5 @@
-export { CodexAppServerAdapter, normalizeCodexMessage } from "./codex.js";
-export type { CodexAppServerAdapterOptions, CodexProcess, CodexSpawn } from "./codex.js";
+export { CodexAppServerAdapter, createCodexNormalizationState, normalizeCodexMessage } from "./codex.js";
+export type { CodexAppServerAdapterOptions, CodexFileChange, CodexNormalizationState, CodexProcess, CodexSpawn } from "./codex.js";
 export { ClaudeAgentAdapter, assertToolPathsWithinWorkspace, claudeModels, claudePermissionMode, claudePermissionModes, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude.js";
 export type { ClaudeAgentAdapterOptions, ClaudePermissionMode, ClaudeNormalizationState, ClaudeQuery, ClaudeQueryFactory } from "./claude.js";
 export { AgentPolicy, agentPolicySummary, ancestorIdentities, credentialPathNames, resolveRealTarget } from "./policy.js";
