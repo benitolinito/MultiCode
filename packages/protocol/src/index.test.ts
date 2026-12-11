@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkpointChunkBytes, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentStatus, agentStatusMaxText, checkpointChunkBytes, describeAgentStatus, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -78,5 +78,22 @@ describe("productVersion", () => {
   it("is a plain x.y.z release number, also served zod-free from ./version", async () => {
     expect(productVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect((await import("./version.js")).productVersion).toBe(productVersion);
+  });
+});
+
+describe("agent.status", () => {
+  it("caps the text and drops empty extras", () => {
+    const event = agentStatus("thread", "warning", "x".repeat(600), { tone: "warning", transient: undefined });
+    expect(event.text).toHaveLength(agentStatusMaxText);
+    expect(event).toEqual({ type: "agent.status", threadId: "thread", kind: "warning", text: expect.stringMatching(/…$/), tone: "warning" });
+  });
+
+  it("describes a retry countdown and a reset time, and drops a time already past", () => {
+    const now = 1_000_000;
+    expect(describeAgentStatus({ kind: "retrying", text: "Claude API 529 error", until: now + 11_200 }, now)).toBe("Claude API 529 error · retrying in 12s");
+    expect(describeAgentStatus({ kind: "retrying", text: "Retry", until: now + 125_000 }, now)).toBe("Retry · retrying in 2m 5s");
+    expect(describeAgentStatus({ kind: "rate-limited", text: "Limit", until: now + 3_600_000 }, now)).toMatch(/^Limit · resets \d/);
+    expect(describeAgentStatus({ kind: "retrying", text: "Retry", until: now - 1 }, now)).toBe("Retry");
+    expect(describeAgentStatus({ kind: "warning", text: "Plain" }, now)).toBe("Plain");
   });
 });

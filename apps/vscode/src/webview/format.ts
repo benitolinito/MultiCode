@@ -29,6 +29,17 @@ export const messageTime = (timestamp: string) => {
     full: new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date),
   };
 };
+// A transient agent status with " · retrying in 12s" or " · resets 3:40 PM" while `until` is ahead; a time
+// already past (the host's clock is not ours) shows none. Mirrors describeAgentStatus in @multicode/protocol,
+// which this layer-0 module cannot import.
+export const agentStatusLabel = (status: { kind: string; text: string; until?: number }, now = Date.now()) => {
+  const until = status.until;
+  if (typeof until !== 'number' || !Number.isFinite(until) || until <= now) return status.text;
+  const seconds = Math.ceil((until - now) / 1000);
+  if (status.kind === 'retrying') return status.text + ' · retrying in ' + (seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's');
+  const day = until - now > 20 * 3_600_000 ? new Date(until).toLocaleDateString(undefined, { weekday: 'short' }) + ' ' : '';
+  return status.text + ' · resets ' + day + new Date(until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+};
 export const effortLabel = (effort: string) => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' } as Record<string, string>)[effort] || effort;
 
 // How a step reads in an activity: its glyph, its summary category, and its label.

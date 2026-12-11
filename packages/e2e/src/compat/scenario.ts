@@ -264,6 +264,7 @@ const sampleEvents: EverySample = {
   "input.requested": () => ({ type: "input.requested", requestId: "question-1", toolUseId: "tool-question-1", questions: [{ id: "q1", header: "Pick", question: "Which file?", options: [{ label: "notes.md", description: "The notes", preview: "# Notes" }], multiSelect: false, allowFreeform: true }] }),
   "input.answered": () => ({ type: "input.answered", requestId: "question-1", answers: { q1: "notes.md" } }),
   "input.cancelled": () => ({ type: "input.cancelled", requestId: "question-2", reason: "Skipped" }),
+  "agent.status": (base) => ({ type: "agent.status", ...base, kind: "retrying", text: "API error, retrying", transient: true, tone: "warning", until: Date.now() + 30_000 }),
   "agent.error": () => ({ type: "agent.error", message: "A sample agent error" }),
   "agent.exited": () => ({ type: "agent.exited", exitCode: 0, signal: null }),
   "workspace.undoable": (base) => ({ type: "workspace.undoable", turnId: base.turnId, author: "Bob" }),
@@ -461,6 +462,9 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
   const say = nextTurn();
   await publish(
     sampleEvents["turn.started"](say),
+    // A transient status (the working line only) and a persistent one (kept in history for Carol).
+    sampleEvents["agent.status"](say),
+    { type: "agent.status", threadId: say.threadId, turnId: say.turnId, kind: "model-rerouted", text: "Switched to M1", tone: "muted" },
     sampleEvents["agent.reasoning.delta"](say),
     sampleEvents["agent.reasoning.completed"](say),
     sampleEvents["plan.updated"](say),

@@ -90,6 +90,7 @@ export const agentEventGuards: Partial<Record<AgentEvent["type"], z.ZodType>> = 
     "approval.requested": z.looseObject({ requestId, details: z.looseObject({}) }),
     "input.requested": z.looseObject({ requestId: text, questions: z.array(z.looseObject({ id: text, question: text, options: z.array(z.unknown()) })) }),
     "input.answered": z.looseObject({ answers: z.looseObject({}) }),
+    "agent.status": z.looseObject({ kind: text, text }),
     "workspace.action.applied": z.looseObject({ actorName: text, paths: strings, skipped: strings }),
   };
 })();

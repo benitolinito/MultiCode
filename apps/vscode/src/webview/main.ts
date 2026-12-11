@@ -9,7 +9,7 @@ import { installCommandMenuListeners } from "./command-menu.js";
 import { installComposerListeners, refreshModelControls, renderComposer, renderModelControls } from "./composer.js";
 import { installConversationListeners, renderConversation, resetConversationSeen, setJoinVisible } from "./conversation.js";
 import { chevron, elements, icon, node, renderSignature } from "./dom.js";
-import { clock, plural } from "./format.js";
+import { agentStatusLabel, clock, plural } from "./format.js";
 import { insertMention, installMentionListeners, receiveFileResults } from "./mentions.js";
 import { installPeopleListeners, renderPeople, resetPeopleSeen, resetPeopleSignature } from "./people.js";
 import { renderQueue, resetQueueSeen } from "./queue.js";
@@ -104,6 +104,7 @@ elements.output.addEventListener('click', () => post('openOutput'));
 installConversationListeners();
 setInterval(() => {
   for (const time of document.querySelectorAll<HTMLElement>('[data-since]')) time.textContent = clock(Date.now() - Number(time.dataset.since));
+  for (const label of document.querySelectorAll<HTMLElement>('[data-until]')) label.textContent = agentStatusLabel({ kind: label.dataset.statusKind ?? '', text: label.dataset.statusText ?? '', until: Number(label.dataset.until) });
 }, 1000);
 window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
   const message = event.data;

@@ -93,10 +93,62 @@ export type AgentEvent =
   /** `withdrawn` has the same meaning as on approval.resolved. */
   | { type: "input.cancelled"; requestId: string; reason?: string; withdrawn?: true }
   | { type: "agent.error"; message: string }
+  | AgentStatusEvent
   | { type: "agent.exited"; exitCode: number | null; signal: string | null }
   /** The turn an undo would revert next (newest first), and whose prompt it ran; null when there is none. */
   | { type: "workspace.undoable"; turnId: string | null; author?: string }
   | WorkspaceActionAppliedEvent;
+
+/**
+ * Something the agent is doing or was told that is not part of its reply: a
+ * retry, a usage limit, a model switch, a warning. Additive: clients that
+ * predate it ignore it (their agent-event switches have default branches).
+ */
+export interface AgentStatusEvent {
+  type: "agent.status";
+  threadId: string;
+  turnId?: string;
+  /** Open set ("retrying", "rate-limited", "model-rerouted", "warning", "notice"…): clients accept unknown kinds. */
+  kind: string;
+  /** At most `agentStatusMaxText` characters. Empty text on a transient status clears the working line. */
+  text: string;
+  /** Shown on the working line only and never kept in the room's history. */
+  transient?: boolean;
+  tone?: "muted" | "warning";
+  /** Epoch milliseconds the status refers to (a retry, a limit reset), on the host's clock. */
+  until?: number;
+}
+
+/** Adapters cap a status's text at this length. */
+export const agentStatusMaxText = 500;
+
+/** Builds a status event with its text capped. */
+export function agentStatus(threadId: string, kind: string, text: string, extra: { turnId?: string | undefined; transient?: boolean | undefined; tone?: AgentStatusEvent["tone"] | undefined; until?: number | undefined } = {}): AgentStatusEvent {
+  const capped = text.length > agentStatusMaxText ? `${text.slice(0, agentStatusMaxText - 1)}…` : text;
+  const event: AgentStatusEvent = { type: "agent.status", threadId, kind, text: capped };
+  if (extra.turnId) event.turnId = extra.turnId;
+  if (extra.transient) event.transient = true;
+  if (extra.tone) event.tone = extra.tone;
+  if (extra.until !== undefined && Number.isFinite(extra.until)) event.until = extra.until;
+  return event;
+}
+
+/**
+ * A status as one line: its text, plus " · retrying in 12s" or " · resets 3:40 PM"
+ * while `until` is ahead. Clocks are not synced, so a time already past shows no suffix.
+ */
+export function describeAgentStatus(status: Pick<AgentStatusEvent, "kind" | "text" | "until">, now = Date.now()): string {
+  const until = status.until;
+  if (typeof until !== "number" || !Number.isFinite(until) || until <= now) return status.text;
+  const seconds = Math.ceil((until - now) / 1000);
+  if (status.kind === "retrying") {
+    const wait = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${status.text} · retrying in ${wait}`;
+  }
+  const time = new Date(until).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const day = until - now > 20 * 3_600_000 ? `${new Date(until).toLocaleDateString(undefined, { weekday: "short" })} ` : "";
+  return `${status.text} · resets ${day}${time}`;
+}
 
 export interface WorkspaceActionAppliedEvent {
   type: "workspace.action.applied";

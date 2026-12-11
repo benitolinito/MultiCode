@@ -22,6 +22,15 @@ describe("RoomTranscript", () => {
     expect(kinds(entries(transcript, 1))).toEqual(["turn.started"]);
   });
 
+  it("keeps a persistent agent status and leaves a transient one out", () => {
+    const transcript = new RoomTranscript();
+    const status = { type: "agent.status", threadId: "t", kind: "retrying", text: "Retrying" } as const;
+    expect(belongsInTranscript(agent({ ...status, transient: true }))).toBe(false);
+    expect(belongsInTranscript(agent({ ...status, kind: "warning", tone: "warning" }))).toBe(true);
+    transcript.record(agent({ ...status, kind: "warning" }));
+    expect(kinds(entries(transcript))).toEqual(["agent.status"]);
+  });
+
   it("collapses streamed text and output into their final events", () => {
     const transcript = new RoomTranscript();
     transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u1", itemId: "m1", text: "Hel" }));

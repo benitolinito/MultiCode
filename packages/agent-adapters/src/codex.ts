@@ -14,7 +14,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
-import { planItemStatus, productVersion } from "@multicode/protocol";
+import { agentStatus, planItemStatus, productVersion } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
@@ -265,6 +265,12 @@ export const handledNotifications = [
   "item/completed",
   "thread/tokenUsage/updated",
   "serverRequest/resolved",
+  "error",
+  "warning",
+  "guardianWarning",
+  "model/rerouted",
+  "configWarning",
+  "deprecationNotice",
 ] as const satisfies readonly ServerNotification["method"][];
 
 /** One file in a Codex patch. */
@@ -285,6 +291,10 @@ export interface CodexNormalizationState {
   startedFileSteps: Map<string, Set<string>>;
   /** The workspace, so steps show workspace-relative paths. */
   cwd?: string;
+  /** The kind of the transient status on the room's working line, cleared when Codex next makes progress. */
+  statusShown?: string | undefined;
+  /** Turns whose failure an `error` notification already reported, so turn/completed does not report it again. */
+  erroredTurns?: Set<string>;
 }
 
 export function createCodexNormalizationState(cwd?: string): CodexNormalizationState {
@@ -432,7 +442,49 @@ function callEvents(
  * (serverRequestRoute answers those). Unknown items produce nothing.
  */
 export function normalizeCodexMessage(message: JsonRpcMessage, state: CodexNormalizationState = createCodexNormalizationState()): AgentEvent[] {
+  const events = normalizeCodexEvent(message, state);
+  const progress = message.method === "item/started" || message.method === "item/agentMessage/delta" || message.method === "item/reasoning/summaryTextDelta";
+  if (!progress || !state.statusShown) return events;
+  // Codex is moving again: the retry on the working line is over.
+  const p = object(message.params);
+  const clear = agentStatus(string(p?.threadId) ?? "", state.statusShown, "", { turnId: string(p?.turnId), transient: true });
+  state.statusShown = undefined;
+  return [clear, ...events];
+}
+
+/** Codex's errors, warnings and reroutes, as statuses (or, for a final error, agent.error). */
+function codexStatus(method: string, params: JsonObject, state: CodexNormalizationState): AgentEvent[] {
+  const threadId = string(params.threadId) ?? "";
+  if (method === "error") {
+    const p = params as Loose<NotificationParams<"error">>;
+    const turnId = string(p.turnId);
+    const message = string(object(p.error)?.message) ?? "Codex reported an error";
+    if (p.willRetry === true) {
+      state.statusShown = "retrying";
+      return [agentStatus(threadId, "retrying", `Codex error: ${message.slice(0, 300)}`, { turnId, transient: true })];
+    }
+    if (turnId) (state.erroredTurns ??= new Set()).add(turnId);
+    return [{ type: "agent.error", message }];
+  }
+  if (method === "warning" || method === "guardianWarning") {
+    const message = string(params.message);
+    return message ? [agentStatus(threadId, "warning", message, { tone: "warning" })] : [];
+  }
+  if (method === "model/rerouted") {
+    // Per turn: the thread's configured model is unchanged, so the room's config is too.
+    const p = params as Loose<NotificationParams<"model/rerouted">>;
+    const from = string(p.fromModel) ?? "the selected model";
+    const to = string(p.toModel) ?? "another model";
+    return [agentStatus(threadId, "model-rerouted", `Codex switched from ${from} to ${to}`, { turnId: string(p.turnId) })];
+  }
+  return [];
+}
+
+const codexStatusMethods = new Set<string>(["error", "warning", "guardianWarning", "model/rerouted"] satisfies (typeof handledNotifications)[number][]);
+
+function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationState): AgentEvent[] {
   const params = object(message.params);
+  if (message.method && codexStatusMethods.has(message.method) && message.id === undefined && params) return codexStatus(message.method, params, state);
 
   if ((message.method === "item/reasoning/summaryTextDelta" || message.method === "item/agentMessage/delta" || message.method === "item/plan/delta") && params) {
     const p = params as Loose<NotificationParams<"item/reasoning/summaryTextDelta"> & NotificationParams<"item/agentMessage/delta"> & NotificationParams<"item/plan/delta">>;
@@ -459,12 +511,14 @@ export function normalizeCodexMessage(message: JsonRpcMessage, state: CodexNorma
     const p = params as Loose<NotificationParams<"turn/completed">>;
     const turn = loose<Turn>(p.turn);
     const status = string(turn?.status);
-    return [{
-      type: "turn.completed",
-      threadId: string(p.threadId) ?? "",
-      turnId: string(turn?.id) ?? "",
-      ...(status ? { status } : {}),
-    }];
+    const turnId = string(turn?.id) ?? "";
+    const reported = state.erroredTurns?.delete(turnId) === true;
+    const failure = status === "failed" && !reported ? string(object(turn?.error)?.message) : undefined;
+    if (state.statusShown) state.statusShown = undefined;
+    return [
+      ...(failure ? [{ type: "agent.error" as const, message: failure }] : []),
+      { type: "turn.completed", threadId: string(p.threadId) ?? "", turnId, ...(status ? { status } : {}) },
+    ];
   }
 
   if (message.method === "turn/plan/updated" && params) {
@@ -1348,6 +1402,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (context) this.eventQueue.push(context);
       return;
     }
+    if (message.method === "configWarning" || message.method === "deprecationNotice") {
+      // Host-only: these name the host's config files and setup, so they go to its log, never the room.
+      const p = object(message.params);
+      const details = string(p?.details);
+      const notice = `Codex ${message.method === "configWarning" ? "config warning" : "deprecation notice"}: ${string(p?.summary) ?? ""}${details ? ` (${details})` : ""}`;
+      this.diagnose({ level: "notice", text: redactSecrets(notice, this.options.environment ?? process.env) });
+      return;
+    }
     const events = normalizeCodexMessage(message, this.normalization);
     if (message.id !== undefined && message.method) {
       let approval = events.find((event) => event.type === "approval.requested");
@@ -1355,7 +1417,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
         // Codex blocks its turn until it gets a reply.
         try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
-        this.eventQueue.push({ type: "agent.error", message: `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.` });
+        this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.`, { tone: "warning" }));
         return;
       }
       const verdict = this.policy ? this.screenApproval(approval.approvalKind, approval.details) : undefined;
@@ -1370,7 +1432,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.eventQueue.push(approval);
       return;
     }
-    for (const event of events) this.eventQueue.push(event);
+    for (const event of events) {
+      // Codex's own error and warning text can quote the host's environment.
+      const environment = this.options.environment ?? process.env;
+      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
+      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
+      else this.eventQueue.push(event);
+    }
   }
 
   /**

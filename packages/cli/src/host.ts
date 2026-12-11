@@ -25,7 +25,7 @@ import {
 } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
@@ -78,7 +78,7 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
     })();
     const { threadId } = await adapter.start({ cwd: hosted.workspacePath, ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) });
     await rememberAgentSession(adapter, threadId);
-    publishedAgentModes.set(adapter, adapter.configuration().permissionMode);
+    markAgentConfigPublished(adapter);
     setActiveAgentDisplayName(adapter.configuration().displayName);
     console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(threadId)}`));
     if (options.prompt) await adapter.sendPrompt({ promptId: randomUUID(), text: options.prompt });
@@ -570,7 +570,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         printAgentEvent(event);
         if (event.type === "input.requested") denyUnsupportedStructuredInput(event, participants(), (requestId, answers) => adapter.resolveInput(requestId, answers));
         if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
-        if (event.type === "approval.resolved" && agentModeChanged(adapter)) publishConfig();
+        // An approved plan can change the mode; a refusal fallback, the model.
+        if ((event.type === "approval.resolved" || event.type === "agent.status") && agentConfigChanged(adapter)) publishConfig();
         if (event.type === "turn.completed") {
           previewWatcher.endTurn();
           // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
@@ -610,7 +611,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const { threadId: startedThread } = await adapter.start({ cwd: workspacePath, ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) });
     threadId = startedThread;
     await rememberAgentSession(adapter, startedThread);
-    publishedAgentModes.set(adapter, adapter.configuration().permissionMode);
+    markAgentConfigPublished(adapter);
     setActiveAgentDisplayName(adapter.configuration().displayName);
     publishConfig();
     if (saved) publishUndoTarget();

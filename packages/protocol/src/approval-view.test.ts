@@ -71,7 +71,7 @@ describe("decisionTransition", () => {
     "command.started": undefined, "command.output": undefined, "command.exited": undefined,
     "tool.started": undefined, "tool.output": undefined, "tool.completed": undefined, "context.usage": undefined, "plan.updated": undefined,
     "approval.requested": "open", "approval.resolved": "close", "input.requested": "open", "input.answered": "close", "input.cancelled": "close",
-    "agent.error": undefined, "agent.exited": "closeAll", "workspace.undoable": undefined, "workspace.action.applied": undefined,
+    "agent.status": undefined, "agent.error": undefined, "agent.exited": "closeAll", "workspace.undoable": undefined, "workspace.action.applied": undefined,
   };
   it.each(Object.entries(expected))("%s", (type, change) => {
     const event = { type, requestId: 7, status: "interrupted" } as unknown as AgentEvent;

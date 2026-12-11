@@ -180,6 +180,33 @@ describe("RoomHost over the relay", () => {
     expect((await stale.next("room.history")).entries).toHaveLength(4);
   });
 
+  it("gives a late joiner the current transient status after the history, and none once the turn ends", async () => {
+    const { room, join } = await setUp();
+    room.submitHostPrompt("Fix the parser");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    room.publishAgentEvent({ type: "agent.status", threadId: "t", turnId: "turn-1", kind: "warning", text: "Plan near its limit", tone: "warning" });
+    room.publishAgentEvent({ type: "agent.status", threadId: "t", turnId: "turn-1", kind: "retrying", text: "Claude API 529 error", transient: true, until: Date.now() + 5_000 });
+
+    const grace = await join("Grace", undefined, undefined, { history: {} });
+    await grace.welcome;
+    const history = await grace.next("room.history");
+    const replayed = history.entries.map((entry) => entry.message.type === "agent.event" ? entry.message.event : entry.message.type);
+    expect(replayed).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "warning" }));
+    expect(replayed).not.toContainEqual(expect.objectContaining({ kind: "retrying" }));
+    const status = await grace.next("agent.event", (message) => message.event.type === "agent.status");
+    expect(status.event).toMatchObject({ kind: "retrying", text: "Claude API 529 error", transient: true });
+    expect(status.seq).toBeUndefined();
+
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    const lin = await join("Lin", undefined, undefined, { history: {} });
+    await lin.welcome;
+    await lin.next("room.history");
+    room.publishAgentEvent({ type: "workspace.undoable", turnId: null });
+    await lin.next("agent.event", (message) => message.event.type === "workspace.undoable");
+    // Messages arrive in order, so a status sent after the history would be here by now.
+    expect(lin.messages.some((message) => message.type === "agent.event" && message.event.type === "agent.status")).toBe(false);
+  });
+
   it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
     const { join } = await setUp({ hostVersion: "0.5.0" });
     const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });

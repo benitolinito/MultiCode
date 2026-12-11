@@ -24,7 +24,7 @@
     {
       "label": "head",
       "appVersion": "0.4.18",
-      "gitSha": "631e0de3e3a8fed2aa19326250b1864b4da0a86c",
+      "gitSha": "3defddfb25b0d5138450b07e7a124f5dd99a7aec",
       "mode": "in-process",
       "features": [
         "reviewer-invite",

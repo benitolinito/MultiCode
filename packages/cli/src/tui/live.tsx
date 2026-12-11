@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text, useAnimation } from "ink";
-import { reasoningHeadline, type AgentPlanItem } from "@multicode/protocol";
+import { describeAgentStatus, reasoningHeadline, type AgentPlanItem } from "@multicode/protocol";
 import type { SessionState } from "../session-model.js";
 import { formatDuration, outputPreview, spinnerFrames, truncate } from "./text.js";
 import { Gutter, Result } from "./transcript.js";
@@ -50,7 +50,9 @@ export function WorkingLine({ state, canStop }: { state: SessionState; canStop: 
   return (
     <Box marginTop={1}>
       <Box width={2}><Spinner /></Box>
-      <Text color="cyan">{agent} is working{author ? ` on ${author} prompt` : ""}…</Text>
+      {state.status
+        ? <Text color={state.status.tone === "warning" ? "yellow" : "cyan"} wrap="truncate-end">{describeAgentStatus(state.status)}</Text>
+        : <Text color="cyan">{agent} is working{author ? ` on ${author} prompt` : ""}…</Text>}
       <Text dimColor> ({[elapsed, canStop ? "esc to stop" : undefined].filter(Boolean).join(" · ")})</Text>
     </Box>
   );

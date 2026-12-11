@@ -126,6 +126,71 @@ describe("normalizeClaudeMessage", () => {
   });
 });
 
+describe("normalizeClaudeMessage status and compaction", () => {
+  const fresh = () => { const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1"; return state; };
+
+  it("shows an API retry on the working line and clears it on the next stream event", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, retry_delay_ms: 4_000, error_status: 529, error: "overloaded" }, state, 1_000)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "retrying", text: "Claude API 529 error (attempt 2 of 10)", transient: true, until: 5_000 },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: null }, state, 1_000)[0]).toMatchObject({ text: "Claude API connection error (attempt 1 of 10)" });
+    const next = normalizeClaudeMessage({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } } }, state);
+    expect(next[0]).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "retrying", text: "", transient: true });
+    expect(next[1]).toMatchObject({ type: "agent.message.delta" });
+    expect(normalizeClaudeMessage({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "!" } } }, state)).toHaveLength(1);
+  });
+
+  it("reports a usage limit and warns once per window, never with utilization", () => {
+    const state = fresh();
+    const [limited] = normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000, rateLimitType: "five_hour", utilization: 1 } }, state);
+    expect(limited).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning", until: 1_900_000_000_000 });
+    expect(normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }, state)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "rate-limited", text: "", transient: true },
+    ]);
+    const warning = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.91, overageStatus: "allowed" } };
+    const [warned] = normalizeClaudeMessage(warning, state);
+    expect(warned).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "warning", text: "The host's Claude plan is close to its usage limit", tone: "warning" });
+    expect(JSON.stringify(warned)).not.toMatch(/0\.91|91|overage|seven/);
+    expect(normalizeClaudeMessage(warning, state)).toEqual([]);
+    expect(normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }, state)).toEqual([]);
+  });
+
+  it("announces a session refusal fallback and ignores a local one", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "model_refusal_fallback", scope: "session", original_model: "claude-a", fallback_model: "claude-b" }, state)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "model-rerouted", text: "Switched from claude-a to claude-b after the model declined" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "model_refusal_fallback", scope: "local", original_model: "claude-a", fallback_model: "claude-b" }, state)).toEqual([]);
+  });
+
+  it("shows compaction as a Compact step from status to boundary", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "u1" }, state, 1_000)).toEqual([
+      { type: "tool.started", threadId: "session-1", turnId: "turn-1", itemId: "compact:u1", toolName: "compact", displayName: "Compact", summary: "Summarizing the conversation to free context" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "u2", compact_metadata: { trigger: "auto", pre_tokens: 150_000, post_tokens: 12_000 } }, state, 4_000)).toEqual([
+      { type: "tool.completed", threadId: "session-1", turnId: "turn-1", itemId: "compact:u1", toolName: "compact", displayName: "Compact", status: "completed", durationMs: 3_000, output: "Auto-compacted · 150k → 12k tokens" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "success" }, state)).toEqual([]);
+  });
+
+  it("emits both halves for a boundary with no compacting status, and fails a failed compaction", () => {
+    const state = fresh();
+    const pair = normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "b", compact_metadata: { trigger: "manual", pre_tokens: 90_000 } }, state, 1_000);
+    expect(pair.map((event) => event.type)).toEqual(["tool.started", "tool.completed"]);
+    expect(pair[1]).toMatchObject({ itemId: "compact:b", status: "completed", output: expect.stringMatching(/^Compacted · .+ tokens$/) });
+    normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "c" }, state);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages" }, state)).toEqual([
+      expect.objectContaining({ type: "tool.completed", itemId: "compact:c", status: "failed", output: "Not enough messages" }),
+    ]);
+    // A status that finished the step first keeps its boundary from adding another.
+    normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "d" }, state);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "success" }, state)).toHaveLength(1);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "e", compact_metadata: { trigger: "auto", pre_tokens: 1 } }, state)).toEqual([]);
+  });
+});
+
 describe("ClaudeAgentAdapter", () => {
   it("starts with a fake SDK transport, discovers models, and scrubs subprocess credentials", async () => {
     const fake = fakeQueryFactory();
@@ -155,6 +220,22 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000009", text: "/compact" });
     const prompt = await fake.prompts().next();
     expect(prompt.value).toMatchObject({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, origin: { kind: "human" }, uuid: "00000000-0000-4000-8000-000000000009" });
+    await adapter.stop();
+  });
+
+  it("follows a session refusal fallback in its config and measures the context after a compaction", async () => {
+    const query = new FakeQuery();
+    query.getContextUsage = async () => ({ totalTokens: 12_000, maxTokens: 200_000, rawMaxTokens: 160_000 });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-fallback-")) });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000011", text: "Hi" });
+    query.push({ type: "system", subtype: "model_refusal_fallback", scope: "session", original_model: "claude-a", fallback_model: "claude-b", session_id: "s" });
+    query.push({ type: "system", subtype: "compact_boundary", uuid: "b", compact_metadata: { trigger: "auto", pre_tokens: 150_000 }, session_id: "s" });
+    const seen: AgentEvent[] = [];
+    while (!seen.some((event) => event.type === "context.usage")) seen.push((await events.next()).value as AgentEvent);
+    expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "agent.status", "tool.started", "tool.completed", "context.usage"]);
+    expect(adapter.configuration().model).toBe("claude-b");
     await adapter.stop();
   });
 

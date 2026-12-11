@@ -1,5 +1,5 @@
 import chalk, { chalkStderr } from "chalk";
-import { approvalText, approvalView, canonicalRoomCode, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { approvalText, approvalView, canonicalRoomCode, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -36,6 +36,9 @@ export function finishAssistantMessage(itemId: string, completedText?: string): 
   const rendered = renderTerminalMarkdown(completedText || buffered?.text || "");
   if (rendered) process.stdout.write(`${rendered}\n`);
 }
+
+/** The transient status last printed, so a repeated one prints once. */
+let printedStatus = "";
 
 export function printAgentEvent(event: AgentEvent): void {
   // The interactive UI receives agent events as room messages instead.
@@ -111,10 +114,24 @@ function writeAgentEvent(event: AgentEvent): void {
     case "agent.error":
       console.error(`\n${err.error(`${err.label(activeAgentDisplayName)} ${event.message}`)}`);
       break;
+    case "agent.status": {
+      if (typeof event.text !== "string") break;
+      if (event.transient) {
+        // Retries repeat; print each new one once. Empty text clears it.
+        const line = event.text ? `${event.kind}:${event.text}` : "";
+        if (line === printedStatus) break;
+        printedStatus = line;
+        if (!line) break;
+      }
+      const text = describeAgentStatus(event);
+      console.error(`\n${event.tone === "warning" ? err.warning(text) : err.info("◆", err.muted(text))}`);
+      break;
+    }
     case "workspace.action.applied":
       console.error(`\n${err.info("↺", `${err.label(event.actorName)} ${workspaceActionSummary(event)}`)}`);
       break;
     case "turn.completed":
+      printedStatus = "";
       for (const [itemId, item] of streamingAssistantItems) {
         if (item.turnId === event.turnId) finishAssistantMessage(itemId);
       }

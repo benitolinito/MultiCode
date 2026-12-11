@@ -67,6 +67,30 @@ describe("session model", () => {
     expect(state.transcript.slice(-2)).toMatchObject([{ kind: "plan", items: [{ text: "Fix" }, { text: "Test" }] }, { kind: "turn" }]);
   });
 
+  it("shows a transient agent status on the working line, clears it, and keeps a persistent one as a line", () => {
+    let state = hosting();
+    state = agent(state, { type: "turn.started", ...base });
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "Claude API 529 error", transient: true, until: 5_000 });
+    expect(state.status).toEqual({ kind: "retrying", text: "Claude API 529 error", until: 5_000 });
+    const lines = state.transcript.length;
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "", transient: true });
+    expect(state.status).toBeUndefined();
+    state = agent(state, { type: "agent.status", ...base, kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning" });
+    expect(state.status).toMatchObject({ tone: "warning" });
+    expect(state.transcript).toHaveLength(lines);
+    state = agent(state, { type: "agent.status", ...base, kind: "warning", text: "Plan near its limit", tone: "warning" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", tone: "warning", text: "Plan near its limit" });
+    expect(state.status).toBeDefined();
+    state = agent(state, { type: "turn.completed", ...base });
+    expect(state.status).toBeUndefined();
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "Again", transient: true });
+    state = agent(state, { type: "agent.exited", exitCode: 1, signal: null });
+    expect(state.status).toBeUndefined();
+    // A future kind is shown like any other.
+    state = agent(state, { type: "agent.status", ...base, kind: "something-new", text: "New" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", tone: "muted", text: "New" });
+  });
+
   it("turns a prompt, streamed reply, tool call, and turn end into transcript entries", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", prompt: prompt("Fix the tests"), position: 1 });

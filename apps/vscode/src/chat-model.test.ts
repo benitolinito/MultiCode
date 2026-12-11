@@ -86,6 +86,35 @@ describe("ChatModel", () => {
     expect(model.snapshot().context).toBeUndefined();
   });
 
+  it("shows a transient agent status on the working line, clears it, and keeps a persistent one in the timeline", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const agent = (event: AgentEvent) => model.handle({ type: "agent.event", event });
+    agent({ type: "turn.started", threadId: "t", turnId: "u" });
+    agent({ type: "agent.status", threadId: "t", turnId: "u", kind: "retrying", text: "Claude API 529 error", transient: true, until: 5_000 });
+    expect(model.snapshot().agentStatus).toEqual({ kind: "retrying", text: "Claude API 529 error", until: 5_000 });
+    const items = model.snapshot().timeline.length;
+    agent({ type: "agent.status", threadId: "t", turnId: "u", kind: "retrying", text: "", transient: true });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    expect(model.snapshot().timeline).toHaveLength(items);
+
+    agent({ type: "agent.status", threadId: "t", kind: "warning", text: "Plan near its limit", tone: "warning" });
+    agent({ type: "agent.status", threadId: "t", kind: "some-future-kind", text: "Heads up" });
+    expect(model.snapshot().timeline.slice(-2)).toMatchObject([{ kind: "system", text: "Plan near its limit", status: "warning" }, { kind: "system", text: "Heads up" }]);
+    expect(model.snapshot().timeline.at(-1)?.status).toBeUndefined();
+
+    agent({ type: "agent.status", threadId: "t", kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning" });
+    agent({ type: "turn.completed", threadId: "t", turnId: "u" });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    agent({ type: "agent.status", threadId: "t", kind: "retrying", text: "Again", transient: true });
+    agent({ type: "agent.exited", exitCode: 1, signal: null });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    agent({ type: "agent.status", threadId: "t", kind: "retrying", text: "Once more", transient: true });
+    model.handle(welcome());
+    expect(model.snapshot().agentStatus).toBeUndefined();
+  });
+
   it("formats the context it reports the way the CLI does", () => {
     const model = new ChatModel();
     model.start("join");

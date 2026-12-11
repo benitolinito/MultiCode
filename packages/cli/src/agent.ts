@@ -188,13 +188,28 @@ export async function rememberAgentSession(adapter: AgentAdapter, threadId: stri
   });
 }
 
-export const publishedAgentModes = new WeakMap<AgentAdapter, string | undefined>();
+/** The mode and model each adapter's room last heard about. */
+const publishedAgentConfigs = new WeakMap<AgentAdapter, string>();
 
-/** True once per change when the agent leaves a mode on its own, such as after an approved plan. */
-export function agentModeChanged(adapter: AgentAdapter): boolean {
-  const mode = adapter.configuration().permissionMode;
-  if (publishedAgentModes.get(adapter) === mode) return false;
-  publishedAgentModes.set(adapter, mode);
+const publishedKey = (adapter: AgentAdapter) => {
+  const { permissionMode, model } = adapter.configuration();
+  return JSON.stringify([permissionMode ?? null, model ?? null]);
+};
+
+/** Records that the room now has the adapter's current mode and model. */
+export function markAgentConfigPublished(adapter: AgentAdapter): void {
+  publishedAgentConfigs.set(adapter, publishedKey(adapter));
+}
+
+/**
+ * True once per change when the agent changes its mode or model on its own,
+ * such as leaving plan mode after an approved plan, or Claude switching to a
+ * fallback model after a refusal.
+ */
+export function agentConfigChanged(adapter: AgentAdapter): boolean {
+  const key = publishedKey(adapter);
+  if (publishedAgentConfigs.get(adapter) === key) return false;
+  publishedAgentConfigs.set(adapter, key);
   return true;
 }
 
@@ -204,7 +219,7 @@ export async function changeAgentMode(adapter: AgentAdapter, value: unknown, pub
   if (typeof value !== "string") throw new Error("Mode must be ask, auto-edit, or plan");
   const mode = claudePermissionMode(value);
   await adapter.setPermissionMode(mode);
-  publishedAgentModes.set(adapter, mode);
+  markAgentConfigPublished(adapter);
   publish();
   console.error(err.info("◆", `Agent mode: ${mode}`));
   return { mode };

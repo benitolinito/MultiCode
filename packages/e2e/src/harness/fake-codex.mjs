@@ -13,6 +13,7 @@
 // (`say`, `approve` or `hang`; anything else says), unless FAKE_CODEX_SCRIPT
 // (inline JSON) maps the whole prompt text to a script under "prompts".
 // FAKE_CODEX_SCRIPT may also hold "stderr": a line written to stderr at start.
+// A `say` turn reports a model reroute before its reply.
 // Nothing else goes to stderr, because the host reports Codex's stderr.
 //
 // Every inbound message is appended, with this process's pid, to the JSON-lines
@@ -90,6 +91,8 @@ function runTurn(threadId, turnId, text) {
     return;
   }
   const reply = `fake reply: ${text}`;
+  // A per-turn reroute, which the host shows as an agent.status (live and in a joiner's history).
+  notify("model/rerouted", { threadId, turnId, fromModel: "fake-model", toModel: "fake-model-mini", reason: "highRiskCyberActivity" });
   notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: reply });
   notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: reply } });
   complete("completed");

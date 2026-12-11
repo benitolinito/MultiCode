@@ -17,6 +17,7 @@ import {
   verifiedRejoinKey,
   type AgentConfig,
   type AgentEvent,
+  type AgentStatusEvent,
   type AgentInputAnswers,
   type ApprovalDecision,
   type CollaborationEvent,
@@ -152,6 +153,7 @@ export class RoomHost {
   private activePrompt: QueuedPrompt | null = null;
   private latestDiff: WorkspaceDiff | null = null;
   private latestPreview: CollaborationEvent | undefined;
+  private currentStatus: AgentStatusEvent | undefined;
   private latestCheckpoint: WorkspaceCheckpointDescriptor | null = null;
   private agentConfig: AgentConfig | undefined;
   private readonly host: RoomParticipant;
@@ -267,6 +269,7 @@ export class RoomHost {
       if (owner) this.turnOwners.set(event.turnId, owner);
       if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
     }
+    this.trackStatus(event);
     const fitted = fitEvent(event);
     trackDecisions(this.decisionDigests, fitted, decisionDigest);
     if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as DecisionKey);
@@ -277,6 +280,19 @@ export class RoomHost {
     } else if (event.type === "agent.exited") {
       this.activePrompt = null;
     }
+  }
+
+  /**
+   * The transient status on the working line (a retry, a usage limit), so a
+   * joiner sees it too. The agent moving on, or its turn ending, clears it.
+   */
+  private trackStatus(event: AgentEvent): void {
+    if (event.type === "agent.status") {
+      if (event.transient) this.currentStatus = event.text ? event : undefined;
+      return;
+    }
+    const progress = event.type === "agent.message.delta" || event.type === "agent.reasoning.delta" || event.type === "tool.started" || event.type === "command.started";
+    if (progress || event.type === "turn.completed" || event.type === "agent.exited") this.currentStatus = undefined;
   }
 
   publishAgentConfig(config: AgentConfig): void {
@@ -512,6 +528,8 @@ export class RoomHost {
       const after = hello.history.epoch === this.epoch ? hello.history.after ?? 0 : 0;
       for (const message of this.transcript.replay(this.epoch, after)) this.sendTo(conn, message);
     }
+    // Unsequenced (clients read a missing seq as 0): it is live state, not history.
+    if (this.currentStatus) this.sendTo(conn, { type: "agent.event", event: this.currentStatus });
   }
 
   private handle(conn: number, connection: Extract<Connection, { stage: "admitted" }>, message: RoomClientMessage): void {

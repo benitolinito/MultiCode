@@ -3,10 +3,10 @@ import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { renderChanges, renderPlainDiff } from "./changes.js";
 import { renderApproval, renderInput, updatePendingPill } from "./decisions.js";
 import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, setColorScope, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
-import { activitySummary, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
+import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
 import { resetPeopleSignature } from "./people.js";
 import { resetQueueSignature } from "./queue.js";
-import { state } from "./state.js";
+import { agentStatus, state, type AgentStatusView } from "./state.js";
 import { post } from "./vscode-api.js";
 
 let joinVisible = false;
@@ -129,7 +129,7 @@ function renderThought(item: WebviewTimelineItem) {
   return details;
 }
 function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined) {
-  const wrap = node('article', 'item ' + item.kind);
+  const wrap = node('article', 'item ' + item.kind + (item.kind === 'system' && item.status === 'warning' ? ' warning' : ''));
   wrap.dataset.timelineKey = item.id;
   signElement(wrap, [item, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]);
   enterOnce(wrap, seenTimelineItems, item.id);
@@ -185,14 +185,17 @@ function renderEmpty() {
   form.append(input, submit); empty.append(form);
   return empty;
 }
-function renderWorking(since: number, label: string) {
+// The working line: "Working", or the agent's status (a retry, a usage limit) with a live countdown.
+function renderWorking(since: number, label: string, status: AgentStatusView | undefined) {
   const wrap = node('article', 'item activity');
   wrap.dataset.timelineKey = 'working';
-  signElement(wrap, ['working', since, label]);
-  const details = node('details', 'activity running');
+  signElement(wrap, ['working', since, label, status]);
+  const details = node('details', 'activity running' + (status?.tone === 'warning' ? ' warning' : ''));
   const summary = node('summary');
   summary.tabIndex = -1;
-  summary.append(glyph('spinner'), node('span', 'activity-label', label), Number.isFinite(since) ? liveTime('activity-time', since) : node('span'));
+  const text = node('span', 'activity-label', status ? agentStatusLabel(status) : label);
+  if (status?.until !== undefined) Object.assign(text.dataset, { until: String(status.until), statusKind: status.kind, statusText: status.text });
+  summary.append(glyph('spinner'), text, Number.isFinite(since) ? liveTime('activity-time', since) : node('span'));
   summary.addEventListener('click', event => event.preventDefault());
   details.append(summary);
   wrap.append(details);
@@ -243,11 +246,12 @@ export function renderConversation() {
     const lastChild = desiredChildren[desiredChildren.length - 1];
     const pendingDecision = timeline.some(item => (item.kind === 'approval' || item.kind === 'input') && item.status === 'pending');
     const lastIsRunningActivity = lastChild?.querySelector?.(':scope > details.activity.running, :scope > .thought.running');
-    if (active.size && !pendingDecision && !lastIsRunningActivity) {
+    const status = agentStatus();
+    if (active.size && !pendingDecision && (!lastIsRunningActivity || status)) {
       const turnTimes = timeline.filter(item => item.turnId && active.has(item.turnId)).map(item => Date.parse(item.startedAt || item.timestamp)).filter(Number.isFinite);
       const lastTimeline = timeline[timeline.length - 1];
       const streaming = lastTimeline?.kind === 'assistant' && lastTimeline.status !== 'completed';
-      desiredChildren.push(renderWorking(turnTimes.length ? Math.min(...turnTimes) : NaN, streaming ? 'Writing' : 'Working'));
+      desiredChildren.push(renderWorking(turnTimes.length ? Math.min(...turnTimes) : NaN, streaming ? 'Writing' : 'Working', status));
     }
   }
   const structureChanged = reconcileConversationChildren(box, desiredChildren);

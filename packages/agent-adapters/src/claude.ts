@@ -30,7 +30,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
-import { planItemStatus } from "@multicode/protocol";
+import { agentStatus, formatTokens, planItemStatus } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
@@ -281,6 +281,14 @@ export interface ClaudeNormalizationState {
   /** From system/init, which Claude Code re-sends each run: what the running binary is and can do. */
   claudeCodeVersion?: string;
   capabilities?: string[];
+  /** The kind of the transient status on the room's working line, cleared when Claude next makes progress. */
+  statusShown?: string | undefined;
+  /** Rate-limit windows already warned about, so each warns once. */
+  warnedLimits?: Set<string>;
+  /** The Compact step of a compaction in progress. */
+  compactItemId?: string | undefined;
+  /** A compaction that system/status already finished, so its compact_boundary adds no second step. */
+  compactFinished?: boolean;
 }
 
 export function createClaudeNormalizationState(): ClaudeNormalizationState {
@@ -289,6 +297,114 @@ export function createClaudeNormalizationState(): ClaudeNormalizationState {
 
 /** Normalizes one SDK frame without throwing on future or unknown frame types. */
 export function normalizeClaudeMessage(message: SDKMessage | unknown, state: ClaudeNormalizationState, now = Date.now()): AgentEvent[] {
+  const events = normalizeClaudeFrame(message, state, now);
+  const frame = object(message);
+  const progress = frame?.type === "stream_event" || frame?.type === "assistant" || (frame?.type === "user" && events.length > 0);
+  if (!progress || !state.statusShown) return events;
+  // Claude is moving again: the retry or limit on the working line is over.
+  const clear = agentStatus(state.threadId, state.statusShown, "", { turnId: state.turnId, transient: true });
+  state.statusShown = undefined;
+  return [clear, ...events];
+}
+
+/** A transient status on the working line, remembered so the next progress clears it. */
+function workingStatus(state: ClaudeNormalizationState, kind: string, statusText: string, extra: { tone?: "warning"; until?: number | undefined } = {}): AgentEvent {
+  state.statusShown = kind;
+  return agentStatus(state.threadId, kind, statusText, { turnId: state.turnId, transient: true, ...extra });
+}
+
+const compactStep = { toolName: "compact", displayName: "Compact" } as const;
+
+/** Claude's compaction as the same Compact step Codex shows: started on system/status "compacting", finished by the boundary. */
+function claudeCompaction(frame: JsonObject, state: ClaudeNormalizationState, now: number): AgentEvent[] {
+  const threadId = state.threadId;
+  const turnId = state.turnId ?? "";
+  const events: AgentEvent[] = [];
+  const start = (id: string) => {
+    state.compactItemId = id;
+    state.compactFinished = false;
+    state.tools.set(id, { name: "compact", displayName: "Compact", startedAt: now });
+    events.push({ type: "tool.started", threadId, turnId, itemId: id, ...compactStep, summary: "Summarizing the conversation to free context" });
+  };
+  const finish = (status: "completed" | "failed", output: string) => {
+    const itemId = state.compactItemId;
+    if (!itemId) return;
+    const startedAt = state.tools.get(itemId)?.startedAt ?? now;
+    state.tools.delete(itemId);
+    state.compactItemId = undefined;
+    events.push({ type: "tool.completed", threadId, turnId, itemId, ...compactStep, status, durationMs: Math.max(0, now - startedAt), output });
+  };
+  const id = `compact:${text(frame.uuid) ?? now}`;
+  if (frame.subtype === "status") {
+    if (frame.status === "compacting") {
+      if (!state.compactItemId) start(id);
+    } else if (frame.status === null || frame.status === undefined) {
+      const result = text(frame.compact_result);
+      if (result === "failed") finish("failed", text(frame.compact_error) ?? "Compaction failed");
+      else if (result === "success" && state.compactItemId) { finish("completed", "Compacted"); state.compactFinished = true; }
+    }
+    return events;
+  }
+  // compact_boundary
+  if (!state.compactItemId && state.compactFinished) { state.compactFinished = false; return events; }
+  if (!state.compactItemId) start(id);
+  const metadata = object(frame.compact_metadata);
+  const pre = number(metadata?.pre_tokens);
+  const post = number(metadata?.post_tokens);
+  const tokens = pre === undefined ? "" : post === undefined ? ` · ${formatTokens(pre)} tokens` : ` · ${formatTokens(pre)} → ${formatTokens(post)} tokens`;
+  finish("completed", `${metadata?.trigger === "auto" ? "Auto-compacted" : "Compacted"}${tokens}`);
+  return events;
+}
+
+/** Retries, usage limits and model fallbacks: status the room sees, never part of Claude's reply. */
+function claudeSystemStatus(frame: JsonObject, state: ClaudeNormalizationState, now: number): AgentEvent[] {
+  const threadId = state.threadId;
+  if (frame.type === "rate_limit_event") {
+    const info = object(frame.rate_limit_info);
+    const status = text(info?.status);
+    if (status === "rejected") {
+      const resetsAt = number(info?.resetsAt);
+      // resetsAt is in seconds; accept milliseconds too.
+      const until = resetsAt === undefined ? undefined : resetsAt < 1e12 ? resetsAt * 1000 : resetsAt;
+      return [workingStatus(state, "rate-limited", "Claude usage limit reached", { tone: "warning", until })];
+    }
+    if (status === "allowed_warning") {
+      // Never the utilization, plan or overage fields: those describe the host's account.
+      const window = text(info?.rateLimitType) ?? "default";
+      const warned = state.warnedLimits ??= new Set();
+      if (warned.has(window)) return [];
+      warned.add(window);
+      return [agentStatus(threadId, "warning", "The host's Claude plan is close to its usage limit", { turnId: state.turnId, tone: "warning" })];
+    }
+    if (status === "allowed" && state.statusShown === "rate-limited") {
+      state.statusShown = undefined;
+      return [agentStatus(threadId, "rate-limited", "", { turnId: state.turnId, transient: true })];
+    }
+    return [];
+  }
+  if (frame.subtype === "api_retry") {
+    const attempt = number(frame.attempt);
+    const maxRetries = number(frame.max_retries);
+    const delay = number(frame.retry_delay_ms);
+    const attempts = attempt !== undefined && maxRetries !== undefined ? ` (attempt ${attempt} of ${maxRetries})` : "";
+    return [workingStatus(state, "retrying", `Claude API ${number(frame.error_status) ?? "connection"} error${attempts}`, { until: delay === undefined ? undefined : now + delay })];
+  }
+  if (frame.subtype === "model_refusal_fallback") {
+    // A "local" fallback answered only a subagent or side question; the session model is unchanged.
+    if (frame.scope === "local") return [];
+    const from = text(frame.original_model) ?? "the session model";
+    const to = text(frame.fallback_model) ?? "a fallback model";
+    return [agentStatus(threadId, "model-rerouted", `Switched from ${from} to ${to} after the model declined`, { turnId: state.turnId })];
+  }
+  if (frame.subtype === "status" || frame.subtype === "compact_boundary") return claudeCompaction(frame, state, now);
+  // Deliberately unmapped: permission_denied (the room's own approvals already
+  // show refusals), notification and informational (Claude Code's terminal UI
+  // text, often about the host's setup), tool_progress (elapsed-time ticks the
+  // room's steps already show).
+  return [];
+}
+
+function normalizeClaudeFrame(message: SDKMessage | unknown, state: ClaudeNormalizationState, now: number): AgentEvent[] {
   const frame = object(message);
   if (!frame) return [];
   const type = text(frame.type);
@@ -303,6 +419,8 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
     if (Array.isArray(frame.capabilities)) state.capabilities = frame.capabilities.filter((value): value is string => typeof value === "string");
     return threadId ? [{ type: "agent.started", threadId }] : [];
   }
+
+  if (type === "system" || type === "rate_limit_event") return threadId ? claudeSystemStatus(frame, state, now) : [];
 
   if (type === "stream_event") {
     const event = object(frame.event);
@@ -1004,6 +1122,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
 
+  /**
+   * A session-scope refusal fallback swaps Claude Code's model for the rest of
+   * the session, so the room's displayed model follows (the host republishes
+   * the config when it sees the model-rerouted status).
+   */
+  private trackModelFallback(message: unknown): void {
+    const frame = object(message);
+    if (frame?.type !== "system" || frame.subtype !== "model_refusal_fallback" || frame.scope === "local") return;
+    const fallback = text(frame.fallback_model);
+    if (fallback) this.config.model = fallback;
+  }
+
   /** The same measurement as Claude Code's /context, against the window that triggers auto-compaction. */
   private async reportContextUsage(threadId: string): Promise<void> {
     const query = this.query;
@@ -1036,6 +1166,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       for await (const message of query) {
         this.trackInjected(message);
         const normalized = normalizeClaudeMessage(message, this.normalizer);
+        this.trackModelFallback(message);
         for (let event of normalized) {
           if (event.type === "agent.started") continue;
           if (this.droppingRun) {
@@ -1055,6 +1186,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           }
           if (event.type === "turn.completed") { this.finishRun(event); continue; }
           this.eventQueue.push(event);
+          if (event.type === "tool.completed" && event.toolName === "compact") void this.reportContextUsage(event.threadId);
         }
       }
     } catch (error) {

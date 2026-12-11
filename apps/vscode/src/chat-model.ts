@@ -1,9 +1,9 @@
 import { approvalOutcome, approvalText, approvalView, canCompactAgent, decisionTransition, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
-import type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
+import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
-export type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
+export type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes">>;
 
@@ -50,6 +50,7 @@ export class ChatModel {
   private activePromptStartedAt: number | undefined;
   private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
   private context: { usedTokens: number; windowTokens: number } | undefined;
+  private agentStatus: AgentStatusView | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
@@ -72,6 +73,7 @@ export class ChatModel {
     this.acceptedFiles.clear();
     this.plan = undefined;
     this.context = undefined;
+    this.agentStatus = undefined;
     this.timeline.splice(0);
     this.add("system", startingLine[mode]);
   }
@@ -104,6 +106,7 @@ export class ChatModel {
     this.acceptedFiles.clear();
     this.plan = undefined;
     this.context = undefined;
+    this.agentStatus = undefined;
     this.add("system", message);
   }
 
@@ -128,6 +131,7 @@ export class ChatModel {
     this.acceptedFiles.clear();
     this.plan = undefined;
     this.context = undefined;
+    this.agentStatus = undefined;
     this.timeline.splice(0);
   }
 
@@ -173,6 +177,8 @@ export class ChatModel {
         this.agentConfig = message.agentConfig;
         this.usage = message.usage ?? [];
         this.promptLimit = message.promptLimit ?? null;
+        // The host sends the current status again after the welcome and history.
+        this.agentStatus = undefined;
         this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
         this.replayAuthority = message.history ? { prompt: message.activePrompt ?? undefined, startedAt: this.activePromptStartedAt } : undefined;
         // With history, the prompt and diff arrive in order inside it.
@@ -367,6 +373,7 @@ export class ChatModel {
       undoneTurnIds: [...this.undoneTurnIds],
       acceptedFiles: [...this.acceptedFiles],
       ...(plan ? { plan } : {}),
+      ...(this.agentStatus ? { agentStatus: { ...this.agentStatus } } : {}),
       ...(context ? { context, contextSummary: `${formatTokens(context.usedTokens)} of ${formatTokens(context.windowTokens)} tokens (${context.percentUsed}%)` } : {}),
     };
   }
@@ -570,6 +577,7 @@ export class ChatModel {
         break;
       case "turn.completed":
         this.activePrompt = undefined;
+        this.agentStatus = undefined;
         this.lastCompletedTurnId = event.turnId;
         for (const reasoning of this.reasoningItems.values()) {
           if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
@@ -594,6 +602,14 @@ export class ChatModel {
       case "agent.error":
         this.add("error", event.message, agentName);
         break;
+      case "agent.status":
+        if (typeof event.text !== "string") break;
+        if (event.transient) {
+          this.agentStatus = event.text ? { kind: String(event.kind), text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } : undefined;
+        } else if (event.text) {
+          this.upsert(`status:${this.now()}:${Math.random()}`, "system", event.text, undefined, event.tone === "warning" ? "warning" : undefined);
+        }
+        break;
       case "agent.started":
         this.add("system", `${agentName} connected`);
         break;
@@ -601,6 +617,7 @@ export class ChatModel {
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
         // An agent that dies mid-turn never completes it; the host drops the prompt, so stop showing it as running.
         this.activePrompt = undefined;
+        this.agentStatus = undefined;
         this.activePromptStartedAt = undefined;
         for (const turnId of [...this.turnStartedAt.keys()]) {
           for (const reasoning of this.reasoningItems.values()) {

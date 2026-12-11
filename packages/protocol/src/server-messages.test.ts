@@ -16,12 +16,12 @@ const agentEventTypes = Object.keys({
   "agent.message.delta": 1, "agent.message.completed": 1, "agent.reasoning.delta": 1, "agent.reasoning.completed": 1,
   "command.started": 1, "command.output": 1, "command.exited": 1, "tool.started": 1, "tool.output": 1, "tool.completed": 1,
   "context.usage": 1, "plan.updated": 1, "approval.requested": 1, "approval.resolved": 1,
-  "input.requested": 1, "input.answered": 1, "input.cancelled": 1, "agent.error": 1, "agent.exited": 1,
+  "input.requested": 1, "input.answered": 1, "input.cancelled": 1, "agent.status": 1, "agent.error": 1, "agent.exited": 1,
   "workspace.undoable": 1, "workspace.action.applied": 1,
 } satisfies Record<AgentEvent["type"], 1>);
 /** Added after 4550694, so its fixture cannot hold them. */
 const laterMessageTypes = ["room.history", "room.usage"];
-const laterEventTypes = ["turn.usage", "context.usage", "plan.updated", "workspace.undoable"];
+const laterEventTypes = ["turn.usage", "context.usage", "plan.updated", "workspace.undoable", "agent.status"];
 
 const typesOf = (messages: Json[]) => ({
   messages: [...new Set(messages.map((message) => message.type as string))].sort(),

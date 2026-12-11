@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
-import { activitySummary, clock, messageTime, shortCommand, shortDuration, stepPresentation } from "./format.js";
+import { activitySummary, agentStatusLabel, clock, messageTime, shortCommand, shortDuration, stepPresentation } from "./format.js";
 
 const step = (id: string, fields: Partial<WebviewTimelineItem> = {}): WebviewTimelineItem => ({ id, kind: "command", text: "", timestamp: "2026-01-01T00:00:00Z", ...fields });
 const tool = (id: string, title: string, value: string) => step(`tool:${id}`, { title, command: `${title}: ${value}` });
@@ -116,5 +116,21 @@ describe("messageTime", () => {
 
   it("returns empty text for an invalid timestamp", () => {
     expect(messageTime("not a date")).toEqual({ short: "", full: "" });
+  });
+});
+
+describe("agentStatusLabel", () => {
+  it("reads as describeAgentStatus does: a retry countdown, a reset time, nothing once past", async () => {
+    const { describeAgentStatus } = await import("@multicode/protocol");
+    const now = 1_000_000;
+    for (const status of [
+      { kind: "retrying", text: "Claude API 529 error", until: now + 11_200 },
+      { kind: "retrying", text: "Retry", until: now + 125_000 },
+      { kind: "rate-limited", text: "Limit", until: now + 3_600_000 },
+      { kind: "rate-limited", text: "Limit", until: now + 30 * 3_600_000 },
+      { kind: "retrying", text: "Past", until: now - 1 },
+      { kind: "warning", text: "Plain" },
+    ]) expect(agentStatusLabel(status, now)).toBe(describeAgentStatus(status, now));
+    expect(agentStatusLabel({ kind: "retrying", text: "Claude API 529 error", until: now + 11_200 }, now)).toBe("Claude API 529 error · retrying in 12s");
   });
 });

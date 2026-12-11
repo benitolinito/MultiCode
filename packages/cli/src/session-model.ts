@@ -9,6 +9,7 @@ import {
   type AgentConfig,
   type AgentEvent,
   type AgentPlanItem,
+  type AgentStatusEvent,
   type AgentQuestion,
   type ParticipantUsage,
   type QueuedPrompt,
@@ -70,6 +71,8 @@ export interface SessionState {
   plan?: AgentPlanItem[];
   /** How full the agent's context window was after the last turn. */
   context?: { usedTokens: number; windowTokens: number };
+  /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
+  status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   tools: RunningTool[];
   approvals: PendingApproval[];
   questions: PendingQuestion[];
@@ -188,8 +191,10 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
     case "room.welcome": {
       const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
       const others = message.participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name);
+      // The host sends the current status again after the welcome and history.
+      const { status: _status, ...rest } = state;
       const next: SessionState = {
-        ...state,
+        ...rest,
         role: "participant",
         selfId: message.selfId,
         roomCode,
@@ -335,8 +340,15 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     }
     case "agent.error":
       return append(state, { kind: "log", level: "error", text: event.message });
+    case "agent.status": {
+      if (typeof event.text !== "string") return state;
+      const { status: _previous, ...rest } = state;
+      if (!event.transient) return event.text ? append(state, { kind: "event", tone: event.tone === "warning" ? "warning" : "muted", text: event.text }) : state;
+      return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
+    }
     case "agent.exited": {
-      const settled = expireOpenDecisions(state, event), agentName = state.agent?.displayName ?? "The agent";
+      const { status: _status, ...running } = state;
+      const settled = expireOpenDecisions(running, event), agentName = state.agent?.displayName ?? "The agent";
       if (event.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
     }
@@ -348,7 +360,7 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
         next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
       }
       for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: event.status === "interrupted" ? "interrupted" : "completed" }, now);
-      const { thinking: _thinking, turnStartedAt, plan, ...rest } = next;
+      const { thinking: _thinking, turnStartedAt, plan, status: _status, ...rest } = next;
       const status = event.status && event.status !== "completed" ? event.status : undefined;
       const withPlan = plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
       return append({ ...withPlan, activePrompt: null }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });

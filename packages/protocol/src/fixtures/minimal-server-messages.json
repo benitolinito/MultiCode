@@ -287,6 +287,14 @@
   {
    "type": "agent.event",
    "event": {
+    "type": "agent.status",
+    "kind": "retrying",
+    "text": "Retrying"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
     "type": "agent.error"
    }
   },

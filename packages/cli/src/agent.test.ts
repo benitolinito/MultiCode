@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SessionStatusEvent } from "@multicode/protocol";
-import { adapterFor, agentPolicyOptions, claudeSteering, claudeSteeringVariable, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, claudeSteering, claudeSteeringVariable, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
 
@@ -49,6 +49,20 @@ describe.skipIf(process.platform === "win32")("adapterFor", () => {
     expect(lines.filter((line) => line.endsWith("] error: failed to load config.toml"))).toHaveLength(2);
     expect(lines.some((line) => line.includes("Sandbox partial: Codex did not start with MultiCode's permission profile"))).toBe(true);
     await adapter.stop();
+  });
+});
+
+describe("agentConfigChanged", () => {
+  it("is true once per change of the agent's mode or model", () => {
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {}, permissionMode: "plan", model: "claude-a" } as unknown as AgentConfig;
+    const adapter = { configuration: () => config } as unknown as AgentAdapter;
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+    config.permissionMode = "ask";
+    expect(agentConfigChanged(adapter)).toBe(true);
+    config.model = "claude-b";
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
   });
 });
 

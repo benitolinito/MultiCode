@@ -81,6 +81,16 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("shows a retry on the working line in place of 'working', then goes back", async () => {
+    const { child, instance } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p1", participantId: "host", participantName: "Ben", text: "Fix", submittedAt: "" } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.status", threadId: "t", kind: "retrying", text: "Claude API 529 error (attempt 1 of 10)", transient: true, until: Date.now() + 30_000 } } });
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/Claude API 529 error \(attempt 1 of 10\) · retrying in \d+s/));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.status", threadId: "t", kind: "retrying", text: "", transient: true } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude is working on your prompt"));
+    instance.cleanup();
+  });
+
   it("answers an approval with a single key", async () => {
     const { child, instance, lines } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 42, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "rm -rf dist" } } } } });

@@ -201,7 +201,7 @@ describe("normalizeCodexMessage", () => {
     ]);
     const events = adapter.events()[Symbol.asyncIterator]();
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
-    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: expect.stringContaining("mcpServer/elicitation/request") } });
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.status", kind: "warning", tone: "warning", text: expect.stringContaining("mcpServer/elicitation/request") } });
     await expect(adapter.resolveApproval(3, "accept")).rejects.toThrow("no longer pending");
     await adapter.stop();
   });
@@ -409,6 +409,49 @@ lines.on("line", (line) => {
   });
 });
 
+describe("normalizeCodexMessage status", () => {
+  const notify = (method: string, params: Record<string, unknown>) => ({ method, params });
+
+  it("shows a retried error on the working line and clears it when Codex moves on", () => {
+    const state = createCodexNormalizationState();
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t1", willRetry: true, error: { message: "stream disconnected", codexErrorInfo: null, additionalDetails: null } }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "retrying", text: "Codex error: stream disconnected", transient: true },
+    ]);
+    const next = normalizeCodexMessage(notify("item/agentMessage/delta", { threadId: "thr", turnId: "t1", itemId: "m", delta: "Hi" }), state);
+    expect(next).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "retrying", text: "", transient: true },
+      { type: "agent.message.delta", threadId: "thr", turnId: "t1", itemId: "m", text: "Hi" },
+    ]);
+    expect(normalizeCodexMessage(notify("item/agentMessage/delta", { threadId: "thr", turnId: "t1", itemId: "m", delta: "!" }), state)).toHaveLength(1);
+  });
+
+  it("reports a final error once, whether it comes as an error notification or only as a failed turn", () => {
+    const state = createCodexNormalizationState();
+    const failed = (turnId: string) => notify("turn/completed", { threadId: "thr", turn: { id: turnId, status: "failed", error: { message: "Quota exceeded" } } });
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t1", willRetry: false, error: { message: "Quota exceeded" } }), state)).toEqual([{ type: "agent.error", message: "Quota exceeded" }]);
+    expect(normalizeCodexMessage(failed("t1"), state)).toEqual([{ type: "turn.completed", threadId: "thr", turnId: "t1", status: "failed" }]);
+    expect(normalizeCodexMessage(failed("t2"), state)).toEqual([
+      { type: "agent.error", message: "Quota exceeded" },
+      { type: "turn.completed", threadId: "thr", turnId: "t2", status: "failed" },
+    ]);
+  });
+
+  it("keeps warnings, guardian warnings and reroutes as persistent statuses", () => {
+    const state = createCodexNormalizationState();
+    expect(normalizeCodexMessage(notify("warning", { threadId: null, message: "Low disk" }), state)).toEqual([
+      { type: "agent.status", threadId: "", kind: "warning", text: "Low disk", tone: "warning" },
+    ]);
+    expect(normalizeCodexMessage(notify("guardianWarning", { threadId: "thr", message: "Risky command" }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", kind: "warning", text: "Risky command", tone: "warning" },
+    ]);
+    expect(normalizeCodexMessage(notify("model/rerouted", { threadId: "thr", turnId: "t1", fromModel: "gpt-a", toModel: "gpt-b", reason: "highRiskCyberActivity" }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "model-rerouted", text: "Codex switched from gpt-a to gpt-b" },
+    ]);
+    expect(normalizeCodexMessage(notify("configWarning", { summary: "x", details: null }), state)).toEqual([]);
+    expect(normalizeCodexMessage(notify("deprecationNotice", { summary: "x", details: null }), state)).toEqual([]);
+  });
+});
+
 describe("CodexAppServerAdapter process seam", () => {
   it("reports a closed stdin and rejects requests in flight", async () => {
     const fake = scriptedCodex();
@@ -486,6 +529,33 @@ describe("CodexAppServerAdapter process seam", () => {
     expect(adapter.stderrTail()).toEqual(["WARN codex_core: retrying with [REDACTED]", "second line"]);
     await adapter.stop();
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("sends config warnings and deprecation notices to the host log only", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry) });
+    fake.send({ method: "configWarning", params: { summary: "Unknown key", details: "in /home/host/.codex/config.toml", path: "/home/host/.codex/config.toml" } });
+    fake.send({ method: "deprecationNotice", params: { summary: "approval_policy is deprecated", details: null } });
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "notice", text: "Codex config warning: Unknown key (in /home/host/.codex/config.toml)" },
+      { level: "notice", text: "Codex deprecation notice: approval_policy is deprecated" },
+    ]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("redacts the host's secrets from Codex errors and warnings before they reach the room", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, { environment: { OPENAI_API_KEY: "openai-env-secret-9999" } });
+    fake.send({ method: "warning", params: { threadId: "thr_1", message: "key openai-env-secret-9999 is near its limit" } });
+    fake.send({ method: "error", params: { threadId: "thr_1", turnId: "t1", willRetry: false, error: { message: "401 for openai-env-secret-9999" } } });
+    await fake.flush();
+    await adapter.stop();
+    const events = await drain(adapter);
+    expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", text: "key [REDACTED] is near its limit" }));
+    expect(events).toContainEqual({ type: "agent.error", message: "401 for [REDACTED]" });
   });
 
   it("sends non-JSON stdout to the host log instead of the room", async () => {

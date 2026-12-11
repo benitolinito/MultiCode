@@ -54,6 +54,25 @@
     "windowTokens": 200000
   },
   {
+    "type": "tool.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "itemId": "<item#2>",
+    "toolName": "compact",
+    "displayName": "Compact",
+    "summary": "Summarizing the conversation to free context"
+  },
+  {
+    "type": "tool.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#2>",
+    "itemId": "<item#2>",
+    "toolName": "compact",
+    "displayName": "Compact",
+    "status": "completed",
+    "output": "Compacted · 1k → 100 tokens"
+  },
+  {
     "type": "turn.completed",
     "threadId": "<thread#1>",
     "turnId": "<turn#2>",

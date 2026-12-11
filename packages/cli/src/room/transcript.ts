@@ -21,6 +21,8 @@ export function belongsInTranscript(message: RoomServerMessage): boolean {
     case "room.error":
       return true;
     case "agent.event":
+      // A transient status lives on the working line only: a joiner gets the current one from the host, not history.
+      if (message.event.type === "agent.status") return message.event.transient !== true;
       return message.event.type !== "context.usage" && message.event.type !== "turn.usage";
     default:
       return false;

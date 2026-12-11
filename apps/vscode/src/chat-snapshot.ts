@@ -3,7 +3,7 @@
  * the extension host and the webview. Type-only, so the webview type program
  * compiles this file instead of all of chat-model.ts.
  */
-import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, ApprovalView } from "@multicode/protocol";
+import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, AgentStatusEvent, ApprovalView } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -33,6 +33,9 @@ export interface TimelineItem {
     files: Array<{ path: string; additions: number; deletions: number; binary?: boolean }>;
   };
 }
+
+/** A transient agent status (a retry, a usage limit) the working line shows in place of "Working". */
+export type AgentStatusView = Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
 
 export interface ParticipantView {
   name: string;
@@ -80,4 +83,6 @@ export interface ChatSnapshot {
   contextSummary?: string;
   /** The agent's checklist, while it has unfinished items or its turn is still running. */
   plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
+  /** The agent's current status, shown on the working line while it is set. */
+  agentStatus?: AgentStatusView;
 }
