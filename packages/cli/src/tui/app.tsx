@@ -65,7 +65,7 @@ export function InteractiveCli({
   const ended = session.connection === "ended";
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
-  const commands = useMemo(() => availableCommands(session), [session.role, session.agent]);
+  const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
   // A new approval starts fresh in the render that shows it: an effect ran too late and undid a press made before it.
@@ -141,13 +141,13 @@ export function InteractiveCli({
     if (!command) { local({ kind: "log", level: "warning", text: `Unknown command ${name}. /help lists what you can use.` }); return; }
     switch (command.name) {
       case "/help": local({ kind: "help", commands }); return;
-      case "/participants": local({ kind: "participants", participants: session.participants, ...(session.selfId ? { selfId: session.selfId } : {}) }); return;
+      case "/participants": local({ kind: "participants", participants: session.room.participants, ...(session.room.selfId ? { selfId: session.room.selfId } : {}) }); return;
       case "/thinking": {
         const thought = latestThinking(session);
         if (thought) local({ ...thought, full: true }); else setNotice("The agent hasn't thought out loud yet.");
         return;
       }
-      case "/usage": local({ kind: "usage", usage: session.usage, promptLimit: session.promptLimit }); return;
+      case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite }); return;
       case "/quit": leave(); return;
       case "/compact":
@@ -253,7 +253,7 @@ export function InteractiveCli({
         // won't take a truncated accept without it; the host's own stdin is trusted and takes no flag.
         if (option.decision === "accept" && partial && !confirming) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); return; }
         sentDecisions.current.add(id);
-        const acknowledge = option.decision === "accept" && approval.truncated && session.role === "participant" ? " --partial" : "";
+        const acknowledge = option.decision === "accept" && approval.truncated && session.room.localRole === "participant" ? " --partial" : "";
         send(`/approve ${String(approval.requestId)} ${option.decision}${acknowledge}`);
       };
       if (confirming && (key.upArrow || key.downArrow)) setConfirmingApproval(undefined);
@@ -339,7 +339,7 @@ export function InteractiveCli({
   const width = Math.max(40, columns);
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
   const placeholder = freeformAnswer ? "Type your answer…"
-    : !session.role ? "Starting the room…"
+    : !session.room.localRole ? "Starting the room…"
     : !canPrompt ? "Following the room (view only)"
     : working ? "Queue another prompt… (/ for commands)"
     : "Ask the shared agent… (/ for commands)";

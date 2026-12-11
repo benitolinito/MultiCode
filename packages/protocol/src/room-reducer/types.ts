@@ -98,6 +98,25 @@ export interface RoomView {
  */
 export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "received"; message: RoomServerMessage }
+  /** A welcome: `others` are the other people's names; `reconnect` when this client already had an identity. */
+  | { kind: "joined"; roomCode: string; selfId: string; others: string[]; reconnect: boolean }
+  | { kind: "historyTruncated" }
+  /**
+   * The welcome's word on what is running now holds (at once for a welcome
+   * without history). `promptShown`: the running prompt was already seen, in
+   * this replay or before a reconnect. `abandonedTurnIds`: turns the replay left
+   * open that nothing is running any more.
+   */
+  | { kind: "replaySettled"; activePrompt: QueuedPrompt | null; promptShown: boolean; abandonedTurnIds: string[] }
+  /** `initial`: the limit a welcome announced (only when there is one); otherwise the limit changed. */
+  | { kind: "promptLimit"; limit: number | null; initial: boolean }
+  /** `firstConnection`/`lastConnection`: nobody else of that name (ignoring case) is connected. */
+  | { kind: "participantJoined"; participant: RoomParticipant; firstConnection: boolean }
+  | { kind: "participantLeft"; participantId: string; name: string; lastConnection: boolean }
+  | { kind: "roleChanged"; participant: RoomParticipant; self: boolean }
+  /** `newWarnings`: the policy warnings the previous config did not have. */
+  | { kind: "agentConfigChanged"; previous?: AgentConfig; config: AgentConfig; newWarnings: string[] }
+  | { kind: "agentModeChanged"; from: string; to: string }
 );
 
 export interface RoomReduction {

@@ -6,30 +6,23 @@ import { HostControlClient, LocalIpcServer, endpointAt, roomSecret, writeSession
 import {
   canonicalRoomCode,
   describeAgentPolicy,
-  describeUsage,
   isRoomGoneClose,
-  parseApprovalRequestId,
   parsePromptLimit,
   productVersion,
-  promptCount,
-  usageTotals,
   roomContentKeys,
+  parseHostCommand,
   sessionKey,
   workspaceActionSchema,
   type AgentConfig,
-  type AgentInputAnswers,
   type AgentPermissionMode,
   type AgentProvider,
-  type ApprovalDecision,
-  type Capability,
-  type RoomParticipant,
   type RoomServerMessage,
   type WorkspaceCheckpoint,
   newReviewerSecret,
 } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, resolveAgentMode, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
@@ -40,27 +33,8 @@ import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
-import { openPullRequest, type PullRequestResult } from "./pull-request.js";
-
-/** Prints a usage table: one line per person, then the room total. */
-export function usageLines(report: ReturnType<RoomHost["usageReport"]>): string[] {
-  if (!report.usage.length) return ["No prompts have run yet."];
-  const width = Math.max(...report.usage.map((entry) => entry.name.length));
-  const lines = report.usage.map((entry) => `${entry.name.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
-  lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
-  if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
-  return lines;
-}
-
-export function pullRequestLines(result: PullRequestResult): string[] {
-  const size = `${result.files} ${result.files === 1 ? "file" : "files"}, +${result.additions} −${result.deletions}`;
-  if (result.url) return [`Opened a draft pull request (${size}): ${result.url}`];
-  return [
-    `Pushed ${result.branch} (${size}) for a pull request into ${result.base}.`,
-    ...(result.note ? [result.note] : []),
-    ...(result.compareUrl ? [`Open it here: ${result.compareUrl}`] : []),
-  ];
-}
+import { openPullRequest } from "./pull-request.js";
+import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
 
 /**
  * Prints the statement of what the agent may do without approval, which the
@@ -248,14 +222,6 @@ export async function restoringPausedRoom<T>(store: RoomStateStore, saved: Saved
   }
 }
 
-/** `multicode reviewer-invite`: print the running room's reviewer invite, or replace it with `--new`. */
-export async function reviewerInvite(options: { session?: string; new?: boolean }): Promise<void> {
-  const result = await HostControlClient.forSession(options.session).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
-  if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
-  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}`);
-  console.log(`  ${out.command(result.command)}`);
-}
-
 /**
  * Host a shared room. The room (who may do what, the queue, approvals) runs
  * here; participants reach it through the relay, or directly with `--local`.
@@ -274,6 +240,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   const store = new RoomStateStore();
   await store.prune().catch(() => undefined);
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
+  /** End a paused room that will not be carried on, saying why. */
+  const endUnresumed = async (envelope: SavedRoomEnvelope, reason: string) => { if (await endPausedRoom(store, envelope) && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${envelope.code}: ${reason}.`)); };
   const loaded = await loadAfterPausingHost(() => store.load(process.cwd()));
   let saved = loaded.status === "ok" ? loaded.room : undefined;
   let notResumed: string | undefined = wantsResume && !saved ? "there is no paused room for this checkout" : undefined;
@@ -287,13 +255,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       throw new Error(`Could not resume the room: ${reason}.`);
     }
     notResumed = "a new room was asked for";
-    const ended = await endPausedRoom(store, loaded.envelope);
-    if (ended && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${loaded.envelope.code}: ${notResumed}.`));
+    await endUnresumed(loaded.envelope, notResumed);
   } else if (loaded.status === "unreadable") {
     notResumed = `the paused room's saved state is unreadable (${loaded.reason})`;
     if (loaded.envelope) {
-      const ended = await endPausedRoom(store, loaded.envelope);
-      if (ended && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${loaded.envelope.code}: ${notResumed}.`));
+      await endUnresumed(loaded.envelope, notResumed);
     } else {
       await store.delete(process.cwd(), loaded.roomId).catch(() => undefined);
       if (!uiEventsEnabled()) console.error(err.warning(`Deleted the paused room ${loaded.roomId}: ${notResumed}.`));
@@ -303,8 +269,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const conflict = wantsResume ? resumeConflict(saved, requested) : "a new room was asked for";
     if (conflict) {
       notResumed = conflict;
-      const ended = await endPausedRoom(store, saved);
-      if (ended && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${saved.code}: ${conflict}.`));
+      await endUnresumed(saved, conflict);
       saved = undefined;
     }
   }
@@ -516,48 +481,29 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       onWarning: (message) => console.error(err.warning(message)),
     }));
     roomReady = true;
-    const participants = () => new Map<string, RoomParticipant>(room.participants().map((participant) => [participant.id, participant]));
     const publishConfig = () => room.publishAgentConfig(adapter.configuration());
-    const setCapability = (participant: RoomParticipant, capability: Capability, granted: boolean) => {
-      const capabilities = new Set(participant.capabilities);
-      if (granted) capabilities.add(capability); else capabilities.delete(capability);
-      room.setParticipantCapabilities(participant.id, [...capabilities]);
+    const engine: HostEngine = {
+      room,
+      status: () => ({ roomId, mode: relay ? "remote" : "local", workspacePath, participants: room.participants(), ...(relay ? { relayConnected: relay.connected } : {}) }),
+      interrupt: async () => { room.noteHostInterrupt(); await adapter.interrupt(); },
+      applyWorkspaceAction: (action) => applyWorkspaceAction(withLastTurn(action, turns.lastTurnId), options.name),
+      changeMode: (mode) => changeAgentMode(adapter, mode, publishConfig),
+      resolveApproval: (requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: options.name }),
+      resolveInput: (requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: options.name }),
+      reviewerInvite: (rotate) => {
+        if (rotate) { reviewerSecret = newReviewerSecret(); room.setReviewerInvite({ secret: reviewerSecret, code }); void saveNow(); }
+        return { token: reviewerToken(), command: joinCommand(reviewerToken()) };
+      },
+      end: () => { setTimeout(() => void shutdown(false).then(() => process.exit(0)), 50).unref(); },
+      openPullRequest: ({ title, draft }) => openPullRequest({ cwd: workspacePath, prompts: room.promptHistory(), ...(title !== undefined ? { title } : {}), draft }),
     };
-    const rotateReviewerInvite = () => {
-      reviewerSecret = newReviewerSecret();
-      room.setReviewerInvite({ secret: reviewerSecret, code });
-      void saveNow();
-    };
-    const endTheRoom = () => { setTimeout(() => void shutdown(false).then(() => process.exit(0)), 50).unref(); };
 
     // The host passes its upper-case room code: pipe names are case-insensitive, so clients' lower-case ids reach it.
     const control = endpointAt(roomId, hostedWorkspace.sessionDirectory);
-    const ipcToken = await writeSessionToken(control.tokenPath);
-    const ipc = new LocalIpcServer(ipcToken, async (payload) => {
-      const request = payload as { type?: string; mode?: unknown; text?: string; model?: string; effort?: string; participantId?: string; capabilities?: Capability[]; requestId?: string | number; decision?: unknown; answers?: AgentInputAnswers | null; rotate?: boolean };
-      if (request.type === "status") return { roomId, mode: relay ? "remote" : "local", workspacePath, participants: room.participants(), ...(relay ? { relayConnected: relay.connected } : {}) };
-      if (request.type === "prompt" && request.text) {
-        room.submitHostPrompt(request.text, { ...(typeof request.model === "string" ? { model: request.model } : {}), ...(typeof request.effort === "string" ? { effort: request.effort } : {}) });
-        return { queued: true };
-      }
-      if (request.type === "interrupt") { await adapter.interrupt(); return { interrupted: true }; }
-      if (request.type === "workspace.action") return applyWorkspaceAction(withLastTurn((payload as { action?: unknown }).action, turns.lastTurnId), options.name);
-      if (request.type === "mode") return changeAgentMode(adapter, request.mode, publishConfig);
-      if (request.type === "approval.resolve" && request.requestId !== undefined && isApprovalDecision(request.decision)) { await adapter.resolveApproval(request.requestId, request.decision, { actorName: options.name }); return { resolved: true }; }
-      if (request.type === "input.resolve" && typeof request.requestId === "string") { await adapter.resolveInput(request.requestId, request.answers ?? null, { actorName: options.name }); return { resolved: true }; }
-      if (request.type === "capabilities" && request.participantId && request.capabilities) { room.setParticipantCapabilities(request.participantId, request.capabilities); return { updated: true }; }
-      if (request.type === "usage") return room.usageReport();
-      if (request.type === "limit") { room.setPromptLimit(parsePromptLimit((payload as { limit?: string | number | null }).limit)); return room.usageReport(); }
-      if (request.type === "reviewer-invite") {
-        if (request.rotate) rotateReviewerInvite();
-        return { token: reviewerToken(), command: joinCommand(reviewerToken()) };
-      }
-      if (request.type === "end") { endTheRoom(); return { ending: true }; }
-      if (request.type === "pr") {
-        const { title, draft } = payload as { title?: unknown; draft?: unknown };
-        return openPullRequest({ cwd: workspacePath, prompts: room.promptHistory(), ...(typeof title === "string" ? { title } : {}), draft: draft !== false });
-      }
-      throw new Error("Unsupported session command");
+    const ipc = new LocalIpcServer(await writeSessionToken(control.tokenPath), async (payload) => {
+      const parsed = parseHostCommand(payload);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return executeHostCommand(engine, parsed.command);
     });
     await ipc.listen(control.socketPath);
 
@@ -604,7 +550,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const eventTask = (async () => {
       for await (const event of adapter.events()) {
         printAgentEvent(event);
-        if (event.type === "input.requested") denyUnsupportedStructuredInput(event, participants(), (requestId, answers) => adapter.resolveInput(requestId, answers));
+        if (event.type === "input.requested") denyUnsupportedStructuredInput(event, new Map(room.participants().map((participant) => [participant.id, participant] as const)), (requestId, answers) => adapter.resolveInput(requestId, answers));
         if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
         // An approved plan can change the mode; a refusal fallback, the model.
         if ((event.type === "approval.resolved" || event.type === "agent.status") && agentConfigChanged(adapter)) publishConfig();
@@ -701,48 +647,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     if (saved) room.resumeQueue();
 
     input = promptInput((text) => {
-      if (text === "/interrupt" || text === "/stop") { void adapter.interrupt().catch(reportError); return; }
-      if (text === "/undo") { void Promise.resolve().then(() => applyWorkspaceAction(withLastTurn({ action: "undo-turn" }, turns.lastTurnId), options.name)).catch(reportError); return; }
-      if (text === "/end") { endTheRoom(); return; }
-      const reviewerCommand = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
-      if (reviewerCommand) {
-        if (reviewerCommand[1]) { rotateReviewerInvite(); console.error(err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")); }
-        console.error(`${out.label("Reviewer invite")} ${out.command(joinCommand(reviewerToken()))}`);
-        return;
-      }
-      const modeCommand = /^\/mode\s+(\S+)$/.exec(text);
-      if (modeCommand) { void changeAgentMode(adapter, modeCommand[1], publishConfig).catch(reportError); return; }
-      const approvalCommand = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
-      if (approvalCommand) { void adapter.resolveApproval(parseApprovalRequestId(approvalCommand[1] as string), approvalCommand[2] as ApprovalDecision, { actorName: options.name }).catch(reportError); return; }
-      if (text.startsWith("/answer ")) {
-        try { const answer = structuredAnswerCommand(text); if (answer) void adapter.resolveInput(answer.requestId, answer.answers, { actorName: options.name }).catch(reportError); } catch (error) { reportError(error); }
-        return;
-      }
-      if (text === "/usage") { for (const line of usageLines(room.usageReport())) console.error(line); return; }
-      const limitCommand = /^\/limit(?:\s+(\S+))?$/.exec(text);
-      if (limitCommand) {
-        if (!limitCommand[1]) { console.error(room.usageReport().promptLimit ? `Limit: ${promptCount(room.usageReport().promptLimit ?? 0)} per participant` : "No prompt limit. Set one with /limit <number>."); return; }
-        // The room announces the change, which prints it here too.
-        try { room.setPromptLimit(parsePromptLimit(limitCommand[1])); } catch (error) { reportError(error); }
-        return;
-      }
-      const pullRequestCommand = /^\/pr(?:\s+([\s\S]+))?$/.exec(text);
-      if (pullRequestCommand) {
-        console.error(err.info("◆", "Opening a pull request…"));
-        void openPullRequest({ cwd: workspacePath, prompts: room.promptHistory(), ...(pullRequestCommand[1] ? { title: pullRequestCommand[1] } : {}) })
-          .then((result) => { for (const line of pullRequestLines(result)) console.error(err.info(result.url ? "✓" : "◆", line)); })
-          .catch(reportError);
-        return;
-      }
-      if (text === "/participants") { for (const participant of room.participants()) console.error(`${participant.id}  ${participant.name}  [${participant.capabilities.join(", ")}]`); return; }
-      const capabilityCommand = /^\/(grant|revoke)\s+(\S+)\s+(viewer|prompter|reviewer)$/.exec(text);
-      if (capabilityCommand) {
-        const participant = room.participants().find((candidate) => candidate.id === capabilityCommand[2] || candidate.name === capabilityCommand[2]);
-        if (!participant) { console.error(err.warning("Participant not found.")); return; }
-        setCapability(participant, capabilityCommand[3] as Capability, capabilityCommand[1] === "grant");
-        return;
-      }
-      room.submitHostPrompt(text);
+      const slash = parseSlashCommand(text);
+      if ("prompt" in slash) { room.submitHostPrompt(slash.prompt); return; }
+      if ("error" in slash) { reportError(slash.error); return; }
+      if (slash.command.type === "pr") console.error(err.info("◆", "Opening a pull request…"));
+      void executeHostCommand(engine, slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view)) console.error(line); }).catch(reportError);
     });
     cleanupSignals = installStopHandlers(async () => {
       console.error(`\n${err.info("■", "Stopping room…")}`);

@@ -1,5 +1,7 @@
 import type { AgentConfig } from "../agent-config.js";
-import type { RoomParticipant, RoomServerMessage } from "../index.js";
+import type { AgentEvent, RoomParticipant, RoomServerMessage } from "../index.js";
+import { canonicalRoomCode } from "../pipe.js";
+import { promptCount } from "../usage.js";
 import type { LocalRole, RoomFact, RoomReduction, RoomView } from "./types.js";
 
 /** An empty view. A client that knows its role up front (the VS Code host UI) passes it; the CLI learns it from `hosting` or a welcome. */
@@ -34,12 +36,19 @@ export function hostingView(view: RoomView, hosting: { self: RoomParticipant; ro
   };
 }
 
+type FactBody = RoomFact extends infer F ? F extends unknown ? Omit<F, "at" | "replayed"> : never : never;
+type Emit = (fact: FactBody) => void;
+
 /**
  * Apply one message from the host. Pure: it never reads the clock (`now` is
  * when the message arrived) and never mutates its inputs, and it returns the
  * same view object when nothing changed. Messages are cast, not validated, so
  * it is total: unknown types yield only `received`, and optional fields are
  * read with fallbacks.
+ *
+ * Family 1 (identity, replay settlement, membership, usage, agent config and
+ * context) is decided here. To settle a replay it also follows the running
+ * prompt and turns; their facts belong to the prompt and turn family.
  */
 export function reduceRoom(view: RoomView, message: RoomServerMessage, now: number): RoomReduction {
   const facts: RoomFact[] = [];
@@ -47,17 +56,146 @@ export function reduceRoom(view: RoomView, message: RoomServerMessage, now: numb
 }
 
 function apply(view: RoomView, message: RoomServerMessage, at: number, replayed: boolean, facts: RoomFact[]): RoomView {
-  facts.push({ kind: "received", message, at, replayed });
+  const emit: Emit = (fact) => { facts.push({ ...fact, at, replayed } as RoomFact); };
+  emit({ kind: "received", message });
   switch (message.type) {
     case "room.history": {
+      if (message.truncated) emit({ kind: "historyTruncated" });
       let next = view;
       for (const entry of message.entries ?? []) next = apply(next, entry.message, entry.at, true, facts);
-      return next;
+      return message.done && next.replay ? settleReplay(next, emit) : next;
     }
     case "room.welcome":
-      // The VS Code host UI joins its own room through the relay; its welcome must not demote it.
-      return view.localRole ? view : { ...view, localRole: "participant" };
+      return welcome(view, message, at, emit);
+    case "room.usage": {
+      const promptLimit = message.promptLimit ?? null;
+      if (promptLimit !== view.promptLimit) emit({ kind: "promptLimit", limit: promptLimit, initial: false });
+      return { ...view, usage: message.usage ?? [], promptLimit };
+    }
+    case "participant.joined": {
+      const { participant } = message;
+      emit({ kind: "participantJoined", participant, firstConnection: !view.participants.some((other) => sameParticipantName(other.name, participant.name)) });
+      const known = view.participants.some((other) => other.id === participant.id);
+      return { ...view, participants: known ? view.participants.map((other) => other.id === participant.id ? participant : other) : [...view.participants, participant] };
+    }
+    case "participant.left": {
+      const participants = view.participants.filter((participant) => participant.id !== message.participantId);
+      emit({ kind: "participantLeft", participantId: message.participantId, name: message.name, lastConnection: !participants.some((participant) => sameParticipantName(participant.name, message.name)) });
+      return { ...view, participants };
+    }
+    case "participant.capabilities": {
+      const next = updateParticipant(view, message.participantId, { capabilities: [...(message.capabilities ?? [])] });
+      const participant = next.participants.find((candidate) => candidate.id === message.participantId);
+      if (participant) emit({ kind: "roleChanged", participant, self: participant.id === view.selfId });
+      return next;
+    }
+    case "participant.synced":
+    case "participant.syncing":
+      return updateParticipant(view, message.participantId, { synced: message.type === "participant.synced" });
+    case "prompt.started": {
+      const replay = replayed && view.replay ? { replay: { ...view.replay, startedPromptIds: [...view.replay.startedPromptIds, message.prompt.promptId] } } : {};
+      return { ...view, ...replay, activePrompt: message.prompt, activePromptStartedAt: at };
+    }
+    case "agent.config":
+      return setAgentConfig(view, message.config, emit);
+    case "agent.event":
+      return agentEvent(view, message.event, at);
     default:
       return view;
   }
+}
+
+function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "room.welcome" }>, at: number, emit: Emit): RoomView {
+  const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
+  const participants = message.participants ?? [];
+  const activePrompt = message.activePrompt ?? null;
+  emit({ kind: "joined", roomCode, selfId: message.selfId, others: participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name), reconnect: view.selfId !== undefined });
+  const { activePromptStartedAt: previousStart, replay: _replay, ...rest } = view;
+  // A reconnect to the same running prompt keeps when it started.
+  const startedAt = activePrompt ? (view.activePrompt?.promptId === activePrompt.promptId ? previousStart : undefined) ?? at : undefined;
+  let next: RoomView = {
+    ...rest,
+    // The VS Code host UI joins its own room through the relay; its welcome must not demote it.
+    localRole: view.localRole ?? "participant",
+    selfId: message.selfId, roomId: message.roomId, roomCode, ...(message.epoch ? { epoch: message.epoch } : {}),
+    participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null,
+    activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
+    replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },
+  };
+  if (message.agentConfig) next = setAgentConfig(next, message.agentConfig, emit);
+  if (next.promptLimit) emit({ kind: "promptLimit", limit: next.promptLimit, initial: true });
+  // A host that replays no history (older ones) has said all it will: settle now.
+  return message.history ? next : settleReplay(next, emit);
+}
+
+/**
+ * Replayed history can leave a turn looking unfinished (a prompt that failed
+ * to start, an agent that exited mid-turn). What the welcome said is running
+ * wins; the replay only supplies its start time.
+ */
+function settleReplay(view: RoomView, emit: Emit): RoomView {
+  const { replay, activePromptStartedAt: replayedStart, ...rest } = view;
+  if (!replay) return view;
+  const { authority, startedPromptIds, priorActivePromptId } = replay;
+  const prompt = authority.activePrompt;
+  const startedAt = prompt ? (view.activePrompt?.promptId === prompt.promptId ? replayedStart : undefined) ?? authority.startedAt : undefined;
+  const abandonedTurnIds = prompt ? [] : view.activeTurns.map((turn) => turn.turnId);
+  const promptShown = Boolean(prompt && (startedPromptIds.includes(prompt.promptId) || priorActivePromptId === prompt.promptId));
+  emit({ kind: "replaySettled", activePrompt: prompt, promptShown, abandonedTurnIds });
+  return { ...rest, activePrompt: prompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}), activeTurns: prompt ? view.activeTurns : [] };
+}
+
+function agentEvent(view: RoomView, event: AgentEvent, at: number): RoomView {
+  switch (event.type) {
+    case "context.usage":
+      return event.windowTokens > 0 ? { ...view, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : view;
+    case "turn.started":
+      if (view.activeTurns.some((turn) => turn.turnId === event.turnId)) return view;
+      return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }], activePromptStartedAt: view.activePromptStartedAt ?? at };
+    case "turn.completed": {
+      const activeTurns = view.activeTurns.filter((turn) => turn.turnId !== event.turnId);
+      // As the host does: a turn waiting on a conflict keeps its prompt.
+      if (event.status === "pending-conflict") return { ...view, activeTurns };
+      const { activePromptStartedAt: _ended, ...rest } = view;
+      return { ...rest, activeTurns, activePrompt: null, lastCompletedTurnId: event.turnId };
+    }
+    case "agent.exited": {
+      const { activePromptStartedAt: _ended, ...rest } = view;
+      return { ...rest, activePrompt: null, activeTurns: [] };
+    }
+    default:
+      return view;
+  }
+}
+
+function setAgentConfig(view: RoomView, config: AgentConfig, emit: Emit): RoomView {
+  const previous = view.agentConfig;
+  if (previous?.permissionMode && config.permissionMode && previous.permissionMode !== config.permissionMode) emit({ kind: "agentModeChanged", from: previous.permissionMode, to: config.permissionMode });
+  emit({ kind: "agentConfigChanged", ...(previous ? { previous } : {}), config, newWarnings: newPolicyWarnings(previous, config) });
+  return { ...view, agentConfig: config };
+}
+
+export const newPolicyWarnings = (previous: AgentConfig | undefined, config: AgentConfig): string[] => (config.policy?.warnings ?? []).filter((warning) => !previous?.policy?.warnings?.includes(warning));
+
+function updateParticipant(view: RoomView, participantId: string, patch: Partial<RoomParticipant>): RoomView {
+  if (!view.participants.some((participant) => participant.id === participantId)) return view;
+  return { ...view, participants: view.participants.map((participant) => participant.id === participantId ? { ...participant, ...patch } : participant) };
+}
+
+/** Two connections with these names are one person: case is ignored, accents are not. */
+export const sameParticipantName = (left: string, right: string): boolean => left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
+
+// Shared notice text, so the terminal and VS Code say the same thing.
+
+/** A prompt limit that changed, or was removed. */
+export const promptLimitNotice = (limit: number | null): string => limit ? `Prompt limit: ${promptCount(limit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed";
+/** The limit a welcome announces. */
+export const welcomeLimitNotice = (limit: number): string => `Each participant can run ${promptCount(limit)} in this room`;
+export const historyTruncatedNotice = "Earlier conversation not shown";
+
+export function roleName(participant: RoomParticipant): string {
+  if (participant.host || participant.capabilities.includes("host")) return "the host";
+  if (participant.capabilities.includes("reviewer")) return "a reviewer";
+  if (participant.capabilities.includes("prompter")) return "a prompter";
+  return "a viewer";
 }

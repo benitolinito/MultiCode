@@ -36,6 +36,21 @@ describe("session model", () => {
     expect(state.transcript).toEqual(expect.arrayContaining([expect.objectContaining({ text: "Earlier conversation not shown" }), expect.objectContaining({ name: "Shell", durationMs: 1_500 })]));
   });
 
+  it("shows the running prompt once after a truncated first replay, and not again on reconnect", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: prompt("Fix the tests"), queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
+    const turnOnly: RoomServerMessage = { type: "room.history", epoch: "epoch-1", done: true, truncated: true, entries: [{ seq: 9, at: 1_000, message: { type: "agent.event", event: { type: "turn.started", ...base } } }] };
+    let state = room(room(initialSession(), welcome, 100_000), turnOnly, 100_000);
+    const prompts = () => state.transcript.filter((item) => item.kind === "prompt").map((item) => item.kind === "prompt" && item.text);
+    expect(prompts()).toEqual(["Fix the tests"]);
+    expect(state.activePrompt?.promptId).toBe("Fix the tests");
+    expect(state.turnStartedAt).toBe(100_000);
+    // The reconnect's history picks up after what this client saw, so it lacks the prompt's start.
+    state = room(room(state, welcome, 200_000), { type: "room.history", epoch: "epoch-1", done: true, entries: [] }, 200_000);
+    expect(prompts()).toEqual(["Fix the tests"]);
+    expect(state.turnStartedAt).toBe(100_000);
+    expect(state.transcript.filter((item) => item.kind === "log" && item.text.startsWith("Joined room"))).toHaveLength(2);
+  });
+
   it("strips terminal escape sequences from what other participants send", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", position: 1, prompt: prompt("queued\u001B]52;c;aGk=\u0007 text", "p", "Eve\u001B[2J") });
@@ -48,13 +63,13 @@ describe("session model", () => {
   it("keeps the latest context measurement and offers /compact where the agent runs it", () => {
     let state = hosting();
     state = agent(state, { type: "context.usage", threadId: "t", usedTokens: 150_000, windowTokens: 200_000 });
-    expect(state.context).toEqual({ usedTokens: 150_000, windowTokens: 200_000 });
+    expect(state.room.context).toEqual({ usedTokens: 150_000, windowTokens: 200_000 });
     const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
-    expect(availableCommands({ ...state, agent: claude }).map((command) => command.name)).toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: claude } }).map((command) => command.name)).toContain("/compact");
     const codex: AgentConfig = { ...claude, provider: "codex", displayName: "Codex" };
     // A Codex room hosted by an older CLI can't compact; one that says so can.
-    expect(availableCommands({ ...state, agent: codex }).map((command) => command.name)).not.toContain("/compact");
-    expect(availableCommands({ ...state, agent: { ...codex, capabilities: { ...codex.capabilities, compaction: true } } }).map((command) => command.name)).toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: codex } }).map((command) => command.name)).not.toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: { ...codex, capabilities: { ...codex.capabilities, compaction: true } } } }).map((command) => command.name)).toContain("/compact");
   });
 
   it("shows the agent's checklist while it works and keeps it in the transcript when the turn ends", () => {
@@ -217,8 +232,8 @@ describe("session model", () => {
       type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, viewer], activePrompt: null,
       queue: [prompt("Later")], latestDiff: null, latestCheckpoint: null, collabHistory: [],
     });
-    expect(state.role).toBe("participant");
-    expect(state.roomCode).toBe("ABCDE-FGHJK");
+    expect(state.room.localRole).toBe("participant");
+    expect(state.room.roomCode).toBe("ABCDE-FGHJK");
     expect(state.queue).toHaveLength(1);
     expect(can(state, "prompter")).toBe(false);
     state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
@@ -235,8 +250,8 @@ describe("session model", () => {
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });
     expect(ownUsage(state)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
     const before = state.transcript.length;
-    state = room(state, { type: "room.usage", usage: state.usage, promptLimit: 5 });
-    expect(state.promptLimit).toBe(5);
+    state = room(state, { type: "room.usage", usage: state.room.usage, promptLimit: 5 });
+    expect(state.room.promptLimit).toBe(5);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "Prompt limit: 5 prompts per participant (the host and reviewers are exempt)" });
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 5_000 }], promptLimit: 5 });
     expect(state.transcript).toHaveLength(before + 1);
@@ -294,6 +309,9 @@ describe("agent policy statement", () => {
     expect(events(state, "muted")).toContain(describeAgentPolicy(codex("partial").policy!, "Codex")[0]);
     state = room(state, { type: "agent.config", config: codex("partial") });
     expect(events(state, "warning")).toHaveLength(1);
+    // The room opening with a config the room already announced says nothing new.
+    state = applyUiEvent(state, { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ", agentConfig: codex("partial") });
+    expect(events(state, "warning")).toHaveLength(1);
   });
 
   it("has no notice or statement when the host sends no policy", () => {
@@ -310,7 +328,7 @@ describe("agent policy statement", () => {
   it("updates the statement when the mode changes", () => {
     let state = room(hosting(), { type: "agent.config", config: claude("ask") });
     state = room(state, { type: "agent.config", config: claude("auto-edit") });
-    expect(state.agent?.policy).toEqual(agentPolicySummary("claude", "auto-edit"));
+    expect(state.room.agentConfig?.policy).toEqual(agentPolicySummary("claude", "auto-edit"));
     const muted = events(state, "muted");
     expect(muted).toContain("Approval mode is now auto-edit");
     expect(muted.filter((text) => text.startsWith("Claude runs without approval")).at(-1)).toContain("File edits inside the workspace");

@@ -3,6 +3,7 @@ import { approvalText, approvalView, canonicalRoomCode, describeAgentStatus, typ
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
+import { historyTruncatedNotice, promptLimitNotice, welcomeLimitNotice } from "@multicode/protocol/room-reducer";
 
 export let activeAgentDisplayName = "Agent";
 export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = name; }
@@ -163,17 +164,17 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
       if (message.latestDiff && !message.history) writeWorkspaceDiff(message.latestDiff);
       announcedPromptLimit = message.promptLimit ?? null;
-      if (announcedPromptLimit) console.log(`  ${out.muted("Prompt limit")} ${announcedPromptLimit === 1 ? "1 prompt" : `${announcedPromptLimit} prompts`} ${out.muted("per participant")}`);
+      if (announcedPromptLimit) console.log(`  ${out.muted(welcomeLimitNotice(announcedPromptLimit))}`);
       break;
     case "room.history":
-      if (message.truncated) console.error(`\n${err.muted("Earlier conversation not shown")}`);
+      if (message.truncated) console.error(`\n${err.muted(historyTruncatedNotice)}`);
       for (const entry of message.entries) writeRoomMessage(entry.message, includeAgent);
       break;
     case "room.usage":
       // Usage is shown on request (/usage); only a change to the limit is announced.
       if (message.promptLimit === announcedPromptLimit) break;
       announcedPromptLimit = message.promptLimit;
-      console.error(`\n${err.info("◆", message.promptLimit ? `Prompt limit: ${message.promptLimit === 1 ? "1 prompt" : `${message.promptLimit} prompts`} per participant` : "Prompt limit removed")}`);
+      console.error(`\n${err.info("◆", promptLimitNotice(message.promptLimit))}`);
       break;
     case "participant.joined":
       console.error(`\n${err.info("+", `${err.label(message.participant.name)} joined the room`)}`);

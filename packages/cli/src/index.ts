@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 import { userInfo } from "node:os";
 import { Command, InvalidArgumentError } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
+import { type AgentPermissionMode, type GrantableCapability, type HostCommand, parseAgentPermissionMode, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
-import { createRoom, endRoom, hostRoom, pullRequestLines, reviewerInvite, usageLines } from "./host.js";
+import { isApprovalDecision } from "./agent.js";
+import { createRoom, endRoom, hostRoom } from "./host.js";
+import { parseSlashCommand, pullRequestLines, usageLines } from "./host-commands.js";
 import { joinRoom } from "./join.js";
-import { err, out } from "./output.js";
+import { err, out, workspaceActionSummary } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
-import { applyLiveWorkspaceAction, cleanupRoomWorkspace, exportRoom, resolveLiveApproval, resolveLiveInput, serveRelay, showSessionStatus, updateParticipantCapability } from "./session-commands.js";
+import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
 
 const defaultName = (() => {
   try {
@@ -28,6 +30,32 @@ const agentModeArgument = (value: string): AgentPermissionMode => {
     throw new InvalidArgumentError((error as Error).message);
   }
 };
+
+/** The agent and room options `room host` and `host` share. */
+const hostOptions = (command: Command) => command
+  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
+  .option("--agent-executable <path>", "override the selected agent executable")
+  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
+  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
+  .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
+  .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
+  .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
+  .option("--resume-claude", "same as --resume (older spelling)")
+  .option("--prompt <prompt>", "queue an initial prompt")
+  .option("--model <model>", "override the configured agent model")
+  .option("--effort <effort>", "override the configured reasoning effort")
+  .option("--name <name>", "host display name", defaultName)
+  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt");
+
+/** The options `room join` and `join` share. */
+const joinCommand = (command: Command, relayHelp: string) => command
+  .option("--name <name>", "participant display name", defaultName)
+  .option("--relay <url>", relayHelp)
+  .option("--viewer", "follow the agent without prompt permissions")
+  .option("--bootstrap-only", "validate the room and hand the connection to another client")
+  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
+  .action(joinRoom);
 
 const program = new Command()
   .name("multicode")
@@ -65,23 +93,9 @@ room
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action(createRoom);
 
-room
+hostOptions(room
   .command("host")
-  .description("Host an interactive room that other people can join")
-  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
-  .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
-  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
-  .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
-  .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
-  .option("--resume-claude", "same as --resume (older spelling)")
-  .option("--prompt <prompt>", "queue an initial prompt")
-  .option("--model <model>", "override the configured agent model")
-  .option("--effort <effort>", "override the configured reasoning effort")
-  .option("--name <name>", "host display name", defaultName)
-  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
+  .description("Host an interactive room that other people can join"))
   .option("--listen <address>", "address to listen on", "127.0.0.1")
   .option("--port <port>", "port to listen on; use 0 for any free port", "7337")
   .option("--public-url <url>", "public ws:// or wss:// base URL for invitations")
@@ -90,50 +104,18 @@ room
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action(hostRoom);
 
-room
-  .command("join")
-  .description("Join a shared agent room using an invite URL")
-  .argument("<invite-or-code>", "room code or invite URL printed by the host")
-  .option("--name <name>", "participant display name", defaultName)
-  .option("--relay <url>", "central relay URL (or set MULTICODE_RELAY_URL)")
-  .option("--viewer", "follow the agent without prompt permissions")
-  .option("--bootstrap-only", "validate the room and hand the connection to another client")
-  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
-  .action(joinRoom);
+joinCommand(room.command("join").description("Join a shared agent room using an invite URL").argument("<invite-or-code>", "room code or invite URL printed by the host"), "central relay URL (or set MULTICODE_RELAY_URL)");
 
-program
+hostOptions(program
   .command("host")
-  .description(`Start a shared agent room through ${defaultRelayUrl}`)
-  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
-  .option("--agent-executable <path>", "override the selected agent executable")
-  .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
-  .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
-  .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
-  .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
-  .option("--resume-claude", "same as --resume (older spelling)")
-  .option("--prompt <prompt>", "queue an initial prompt")
-  .option("--model <model>", "override the configured agent model")
-  .option("--effort <effort>", "override the configured reasoning effort")
-  .option("--name <name>", "host display name", defaultName)
-  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
+  .description(`Start a shared agent room through ${defaultRelayUrl}`))
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "join without edit or prompt permissions")
   .option("--bootstrap-only", "prepare the room workspace and let another client own the live connection")
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action((options) => hostRoom({ ...options, listen: "127.0.0.1", port: "7337" }));
 
-program
-  .command("join")
-  .description(`Join a shared room through ${defaultRelayUrl}`)
-  .argument("<full-token>", "complete room token printed by the host")
-  .option("--name <name>", "participant display name", defaultName)
-  .option("--relay <url>", "override the central relay URL")
-  .option("--viewer", "follow the agent without prompt permissions")
-  .option("--bootstrap-only", "validate the room and hand the connection to another client")
-  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
-  .action(joinRoom);
+joinCommand(program.command("join").description(`Join a shared room through ${defaultRelayUrl}`).argument("<full-token>", "complete room token printed by the host"), "override the central relay URL");
 
 program
   .command("cleanup")
@@ -142,34 +124,59 @@ program
   .option("--force", "remove the room workspace even when it contains local changes")
   .action(cleanupRoomWorkspace);
 
-program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(showSessionStatus);
-program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await HostControlClient.forSession(options.session).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
-program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, or plan", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await HostControlClient.forSession(options.session).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+/** The running room's control socket, for the subcommands that drive it. */
+const control = (options: { session?: string }) => HostControlClient.forSession(options.session);
+const workspaceAction = async (options: { session?: string }, action: Extract<HostCommand, { type: "workspace.action" }>["action"]) => { console.log(out.success(workspaceActionSummary(await control(options).request({ type: "workspace.action", action })))); };
+program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(async (session?: string) => {
+  const status = await control({ ...(session ? { session } : {}) }).request({ type: "status" });
+  console.log(`${out.label("Room")} ${out.value(status.roomId)} ${out.muted(status.mode)}`);
+  console.log(`${out.label("Workspace")} ${status.workspacePath}`);
+  console.log(`${out.label("Relay")} ${status.relayConnected === false ? err.error("reconnecting") : out.success("connected")}`);
+  console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
+});
+program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
+program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, or plan", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
-  const report = await HostControlClient.forSession(options.session).request({ type: "usage" });
+  const report = await control(options).request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }
   for (const line of usageLines(report)) console.log(line);
 });
 program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
-  const report = await HostControlClient.forSession(options.session).request({ type: "limit", limit: count });
+  const report = await control(options).request({ type: "limit", limit: count });
   console.log(out.success(report.promptLimit ? `${out.label("Prompt limit")} ${out.value(String(report.promptLimit))} ${out.muted("per participant")}` : out.label("Prompt limit removed")));
 });
 program.command("pr").description("Open a draft pull request with the room's changes, crediting everyone who prompted").option("--title <title>", "pull request title (defaults to the first prompt)").option("--ready", "open it ready for review instead of as a draft").option("--json", "print JSON").option("--session <room-id>").action(async (options: { title?: string; ready?: boolean; json?: boolean; session?: string }) => {
-  const result = await HostControlClient.forSession(options.session).request({ type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready });
+  const result = await control(options).request({ type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready });
   if (options.json) { console.log(JSON.stringify(result)); return; }
   for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
 });
 program.command("end").description("End the room hosted from this checkout, whether it is running or paused").option("--session <room-id>").action(endRoom);
-program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(reviewerInvite);
-program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await HostControlClient.forSession(options.session).request({ type: "interrupt" }); console.log(out.success("Interrupt requested")); });
-program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => applyLiveWorkspaceAction(options.session, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
-program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "revert-file", path: file }));
-program.command("accept").description("Accept one changed file by staging it in the host's Git index").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => applyLiveWorkspaceAction(options.session, { action: "accept-file", path: file }));
-program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => resolveLiveApproval(options.session, requestId, decision));
-program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => resolveLiveInput(options.session, requestId, answers));
-program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await HostControlClient.forSession(options.session).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
-program.command("grant").description("Grant a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as GrantableCapability, true); });
-program.command("revoke").description("Revoke a participant capability").argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (participant: string, capability: string, options: { session?: string }) => { if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability"); await updateParticipantCapability(options.session, participant, capability as GrantableCapability, false); });
+program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
+  const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
+  if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
+  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}\n  ${out.command(result.command)}`);
+});
+program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await control(options).request({ type: "interrupt" }); console.log(out.success("Interrupt requested")); });
+program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => workspaceAction(options, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
+program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "revert-file", path: file }));
+program.command("accept").description("Accept one changed file by staging it in the host's Git index").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "accept-file", path: file }));
+program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => {
+  if (!isApprovalDecision(decision)) throw new Error("Approval decision must be accept, decline, or cancel");
+  await control(options).request({ type: "approval.resolve", requestId: parseApprovalRequestId(requestId), decision });
+  console.log(out.success(`${out.label("Approval resolved")} ${out.muted(`request ${requestId}: ${decision}`)}`));
+});
+program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => {
+  const parsed = parseSlashCommand(`/answer ${requestId} ${answers}`);
+  if (!("command" in parsed)) throw new Error("error" in parsed ? parsed.error : "Answers must be a JSON object or cancel");
+  await control(options).request(parsed.command);
+  console.log(out.success(`${out.label("Input resolved")} ${out.muted(`request ${requestId}`)}`));
+});
+program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await control(options).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
+for (const grant of [true, false]) program.command(grant ? "grant" : "revoke").description(`${grant ? "Grant" : "Revoke"} a participant capability`).argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (query: string, capability: string, options: { session?: string }) => {
+  if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability");
+  const participant = await control(options).setRole(query, capability as GrantableCapability, grant);
+  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${participant.name}`));
+});
 program.command("export").description("Export a preserved room as a patch, branch, or commit").argument("<room-id>").option("--format <format>", "patch, branch, or commit", "patch").option("--output <path>").option("--branch <name>").action(async (roomId: string, options: { format: string; output?: string; branch?: string }) => { if (!["patch", "branch", "commit"].includes(options.format)) throw new Error("Invalid export format"); await exportRoom(roomId, options as { format: "patch" | "branch" | "commit"; output?: string; branch?: string }); });
 program.command("leave").description("Remove a preserved room workspace").argument("<room-id>").option("--force").action(cleanupRoomWorkspace);
 

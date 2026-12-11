@@ -1,0 +1,106 @@
+import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, usageTotals, type AgentInputAnswers, type ApprovalDecision, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { structuredAnswerCommand } from "./agent.js";
+import { err, out } from "./output.js";
+import type { RoomHost } from "./room/room-host.js";
+
+/**
+ * What a running host can do, for the one executor behind its IPC socket (the
+ * session subcommands, VS Code) and the slash commands typed on its stdin.
+ */
+export interface HostEngine {
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setParticipantCapabilities">;
+  status(): HostStatus;
+  /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
+  interrupt(): Promise<void>;
+  /** Fills a missing undo-turn id with the most recent turn. */
+  applyWorkspaceAction(action: Extract<HostCommand, { type: "workspace.action" }>["action"]): Promise<HostCommandResults["workspace.action"]>;
+  changeMode(mode: string): Promise<{ mode: string }>;
+  resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void>;
+  resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
+  reviewerInvite(rotate: boolean): { token: string; command: string };
+  end(): void;
+  openPullRequest(options: { title?: string; draft: boolean }): Promise<PullRequestResult>;
+}
+
+export function executeHostCommand<C extends HostCommand>(engine: HostEngine, command: C): Promise<HostCommandResult<C["type"]>>;
+export async function executeHostCommand(engine: HostEngine, command: HostCommand): Promise<HostCommandResults[HostCommandType]> {
+  switch (command.type) {
+    case "status": return engine.status();
+    case "prompt": engine.room.submitHostPrompt(command.text, { ...(command.model !== undefined ? { model: command.model } : {}), ...(command.effort !== undefined ? { effort: command.effort } : {}) }); return { queued: true };
+    case "interrupt": await engine.interrupt(); return { interrupted: true };
+    case "workspace.action": return engine.applyWorkspaceAction(command.action);
+    case "mode": return engine.changeMode(command.mode);
+    case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision); return { resolved: true };
+    case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
+    case "capabilities": engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]); return { updated: true };
+    case "role": {
+      const participants = engine.room.participants();
+      const named = participants.filter((candidate) => candidate.name === command.participant);
+      const match = participants.find((candidate) => candidate.id === command.participant) ?? named[0];
+      if (!match) throw new Error("Participant not found");
+      if (match.id !== command.participant && named.length > 1) throw new Error(`Several participants are named ${command.participant}; use the id from /participants`);
+      const capabilities = new Set<Capability>(match.capabilities);
+      if (command.grant) capabilities.add(command.capability); else capabilities.delete(command.capability);
+      engine.room.setParticipantCapabilities(match.id, [...capabilities]);
+      return { participant: { ...match, capabilities: [...capabilities] } };
+    }
+    case "usage": return engine.room.usageReport();
+    case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
+    case "reviewer-invite": return engine.reviewerInvite(Boolean(command.rotate));
+    case "pr": return engine.openPullRequest({ ...(command.title !== undefined ? { title: command.title } : {}), draft: command.draft !== false });
+    case "end": engine.end(); return { ending: true };
+    default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
+  }
+}
+
+/** How the terminal shows a slash command's result, when it is not the command's plain result. */
+export type SlashView = "participants" | "limit";
+export type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: string } | { error: string };
+
+/** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
+export function parseSlashCommand(text: string): SlashCommand {
+  if (text === "/interrupt" || text === "/stop") return { command: { type: "interrupt" } };
+  if (text === "/undo") return { command: { type: "workspace.action", action: { action: "undo-turn" } } };
+  if (text === "/end") return { command: { type: "end" } };
+  if (text === "/usage") return { command: { type: "usage" } };
+  if (text === "/participants") return { command: { type: "status" }, view: "participants" };
+  let match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
+  if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
+  if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
+  if ((match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text))) return { command: { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision } };
+  if (text.startsWith("/answer ")) {
+    try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+  }
+  if ((match = /^\/limit(?:\s+(\S+))?$/.exec(text))) return match[1] ? { command: { type: "limit", limit: match[1] } } : { command: { type: "usage" }, view: "limit" };
+  if ((match = /^\/pr(?:\s+([\s\S]+))?$/.exec(text))) return { command: { type: "pr", ...(match[1] ? { title: match[1] } : {}) } };
+  if ((match = /^\/(grant|revoke)\s+(\S+)\s+(viewer|prompter|reviewer)$/.exec(text))) return { command: { type: "role", participant: match[2] as string, capability: match[3] as GrantableCapability, grant: match[1] === "grant" } };
+  return { prompt: text };
+}
+
+/** Prints a usage table: one line per person, then the room total. */
+export function usageLines(report: UsageReport): string[] {
+  if (!report.usage.length) return ["No prompts have run yet."];
+  const width = Math.max(...report.usage.map((entry) => entry.name.length));
+  const lines = report.usage.map((entry) => `${entry.name.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
+  lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
+  if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
+  return lines;
+}
+
+export function pullRequestLines(result: PullRequestResult): string[] {
+  const size = `${result.files} ${result.files === 1 ? "file" : "files"}, +${result.additions} −${result.deletions}`;
+  if (result.url) return [`Opened a draft pull request (${size}): ${result.url}`];
+  return [`Pushed ${result.branch} (${size}) for a pull request into ${result.base}.`, ...(result.note ? [result.note] : []), ...(result.compareUrl ? [`Open it here: ${result.compareUrl}`] : [])];
+}
+
+/** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
+export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
+  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${participant.name}  [${participant.capabilities.join(", ")}]`);
+  const { promptLimit } = result as UsageReport;
+  if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
+  if (command.type === "usage") return usageLines(result as UsageReport);
+  if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
+  if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
+  // The room announces a new limit, which prints it here too.
+  return [];
+}

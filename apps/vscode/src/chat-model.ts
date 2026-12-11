@@ -1,5 +1,6 @@
 import { approvalOutcome, approvalText, approvalView, canCompactAgent, decisionTransition, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import type { AgentConfig, AgentEvent, AgentPlanItem, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import { createRoomView, historyTruncatedNotice, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
@@ -30,13 +31,10 @@ function expire(item: TimelineItem, reason: string): void {
 export class ChatModel {
   private connection: ConnectionState = "idle";
   private mode: "host" | "join" | undefined;
-  private roomId: string | undefined;
   private roomLabel: string | undefined;
-  private readonly participants = new Map<string, RoomParticipant>();
+  /** Who is here, usage and the limit, the agent's config and context, and what is running: the shared room reducer's view. */
+  private room: RoomView = createRoomView();
   private queue: QueuedPrompt[] = [];
-  private activePrompt: QueuedPrompt | undefined;
-  private agentConfig: AgentConfig | undefined;
-  private selfId: string | undefined;
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
   private readonly turnStartedAt = new Map<string, string>();
@@ -45,35 +43,13 @@ export class ChatModel {
   private undoTarget: { turnId: string | null; author?: string } | undefined;
   private readonly undoneTurnIds = new Set<string>();
   private readonly acceptedFiles = new Set<string>();
-  private usage: ParticipantUsage[] = [];
-  private promptLimit: number | null = null;
-  private activePromptStartedAt: number | undefined;
   private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
-  private context: { usedTokens: number; windowTokens: number } | undefined;
   private agentStatus: AgentStatusView | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
-    this.usage = [];
-    this.promptLimit = null;
-    this.activePromptStartedAt = undefined;
-    this.mode = mode;
-    this.roomId = undefined;
+    this.clear(mode);
     this.roomLabel = roomLabel;
-    this.participants.clear();
-    this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
-    this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
-    this.context = undefined;
-    this.agentStatus = undefined;
     this.timeline.splice(0);
     this.add("system", startingLine[mode]);
   }
@@ -90,39 +66,22 @@ export class ChatModel {
 
   stopped(message = "Room closed"): void {
     this.connection = "idle";
-    this.mode = undefined;
-    this.roomId = undefined;
-    this.roomLabel = undefined;
-    this.participants.clear();
-    this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
-    this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
-    this.context = undefined;
-    this.agentStatus = undefined;
+    this.clear();
     this.add("system", message);
   }
 
   reset(): void {
     this.connection = "idle";
-    this.usage = [];
-    this.promptLimit = null;
-    this.activePromptStartedAt = undefined;
-    this.mode = undefined;
-    this.roomId = undefined;
+    this.clear();
+    this.timeline.splice(0);
+  }
+
+  /** Forgets the room (not the timeline): a new one starts in `mode`, or none is open. */
+  private clear(mode?: "host" | "join"): void {
+    this.mode = mode;
     this.roomLabel = undefined;
-    this.participants.clear();
+    this.room = createRoomView(mode ? { localRole: mode === "host" ? "host" : "participant" } : {});
     this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
     this.reasoningItems.clear();
     this.turnStartedAt.clear();
     this.lastCompletedTurnId = undefined;
@@ -130,9 +89,7 @@ export class ChatModel {
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
     this.plan = undefined;
-    this.context = undefined;
     this.agentStatus = undefined;
-    this.timeline.splice(0);
   }
 
   fail(message: string): void {
@@ -150,79 +107,53 @@ export class ChatModel {
 
   /** While replaying history, the time the replayed message was first sent. */
   private clock: number | undefined;
-  /** The welcome's word on what is running, which the end of a history replay must agree with. */
-  private replayAuthority: { prompt: QueuedPrompt | undefined; startedAt: number | undefined } | undefined;
   private now(): number { return this.clock ?? Date.now(); }
   private nowIso(): string { return new Date(this.now()).toISOString(); }
 
   handle(message: RoomServerMessage): void {
-    switch (message.type) {
-      case "room.history":
-        if (message.truncated) this.add("system", "Earlier conversation not shown");
-        for (const entry of message.entries) {
-          this.clock = entry.at;
-          try { this.handle(entry.message); } finally { this.clock = undefined; }
-        }
-        if (message.done) this.settleReplay();
+    const { view, facts } = reduceRoom(this.room, message, Date.now());
+    this.room = view;
+    for (const fact of facts) {
+      // Replayed history runs at the times its messages were first sent, so durations come out right.
+      this.clock = fact.replayed ? fact.at : undefined;
+      try { this.applyFact(fact, message); } finally { this.clock = undefined; }
+    }
+  }
+
+  private applyFact(fact: RoomFact, message: RoomServerMessage): void {
+    switch (fact.kind) {
+      case "received": this.handleMessage(fact.message); break;
+      case "joined": this.replaceStartingLine(`Connected to room ${fact.roomCode}`); break;
+      case "historyTruncated": this.add("system", historyTruncatedNotice); break;
+      case "promptLimit": this.add("system", fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit)); break;
+      case "participantLeft": if (fact.lastConnection) this.add("system", `${fact.name} left`); break;
+      case "replaySettled":
+        // What the host said is running wins over a replayed turn that looks unfinished.
+        if (fact.activePrompt) this.addPrompt(fact.activePrompt);
+        for (const turnId of fact.abandonedTurnIds) this.turnStartedAt.delete(turnId);
+        // Only a welcome without history settles itself; its latest diff follows the running prompt.
+        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
         break;
+      case "participantJoined":
+        // One person on two connections (the CLI handing over to the extension) is not news.
+        if (fact.firstConnection && !this.removeTrailingLeftMessage(fact.participant.name)) this.add("system", `${fact.participant.name} joined`);
+        break;
+      case "agentConfigChanged":
+        // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
+        for (const warning of fact.newWarnings) this.upsert(`policy:${this.now()}:${Math.random()}`, "system", warning, undefined, "warning");
+        break;
+    }
+  }
+
+  private handleMessage(message: RoomServerMessage): void {
+    switch (message.type) {
       case "room.welcome":
         this.connection = "connected";
-        this.roomId = message.roomId;
-        this.selfId = message.selfId;
         this.roomLabel ??= message.roomId;
-        this.participants.clear();
-        for (const participant of message.participants) this.participants.set(participant.id, participant);
         this.queue = [...message.queue];
-        this.activePrompt = message.activePrompt ?? undefined;
-        this.setAgentConfig(message.agentConfig);
-        this.usage = message.usage ?? [];
-        this.promptLimit = message.promptLimit ?? null;
         // The host sends the current status again after the welcome and history.
         this.agentStatus = undefined;
-        this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
-        this.replayAuthority = message.history ? { prompt: message.activePrompt ?? undefined, startedAt: this.activePromptStartedAt } : undefined;
-        // With history, the prompt and diff arrive in order inside it.
-        if (message.activePrompt && !message.history) this.addPrompt(message.activePrompt);
-        if (message.latestDiff && !message.history) this.handleWorkspaceDiff(message.latestDiff);
-        this.replaceStartingLine(`Connected to room ${message.roomId}`);
-        if (this.promptLimit) this.add("system", `Each participant can run ${promptCount(this.promptLimit)} in this room`);
         break;
-      case "room.usage": {
-        const changed = message.promptLimit !== this.promptLimit;
-        this.usage = message.usage;
-        this.promptLimit = message.promptLimit;
-        if (changed) this.add("system", message.promptLimit ? `Prompt limit: ${promptCount(message.promptLimit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed");
-        break;
-      }
-      case "participant.joined": {
-        const alreadyPresent = [...this.participants.values()].some((participant) => this.sameParticipantName(participant.name, message.participant.name));
-        this.participants.set(message.participant.id, message.participant);
-        if (!alreadyPresent && !this.removeTrailingLeftMessage(message.participant.name)) {
-          this.add("system", `${message.participant.name} joined`);
-        }
-        break;
-      }
-      case "participant.left":
-        this.participants.delete(message.participantId);
-        if (![...this.participants.values()].some((participant) => this.sameParticipantName(participant.name, message.name))) {
-          this.add("system", `${message.name} left`);
-        }
-        break;
-      case "participant.capabilities": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, capabilities: [...message.capabilities] });
-        break;
-      }
-      case "participant.synced": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, synced: true });
-        break;
-      }
-      case "participant.syncing": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, synced: false });
-        break;
-      }
       case "prompt.queued":
         if (!this.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) this.queue.push(message.prompt);
         break;
@@ -243,12 +174,7 @@ export class ChatModel {
         break;
       case "prompt.started":
         this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
-        this.activePrompt = message.prompt;
-        this.activePromptStartedAt = this.now();
         this.addPrompt(message.prompt);
-        break;
-      case "agent.config":
-        this.setAgentConfig(message.config);
         break;
       case "agent.event":
         this.handleAgent(message.event);
@@ -270,22 +196,6 @@ export class ChatModel {
     }
   }
 
-  /**
-   * Replayed history can leave a turn looking unfinished (a prompt that failed
-   * to start, an agent that exited mid-turn). What the host said is running
-   * wins; the replay only supplies its start time and its place in the timeline.
-   */
-  private settleReplay(): void {
-    const authority = this.replayAuthority;
-    this.replayAuthority = undefined;
-    if (!authority) return;
-    const replayedStart = this.activePrompt?.promptId === authority.prompt?.promptId ? this.activePromptStartedAt : undefined;
-    this.activePrompt = authority.prompt;
-    this.activePromptStartedAt = authority.prompt ? replayedStart ?? authority.startedAt : undefined;
-    if (authority.prompt) this.addPrompt(authority.prompt);
-    else this.turnStartedAt.clear();
-  }
-
   private undoableTurnId(): string | undefined {
     if (this.undoTarget) return this.undoTarget.turnId ?? undefined;
     return this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) ? this.lastCompletedTurnId : undefined;
@@ -298,23 +208,27 @@ export class ChatModel {
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
   alertFor(message: RoomServerMessage, now = Date.now()): RoomAlert | undefined {
-    const self = this.selfId ? this.participants.get(this.selfId) : undefined;
+    const self = this.self();
     return roomAlert(message, {
-      selfId: this.selfId,
+      selfId: this.room.selfId,
       selfName: self?.name,
       canReview: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
-      activePrompt: this.activePrompt ?? null,
-      activeStartedAt: this.activePromptStartedAt,
+      activePrompt: this.room.activePrompt,
+      activeStartedAt: this.room.activePromptStartedAt,
     }, now);
   }
 
+  private self(): RoomParticipant | undefined {
+    return this.room.participants.find((participant) => participant.id === this.room.selfId);
+  }
+
   private usageBadge(selfName: string | undefined, totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
-    const self = selfName ? [...this.participants.values()].find((participant) => participant.name.toLocaleLowerCase() === selfName) : undefined;
-    const limited = this.promptLimit && this.mode !== "host" && !self?.capabilities.includes("reviewer");
-    if (limited && this.promptLimit) {
-      const used = this.usage.find((entry) => entry.name.toLocaleLowerCase() === selfName)?.prompts ?? 0;
-      const left = Math.max(0, this.promptLimit - used);
-      return { text: `${used}/${this.promptLimit}`, title: `You've used ${used} of your ${promptCount(this.promptLimit)} in this room; ${left} left.`, ...(left <= Math.max(1, Math.floor(this.promptLimit / 5)) ? { warn: true } : {}) };
+    const { promptLimit, participants, usage } = this.room;
+    const self = selfName ? participants.find((participant) => participant.name.toLocaleLowerCase() === selfName) : undefined;
+    if (promptLimit && this.mode !== "host" && !self?.capabilities.includes("reviewer")) {
+      const used = usage.find((entry) => entry.name.toLocaleLowerCase() === selfName)?.prompts ?? 0;
+      const left = Math.max(0, promptLimit - used);
+      return { text: `${used}/${promptLimit}`, title: `You've used ${used} of your ${promptCount(promptLimit)} in this room; ${left} left.`, ...(left <= Math.max(1, Math.floor(promptLimit / 5)) ? { warn: true } : {}) };
     }
     if (!totals.prompts) return undefined;
     return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
@@ -322,9 +236,10 @@ export class ChatModel {
 
   snapshot(): ChatSnapshot {
     const byName = new Map<string, ParticipantView>();
-    const selfName = this.selfId ? this.participants.get(this.selfId)?.name.toLocaleLowerCase() : undefined;
-    const usageByName = new Map(this.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
-    for (const participant of this.participants.values()) {
+    const { room } = this, self = this.self();
+    const selfName = self?.name.toLocaleLowerCase();
+    const usageByName = new Map(room.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
+    for (const participant of room.participants) {
       const key = participant.name.toLocaleLowerCase();
       const current = byName.get(key);
       const usage = usageByName.get(key);
@@ -337,27 +252,27 @@ export class ChatModel {
         canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
         canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
         ...(key === selfName ? { self: true } : {}),
-        ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
+        ...(usage ? { usage: describeUsage(usage, host ? null : room.promptLimit) } : {}),
       });
     }
-    const totals = usageTotals(this.usage);
+    const totals = usageTotals(room.usage);
     const usageBadge = this.usageBadge(selfName, totals);
     const plan = this.planView();
     const undoable = this.turnStartedAt.size === 0 ? this.undoableTurnId() : undefined;
-    const canManageQueue = this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter"));
-    const context = this.context ? { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } : undefined;
+    const canManageQueue = this.mode === "host" || Boolean(self?.capabilities.includes("prompter"));
+    const context = room.context ? { ...room.context, percentUsed: Math.min(100, Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) } : undefined;
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
-      ...(this.roomId ? { roomId: this.roomId } : {}),
+      ...(room.roomId ? { roomId: room.roomId } : {}),
       ...(this.roomLabel ? { roomLabel: this.roomLabel } : {}),
       participants: [...byName.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name)),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
-      ...(this.promptLimit ? { promptLimit: this.promptLimit } : {}),
+      ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
       ...(usageBadge ? { usageBadge } : {}),
-      queue: this.queue.map((prompt) => promptView(prompt, this.selfId)),
-      ...(this.activePrompt ? { activePrompt: promptView(this.activePrompt, this.selfId) } : {}),
-      ...(this.agentConfig ? { agentConfig: this.cloneAgentConfig(this.agentConfig) } : {}),
+      queue: this.queue.map((prompt) => promptView(prompt, room.selfId)),
+      ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),
+      ...(room.agentConfig ? { agentConfig: this.cloneAgentConfig(room.agentConfig) } : {}),
       activeTurnIds: [...this.turnStartedAt.keys()],
       timeline: this.timeline.map((item) => ({
         ...item,
@@ -365,9 +280,9 @@ export class ChatModel {
         ...(item.input ? { input: { ...item.input, questions: item.input.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })), ...(item.input.answers ? { answers: { ...item.input.answers } } : {}) } } : {}),
         ...(item.changes ? { changes: { ...item.changes, files: item.changes.files.map((file) => ({ ...file })) } } : {}),
       })),
-      canApprove: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("reviewer")),
+      canApprove: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
       canManageQueue,
-      canCompact: canCompactAgent(this.agentConfig) && canManageQueue,
+      canCompact: canCompactAgent(room.agentConfig) && canManageQueue,
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...this.undoneTurnIds],
@@ -398,19 +313,6 @@ export class ChatModel {
     };
   }
 
-  /**
-   * The snapshot's agentConfig carries the policy statement, which the view
-   * shows under room info, and its warnings as a lasting notice. A warning
-   * also goes into the conversation once, when it first appears.
-   */
-  private setAgentConfig(config: AgentConfig | undefined): void {
-    const known = new Set(this.agentConfig?.policy?.warnings ?? []);
-    this.agentConfig = config;
-    for (const warning of config?.policy?.warnings ?? []) {
-      if (!known.has(warning)) this.upsert(`policy:${this.now()}:${Math.random()}`, "system", warning, undefined, "warning");
-    }
-  }
-
   /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
   private replaceStartingLine(text: string): void {
     const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
@@ -423,14 +325,10 @@ export class ChatModel {
     this.add("error", message);
   }
 
-  private sameParticipantName(left: string, right: string): boolean {
-    return left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
-  }
-
   private removeTrailingLeftMessage(name: string): boolean {
     const last = this.timeline.at(-1);
     const suffix = " left";
-    if (last?.kind !== "system" || !last.text.endsWith(suffix) || !this.sameParticipantName(last.text.slice(0, -suffix.length), name)) return false;
+    if (last?.kind !== "system" || !last.text.endsWith(suffix) || !sameParticipantName(last.text.slice(0, -suffix.length), name)) return false;
     this.timeline.pop();
     return true;
   }
@@ -498,7 +396,7 @@ export class ChatModel {
   }
 
   private handleAgent(event: AgentEvent): void {
-    const agentName = this.agentConfig?.displayName ?? "Agent";
+    const agentName = this.room.agentConfig?.displayName ?? "Agent";
     if (decisionTransition(event)?.closeAll) this.expireOpenDecisions(event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended");
     switch (event.type) {
       case "agent.reasoning.delta":
@@ -512,9 +410,6 @@ export class ChatModel {
         break;
       case "agent.message.completed":
         this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
-        break;
-      case "context.usage":
-        if (event.windowTokens > 0) this.context = { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens };
         break;
       case "plan.updated":
         this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
@@ -565,7 +460,7 @@ export class ChatModel {
         break;
       }
       case "approval.requested": {
-        const view = approvalView(event, this.agentConfig?.displayName || "the agent");
+        const view = approvalView(event, this.room.agentConfig?.displayName || "the agent");
         this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view);
         break;
       }
@@ -597,7 +492,6 @@ export class ChatModel {
         this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
         break;
       case "turn.completed":
-        this.activePrompt = undefined;
         this.agentStatus = undefined;
         this.lastCompletedTurnId = event.turnId;
         for (const reasoning of this.reasoningItems.values()) {
@@ -636,10 +530,8 @@ export class ChatModel {
         break;
       case "agent.exited":
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
-        // An agent that dies mid-turn never completes it; the host drops the prompt, so stop showing it as running.
-        this.activePrompt = undefined;
+        // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does), so stop showing it as running.
         this.agentStatus = undefined;
-        this.activePromptStartedAt = undefined;
         for (const turnId of [...this.turnStartedAt.keys()]) {
           for (const reasoning of this.reasoningItems.values()) {
             if (reasoning.turnId === turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "./index.js";
-import { usageReportSchema } from "./usage.js";
 
 /**
  * What a participant checks before handling a message from the host, and the
@@ -58,6 +57,11 @@ const agentConfig = z.looseObject({
   capabilities: z.looseObject({}),
 });
 const diff = z.looseObject({ revision: text, text, files: z.array(z.looseObject({})).optional() });
+/** What a host's `usage` and `limit` commands reply (`UsageReport` in usage.ts, kept zod-free for the browser reducer). */
+export const usageReportSchema = z.object({
+  usage: z.array(z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: z.number().exactOptional() })),
+  promptLimit: z.number().nullable(),
+});
 const usage = z.array(usageReportSchema.shape.usage.element.loose());
 const collabEvent = z.looseObject({ id: text, kind: text, payload: text });
 const participantId = { participantId: text };

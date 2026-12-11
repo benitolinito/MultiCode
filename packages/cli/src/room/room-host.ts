@@ -255,6 +255,11 @@ export class RoomHost {
     return this.promptRecords.map((record) => ({ ...record, ...(record.author ? { author: { ...record.author } } : {}) }));
   }
 
+  /** Tells the room the host is stopping the turn, as a participant's stop does; there is nothing to announce between turns. */
+  noteHostInterrupt(): void {
+    if (this.activePrompt) this.broadcast({ type: "agent.interrupt.requested", participantId: this.host.id, name: this.host.name });
+  }
+
   setPromptLimit(limit: number | null): void {
     this.promptLimit = normalizeLimit(limit);
     this.broadcastUsage();

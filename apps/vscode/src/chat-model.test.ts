@@ -35,6 +35,21 @@ describe("ChatModel", () => {
     expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
   });
 
+  it("times a replayed command from its history entries, not from when the replay arrived", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), epoch: "epoch-1", history: true } as RoomServerMessage);
+    const at = Date.parse("2026-12-09T10:00:00.000Z");
+    const event = (seq: number, offset: number, value: object) => ({ seq, at: at + offset, message: { type: "agent.event", event: value } as RoomServerMessage });
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+      event(1, 0, { type: "turn.started", threadId: "t", turnId: "turn" }),
+      event(2, 2_000, { type: "command.started", threadId: "t", turnId: "turn", itemId: "c", command: "npm test" }),
+      event(3, 3_500, { type: "command.exited", threadId: "t", turnId: "turn", itemId: "c", exitCode: 0, output: "ok" }),
+    ] });
+    const command = model.snapshot().timeline.find((item) => item.kind === "command");
+    expect(command).toMatchObject({ timestamp: new Date(at + 2_000).toISOString(), startedAt: new Date(at).toISOString(), finishedAt: new Date(at + 3_500).toISOString(), durationMs: 1_500 });
+  });
+
   it("trusts the welcome over a replayed turn that never finished", () => {
     const model = new ChatModel();
     model.start("join");

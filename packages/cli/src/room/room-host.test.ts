@@ -277,6 +277,22 @@ describe("RoomHost over the relay", () => {
     ]);
   });
 
+  it("announces a host interrupt to the room only while a prompt is active", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace");
+    room.noteHostInterrupt();
+    room.submitHostPrompt("Fix the parser");
+    await grace.next("prompt.started");
+    room.noteHostInterrupt();
+    expect(await grace.next("agent.interrupt.requested")).toMatchObject({ participantId: "host", name: "Ada" });
+    room.publishAgentEvent({ type: "turn.completed", threadId: "th", turnId: "t1", status: "interrupted" });
+    await grace.next("agent.event", (message) => message.event.type === "turn.completed");
+    room.noteHostInterrupt();
+    room.submitHostPrompt("Marker");
+    await grace.next("prompt.started");
+    expect(grace.messages.filter((message) => message.type === "agent.interrupt.requested")).toEqual([]);
+  });
+
   it("runs the room on the host: queue, roles, stop, workspace actions, and settings", async () => {
     const { room, calls, finishTurn, join } = await setUp();
     const grace = await join("Grace");

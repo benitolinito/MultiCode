@@ -2,7 +2,8 @@ import React from "react";
 import { Box, Text } from "ink";
 import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { roleName, type TranscriptItem } from "../session-model.js";
+import { roleName } from "@multicode/protocol/room-reducer";
+import type { TranscriptItem } from "../session-model.js";
 import { PlanList } from "./live.js";
 import { colorFor, formatDuration, outputPreview, truncate } from "./text.js";
 

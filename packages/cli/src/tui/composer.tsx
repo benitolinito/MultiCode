@@ -74,17 +74,18 @@ export function Suggestions({ commands, selected }: { commands: SlashCommand[]; 
 
 export function StatusLine({ state, notice, width }: { state: SessionState; notice?: string | undefined; width: number }): React.JSX.Element {
   const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], ended: ["gray", "ended"] }[state.connection] as [string, string];
-  const agent = state.agent ? [state.agent.displayName, state.billing, state.agent.model, state.agent.effort ? `${state.agent.effort} effort` : undefined, state.agent.permissionMode ? `${state.agent.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
-  const people = state.participants.length ? `${state.participants.length} in room` : "";
+  const { room } = state, config = room.agentConfig;
+  const agent = config ? [config.displayName, state.billing, config.model, config.effort ? `${config.effort} effort` : undefined, config.permissionMode ? `${config.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
+  const people = room.participants.length ? `${room.participants.length} in room` : "";
   const mine = ownUsage(state);
-  const totals = usageTotals(state.usage);
+  const totals = usageTotals(room.usage);
   // The host sees what the room has cost; a limited participant sees how many prompts they have left.
-  const spend = state.role === "host"
+  const spend = room.localRole === "host"
     ? (totals.costUsd !== undefined ? formatCost(totals.costUsd) : totals.tokens ? `${formatTokens(totals.tokens)} tokens` : "")
-    : state.promptLimit ? `${mine?.prompts ?? 0}/${state.promptLimit} prompts` : "";
-  const right = [spend, people, state.roomCode].filter(Boolean).join(" · ");
+    : room.promptLimit ? `${mine?.prompts ?? 0}/${room.promptLimit} prompts` : "";
+  const right = [spend, people, room.roomCode].filter(Boolean).join(" · ");
   // As in Claude Code: say nothing until the context is getting full.
-  const contextLeft = state.context ? Math.max(0, 100 - Math.round((state.context.usedTokens / state.context.windowTokens) * 100)) : undefined;
+  const contextLeft = room.context ? Math.max(0, 100 - Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) : undefined;
   // A lasting notice while the agent's sandbox is weaker than usual (the statement itself is in the transcript).
   const policyWarning = policyNotice(state);
   return (
@@ -93,7 +94,7 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
         <Text wrap="truncate-end"><Text color={connection[0]}>●</Text> <Text dimColor>{connection[1]}{agent ? ` · ${agent}` : ""}</Text></Text>
         <Text dimColor>{right}</Text>
       </Box>
-      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(state.agent) ? " · /compact to free space" : ""}</Text> : null}
+      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(config) ? " · /compact to free space" : ""}</Text> : null}
       {policyWarning ? <Text color="yellow" wrap="truncate-end">⚠ {policyWarning}</Text> : null}
       {notice ? <Text color="yellow">{notice}</Text> : null}
     </Box>
@@ -108,7 +109,7 @@ export function QueueTray({ state, width }: { state: SessionState; width: number
       {state.queue.slice(0, 3).map((prompt, index) => (
         <Text key={prompt.promptId} wrap="truncate-end">
           <Text dimColor>  {index + 1}. </Text>
-          <Text color={colorFor(prompt.participantName)}>{prompt.participantId === state.selfId ? "You" : prompt.participantName}</Text>
+          <Text color={colorFor(prompt.participantName)}>{prompt.participantId === state.room.selfId ? "You" : prompt.participantName}</Text>
           <Text dimColor>  {truncate(prompt.text.replace(/\s+/g, " "), width - prompt.participantName.length - 10)}</Text>
         </Text>
       ))}

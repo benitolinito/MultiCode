@@ -40,9 +40,9 @@ describe.each(captures.map((entry) => [entry.label, entry] as const))("wire capt
 
   it.each(["Bob", "Grace", "Carol"])("%s sees the room as it was", (who) => {
     const state = fold(label, who);
-    expect(state.role).toBe("participant");
-    expect(state.selfId).toBeTruthy();
-    expect(state.roomCode).toBeTruthy();
+    expect(state.room.localRole).toBe("participant");
+    expect(state.room.selfId).toBeTruthy();
+    expect(state.room.roomCode).toBeTruthy();
     // The say turn, once: live for Bob and Grace, replayed from history for Carol.
     expect(texts(state, "prompt").filter((text) => text === say)).toHaveLength(1);
     expect(texts(state, "message").filter((text) => text === reply)).toHaveLength(1);
@@ -60,8 +60,8 @@ describe.each(captures.map((entry) => [entry.label, entry] as const))("wire capt
     const bob = fold(label, "Bob");
     expect(texts(bob, "log").some((text) => /reviewer role/.test(text))).toBe(true);
     expect(texts(bob, "log").some((text) => /limit of 1 prompt/.test(text))).toBe(true);
-    expect(bob.promptLimit).toBe(1);
-    expect(bob.usage.find((entry) => entry.name === "Bob")?.prompts).toBeGreaterThan(0);
+    expect(bob.room.promptLimit).toBe(1);
+    expect(bob.room.usage.find((entry) => entry.name === "Bob")?.prompts).toBeGreaterThan(0);
   });
 
   it.runIf(features.includes("pause-resume"))("carries on after the host's pause and resume, without replaying what was seen", () => {

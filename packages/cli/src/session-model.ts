@@ -2,10 +2,8 @@ import {
   approvalOutcome,
   approvalView,
   canCompactAgent,
-  canonicalRoomCode,
   decisionTransition,
   describeAgentPolicy,
-  promptCount,
   reasoningHeadline,
   type AgentConfig,
   type AgentEvent,
@@ -19,6 +17,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
+import { historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { workspaceActionSummary } from "./output.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
@@ -63,22 +62,15 @@ export interface PendingQuestion { requestId: string; questions: AgentQuestion[]
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
-  role?: "host" | "participant";
-  selfId?: string;
-  roomCode?: string;
-  participants: RoomParticipant[];
-  agent?: AgentConfig;
+  /** Who this is, who else is here, usage and the limit, and the agent's config and context: the shared room reducer's view. */
+  room: RoomView;
   queue: QueuedPrompt[];
   activePrompt: QueuedPrompt | null;
   turnStartedAt?: number;
-  /** The welcome's word on what is running, which the end of a history replay must agree with. */
-  replayAuthority?: { activePrompt: QueuedPrompt | null; turnStartedAt?: number };
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
   /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
   plan?: AgentPlanItem[];
-  /** How full the agent's context window was after the last turn. */
-  context?: { usedTokens: number; windowTokens: number };
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   tools: RunningTool[];
@@ -88,8 +80,6 @@ export interface SessionState {
   invite?: { token: string; command: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
-  usage: ParticipantUsage[];
-  promptLimit: number | null;
 }
 
 export interface SlashCommand { name: string; args?: string; description: string; hostOnly?: boolean }
@@ -116,8 +106,8 @@ export const slashCommands: SlashCommand[] = [
  * hold (such as Codex running without MultiCode's read sandbox). Undefined
  * when there are none, or when the host predates the policy statement.
  */
-export function policyNotice(state: Pick<SessionState, "agent">): string | undefined {
-  const warnings = state.agent?.policy?.warnings ?? [];
+export function policyNotice(state: Pick<SessionState, "room">): string | undefined {
+  const warnings = state.room.agentConfig?.policy?.warnings ?? [];
   return warnings.length ? warnings.join(" · ") : undefined;
 }
 
@@ -125,10 +115,8 @@ export function policyNotice(state: Pick<SessionState, "agent">): string | undef
  * Transcript lines for a new agent config: its warnings when they are new,
  * and the policy statement when it changed (the room opened, or the mode did).
  */
-function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined): NewItem[] {
+function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined, warnings = next ? newPolicyWarnings(previous, next) : []): NewItem[] {
   if (!next?.policy) return [];
-  const known = new Set(previous?.policy?.warnings ?? []);
-  const warnings = (next.policy.warnings ?? []).filter((warning) => !known.has(warning));
   const statement = describeAgentPolicy(next.policy, next.displayName);
   const before = previous?.policy ? describeAgentPolicy(previous.policy, previous.displayName) : [];
   const changed = statement.join("\n") !== before.join("\n");
@@ -138,17 +126,17 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
   ];
 }
 
-export function availableCommands(state: Pick<SessionState, "role" | "agent">): SlashCommand[] {
+export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
-    if (command.hostOnly && state.role !== "host") return false;
-    if (command.name === "/mode" && !state.agent?.permissionMode) return false;
-    if (command.name === "/compact" && !canCompactAgent(state.agent)) return false;
+    if (command.hostOnly && room.localRole !== "host") return false;
+    if (command.name === "/mode" && !room.agentConfig?.permissionMode) return false;
+    if (command.name === "/compact" && !canCompactAgent(room.agentConfig)) return false;
     return true;
   });
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, participants: [], queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting", usage: [], promptLimit: null };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -161,12 +149,12 @@ export function append(state: SessionState, ...items: NewItem[]): SessionState {
   return { ...state, transcript: [...state.transcript, ...added], nextId };
 }
 
-export function self(state: SessionState): RoomParticipant | undefined {
-  return state.participants.find((participant) => participant.id === state.selfId);
+export function self({ room }: Pick<SessionState, "room">): RoomParticipant | undefined {
+  return room.participants.find((participant) => participant.id === room.selfId);
 }
 
-export function can(state: SessionState, capability: "prompter" | "reviewer"): boolean {
-  if (state.role === "host") return true;
+export function can(state: Pick<SessionState, "room">, capability: "prompter" | "reviewer"): boolean {
+  if (state.room.localRole === "host") return true;
   const capabilities = self(state)?.capabilities ?? [];
   return capabilities.includes(capability) || capabilities.includes("host");
 }
@@ -190,77 +178,67 @@ export function applyLogLine(state: SessionState, raw: string): SessionState {
 export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now()): SessionState {
   switch (event.kind) {
     case "hosting":
-      return append({
-        ...state,
-        role: "host",
-        selfId: event.self.id,
-        roomCode: event.roomCode,
-        participants: [event.self, ...state.participants.filter((participant) => participant.id !== event.self.id)],
-        ...(event.agentConfig ? { agent: event.agentConfig } : {}),
-        connection: "connected",
-      }, { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` }, ...policyItems(state.agent, event.agentConfig));
+      return append(
+        { ...state, room: hostingView(state.room, event), connection: "connected" },
+        { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` },
+        ...policyItems(state.room.agentConfig, event.agentConfig),
+      );
     case "invite": {
       const invite = { token: event.token, command: event.command, ...(event.localOnly ? { localOnly: true } : {}) };
       return append({ ...state, invite }, { kind: "invite", ...invite });
     }
-    case "room":
+    case "room": {
       // Prompts, names, questions, and diffs come from other people; Ink passes OSC sequences through.
-      return applyRoomMessage(state, sanitizeTerminalValue(event.message), now);
+      const { view, facts } = reduceRoom(state.room, sanitizeTerminalValue(event.message), now);
+      let next = view === state.room ? state : { ...state, room: view };
+      for (const fact of facts) next = applyFact(next, fact);
+      return next;
+    }
   }
 }
 
-function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
-  switch (message.type) {
-    case "room.history": {
-      // Replay at the times the messages were first sent, so durations come out right.
-      let next = message.truncated ? append(state, { kind: "event", tone: "muted", text: "Earlier conversation not shown" }) : state;
-      for (const entry of message.entries) next = applyRoomMessage(next, entry.message, entry.at);
-      if (!message.done || !next.replayAuthority) return next;
-      // A replayed turn can look unfinished (a prompt that failed to start); what the host said is running wins.
-      const { replayAuthority: authority, ...settled } = next;
-      const sameTurn = settled.activePrompt?.promptId === authority.activePrompt?.promptId;
-      const turnStartedAt = authority.activePrompt ? (sameTurn ? settled.turnStartedAt : undefined) ?? authority.turnStartedAt : undefined;
-      const { turnStartedAt: _replayed, ...rest } = settled;
-      return { ...rest, activePrompt: authority.activePrompt, ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) };
-    }
-    case "room.welcome": {
-      const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
-      const others = message.participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name);
+/** One fact from the room reducer, as transcript lines; the types no reducer family owns yet go through applyRoomMessage. */
+function applyFact(state: SessionState, fact: RoomFact): SessionState {
+  switch (fact.kind) {
+    case "received":
+      // Replayed history runs at the times the messages were first sent, so durations come out right.
+      return applyRoomMessage(state, fact.message, fact.at);
+    case "joined": {
       // The host sends the current status again after the welcome and history.
       const { status: _status, ...rest } = state;
-      const next: SessionState = {
-        ...rest,
-        role: "participant",
-        selfId: message.selfId,
-        roomCode,
-        participants: message.participants,
-        queue: message.queue,
-        activePrompt: message.activePrompt,
-        ...(message.activePrompt ? { turnStartedAt: now } : {}),
-        ...(message.agentConfig ? { agent: message.agentConfig } : {}),
-        usage: message.usage ?? [],
-        promptLimit: message.promptLimit ?? null,
-        connection: "connected",
-        ...(message.history ? { replayAuthority: { activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) } } : {}),
-      };
-      const items: NewItem[] = [{ kind: "log", level: "success", text: `Joined room ${roomCode}${others.length ? ` with ${others.join(", ")}` : ""}` }];
-      items.push(...policyItems(state.agent, message.agentConfig));
-      if (message.promptLimit) items.push({ kind: "event", tone: "muted", text: `Each participant can run ${promptCount(message.promptLimit)} in this room` });
-      // With history, the running prompt arrives in order inside it.
-      if (message.activePrompt && !message.history) items.push({ kind: "prompt", author: message.activePrompt.participantName, self: false, text: message.activePrompt.text });
-      return append(next, ...items);
+      return append({ ...rest, connection: "connected" }, { kind: "log", level: "success", text: `Joined room ${fact.roomCode}${fact.others.length ? ` with ${fact.others.join(", ")}` : ""}` });
     }
-    case "participant.joined": {
-      const participants = [...state.participants.filter((participant) => participant.id !== message.participant.id), message.participant];
-      return append({ ...state, participants }, { kind: "event", tone: "muted", text: `${message.participant.name} joined${roleSuffix(message.participant)}` });
+    case "historyTruncated":
+      return append(state, { kind: "event", tone: "muted", text: historyTruncatedNotice });
+    case "replaySettled": {
+      // What the host said is running wins over a replayed turn that looks unfinished.
+      const { turnStartedAt: _replayed, ...rest } = state;
+      const startedAt = fact.activePrompt ? state.room.activePromptStartedAt : undefined;
+      const next = { ...rest, activePrompt: fact.activePrompt, ...(startedAt !== undefined ? { turnStartedAt: startedAt } : {}) };
+      // A truncated replay can lose the running prompt's start; a reconnect has already shown it.
+      return fact.activePrompt && !fact.promptShown ? append(next, promptItem(state, fact.activePrompt)) : next;
     }
-    case "participant.left":
-      return append({ ...state, participants: state.participants.filter((participant) => participant.id !== message.participantId) }, { kind: "event", tone: "muted", text: `${message.name} left` });
-    case "participant.capabilities": {
-      const participants = state.participants.map((participant) => participant.id === message.participantId ? { ...participant, capabilities: message.capabilities } : participant);
-      const changed = participants.find((participant) => participant.id === message.participantId);
-      return changed ? append({ ...state, participants }, { kind: "event", tone: "muted", text: `${changed.id === state.selfId ? "You are" : `${changed.name} is`} now ${roleName(changed)}` }) : { ...state, participants };
-    }
+    case "promptLimit":
+      return append(state, { kind: "event", tone: "muted", text: fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit) });
+    case "participantJoined":
+      return append(state, { kind: "event", tone: "muted", text: `${fact.participant.name} joined as ${roleName(fact.participant).replace(/^(the|a) /, "")}` });
+    case "participantLeft":
+      return append(state, { kind: "event", tone: "muted", text: `${fact.name} left` });
+    case "roleChanged":
+      return append(state, { kind: "event", tone: "muted", text: `${fact.self ? "You are" : `${fact.participant.name} is`} now ${roleName(fact.participant)}` });
+    case "agentModeChanged":
+      return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${fact.to}` });
+    case "agentConfigChanged":
+      return append(state, ...policyItems(fact.previous, fact.config, fact.newWarnings));
+  }
+}
+
+const promptItem = (state: SessionState, prompt: QueuedPrompt, steered?: true): NewItem => ({ kind: "prompt", author: prompt.participantName, self: prompt.participantId === state.room.selfId, text: prompt.text, ...(steered ? { steered } : {}) });
+
+function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
+  switch (message.type) {
+    case "room.welcome":
+      return { ...state, queue: message.queue, activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) };
     case "prompt.queued":
       if (state.activePrompt?.promptId === message.prompt.promptId || state.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) return state;
       return { ...state, queue: [...state.queue, message.prompt] };
@@ -269,37 +247,17 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
     case "prompt.removed":
       return { ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.promptId) };
     case "prompt.steered":
-      return append(
-        { ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) },
-        { kind: "prompt", author: message.prompt.participantName, self: message.prompt.participantId === state.selfId, text: message.prompt.text, steered: true },
-      );
+      return append({ ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) }, promptItem(state, message.prompt, true));
     case "prompt.started":
-      return append(
-        { ...state, activePrompt: message.prompt, turnStartedAt: now, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) },
-        { kind: "prompt", author: message.prompt.participantName, self: message.prompt.participantId === state.selfId, text: message.prompt.text },
-      );
-    case "agent.config": {
-      const previous = state.agent?.permissionMode;
-      const modeChanged = previous && message.config.permissionMode && previous !== message.config.permissionMode;
-      return append(
-        { ...state, agent: message.config },
-        ...(modeChanged ? [{ kind: "event", tone: "muted", text: `Approval mode is now ${message.config.permissionMode}` } as const] : []),
-        ...policyItems(state.agent, message.config),
-      );
-    }
+      return append({ ...state, activePrompt: message.prompt, turnStartedAt: now, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) }, promptItem(state, message.prompt));
     case "agent.interrupt.requested":
-      return append(state, { kind: "event", tone: "warning", text: `${message.participantId === state.selfId ? "You" : message.name} stopped the turn` });
+      return append(state, { kind: "event", tone: "warning", text: `${message.participantId === state.room.selfId ? "You" : message.name} stopped the turn` });
     case "agent.event":
       return applyAgentEvent(state, message.event, now);
     case "workspace.diff":
       return appendDiff(state, message.diff.files, message.diff.text, message.diff.additions, message.diff.deletions);
     case "room.error":
       return append(state, { kind: "log", level: "error", text: message.message });
-    case "room.usage": {
-      const next = { ...state, usage: message.usage, promptLimit: message.promptLimit };
-      if (message.promptLimit === state.promptLimit) return next;
-      return append(next, { kind: "event", tone: "muted", text: message.promptLimit ? `Prompt limit: ${promptCount(message.promptLimit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed" });
-    }
     default:
       return state;
   }
@@ -335,8 +293,6 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const durationMs = same ? now - same.startedAt : undefined;
       return append(next, { kind: "thinking", text, ...(headline ? { headline } : {}), ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}) });
     }
-    case "context.usage":
-      return event.windowTokens > 0 ? { ...state, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : state;
     case "plan.updated":
       return { ...state, plan: event.items.map((item) => ({ ...item })) };
     case "command.started":
@@ -351,7 +307,7 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     case "tool.completed":
       return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
     case "approval.requested": {
-      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, permissions: _permissions, actorName: _actorName, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
+      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, permissions: _permissions, actorName: _actorName, ...view } = approvalView(event, state.room.agentConfig?.displayName ?? "The agent");
       const approval: PendingApproval = { ...view, title: heading, ...(truncated ? { truncated: true as const, ...(omittedBytes ? { omittedBytes } : {}) } : {}) };
       return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
     }
@@ -386,7 +342,7 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     }
     case "agent.exited": {
       const { status: _status, ...running } = state;
-      const settled = expireOpenDecisions(running, event), agentName = state.agent?.displayName ?? "The agent";
+      const settled = expireOpenDecisions(running, event), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (event.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
     }
@@ -475,17 +431,6 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-export function roleName(participant: RoomParticipant): string {
-  if (participant.host || participant.capabilities.includes("host")) return "the host";
-  if (participant.capabilities.includes("reviewer")) return "a reviewer";
-  if (participant.capabilities.includes("prompter")) return "a prompter";
-  return "a viewer";
-}
-
-function roleSuffix(participant: RoomParticipant): string {
-  return ` as ${roleName(participant).replace(/^(the|a) /, "")}`;
-}
-
 /** The newest finished thought, to show in full. */
 export function latestThinking(state: Pick<SessionState, "transcript">): Extract<TranscriptItem, { kind: "thinking" }> | undefined {
   for (let index = state.transcript.length - 1; index >= 0; index -= 1) {
@@ -496,7 +441,7 @@ export function latestThinking(state: Pick<SessionState, "transcript">): Extract
 }
 
 /** This person's usage, for the status line. */
-export function ownUsage(state: Pick<SessionState, "usage" | "participants" | "selfId">): ParticipantUsage | undefined {
-  const name = state.participants.find((participant) => participant.id === state.selfId)?.name;
-  return name ? state.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()) : undefined;
+export function ownUsage(state: Pick<SessionState, "room">): ParticipantUsage | undefined {
+  const name = self(state)?.name;
+  return name ? state.room.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()) : undefined;
 }

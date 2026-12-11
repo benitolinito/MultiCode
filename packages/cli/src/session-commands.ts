@@ -1,12 +1,10 @@
 import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { HostControlClient, sessionEndpoint } from "@multicode/session-core";
-import { parseApprovalRequestId, type AgentInputAnswers, type GrantableCapability } from "@multicode/protocol";
+import { sessionEndpoint } from "@multicode/session-core";
 // The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
 import { RelayServer, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
-import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";
-import { err, out, workspaceActionSummary } from "./output.js";
+import { err, out } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
 
 export async function serveRelay(options: { host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string; trustProxy?: string }): Promise<void> {
@@ -47,37 +45,6 @@ export async function cleanupRoomWorkspace(roomId: string, options: { force?: bo
       throw participantError;
     }
   }
-}
-
-export async function showSessionStatus(roomId?: string): Promise<void> {
-  const status = await HostControlClient.forSession(roomId).request({ type: "status" });
-  console.log(`${out.label("Room")} ${out.value(status.roomId)} ${out.muted(status.mode)}`);
-  console.log(`${out.label("Workspace")} ${status.workspacePath}`);
-  console.log(`${out.label("Relay")} ${status.relayConnected === false ? err.error("reconnecting") : out.success("connected")}`);
-  console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
-}
-
-export async function resolveLiveApproval(roomId: string | undefined, requestId: string, decision: string): Promise<void> {
-  if (!isApprovalDecision(decision)) throw new Error("Approval decision must be accept, decline, or cancel");
-  const parsedRequestId = parseApprovalRequestId(requestId);
-  await HostControlClient.forSession(roomId).request({ type: "approval.resolve", requestId: parsedRequestId, decision });
-  console.log(out.success(`${out.label("Approval resolved")} ${out.muted(`request ${requestId}: ${decision}`)}`));
-}
-
-export async function applyLiveWorkspaceAction(roomId: string | undefined, action: { action: "undo-turn"; turnId?: string } | { action: "revert-file" | "accept-file"; path: string }): Promise<void> {
-  const event = await HostControlClient.forSession(roomId).request({ type: "workspace.action", action });
-  console.log(out.success(workspaceActionSummary(event)));
-}
-
-export async function resolveLiveInput(roomId: string | undefined, requestId: string, answerJson: string): Promise<void> {
-  const command = structuredAnswerCommand(`/answer ${requestId} ${answerJson}`) as { requestId: string; answers: AgentInputAnswers | null };
-  await HostControlClient.forSession(roomId).request({ type: "input.resolve", requestId: command.requestId, answers: command.answers });
-  console.log(out.success(`${out.label("Input resolved")} ${out.muted(`request ${requestId}`)}`));
-}
-
-export async function updateParticipantCapability(roomId: string | undefined, participantQuery: string, capability: GrantableCapability, grant: boolean): Promise<void> {
-  const participant = await HostControlClient.forSession(roomId).setRole(participantQuery, capability, grant);
-  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${participant.name}`));
 }
 
 export async function exportRoom(roomId: string, options: { format: "patch" | "branch" | "commit"; output?: string; branch?: string }): Promise<void> {
