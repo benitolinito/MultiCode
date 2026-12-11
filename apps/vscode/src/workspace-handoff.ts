@@ -111,9 +111,12 @@ export function withWorkspaceHandoff(existing: Record<string, WorkspaceHandoff>,
 
 export interface WorkspaceHandoffInput {
   workspace: string;
-  connection: { relay: string; token: string; name: string; role: HandoffRole };
+  connection: { relay: string; name: string; role: HandoffRole };
+  /** Join mode only: the room token, kept in SecretStorage. A host handoff keeps no secret. */
+  token?: string;
   mode: HandoffMode | undefined;
   provider: HandoffProvider;
+  roomLabel: string;
   roomId: string | undefined;
   now: number;
 }
@@ -127,8 +130,55 @@ export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHa
     role: input.connection.role,
     mode: input.mode ?? "join",
     provider: input.provider,
-    roomLabel: input.connection.token.slice(0, 11),
+    roomLabel: input.roomLabel,
     ...(input.roomId ? { roomId: input.roomId } : {}),
     updatedAt: input.now,
   };
+}
+
+/** The parts of vscode's Memento and SecretStorage the store uses, so it is tested without vscode. */
+interface HandoffState { get(key: string): unknown; update(key: string, value: unknown): PromiseLike<void> }
+interface HandoffSecrets { get(key: string): PromiseLike<string | undefined>; store(key: string, value: string): PromiseLike<void>; delete(key: string): PromiseLike<void> }
+
+/** Every read and write of the handoffs, validated on read whatever an older or newer extension wrote. */
+export class HandoffStore {
+  constructor(private readonly state: HandoffState, private readonly secrets: HandoffSecrets) {}
+
+  all(): Record<string, WorkspaceHandoff> {
+    return readWorkspaceHandoffs(this.state.get(workspaceHandoffsKey));
+  }
+
+  /** This workspace's handoff and, for a join, its token. Host mode never reads a secret: resuming needs only roomLabel. */
+  async get(workspace: string): Promise<{ handoff: WorkspaceHandoff; token?: string | undefined } | undefined> {
+    const handoff = this.all()[workspaceHandoffId(workspace)];
+    if (!handoff || path.resolve(handoff.workspace) !== path.resolve(workspace)) return undefined;
+    return handoff.mode === "host" ? { handoff } : { handoff, token: await this.secrets.get(workspaceHandoffSecretKey(workspace)) };
+  }
+
+  /** A join keeps its token; a host keeps none, and deletes the reviewer-granting one older versions stored and never read. */
+  async persist(input: WorkspaceHandoffInput): Promise<void> {
+    const handoff = buildWorkspaceHandoff(input);
+    const secretKey = workspaceHandoffSecretKey(input.workspace);
+    if (handoff.mode === "join" && input.token) await this.secrets.store(secretKey, input.token);
+    else await this.secrets.delete(secretKey);
+    await this.state.update(workspaceHandoffsKey, withWorkspaceHandoff(this.all(), handoff));
+  }
+
+  async forget(workspace: string): Promise<void> {
+    const { [workspaceHandoffId(workspace)]: removed, ...remaining } = this.all();
+    if (removed) await this.state.update(workspaceHandoffsKey, remaining);
+    await this.secrets.delete(workspaceHandoffSecretKey(workspace));
+  }
+
+  async setProvider(workspace: string, provider: HandoffProvider): Promise<void> {
+    if (this.all()[workspaceHandoffId(workspace)]?.provider !== provider) await this.touch(workspace, { provider });
+  }
+
+  /** Marks an existing handoff alive, so a reload can tell a room it just paused from an old one, applying `changes`. */
+  async touch(workspace: string, changes: Partial<WorkspaceHandoff> = {}): Promise<void> {
+    const id = workspaceHandoffId(workspace);
+    const existing = this.all();
+    const handoff = existing[id];
+    if (handoff) await this.state.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, ...changes, updatedAt: Date.now() } });
+  }
 }

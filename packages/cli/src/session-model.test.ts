@@ -8,6 +8,8 @@ const prompt = (text: string, participantId = "host", participantName = "Ada"): 
 const room = (state: SessionState, message: RoomServerMessage, now = 0) => applyUiEvent(state, { kind: "room", message }, now);
 const agent = (state: SessionState, event: AgentEvent, now = 0) => room(state, { type: "agent.event", event }, now);
 const base = { threadId: "t", turnId: "turn" };
+/** The open approvals as the TUI shows them: the shared approval views. */
+const approvals = (state: SessionState) => state.room.approvals.map((approval) => approval.view);
 
 function hosting(): SessionState {
   return applyUiEvent(initialSession({ title: "Hosting with Codex" }), { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ" });
@@ -149,13 +151,12 @@ describe("session model", () => {
   it("tracks pending approvals and records how they were resolved", () => {
     let state = hosting();
     state = agent(state, { type: "approval.requested", requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm run build" }, reason: "Check the build" } });
-    expect(state.approvals[0]).toMatchObject({ requestId: 7, title: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false });
-    expect(state.approvals[0]?.truncated).toBeUndefined();
+    expect(approvals(state)[0]).toMatchObject({ requestId: 7, heading: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false, truncated: false });
     state = agent(state, { type: "approval.requested", requestId: 8, approvalKind: "claude.tool", details: { toolName: "Write", title: "Write file" }, truncated: true, omittedBytes: 800_000 });
-    expect(state.approvals[1]).toMatchObject({ requestId: 8, truncated: true, omittedBytes: 800_000 });
+    expect(approvals(state)[1]).toMatchObject({ requestId: 8, truncated: true, omittedBytes: 800_000 });
     state = agent(state, { type: "approval.resolved", requestId: 8, decision: "decline" });
     state = agent(state, { type: "approval.resolved", requestId: 7, decision: "decline" });
-    expect(state.approvals).toEqual([]);
+    expect(state.room.approvals).toEqual([]);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
   });
 
@@ -184,7 +185,7 @@ describe("session model", () => {
     const files = [{ path: "a.ts", change: "create" as const, content: "x" }];
     const options = [{ id: "accept", decision: "accept" as const, label: "Approve plan" }];
     const state = agent(hosting(), { type: "approval.requested", requestId: 1, approvalKind: "x", details: {}, request: { kind: "file-change", title: "Write a.ts?", files, options } });
-    expect(state.approvals[0]).toEqual({ requestId: 1, title: "Write a.ts?", isPlan: false, files, options });
+    expect(approvals(state)[0]).toMatchObject({ requestId: 1, heading: "Write a.ts?", isPlan: false, files, options });
   });
 
   it("reads approvals with the shared approvalView, shell-quoting an array command", () => {
@@ -195,13 +196,12 @@ describe("session model", () => {
     ];
     let state = hosting();
     for (const event of events) state = agent(state, event);
-    expect(state.approvals[0]).toEqual({ requestId: 1, title: "Run this command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/repo", isPlan: false });
-    expect(state.approvals[1]).toEqual({ requestId: 2, title: "Approve this plan?", plan: "1. Fix", isPlan: true });
-    expect(state.approvals[2]).toEqual({ requestId: 3, title: "Edit files", reason: "Needs write access", isPlan: false });
-    for (const [index, event] of events.entries()) {
-      const view = approvalView(event, "Codex");
-      expect(state.approvals[index]).toMatchObject({ isPlan: view.isPlan, title: view.heading, ...(view.command ? { command: view.command } : {}), ...(view.plan ? { plan: view.plan } : {}) });
-    }
+    expect(approvals(state)).toMatchObject([
+      { requestId: 1, heading: "Run this command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/repo", isPlan: false },
+      { requestId: 2, heading: "Approve this plan?", plan: "1. Fix", isPlan: true },
+      { requestId: 3, heading: "Edit files", reason: "Needs write access", isPlan: false },
+    ]);
+    expect(approvals(state)).toEqual(events.map((event) => approvalView(event)));
     // Nobody decided a withdrawn request: it expired. A person's stop still reads as stopped.
     state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "Codex resolved it" });
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "expired", text: "bash -lc 'rm -rf x; ls' · Codex resolved it" });
@@ -217,15 +217,15 @@ describe("session model", () => {
     it("on turn.completed, one expired line per open approval", () => {
       let state = agent(hosting(), requested(1));
       state = agent(state, { type: "turn.completed", ...base, status: "interrupted" });
-      expect(state.approvals).toEqual([]);
+      expect(state.room.approvals).toEqual([]);
       expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Turn stopped" }]);
     });
 
     it("on agent.exited, clearing approvals and questions", () => {
       let state = agent(agent(hosting(), requested(1)), question);
       state = agent(state, { type: "agent.exited", exitCode: 1, signal: null });
-      expect(state.approvals).toEqual([]);
-      expect(state.questions).toEqual([]);
+      expect(state.room.approvals).toEqual([]);
+      expect(state.room.questions).toEqual([]);
       expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Agent exited" }, { outcome: "expired", text: "Color · Agent exited" }]);
       expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "error" });
     });
@@ -237,6 +237,21 @@ describe("session model", () => {
       state = agent(agent(state, question), { type: "input.cancelled", requestId: "q1", reason: "Skipped by Ada" });
       expect(decisions(state).at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped by Ada" });
       expect(decisions(agent(state, { type: "turn.completed", ...base }))).toHaveLength(2);
+    });
+
+    it("and prints nothing more when a fixed host's cancel arrives after the turn ended", () => {
+      let state = agent(agent(hosting(), requested(1)), { type: "turn.completed", ...base });
+      const before = state.transcript.length;
+      state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", actorName: "Ada" });
+      state = agent(agent(state, question), { type: "agent.exited", exitCode: 0, signal: null });
+      state = agent(state, { type: "input.cancelled", requestId: "q1", withdrawn: true });
+      expect(state.transcript.slice(before).map((item) => item.kind === "decision" ? item.text : item.kind)).toEqual(["Color · Agent exited", "event"]);
+    });
+
+    it("lists expired lines before the turn's settled output and its end, as before", () => {
+      let state = agent(agent(hosting(), { type: "turn.started", ...base }), { type: "agent.message.delta", ...base, itemId: "m", text: "Halfway" });
+      state = agent(agent(state, requested(1)), { type: "turn.completed", ...base });
+      expect(state.transcript.slice(-3).map((item) => item.kind)).toEqual(["decision", "message", "turn"]);
     });
   });
 

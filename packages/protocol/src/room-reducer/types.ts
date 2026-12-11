@@ -1,5 +1,6 @@
 import type { AgentConfig } from "../agent-config.js";
-import type { AgentEvent, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+import type { ApprovalView } from "../approval-view.js";
+import type { AgentEvent, AgentInputAnswers, AgentPlanItem, ApprovalDecision, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
 
 /** Whether this client runs the room or joined it. */
 export type LocalRole = "host" | "participant";
@@ -24,22 +25,12 @@ export interface RunningTool {
   startedAt: number;
 }
 
-/** An approval the agent asked for that nobody has resolved yet. */
-export interface PendingApproval {
-  requestId: string | number;
-  approvalKind: string;
-  event: Extract<AgentEvent, { type: "approval.requested" }>;
-  turnId?: string;
-  requestedAt: number;
-}
-
+/** An approval the agent asked for that nobody has resolved yet; `view` is how every client shows it. `turnId`: set only while exactly one turn runs. */
+export interface PendingApproval { requestId: string | number; approvalKind: string; view: ApprovalView; event: Extract<AgentEvent, { type: "approval.requested" }>; turnId?: string; requestedAt: number }
 /** A structured question the agent asked that nobody has answered yet. */
-export interface PendingQuestion {
-  requestId: string;
-  questions: AgentQuestion[];
-  turnId?: string;
-  requestedAt: number;
-}
+export interface PendingQuestion { requestId: string; questions: AgentQuestion[]; turnId?: string; requestedAt: number }
+/** Why the open decisions expired: as the host does, a turn end or agent exit closes every one. */
+export type DecisionExpiry = "turn-ended" | "turn-stopped" | "agent-exited";
 
 /**
  * What a client knows about the room it is in, derived only from the messages
@@ -75,6 +66,7 @@ export interface RoomView {
   // Decisions.
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  /** Decision keys (`a:`/`i:` + request ID) that expired unresolved, oldest first and capped, so a late resolution is flagged. */
   expiredDecisionKeys: string[];
   // Workspace.
   undoTarget?: { turnId: string; author?: string };
@@ -127,6 +119,14 @@ export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "turnEnded"; turnId: string; status?: string; durationMs?: number }
   /** `abandonedTurnIds`: the turns that were running; none of them will complete. */
   | { kind: "agentExited"; exitCode: number | null; signal: string | null; abandonedTurnIds: string[] }
+  | { kind: "approvalRequested"; approval: PendingApproval }
+  | { kind: "questionAsked"; question: PendingQuestion }
+  /** A decision closed; `approval`/`question`: what was pending, unless it expired first or was never seen (trimmed history). `afterExpiry`: the real outcome arriving late (from a fixed host), to correct or ignore. */
+  | { kind: "approvalResolved"; requestId: string | number; decision: ApprovalDecision; event: Extract<AgentEvent, { type: "approval.resolved" }>; approval?: PendingApproval; afterExpiry: boolean }
+  | { kind: "questionAnswered"; requestId: string; answers: AgentInputAnswers; event: Extract<AgentEvent, { type: "input.answered" }>; question?: PendingQuestion; afterExpiry: boolean }
+  | { kind: "questionCancelled"; requestId: string; reason?: string; event: Extract<AgentEvent, { type: "input.cancelled" }>; question?: PendingQuestion; afterExpiry: boolean }
+  /** Every decision still open when a turn ended or the agent exited, before its turnEnded/agentExited. Only when there were some. */
+  | { kind: "decisionsExpired"; approvals: PendingApproval[]; questions: PendingQuestion[]; reason: DecisionExpiry }
 );
 
 export interface RoomReduction {

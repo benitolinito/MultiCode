@@ -594,6 +594,23 @@ describe("ChatModel", () => {
       expect(item(model, "approval:7")?.status).toBe("expired");
     });
 
+    it("corrects the guess when a fixed host's cancel arrives after the turn ended", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(turnCompleted());
+      model.approvalFailed(1, "relay closed");
+      expect(item(model, "approval:1")?.status).toBe("expired");
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", actorName: "Ana" } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "cancelled", approval: { actorName: "Ana" } });
+    });
+
+    it("places a question in the one running turn", () => {
+      const model = open();
+      model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+      model.handle(question);
+      expect(item(model, "input:q1")).toMatchObject({ status: "pending", turnId: "turn" });
+    });
+
     it("leaves decided ones alone", () => {
       const model = open();
       model.handle(requested(1));

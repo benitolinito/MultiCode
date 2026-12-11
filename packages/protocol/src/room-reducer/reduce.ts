@@ -1,8 +1,9 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
-import type { LocalRole, RoomFact, RoomReduction, RoomView } from "./types.js";
+import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView } from "./types.js";
 
 /** An empty view. A client that knows its role up front (the VS Code host UI) passes it; the CLI learns it from `hosting` or a welcome. */
 export function createRoomView(init: { localRole?: LocalRole } = {}): RoomView {
@@ -46,9 +47,8 @@ type Emit = (fact: FactBody) => void;
  * it is total: unknown types yield only `received`, and optional fields are
  * read with fallbacks.
  *
- * Decided here: family 1 (identity, replay settlement, membership, usage,
- * agent config and context) and family 2 (queue, prompt start and steer,
- * interrupts, turns and agent exit).
+ * Decided here: family 1 (identity, replay settlement, membership, usage, agent config and context), family 2 (queue,
+ * prompt start and steer, interrupts, turns and agent exit) and family 3 (pending approvals and questions).
  */
 export function reduceRoom(view: RoomView, message: RoomServerMessage, now: number): RoomReduction {
   const facts: RoomFact[] = [];
@@ -159,6 +159,10 @@ function settleReplay(view: RoomView, emit: Emit): RoomView {
 }
 
 function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): RoomView {
+  // Which decisions open, close or all expire is decisionTransition's rule, the one the host's digest map follows.
+  const change = decisionTransition(event);
+  if (change?.open || change?.close) return decide(view, event as DecisionEvent, change.open ?? change.close as DecisionKey, at, emit);
+  if (change?.closeAll) view = expireDecisions(view, event.type === "agent.exited" ? "agent-exited" : event.type === "turn.completed" && event.status === "interrupted" ? "turn-stopped" : "turn-ended", emit);
   switch (event.type) {
     case "context.usage":
       return event.windowTokens > 0 ? { ...view, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : view;
@@ -184,6 +188,47 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     default:
       return view;
   }
+}
+
+type DecisionEvent = Extract<AgentEvent, { type: "approval.requested" | "input.requested" | "approval.resolved" | "input.answered" | "input.cancelled" }>;
+/** A decision opened (a request asked again is emitted again, replaces the earlier one, and is live even if it had expired) or closed;
+ * closing says whether it had expired first, so a client can correct its guess with the real outcome. */
+function decide(view: RoomView, event: DecisionEvent, key: DecisionKey, at: number, emit: Emit): RoomView {
+  const same = (item: { requestId: string | number }): boolean => String(item.requestId) === String(event.requestId);
+  const approval = view.approvals.find(same), question = view.questions.find(same), afterExpiry = view.expiredDecisionKeys.includes(key);
+  // `turnId`, for VS Code's placement: the running turn, when exactly one runs.
+  const placed = { ...(view.activeTurns.length === 1 ? { turnId: (view.activeTurns[0] as { turnId: string }).turnId } : {}), requestedAt: at }, expiredDecisionKeys = view.expiredDecisionKeys.filter((expired) => expired !== key);
+  switch (event.type) {
+    case "approval.requested": {
+      const shown = approvalView(event, view.agentConfig?.displayName || undefined);
+      const next: PendingApproval = { requestId: event.requestId, approvalKind: shown.approvalKind, view: shown, event, ...placed };
+      emit({ kind: "approvalRequested", approval: next });
+      return { ...view, approvals: [...view.approvals.filter((item) => !same(item)), next], expiredDecisionKeys };
+    }
+    case "input.requested": {
+      const next = { requestId: event.requestId, questions: event.questions ?? [], ...placed };
+      emit({ kind: "questionAsked", question: next });
+      return { ...view, questions: [...view.questions.filter((item) => !same(item)), next], expiredDecisionKeys };
+    }
+    case "approval.resolved":
+      emit({ kind: "approvalResolved", requestId: event.requestId, decision: event.decision, event, ...(approval ? { approval } : {}), afterExpiry });
+      return approval ? { ...view, approvals: view.approvals.filter((item) => item !== approval) } : view;
+    case "input.answered":
+      emit({ kind: "questionAnswered", requestId: event.requestId, answers: event.answers ?? {}, event, ...(question ? { question } : {}), afterExpiry });
+      break;
+    case "input.cancelled":
+      emit({ kind: "questionCancelled", requestId: event.requestId, ...(event.reason ? { reason: event.reason } : {}), event, ...(question ? { question } : {}), afterExpiry });
+  }
+  return question ? { ...view, questions: view.questions.filter((item) => item !== question) } : view;
+}
+
+/** A turn end or agent exit closes every open decision, as the host's digest map does: old hosts never resolve them. The
+ * newest 200 expired keys are enough to flag a late resolution, since incremental replay never re-delivers one. */
+function expireDecisions(view: RoomView, reason: DecisionExpiry, emit: Emit): RoomView {
+  const { approvals, questions } = view, keys = [...approvals.map((item) => decisionKey({ type: "approval.requested", requestId: item.requestId })), ...questions.map((item) => decisionKey({ type: "input.requested", requestId: item.requestId }))];
+  if (!keys.length) return view;
+  emit({ kind: "decisionsExpired", approvals, questions, reason });
+  return { ...view, approvals: [], questions: [], expiredDecisionKeys: [...view.expiredDecisionKeys, ...keys].slice(-200) };
 }
 
 const withoutPrompt = (queue: QueuedPrompt[], promptId: string): QueuedPrompt[] => queue.filter((prompt) => prompt.promptId !== promptId);
@@ -218,6 +263,8 @@ export const promptLimitNotice = (limit: number | null): string => limit ? `Prom
 /** The limit a welcome announces. */
 export const welcomeLimitNotice = (limit: number): string => `Each participant can run ${promptCount(limit)} in this room`;
 export const historyTruncatedNotice = "Earlier conversation not shown";
+/** Why a decision nobody made expired, as both clients label it. */
+export const decisionExpiryNotice: Record<DecisionExpiry, string> = { "turn-ended": "Turn ended", "turn-stopped": "Turn stopped", "agent-exited": "Agent exited" };
 
 export function roleName(participant: RoomParticipant): string {
   if (participant.host || participant.capabilities.includes("host")) return "the host";

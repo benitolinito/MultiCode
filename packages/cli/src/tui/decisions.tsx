@@ -1,8 +1,8 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
-import { fileLine, type AgentQuestion, type ApprovalFileView } from "@multicode/protocol";
+import { fileLine, type AgentQuestion, type ApprovalFileView, type ApprovalView } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
-import type { PendingApproval, PendingQuestion } from "../session-model.js";
+import type { PendingQuestion } from "@multicode/protocol/room-reducer";
 import { outputPreview } from "./text.js";
 
 /** Lines of a pending command shown before the rest is summarized. */
@@ -30,7 +30,7 @@ export interface FileDisplay { heading: string; lines: string[]; hidden: number;
  * isn't shown: lines past the cuts, and bytes the host left out. `partial` means the user can't see all of the request, so
  * allowing it takes two steps.
  */
-export function approvalDisplay(approval: PendingApproval, width: number): { lines: string[]; files: FileDisplay[]; hiddenLines: number; partial: boolean; hidden?: string } {
+export function approvalDisplay(approval: ApprovalView, width: number): { lines: string[]; files: FileDisplay[]; hiddenLines: number; partial: boolean; hidden?: string } {
   const columns = Math.max(10, width - approvalCommandInset);
   const all = (approval.command ?? "").split("\n").flatMap((line) => {
     const characters = Array.from(line);
@@ -49,7 +49,7 @@ export function approvalDisplay(approval: PendingApproval, width: number): { lin
   return { lines, files, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
-export function approvalOptions(approval: PendingApproval, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
+export function approvalOptions(approval: ApprovalView, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
   // The agent's own labels when its request names them; a partial accept always says what it skips.
   const label = (decision: "accept" | "decline" | "cancel", fallback: string) => approval.options?.find((option) => option.decision === decision)?.label ?? fallback;
   return [
@@ -59,12 +59,12 @@ export function approvalOptions(approval: PendingApproval, partial = false): Arr
   ];
 }
 
-export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width }: { approval: PendingApproval; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number }): React.JSX.Element {
+export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number }): React.JSX.Element {
   const plan = approval.plan ? outputPreview(approval.plan, false, 12) : undefined;
   const shown = approvalDisplay(approval, width);
   return (
     <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
-      <Text bold color="yellow">{approval.title}</Text>
+      <Text bold color="yellow">{approval.heading}</Text>
       {shown.lines.map((line, index) => <Text key={index} color="cyan">  {line}</Text>)}
       {approval.truncated ? <Text color="yellow">  Part of this request{approval.omittedBytes ? ` (≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB)` : ""} was too large to show. You haven't seen all of it.</Text> : null}
       {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}

@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { RoomActions, type ActionResult, type HostControlLike, type RoomSessionView } from "./room-actions.js";
+
+type Route = "bridge" | "prompt" | "owner" | "host-only";
+const actions: Array<{ name: string; route: Route; bridge?: string; command?: string; run: (room: RoomActions) => ActionResult | Promise<ActionResult> }> = [
+  { name: "prompt", route: "prompt", bridge: "sendPrompt", command: "prompt", run: (room) => room.prompt(" fix it ", { model: "m" }) },
+  { name: "settings", route: "bridge", bridge: "updateAgentSettings", run: (room) => room.settings("m", "high") },
+  { name: "queue update", route: "bridge", bridge: "updateQueuedPrompt", run: (room) => room.updateQueued("p1", "text") },
+  { name: "queue remove", route: "bridge", bridge: "removeQueuedPrompt", run: (room) => room.removeQueued("p1") },
+  { name: "steer", route: "bridge", bridge: "steerQueuedPrompt", run: (room) => room.steerQueued("p1") },
+  { name: "approve", route: "owner", bridge: "resolveApproval", command: "approval.resolve", run: (room) => room.approve(7, "accept") },
+  { name: "answer", route: "owner", bridge: "resolveInput", command: "input.resolve", run: (room) => room.answer("q1", null) },
+  { name: "interrupt", route: "owner", bridge: "requestInterrupt", command: "interrupt", run: (room) => room.interrupt() },
+  { name: "workspace action", route: "owner", bridge: "sendWorkspaceAction", command: "workspace.action", run: (room) => room.workspace({ action: "undo-turn", turnId: "t1" }) },
+  { name: "mode", route: "host-only", command: "mode", run: (room) => room.mode("plan") },
+  { name: "limit", route: "host-only", command: "limit", run: (room) => room.limit("10") },
+  { name: "pr", route: "host-only", command: "pr", run: (room) => room.pr("Title") },
+  { name: "usage", route: "host-only", command: "usage", run: (room) => room.usage() },
+  { name: "reviewer invite", route: "host-only", command: "reviewer-invite", run: (room) => room.reviewerInvite() },
+  { name: "role", route: "host-only", command: "role", run: (room) => room.role(["p2"], "reviewer", true) },
+];
+
+function session(mode: "host" | "join", connected: boolean, options: { hostControl?: boolean; hostError?: Error } = {}) {
+  const bridgeCalls: string[] = [];
+  const hostCommands: string[] = [];
+  const bridge = new Proxy({}, { get: (_target, name: string) => () => { bridgeCalls.push(name); return connected; } }) as RoomSessionView["bridge"];
+  const hostControl: HostControlLike = {
+    request: (command) => {
+      hostCommands.push(command.type);
+      return options.hostError ? Promise.reject(options.hostError) : Promise.resolve({ token: "K7MNP-4XQ2R.s.r" } as never);
+    },
+    setRole: (ids) => { hostCommands.push("role"); return Promise.resolve(options.hostError ? ids.map((id) => `${id}: ${options.hostError!.message}`) : []); },
+  };
+  const room = new RoomActions(() => ({ mode, bridge, hostControl: options.hostControl === false ? undefined : hostControl }));
+  return { room, bridgeCalls, hostCommands };
+}
+
+describe("RoomActions routing table", () => {
+  for (const action of actions) {
+    for (const mode of ["host", "join"] as const) {
+      for (const connected of [true, false]) {
+        it(`${action.name} · ${mode === "host" ? "host" : "participant"} · bridge ${connected ? "connected" : "reconnecting"}`, async () => {
+          const { room, bridgeCalls, hostCommands } = session(mode, connected);
+          const result = await action.run(room);
+          const viaHost = action.route === "owner" || action.route === "host-only" ? mode === "host" : action.route === "prompt" && mode === "host" && !connected;
+          const viaBridge = action.route === "prompt" || (!viaHost && action.route !== "host-only");
+          expect(hostCommands).toEqual(viaHost ? [action.command] : []);
+          expect(bridgeCalls).toEqual(viaBridge ? [action.bridge] : []);
+          if (viaHost || (viaBridge && connected)) expect(result.ok).toBe(true);
+          else if (action.route === "host-only") expect(result).toMatchObject({ ok: false, reason: "not-host" });
+          else expect(result).toMatchObject({ ok: false, reason: "reconnecting", message: expect.stringMatching(/^MultiCode is reconnecting; /) });
+        });
+      }
+    }
+  }
+
+  it("the reviewer invite resolves to the host's token", async () => {
+    expect(await session("host", true).room.reviewerInvite()).toEqual({ ok: true, value: "K7MNP-4XQ2R.s.r" });
+  });
+
+  it("an empty prompt is sent nowhere", async () => {
+    const { room, bridgeCalls, hostCommands } = session("host", false);
+    expect(await room.prompt("  ")).toEqual({ ok: true, value: undefined });
+    expect([...bridgeCalls, ...hostCommands]).toEqual([]);
+  });
+
+  it("a host without a known room refuses decisions and host-only actions", async () => {
+    for (const action of actions.filter((entry) => entry.route === "owner" || entry.route === "host-only")) {
+      const { room, bridgeCalls } = session("host", true, { hostControl: false });
+      expect(await action.run(room)).toMatchObject({ ok: false, reason: "reconnecting" });
+      expect(bridgeCalls).toEqual([]);
+    }
+  });
+
+  it("a failed host request is an error carrying the host's message", async () => {
+    const { room } = session("host", false, { hostError: new Error("The room is still starting.") });
+    expect(await room.prompt("hi")).toEqual({ ok: false, reason: "error", message: "MultiCode could not send the prompt: The room is still starting." });
+    expect(await room.approve(1, "accept")).toEqual({ ok: false, reason: "error", message: "The room is still starting." });
+    expect(await room.limit("5")).toMatchObject({ reason: "error", message: "Could not change the prompt limit: The room is still starting." });
+    expect(await room.role(["p2"], "prompter", false)).toMatchObject({ reason: "error", message: expect.stringContaining("p2: The room is still starting.") });
+  });
+
+  it("the host's approval carries no truncation acknowledgement; a participant's does", async () => {
+    const commands: unknown[] = [];
+    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve([]) } }));
+    await host.approve("r1", "accept", { acknowledgeTruncated: true });
+    expect(commands).toEqual([{ type: "approval.resolve", requestId: "r1", decision: "accept" }]);
+    const sent: unknown[] = [];
+    const participant = new RoomActions(() => ({ mode: "join", hostControl: undefined, bridge: { resolveApproval: (...args: unknown[]) => { sent.push(args); return true; } } as unknown as RoomSessionView["bridge"] }));
+    await participant.approve("r1", "accept", { acknowledgeTruncated: true });
+    expect(sent).toEqual([["r1", "accept", { acknowledgeTruncated: true }]]);
+  });
+});

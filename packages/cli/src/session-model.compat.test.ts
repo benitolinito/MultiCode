@@ -49,8 +49,8 @@ describe.each(captures.map((entry) => [entry.label, entry] as const))("wire capt
     // The approval was answered, the hanging turn interrupted, and nothing is left pending or running.
     expect(state.transcript.some((item) => item.kind === "decision" && item.outcome === "approved")).toBe(true);
     expect(state.transcript.some((item) => item.kind === "turn" && item.status === "interrupted")).toBe(true);
-    expect(state.approvals).toEqual([]);
-    expect(state.questions).toEqual([]);
+    expect(state.room.approvals).toEqual([]);
+    expect(state.room.questions).toEqual([]);
     expect(state.room.activePrompt).toBeNull();
     expect(state.room.queue).toEqual([]);
     expect(state.transcript.some((item) => item.kind === "diff")).toBe(true);

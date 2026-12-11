@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentQuestion } from "@multicode/protocol";
-import type { PendingApproval } from "../session-model.js";
+import type { AgentQuestion, ApprovalView } from "@multicode/protocol";
 import { approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 
 const question = (multiSelect: boolean, labels = ["Red", "Green", "Blue"]): AgentQuestion => ({
@@ -66,7 +65,7 @@ describe("questionSubmit", () => {
 });
 
 describe("approvalDisplay with files", () => {
-  const approval = (files: PendingApproval["files"], extra: Partial<PendingApproval> = {}): PendingApproval => ({ requestId: 1, title: "Change files?", isPlan: false, ...(files ? { files } : {}), ...extra });
+  const approval = (files: ApprovalView["files"], extra: Partial<ApprovalView> = {}): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "file-change", heading: "Change files?", isPlan: false, truncated: false, ...(files ? { files } : {}), ...extra });
   const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
 
   it("lists each file with its first 12 lines, and asks twice when lines are hidden", () => {

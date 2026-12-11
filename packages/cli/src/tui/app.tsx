@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import type { AgentProvider, RoomAlert } from "@multicode/protocol";
-import { isWorking } from "@multicode/protocol/room-reducer";
+import { isWorking, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { append, availableCommands, can, initialSession, latestThinking, type PendingQuestion, type SlashCommand } from "../session-model.js";
+import { append, availableCommands, can, initialSession, latestThinking, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
@@ -52,8 +52,8 @@ export function InteractiveCli({
   const sentDecisions = useRef(new Set<string>());
   const leaveArmedAt = useRef(0);
 
-  const approval = session.approvals[0];
-  const pendingQuestion = approval ? undefined : session.questions[0];
+  const approval = session.room.approvals[0]?.view;
+  const pendingQuestion = approval ? undefined : session.room.questions[0];
   const questionId = pendingQuestion?.requestId;
   const question = questionState.requestId === questionId ? questionState.progress : freshProgress;
   const setQuestion = (next: QuestionProgress | ((current: QuestionProgress) => QuestionProgress)): void => setQuestionState((state) => {

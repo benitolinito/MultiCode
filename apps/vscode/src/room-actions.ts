@@ -1,0 +1,94 @@
+import type { AgentInputAnswers, AgentPermissionMode, ApprovalDecision, GrantableCapability, HostCommand, HostCommandResult, WorkspaceAction } from "@multicode/protocol";
+import type { CollaborationBridge } from "./collaboration.js";
+import type { HostControl } from "./host-control.js";
+
+type Settings = { model?: string; effort?: string };
+export type ActionFailure = { ok: false; reason: "reconnecting" | "not-host" | "error"; message: string };
+export type ActionResult<T = unknown> = { ok: true; value: T } | ActionFailure;
+type BridgeSend = keyof Pick<CollaborationBridge, "sendPrompt" | "updateAgentSettings" | "updateQueuedPrompt" | "removeQueuedPrompt" | "steerQueuedPrompt" | "resolveApproval" | "resolveInput" | "requestInterrupt" | "sendWorkspaceAction">;
+export type HostControlLike = Pick<HostControl, "request" | "setRole">;
+export interface RoomSessionView { mode: "host" | "join" | undefined; hostControl: HostControlLike | undefined; bridge: Pick<CollaborationBridge, BridgeSend> }
+
+const done: ActionResult<undefined> = { ok: true, value: undefined };
+const fail = (reason: ActionFailure["reason"], message: string): ActionFailure => ({ ok: false, reason, message });
+const reconnecting = (what: string) => fail("reconnecting", `MultiCode is reconnecting; ${what}.`);
+const sent = (delivered: boolean, what: string): ActionResult => delivered ? done : reconnecting(what);
+const onlyHost = "Only the host can do that, while their room is running.";
+
+/**
+ * Where each room action goes, as one table:
+ * - prompt, queue, steer and settings go over the bridge; the host falls back to its control socket for a prompt.
+ * - approve, answer, interrupt and workspace actions go to the host's control socket in host mode, over the bridge otherwise.
+ * - mode, limit, pr, role, usage and the reviewer invite are host only, over its control socket.
+ * Failures come back typed; callers turn them into warnings or errors. Imports nothing from vscode.
+ */
+export class RoomActions {
+  constructor(private readonly getSession: () => RoomSessionView) {}
+
+  async prompt(text: string, settings: Settings = {}): Promise<ActionResult> {
+    const prompt = text.trim();
+    if (!prompt) return done;
+    const { mode, hostControl, bridge } = this.getSession();
+    if (bridge.sendPrompt(prompt, settings)) return done;
+    // Never write the prompt to the child's stdin, where it would be split into lines and read as host slash commands.
+    if (mode !== "host" || !hostControl) return reconnecting("the prompt was not sent");
+    const command = { type: "prompt", text: prompt, ...(settings.model ? { model: settings.model } : {}), ...(settings.effort ? { effort: settings.effort } : {}) } as const;
+    return request(hostControl, command, "MultiCode could not send the prompt: ");
+  }
+
+  settings(model: string, effort: string): ActionResult { return sent(this.getSession().bridge.updateAgentSettings(model, effort), "the shared agent settings were not updated"); }
+  updateQueued(promptId: string, text: string, settings: Settings = {}): ActionResult { return sent(!!text.trim() && this.getSession().bridge.updateQueuedPrompt(promptId, text.trim(), settings), "the queued prompt was not updated"); }
+  removeQueued(promptId: string): ActionResult { return sent(this.getSession().bridge.removeQueuedPrompt(promptId), "the queued prompt was not removed"); }
+  steerQueued(promptId: string): ActionResult { return sent(this.getSession().bridge.steerQueuedPrompt(promptId), "the steer was not sent"); }
+
+  /** `acknowledgeTruncated` goes to a remote host only: the host's own approval goes over its trusted control socket and needs none. */
+  approve(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true } = {}): Promise<ActionResult> { return this.ownerRouted("approval", { type: "approval.resolve", requestId, decision }, (bridge) => bridge.resolveApproval(requestId, decision, options)); }
+  answer(requestId: string, answers: AgentInputAnswers | null): Promise<ActionResult> { return this.ownerRouted("answer", { type: "input.resolve", requestId, answers }, (bridge) => bridge.resolveInput(requestId, answers)); }
+  interrupt(): Promise<ActionResult> { return this.ownerRouted("stop request", { type: "interrupt" }, (bridge) => bridge.requestInterrupt()); }
+  workspace(action: WorkspaceAction): Promise<ActionResult> { return this.ownerRouted("request", { type: "workspace.action", action }, (bridge) => bridge.sendWorkspaceAction(action)); }
+
+  mode(mode: AgentPermissionMode): Promise<ActionResult> { return this.hostOnly({ type: "mode", mode }, "", "Only the host can change the agent's approval mode."); }
+  limit(limit: string): Promise<ActionResult<HostCommandResult<"limit">>> { return this.hostOnly({ type: "limit", limit }, "Could not change the prompt limit: "); }
+  pr(title: string): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", ...(title ? { title } : {}), draft: true }, "Could not open a pull request: "); }
+  usage(): Promise<ActionResult<HostCommandResult<"usage">>> { return this.hostOnly({ type: "usage" }, "Could not read room usage: ", "Room usage is shown while a room is running."); }
+
+  async reviewerInvite(): Promise<ActionResult<string>> {
+    const result = await this.hostOnly({ type: "reviewer-invite" }, "", "Reviewer invites come from the room's host. Start a room to get one.");
+    return result.ok ? { ok: true, value: result.value.token } : result;
+  }
+
+  /** Host only: let someone prompt or review, or take that away, on every connection they have open. */
+  async role(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<ActionResult> {
+    const host = this.host("Only the host can change what people in the room can do.");
+    if (!host.ok) return host;
+    const failures = await host.value.setRole(participantIds, capability, grant);
+    return failures.length ? fail("error", `MultiCode could not change that role: ${failures.join("; ")}`) : done;
+  }
+
+  /** The host's control of its running room; checked before asking the host anything for a host-only action. */
+  host(warning = onlyHost): ActionResult<HostControlLike> {
+    const { mode, hostControl } = this.getSession();
+    if (mode !== "host") return fail("not-host", warning);
+    return hostControl ? { ok: true, value: hostControl } : fail("reconnecting", warning);
+  }
+
+  private async hostOnly<C extends HostCommand>(command: C, errorPrefix: string, warning = onlyHost): Promise<ActionResult<HostCommandResult<C["type"]>>> {
+    const host = this.host(warning);
+    return host.ok ? request(host.value, command, errorPrefix) : host;
+  }
+
+  private async ownerRouted(what: string, command: HostCommand, send: (bridge: RoomSessionView["bridge"]) => boolean): Promise<ActionResult> {
+    const { mode, hostControl, bridge } = this.getSession();
+    if (mode !== "host") return sent(send(bridge), `the ${what} was not sent`);
+    // A decision without a known room id is refused, never sent to whichever room is running.
+    return hostControl ? request(hostControl, command) : fail("reconnecting", `MultiCode has not identified the active room yet; the ${what} was not sent.`);
+  }
+}
+
+async function request<C extends HostCommand>(hostControl: HostControlLike, command: C, errorPrefix = ""): Promise<ActionResult<HostCommandResult<C["type"]>>> {
+  try {
+    return { ok: true, value: await hostControl.request(command) };
+  } catch (error) {
+    return fail("error", `${errorPrefix}${error instanceof Error ? error.message : String(error)}`);
+  }
+}

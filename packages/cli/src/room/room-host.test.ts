@@ -550,8 +550,17 @@ describe("RoomHost over the relay", () => {
     back.send({ type: "prompt.submit", promptId: "p-early", text: "Before the agent starts" });
     await back.next("prompt.queued", (message) => message.prompt.promptId === "p-early");
     expect(prompts).toEqual([]);
-    again.resumeQueue();
+    again.startDispatch();
     await vi.waitFor(() => expect(prompts.map((prompt) => prompt.text)).toEqual(["Then the tests"]));
+  });
+
+  it("holds a new room's prompts until startDispatch when asked to", async () => {
+    const { room, calls } = await setUp({ holdDispatch: true });
+    room.submitHostPrompt("Before the agent starts");
+    expect(room.snapshot().queue.map((prompt) => prompt.text)).toEqual(["Before the agent starts"]);
+    expect(calls.prompts).toEqual([]);
+    room.startDispatch();
+    expect(calls.prompts.map((prompt) => prompt.text)).toEqual(["Before the agent starts"]);
   });
 
   it("turns away connections without the room key and keeps the room through a relay restart of the host link", async () => {

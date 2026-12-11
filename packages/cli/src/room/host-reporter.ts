@@ -1,6 +1,6 @@
 import chalk from "chalk";
-import { canonicalRoomCode, describeAgentPolicy, type AgentConfig } from "@multicode/protocol";
-import { err, out } from "../output.js";
+import { canonicalRoomCode, describeAgentPolicy, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "../ui-events.js";
 
 /**
@@ -15,12 +15,36 @@ export function printPolicyStatement(config: AgentConfig, log: (line: string) =>
   for (const warning of config.policy.warnings ?? []) warn(err.warning(warning));
 }
 
+/** Where a hosted room's output goes. Tests pass a quiet one. */
+export interface HostReporter {
+  /** Progress a terminal shows; a UI (`--ui-events`) has its own view of it. */
+  info(line: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+  /** For the status fd (VS Code). */
+  status(event: SessionStatusEvent): void;
+  agentEvent(event: AgentEvent): void;
+  roomEvent(message: RoomServerMessage): void;
+  ready(details: Parameters<typeof reportReady>[0]): void;
+}
+
+/** The reporter for this process: the terminal's, or under `--ui-events` the UI's events (see `reportReady`). */
+export const hostReporter: HostReporter = {
+  info: (line) => { if (!uiEventsEnabled()) console.log(line); },
+  warn: (message) => console.error(err.warning(message)),
+  error: (message) => console.error(err.error(message)),
+  status: emitSessionStatus,
+  agentEvent: printAgentEvent,
+  roomEvent: (message) => printRoomMessage(message, false),
+  ready: reportReady,
+};
+
 /**
  * Announce a room that is up: the hosting and invite events for a UI, the
  * invite status for VS Code, or the invite banner on a terminal. `transport`
  * says how participants reach it; `resumed` is set for a resumed room.
  */
-export function reportReady(ready: {
+function reportReady(ready: {
   hostName: string; code: string; token: string; reviewerToken: string; joinCommand: (invite: string) => string; agentConfig: AgentConfig;
   transport: { relayUrl: string } | { listenHost: string; port: number; publicUrl?: string }; resumed?: { reconnecting: number };
 }): void {

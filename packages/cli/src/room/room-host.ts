@@ -77,8 +77,10 @@ export interface RoomHostOptions {
   reviewer?: ReviewerCredential;
   /** This MultiCode's version (`productVersion`), told to participants in the welcome. Informational only. */
   hostVersion?: string;
-  /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. */
+  /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. Holds dispatch like `holdDispatch`. */
   restore?: RoomHostSnapshot;
+  /** Start no prompt until `startDispatch()`, so nothing reaches an agent that hasn't started. */
+  holdDispatch?: boolean;
   /** Something worth saving changed; `message` is what the room broadcast, when it broadcast something. */
   onChange?: (message?: RoomServerMessage) => void;
   onPrompt: (prompt: QueuedPrompt) => Promise<void>;
@@ -177,11 +179,11 @@ export class RoomHost {
   private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true }>();
   /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
   private readonly droppedNotices = new Map<string, number>();
-  /** Whether prompts may start. A restored room waits for `resumeQueue`, so nothing reaches an agent that hasn't started. */
+  /** Whether prompts may start; see `holdDispatch`. */
   private ready: boolean;
 
   constructor(private readonly options: RoomHostOptions) {
-    this.ready = !options.restore;
+    this.ready = !options.restore && !options.holdDispatch;
     this.session = new HostSession(options.key);
     this.reviewer = options.reviewer;
     const restore = options.restore;
@@ -229,8 +231,8 @@ export class RoomHost {
     return { ...(this.agentConfig?.model ? { model: this.agentConfig.model } : {}), ...(this.agentConfig?.effort ? { effort: this.agentConfig.effort } : {}) };
   }
 
-  /** Start running prompts that were queued before the host restarted. Call once the agent is ready. */
-  resumeQueue(): void {
+  /** Start running queued prompts (a restored room's included). Call once the agent has started. */
+  startDispatch(): void {
     this.ready = true;
     this.dispatchNext();
   }

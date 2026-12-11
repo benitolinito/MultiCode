@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildWorkspaceHandoff,
+  HandoffStore,
   parseWorkspaceHandoff,
   readWorkspaceHandoffs,
   withWorkspaceHandoff,
@@ -67,10 +68,10 @@ describe("saved handoff fixtures", () => {
 
   it("builds only fields an existing fixture holds (otherwise capture a new fixture)", () => {
     const fixtureKeys = new Set(fixtureRecords.flatMap((record) => Object.keys(record)));
-    const connection = { relay: "wss://relay.example.test", token: "Hq7vR2mXk9P.secret", name: "Ada", role: "participant" as const };
+    const connection = { relay: "wss://relay.example.test", name: "Ada", role: "participant" as const };
     for (const roomId of ["room-1", undefined]) {
       for (const mode of ["host", "join", undefined] as const) {
-        const built = buildWorkspaceHandoff({ workspace: "/home/dev/projects/demo-app", connection, mode, provider: "codex", roomId, now: 1 });
+        const built = buildWorkspaceHandoff({ workspace: "/home/dev/projects/demo-app", connection, token: "Hq7vR2mXk9P.secret", mode, provider: "codex", roomLabel: "Hq7vR2mXk9P", roomId, now: 1 });
         for (const key of Object.keys(built)) expect(fixtureKeys).toContain(key);
         expect(parseWorkspaceHandoff(built)).toEqual(built);
       }
@@ -82,8 +83,9 @@ describe("saved handoff fixtures", () => {
     const stored = Object.values(fixture.value).find((record) => record.mode === "host")!;
     const built = buildWorkspaceHandoff({
       workspace: stored.workspace as string,
-      connection: { relay: stored.relay as string, token: `${stored.roomLabel as string}.secret`, name: stored.name as string, role: stored.role as "participant" },
+      connection: { relay: stored.relay as string, name: stored.name as string, role: stored.role as "participant" },
       mode: "host",
+      roomLabel: stored.roomLabel as string,
       provider: stored.provider as "claude",
       roomId: stored.roomId as string,
       now: stored.updatedAt as number,
@@ -164,5 +166,93 @@ describe("withWorkspaceHandoff", () => {
     expect(Object.keys(next)).toHaveLength(20);
     expect(Object.values(next)[0]).toMatchObject({ workspace: "/rooms/3/shared", updatedAt: 100 });
     expect(Object.values(next).map((handoff) => handoff.updatedAt).at(-1)).toBe(6);
+  });
+});
+
+class FakeMemento {
+  readonly values = new Map<string, unknown>();
+  get(key: string): unknown { return this.values.get(key); }
+  update(key: string, value: unknown): Promise<void> { this.values.set(key, JSON.parse(JSON.stringify(value))); return Promise.resolve(); }
+}
+
+class FakeSecrets {
+  readonly values = new Map<string, string>();
+  get(key: string): Promise<string | undefined> { return Promise.resolve(this.values.get(key)); }
+  store(key: string, value: string): Promise<void> { this.values.set(key, value); return Promise.resolve(); }
+  delete(key: string): Promise<void> { this.values.delete(key); return Promise.resolve(); }
+}
+
+describe("HandoffStore", () => {
+  const setup = () => {
+    const state = new FakeMemento();
+    const secrets = new FakeSecrets();
+    return { state, secrets, store: new HandoffStore(state, secrets) };
+  };
+  const input = (workspace: string, mode: "host" | "join", now = 1) => ({
+    workspace, connection: { relay: "wss://relay.example.test", name: "Ada", role: "participant" as const },
+    token: "Hq7vR2mXk9P.room-secret.reviewer-secret", mode, provider: "codex" as const, roomLabel: "Hq7vR2mXk9P", roomId: "room-1", now,
+  });
+
+  it("stores under the v1 key a record older versions read", async () => {
+    const { state, store } = setup();
+    await store.persist(input(host.workspace, "host"));
+    const stored = state.values.get(workspaceHandoffsKey) as Record<string, WorkspaceHandoff>;
+    expect(readWorkspaceHandoffs(stored)).toEqual(stored);
+    expect(stored[workspaceHandoffId(host.workspace)]).toMatchObject({ mode: "host", roomLabel: "Hq7vR2mXk9P", relay: "wss://relay.example.test" });
+  });
+
+  it("a host persist stores no secret and removes one an older version stored", async () => {
+    const { secrets, store } = setup();
+    secrets.values.set(workspaceHandoffSecretKey(host.workspace), "stale.reviewer.token");
+    await store.persist(input(host.workspace, "host"));
+    expect(secrets.values.size).toBe(0);
+    expect(await store.get(host.workspace)).toEqual({ handoff: expect.objectContaining({ mode: "host" }) });
+  });
+
+  it("restores an old host handoff that still holds a secret, without reading it", async () => {
+    const { state, secrets, store } = setup();
+    state.values.set(workspaceHandoffsKey, { [workspaceHandoffId(host.workspace)]: host });
+    secrets.values.set(workspaceHandoffSecretKey(host.workspace), "old.reviewer.token");
+    expect(await store.get(host.workspace)).toEqual({ handoff: host });
+  });
+
+  it("a join persist stores the token and get reads it back", async () => {
+    const { secrets, store } = setup();
+    await store.persist(input(join.workspace, "join"));
+    expect(secrets.values.get(workspaceHandoffSecretKey(join.workspace))).toBe("Hq7vR2mXk9P.room-secret.reviewer-secret");
+    expect(await store.get(join.workspace)).toMatchObject({ handoff: { mode: "join" }, token: "Hq7vR2mXk9P.room-secret.reviewer-secret" });
+    expect(await store.get("/elsewhere")).toBeUndefined();
+  });
+
+  it("keeps only the 20 most recently updated workspaces", async () => {
+    const { store } = setup();
+    for (let index = 0; index < 25; index += 1) await store.persist(input(`/rooms/${index}/shared`, "join", index));
+    expect(Object.keys(store.all())).toHaveLength(20);
+    expect(await store.get("/rooms/4/shared")).toBeUndefined();
+    expect(await store.get("/rooms/5/shared")).toBeDefined();
+  });
+
+  it("forget removes the record and the secret and leaves the rest", async () => {
+    const { secrets, store } = setup();
+    await store.persist(input(join.workspace, "join"));
+    await store.persist(input(host.workspace, "host"));
+    await store.forget(join.workspace);
+    expect(await store.get(join.workspace)).toBeUndefined();
+    expect(secrets.values.size).toBe(0);
+    expect(Object.keys(store.all())).toEqual([workspaceHandoffId(host.workspace)]);
+    await store.forget("/never/stored");
+  });
+
+  it("touch and setProvider update an existing record only", async () => {
+    const { store } = setup();
+    await store.persist(input(host.workspace, "host"));
+    await store.touch(host.workspace);
+    const touched = (await store.get(host.workspace))!.handoff;
+    expect(touched.updatedAt).toBeGreaterThan(1);
+    await store.setProvider(host.workspace, "claude");
+    expect((await store.get(host.workspace))!.handoff).toMatchObject({ provider: "claude", roomLabel: "Hq7vR2mXk9P" });
+    await store.touch("/never/stored");
+    await store.setProvider("/never/stored", "claude");
+    expect(Object.keys(store.all())).toHaveLength(1);
   });
 });

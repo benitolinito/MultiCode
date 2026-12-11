@@ -1,0 +1,85 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { SessionStatusEvent } from "@multicode/protocol";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { RoomProcess, type RoomProcessExit } from "./room-process.js";
+
+const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
+const script = path.join(directory, "fake-cli.cjs");
+writeFileSync(script, `
+const fs = require("node:fs");
+const status = (line) => fs.writeSync(Number(process.env.MULTICODE_STATUS_FD), line + "\\n");
+const [behaviour, code] = process.argv.slice(2);
+status("not json");
+status(JSON.stringify({ kind: "joined", roomCode: "K7MNP-4XQ2R" }));
+status(JSON.stringify({ kind: "from-a-newer-cli" }));
+status(JSON.stringify({ kind: "resume-failed", reason: process.env.ROOM_TEST_ENV ?? "unset" }));
+if (behaviour === "exit") process.exit(Number(code));
+process.on("SIGINT", () => process.stdout.write("got SIGINT\\n"));
+process.on("SIGTERM", () => { process.stdout.write("got SIGTERM\\n"); process.exit(0); });
+setInterval(() => {}, 1000);
+process.stdout.write("ready\\n");
+`);
+afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+const running: RoomProcess[] = [];
+afterEach(() => {
+  vi.useRealTimers();
+  for (const room of running.splice(0)) room.pause("SIGKILL");
+});
+
+function launch(args: string[], env?: NodeJS.ProcessEnv) {
+  const statuses: SessionStatusEvent[] = [];
+  const exits: RoomProcessExit[] = [];
+  let output = "";
+  const room = new RoomProcess(
+    { command: () => ({ executable: process.execPath, prefixArgs: [script] }), environment: () => ({ ...process.env }) },
+    { append: (text) => { output += text; } },
+    { onStatus: (event) => statuses.push(event), onExit: (exit) => exits.push(exit), onError: (error) => { throw error; } },
+  );
+  running.push(room);
+  room.start("host", args, directory, env ? { env } : {});
+  // Polls with setImmediate, which the stop() test leaves real while it fakes setTimeout.
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 10_000;
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error(`timed out; output: ${output}`);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  return { room, statuses, exits, output: () => output, until };
+}
+
+describe.skipIf(process.platform === "win32")("RoomProcess", () => {
+  it("parses status events from fd 3, ignores malformed lines, and passes the caller's env through", async () => {
+    const child = launch(["exit", "3"], { ROOM_TEST_ENV: "passed" });
+    await child.until(() => child.exits.length > 0);
+    expect(child.statuses).toEqual([{ kind: "joined", roomCode: "K7MNP-4XQ2R" }, { kind: "resume-failed", reason: "passed" }]);
+    expect(child.exits).toEqual([{ code: 3, signal: null, stopping: false }]);
+    expect(child.room.running).toBe(false);
+    expect(child.output()).toContain("MultiCode host session ended (code 3).");
+  });
+
+  it("stop() sends SIGINT and escalates to SIGKILL after 10 seconds", async () => {
+    const child = launch(["trap"]);
+    await child.until(() => child.output().includes("ready"));
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    child.room.stop();
+    await child.until(() => child.output().includes("got SIGINT"));
+    expect(child.exits).toEqual([]);
+    vi.advanceTimersByTime(10_000);
+    await child.until(() => child.exits.length > 0);
+    expect(child.exits).toEqual([{ code: null, signal: "SIGKILL", stopping: true }]);
+  });
+
+  it("pause() lets go of the child, then sends SIGTERM", async () => {
+    const child = launch(["trap"]);
+    await child.until(() => child.output().includes("ready"));
+    child.room.pause();
+    expect(child.room.running).toBe(false);
+    await child.until(() => child.output().includes("got SIGTERM"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(child.exits).toEqual([]);
+  });
+});

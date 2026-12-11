@@ -1,12 +1,12 @@
-import { approvalOutcome, approvalText, approvalView, canCompactAgent, decisionTransition, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentPlanItem, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff } from "@multicode/protocol";
-import { activeTurnIds, createRoomView, historyTruncatedNotice, isTurnRunning, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { activeTurnIds, createRoomView, decisionExpiryNotice, historyTruncatedNotice, isTurnRunning, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
 export type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes">>;
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input">>;
 
 const maxTimelineItems = 300;
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
@@ -23,10 +23,7 @@ function promptView(prompt: QueuedPrompt, selfId?: string) {
 }
 
 /** Settles a decision nobody made. */
-function expire(item: TimelineItem, reason: string): void {
-  item.status = "expired";
-  item.expiredReason = reason;
-}
+const expire = (item: TimelineItem | undefined, expiredReason: string): void => { if (item) Object.assign(item, { status: "expired", expiredReason }); };
 
 export class ChatModel {
   private connection: ConnectionState = "idle";
@@ -145,6 +142,33 @@ export class ChatModel {
       case "turnEnded": this.agentStatus = undefined; this.settleReasoning(fact.turnId); break;
       // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
       case "agentExited": for (const turnId of fact.abandonedTurnIds) this.settleReasoning(turnId); break;
+      case "approvalRequested": this.upsert(`approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
+      case "approvalResolved": {
+        // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
+        const id = `approval:${fact.requestId}`, current = this.find(id), { outcome, reason, actorName } = approvalOutcome(fact.event);
+        const approval = current?.approval && actorName ? { ...current.approval, actorName } : current?.approval;
+        this.upsert(id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
+        if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
+        break;
+      }
+      case "questionAsked": {
+        const { requestId, questions, turnId } = fact.question;
+        this.upsert(`input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...(turnId ? { turnId } : {}), input: { requestId, questions } });
+        break;
+      }
+      case "questionAnswered": case "questionCancelled": {
+        const current = this.find(`input:${fact.requestId}`);
+        if (fact.kind === "questionCancelled" && fact.event.withdrawn) expire(current, fact.reason?.trim() || "Withdrawn");
+        else if (current) Object.assign(current, fact.kind === "questionAnswered" ? { status: "answered", ...(current.input ? { input: { ...current.input, answers: { ...fact.answers } } } : {}) } : { status: "cancelled" });
+        break;
+      }
+      case "decisionsExpired":
+        // Old hosts and replays never resolve these: settle them visibly instead of leaving live buttons.
+        for (const id of [...fact.approvals.map((approval) => `approval:${approval.requestId}`), ...fact.questions.map((question) => `input:${question.requestId}`)]) {
+          const item = this.find(id);
+          if (item?.status === "pending" || item?.status === "resolving") expire(item, decisionExpiryNotice[fact.reason]);
+        }
+        break;
     }
   }
 
@@ -366,17 +390,8 @@ export class ChatModel {
     this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
 
-  /** The turn ended or the agent exited, so every request still open is dead (as RoomHost and the transcript treat it). Old
-   * hosts and replays never send its resolved event, so settle it here, visibly, instead of leaving live buttons. */
-  private expireOpenDecisions(reason: string): void {
-    for (const item of this.timeline) {
-      if ((item.kind === "approval" || item.kind === "input") && (item.status === "pending" || item.status === "resolving")) expire(item, reason);
-    }
-  }
-
   private handleAgent(event: AgentEvent): void {
     const agentName = this.room.agentConfig?.displayName ?? "Agent";
-    if (decisionTransition(event)?.closeAll) this.expireOpenDecisions(event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended");
     switch (event.type) {
       case "agent.reasoning.delta":
         this.updateReasoning(event.turnId, event.itemId, event.text, false);
@@ -413,35 +428,6 @@ export class ChatModel {
       case "tool.completed": {
         const current = this.find(`tool:${event.itemId}`); const finishedAt = this.nowIso();
         this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
-        break;
-      }
-      case "approval.requested": {
-        const view = approvalView(event, this.room.agentConfig?.displayName || "the agent");
-        this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view);
-        break;
-      }
-      case "approval.resolved": {
-        const current = this.find(`approval:${event.requestId}`);
-        const { outcome, reason, actorName } = approvalOutcome(event);
-        const status = ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome];
-        // The settled card reads "Allowed by Ana"; hosts before decision attribution name nobody.
-        const approval = current?.approval && actorName ? { ...current.approval, actorName } : current?.approval;
-        this.upsert(`approval:${event.requestId}`, "approval", current?.text ?? `Request ${event.requestId}`, "Approval", status, approval);
-        const item = this.find(`approval:${event.requestId}`);
-        if (item && outcome === "expired") expire(item, reason ?? "Withdrawn");
-        break;
-      }
-      case "input.requested":
-        { const activeTurnId = activeTurnIds(this.room)[0]; this.upsert(`input:${event.requestId}`, "input", event.questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, activeTurnId ? { turnId: activeTurnId } : {}); }
-        { const item = this.find(`input:${event.requestId}`); if (item) item.input = { requestId: event.requestId, questions: event.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })) }; }
-        break;
-      case "input.answered": {
-        const current = this.find(`input:${event.requestId}`); if (current) { current.status = "answered"; if (current.input) current.input.answers = { ...event.answers }; }
-        break;
-      }
-      case "input.cancelled": {
-        const current = this.find(`input:${event.requestId}`);
-        if (current && event.withdrawn) expire(current, event.reason?.trim() || "Withdrawn"); else if (current) current.status = "cancelled";
         break;
       }
       case "workspace.undoable":

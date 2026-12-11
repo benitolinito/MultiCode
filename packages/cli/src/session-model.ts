@@ -1,23 +1,19 @@
 import {
   approvalOutcome,
-  approvalView,
   canCompactAgent,
-  decisionTransition,
   describeAgentPolicy,
   reasoningHeadline,
   type AgentConfig,
   type AgentEvent,
   type AgentPlanItem,
   type AgentStatusEvent,
-  type AgentQuestion,
-  type ApprovalFileView,
-  type ApprovalOption,
+  type ApprovalView,
   type ParticipantUsage,
   type QueuedPrompt,
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, welcomeLimitNotice, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { workspaceActionSummary } from "./output.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
@@ -51,18 +47,11 @@ export type ToolStatus = "completed" | "failed" | "interrupted";
 export type Connection = "starting" | "connected" | "reconnecting" | "ended";
 
 export interface RunningTool { itemId: string; name: string; detail: string; startedAt: number; output: string }
-/** `truncated`: part of the request was too large to send, roughly `omittedBytes` of it; allowing it needs a second confirm. */
-export interface PendingApproval {
-  requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean; truncated?: true; omittedBytes?: number;
-  /** From the typed request: the files and their content, and the agent's own button labels. */
-  files?: ApprovalFileView[]; options?: ApprovalOption[];
-}
-export interface PendingQuestion { requestId: string; questions: AgentQuestion[] }
 
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
-  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue and what is running: the shared room reducer's view. */
+  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running and the open approvals and questions: the shared room reducer's view. */
   room: RoomView;
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
@@ -71,8 +60,6 @@ export interface SessionState {
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   tools: RunningTool[];
-  approvals: PendingApproval[];
-  questions: PendingQuestion[];
   connection: Connection;
   invite?: { token: string; command: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
@@ -133,7 +120,7 @@ export function availableCommands({ room }: Pick<SessionState, "room">): SlashCo
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), streaming: [], tools: [], connection: "starting" };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -196,6 +183,8 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
 
 /** One fact from the room reducer, as transcript lines; the types no reducer family owns yet go through applyRoomMessage. */
 function applyFact(state: SessionState, fact: RoomFact): SessionState {
+  // A late resolution's decision was already shown as expired.
+  if ("afterExpiry" in fact && fact.afterExpiry) return state;
   switch (fact.kind) {
     case "received":
       // Replayed history runs at the times the messages were first sent, so durations come out right.
@@ -216,8 +205,29 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     case "interruptRequested":
       return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
     case "turnEnded":
-      // The turn's own output was settled from `received`, just before.
-      return append(state, { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
+      // Settle what the turn left on screen, then mark its end.
+      return append(settleTurnOutput(state, fact.turnId, fact.status === "interrupted" ? "interrupted" : "completed", fact.at), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
+    case "agentExited": {
+      // Nothing will finish the turns that were running: settle what they left on screen.
+      const settled = settleTurnOutput(state, undefined, "interrupted", fact.at), agentName = state.room.agentConfig?.displayName ?? "The agent";
+      if (fact.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
+      return append(settled, { kind: "log", level: "error", text: `${agentName} exited${fact.exitCode !== null ? ` (exit ${fact.exitCode})` : fact.signal ? ` (${fact.signal})` : ""}` });
+    }
+    case "decisionsExpired":
+      // Old hosts and replays never resolve these, so say they expired rather than letting them vanish.
+      return append(state, ...[...fact.approvals.map((approval) => approvalSubject(approval.view)), ...fact.questions.map(questionSubject)].map((subject): NewItem => ({ kind: "decision", outcome: "expired", text: `${subject} · ${decisionExpiryNotice[fact.reason]}` })));
+    case "approvalResolved": {
+      const { outcome, reason, actorName } = approvalOutcome(fact.event), subject = approvalSubject(fact.approval?.view);
+      return append(state, { kind: "decision", outcome, text: outcome === "expired" ? `${subject} · ${reason ?? "Withdrawn"}` : `${subject}${byActor(actorName)}` });
+    }
+    case "questionAnswered": {
+      const answer = (value: string | string[] | undefined): string => Array.isArray(value) ? value.join(", ") : value ?? "—";
+      const text = fact.question?.questions.map((question) => `${question.header || question.question}: ${answer(fact.answers[question.id])}`).join(" · ") || "Question answered";
+      return append(state, { kind: "decision", outcome: "answered", text: `${text}${byActor(fact.event.actorName)}` });
+    }
+    case "questionCancelled":
+      if (!fact.event.withdrawn) return append(state, { kind: "decision", outcome: "skipped", text: `${fact.reason ?? "Question skipped"}${byActor(fact.event.actorName)}` });
+      return append(state, { kind: "decision", outcome: "expired", text: `${questionSubject(fact.question)} · ${fact.reason?.trim() || "Withdrawn"}` });
     case "promptLimit":
       return append(state, { kind: "event", tone: "muted", text: fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit) });
     case "participantJoined":
@@ -287,32 +297,6 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       return startTool(state, event.itemId, event.displayName, event.summary, now);
     case "tool.completed":
       return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
-    case "approval.requested": {
-      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, permissions: _permissions, actorName: _actorName, ...view } = approvalView(event, state.room.agentConfig?.displayName ?? "The agent");
-      const approval: PendingApproval = { ...view, title: heading, ...(truncated ? { truncated: true as const, ...(omittedBytes ? { omittedBytes } : {}) } : {}) };
-      return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
-    }
-    case "approval.resolved": {
-      const approval = state.approvals.find((item) => item.requestId === event.requestId);
-      const { outcome, reason, actorName } = approvalOutcome(event);
-      const text = outcome === "expired" ? `${approvalSubject(approval)} · ${reason ?? "Withdrawn"}` : `${approvalSubject(approval)}${byActor(actorName)}`;
-      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text });
-    }
-    case "input.requested":
-      return { ...state, questions: [...state.questions.filter((item) => item.requestId !== event.requestId), { requestId: event.requestId, questions: event.questions }] };
-    case "input.answered": {
-      const pending = state.questions.find((item) => item.requestId === event.requestId);
-      const text = pending?.questions.map((question) => {
-        const answer = event.answers[question.id];
-        return `${question.header || question.question}: ${Array.isArray(answer) ? answer.join(", ") : answer ?? "—"}`;
-      }).join(" · ") || "Question answered";
-      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "answered", text: `${text}${byActor(event.actorName)}` });
-    }
-    case "input.cancelled": {
-      const rest = { ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) };
-      if (!event.withdrawn) return append(rest, { kind: "decision", outcome: "skipped", text: `${event.reason ?? "Question skipped"}${byActor(event.actorName)}` });
-      return append(rest, { kind: "decision", outcome: "expired", text: `${questionSubject(state.questions.find((item) => item.requestId === event.requestId))} · ${event.reason?.trim() || "Withdrawn"}` });
-    }
     case "agent.error":
       return append(state, { kind: "log", level: "error", text: event.message });
     case "agent.status": {
@@ -321,17 +305,8 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       if (!event.transient) return event.text ? append(state, { kind: "event", tone: event.tone === "warning" ? "warning" : "muted", text: event.text }) : state;
       return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
     }
-    case "agent.exited": {
-      // Nothing will finish the turns that were running: settle what they left on screen.
-      const settled = settleTurnOutput(expireOpenDecisions(state, event), undefined, "interrupted", now), agentName = state.room.agentConfig?.displayName ?? "The agent";
-      if (event.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
-      return append(settled, { kind: "log", level: "error", text: `${agentName} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
-    }
     case "workspace.action.applied":
       return append(state, { kind: "event", tone: "muted", text: `${event.actorName} ${workspaceActionSummary(event)}` });
-    case "turn.completed":
-      // Its turnEnded fact adds the turn line next.
-      return settleTurnOutput(expireOpenDecisions(state, event), event.turnId, event.status === "interrupted" ? "interrupted" : "completed", now);
     default:
       return state;
   }
@@ -339,17 +314,8 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
 
 /** " · Ana" after a decision someone made; hosts before decision attribution name nobody. */
 const byActor = (actorName: string | undefined): string => actorName?.trim() ? ` · ${actorName.trim()}` : "";
-const approvalSubject = (approval: PendingApproval | undefined): string => approval?.isPlan ? "Plan" : approval?.command ?? approval?.summary ?? approval?.title ?? "Request";
+const approvalSubject = (view: ApprovalView | undefined): string => view?.isPlan ? "Plan" : view?.command ?? view?.summary ?? view?.heading ?? "Request";
 const questionSubject = (question: PendingQuestion | undefined): string => question?.questions.map((item) => item.header || item.question).join(" · ") || "Question";
-
-/** A turn end or agent exit leaves no request open (decisionTransition): old hosts and replays never resolve them, so each
- * still-open approval and question gets an 'expired' line instead of vanishing. */
-function expireOpenDecisions(state: SessionState, event: AgentEvent): SessionState {
-  if (!decisionTransition(event)?.closeAll || (!state.approvals.length && !state.questions.length)) return state;
-  const reason = event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended";
-  const lines = [...state.approvals.map(approvalSubject), ...state.questions.map(questionSubject)].map((subject) => ({ kind: "decision" as const, outcome: "expired" as const, text: `${subject} · ${reason}` }));
-  return append({ ...state, approvals: [], questions: [] }, ...lines);
-}
 
 function completeMessage(state: SessionState, itemId: string, text: string): SessionState {
   const finished = (text || state.streaming.find((item) => item.itemId === itemId)?.text || "").trim();

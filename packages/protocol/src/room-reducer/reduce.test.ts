@@ -304,3 +304,97 @@ describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
     expect(reduceRoom(started, agentEvent({ type: "agent.exited", exitCode: 1, signal: null }), 12).view).toMatchObject({ activePrompt: null, activeTurns: [] });
   });
 });
+
+describe("reduceRoom family 3: pending approvals and questions", () => {
+  const requested = (requestId: string | number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "commandExecution", details: { command: "npm test" } });
+  const resolved = (requestId: string | number, decision: "accept" | "cancel" = "accept"): AgentEvent => ({ type: "approval.resolved", requestId, decision });
+  const asked = (requestId: string): AgentEvent => ({ type: "input.requested", requestId, toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which?", options: [], multiSelect: false, allowFreeform: true }] });
+  const turnStarted = agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" });
+  const turnCompleted = agentEvent({ type: "turn.completed", threadId: "t", turnId: "turn" });
+  const kinds = (facts: RoomFact[]) => facts.map((fact) => fact.kind);
+
+  it("opens an approval with its shared view, in the one running turn, and closes it on resolve", () => {
+    const { view, facts } = run([[turnStarted, 1], [agentEvent(requested(7)), 2], [agentEvent(resolved(7)), 3]]);
+    const [request, resolution] = facts.slice(1);
+    expect(request).toMatchObject({ kind: "approvalRequested", approval: { requestId: 7, approvalKind: "commandExecution", turnId: "turn", requestedAt: 2, view: { heading: "Run this command?", command: "npm test" } } });
+    expect(resolution).toMatchObject({ kind: "approvalResolved", requestId: 7, decision: "accept", afterExpiry: false, approval: { requestId: 7 } });
+    expect(view.approvals).toEqual([]);
+  });
+
+  it("leaves turnId unset unless exactly one turn runs", () => {
+    expect(run([[agentEvent(requested(1))]]).view.approvals[0]?.turnId).toBeUndefined();
+    const two = run([[turnStarted], [agentEvent({ type: "turn.started", threadId: "t", turnId: "two" })], [agentEvent(asked("q"))]]).view;
+    expect(two.questions[0]?.turnId).toBeUndefined();
+  });
+
+  it("expires what is open before the turn ends, and flags a late resolution", () => {
+    const { view, facts } = run([[turnStarted], [agentEvent(requested(7))], [agentEvent(asked("q1"))], [turnCompleted, 5], [agentEvent(resolved(7, "cancel")), 6]]);
+    expect(kinds(facts)).toEqual(["turnStarted", "approvalRequested", "questionAsked", "decisionsExpired", "turnEnded", "approvalResolved"]);
+    expect(facts[3]).toMatchObject({ kind: "decisionsExpired", reason: "turn-ended", approvals: [{ requestId: 7 }], questions: [{ requestId: "q1" }], at: 5 });
+    expect(facts[5]).toMatchObject({ kind: "approvalResolved", requestId: 7, decision: "cancel", afterExpiry: true });
+    expect(facts[5]).not.toHaveProperty("approval");
+    expect(view).toMatchObject({ approvals: [], questions: [], expiredDecisionKeys: ["a:7", "i:q1"] });
+  });
+
+  it("says an interrupted turn stopped", () => {
+    const { facts } = run([[agentEvent(requested(1))], [agentEvent({ type: "turn.completed", threadId: "t", turnId: "turn", status: "interrupted" })]]);
+    expect(facts[1]).toMatchObject({ kind: "decisionsExpired", reason: "turn-stopped" });
+  });
+
+  it("expires nothing when the decision was resolved before the turn ended", () => {
+    const { facts } = run([[turnStarted], [agentEvent(requested(7))], [agentEvent(resolved(7))], [turnCompleted]]);
+    expect(kinds(facts)).toEqual(["turnStarted", "approvalRequested", "approvalResolved", "turnEnded"]);
+  });
+
+  it("reports a resolution it never saw open, not as late", () => {
+    const { view, facts } = run([[agentEvent(resolved(9))], [agentEvent({ type: "input.answered", requestId: "q", answers: { c: "red" } })], [agentEvent({ type: "input.cancelled", requestId: "r", reason: "Skipped" })]]);
+    expect(facts).toEqual([
+      expect.objectContaining({ kind: "approvalResolved", requestId: 9, afterExpiry: false }),
+      expect.objectContaining({ kind: "questionAnswered", requestId: "q", answers: { c: "red" }, afterExpiry: false }),
+      expect.objectContaining({ kind: "questionCancelled", requestId: "r", reason: "Skipped", afterExpiry: false }),
+    ]);
+    expect(facts[0]).not.toHaveProperty("approval");
+    expect(view.expiredDecisionKeys).toEqual([]);
+  });
+
+  it("expires both kinds when the agent exits, before agentExited", () => {
+    const { view, facts } = run([[agentEvent(requested(1))], [agentEvent(asked("q"))], [agentEvent({ type: "agent.exited", exitCode: 1, signal: null })]]);
+    expect(kinds(facts).slice(-2)).toEqual(["decisionsExpired", "agentExited"]);
+    expect(facts.at(-2)).toMatchObject({ reason: "agent-exited", approvals: [{ requestId: 1 }], questions: [{ requestId: "q" }] });
+    expect(view).toMatchObject({ approvals: [], questions: [] });
+  });
+
+  it("remembers at most 200 expired keys, oldest dropped first", () => {
+    let view = createRoomView();
+    for (let index = 0; index < 205; index += 1) view = run([[agentEvent(requested(index))], [turnCompleted]], view).view;
+    expect(view.expiredDecisionKeys).toHaveLength(200);
+    expect(view.expiredDecisionKeys[0]).toBe("a:5");
+    expect(run([[agentEvent(resolved(4))]], view).facts[0]).toMatchObject({ afterExpiry: false });
+    expect(run([[agentEvent(resolved(204))]], view).facts[0]).toMatchObject({ afterExpiry: true });
+  });
+
+  it("makes a request asked again after it expired live again, replacing the earlier one", () => {
+    const expired = run([[agentEvent(requested(7))], [turnCompleted]]).view;
+    const { view, facts } = run([[agentEvent(requested(7)), 3], [agentEvent(requested(7)), 4]], expired);
+    expect(kinds(facts)).toEqual(["approvalRequested", "approvalRequested"]);
+    expect(view.approvals).toMatchObject([{ requestId: 7, requestedAt: 4 }]);
+    expect(view.expiredDecisionKeys).toEqual([]);
+    expect(run([[agentEvent(resolved(7))]], view).facts[0]).toMatchObject({ afterExpiry: false, approval: { requestId: 7 } });
+  });
+
+  it("leaves nothing pending after a replay that opened and resolved a decision", () => {
+    const history: RoomServerMessage = { type: "room.history", epoch: "e1", done: true, entries: [
+      { seq: 1, at: 1, message: agentEvent(requested(1)) }, { seq: 2, at: 2, message: agentEvent(resolved(1)) },
+      { seq: 3, at: 3, message: agentEvent(asked("q")) }, { seq: 4, at: 4, message: agentEvent({ type: "input.answered", requestId: "q", answers: {} }) },
+    ] };
+    const { view, facts } = run([[welcomeWith({ history: true })], [history]]);
+    expect(view).toMatchObject({ approvals: [], questions: [], expiredDecisionKeys: [] });
+    expect(facts.filter((fact) => fact.kind.startsWith("approval") || fact.kind.startsWith("question")).every((fact) => fact.replayed)).toBe(true);
+  });
+
+  it("names the agent in a request's heading from the room's config", () => {
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {} } as unknown as AgentConfig;
+    const { view } = run([[welcomeWith({ agentConfig: config })], [agentEvent({ type: "approval.requested", requestId: 1, approvalKind: "x", details: {} })]]);
+    expect(view.approvals[0]?.view.heading).toBe("Claude wants to continue");
+  });
+});
