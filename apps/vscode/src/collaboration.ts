@@ -2,7 +2,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
+import { openContent, parseInvite, productVersion, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -134,6 +134,7 @@ export class CollaborationBridge implements vscode.Disposable {
         requestedRole,
         protocolCapabilities: this.protocolCapabilities(),
       },
+      clientVersion: productVersion,
       onMessage: (message, bytes) => this.receive(message, bytes),
       onStatus: (status) => this.connectionStatus(status),
       onNotice: (notice) => this.connectionNotice(notice),

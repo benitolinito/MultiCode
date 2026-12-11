@@ -3,23 +3,26 @@ import { readFile, writeFile } from "node:fs/promises";
 import { HostControlClient, sessionEndpoint } from "@multicode/session-core";
 import { parseApprovalRequestId, type AgentInputAnswers, type GrantableCapability } from "@multicode/protocol";
 // The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
-import { RelayServer } from "@multicode/relay";
+import { RelayServer, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
 import { isApprovalDecision, structuredAnswerCommand } from "./agent.js";
 import { err, out, workspaceActionSummary } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
 
-export async function serveRelay(options: { host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string }): Promise<void> {
+export async function serveRelay(options: { host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string; trustProxy?: string }): Promise<void> {
+  const rawTrustProxy = options.trustProxy ?? process.env.MULTICODE_TRUST_PROXY;
+  const trustProxy = parseTrustProxy(rawTrustProxy);
   const maxRooms = Number(options.maxRooms);
   if (!Number.isInteger(maxRooms) || maxRooms < 1) throw new Error(`Invalid room limit: ${options.maxRooms}`);
   const maxRoomsPerIp = Number(options.roomsPerIp);
   if (!Number.isInteger(maxRoomsPerIp) || maxRoomsPerIp < 1) throw new Error(`Invalid per-IP room limit: ${options.roomsPerIp}`);
   const maxParticipantsPerRoom = Number(options.maxParticipantsPerRoom);
   if (!Number.isInteger(maxParticipantsPerRoom) || maxParticipantsPerRoom < 2) throw new Error(`Invalid participant limit: ${options.maxParticipantsPerRoom}`);
-  const relay = new RelayServer({ maxRooms, maxRoomsPerIp, maxParticipantsPerRoom });
+  const relay = new RelayServer({ maxRooms, maxRoomsPerIp, maxParticipantsPerRoom, trustProxy });
   const bound = await relay.listen({ host: options.host, port: parsePort(options.port) });
   console.log(out.success(`${out.label("MultiCode relay")} ${out.value(`http://${bound.host}:${bound.port}`)}`));
   console.log(out.success(`${out.label("Health check")} ${out.value(`http://${bound.host}:${bound.port}/health`)}`));
+  if (rawTrustProxy === undefined) console.log(out.muted("Behind a proxy? Set MULTICODE_TRUST_PROXY=1 (nginx, Caddy, Traefik) or =cloudflare (Cloudflare Tunnel) so clients cannot fake their address."));
 
   await new Promise<void>((resolve) => {
     const cleanupSignals = installStopHandlers(async () => {

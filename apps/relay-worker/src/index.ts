@@ -17,7 +17,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol/pipe";
-import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 
 /**
  * The MultiCode relay on Cloudflare Workers.
@@ -50,6 +50,7 @@ const routeHeader = "x-multicode-route";
 interface Route {
   role: "host" | "participant";
   code: string;
+  /** The client's network key (`networkKey`: an IPv4 address, or an IPv6 /64), not always a full address; the name is kept so stored state needs no migration. */
   ip: string;
   /** For hosts: whether this connection may create the room, or only resume it. */
   intent?: "create" | "resume";
@@ -113,10 +114,10 @@ export default {
       // Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show.
       return refuseUpgrade((socket) => {
         socket.send(JSON.stringify({ type: "room.error", message: relayOutdatedMessage, fatal: true }));
-        socket.close(closeCode.outdated, "Update MultiCode");
+        socket.close(closeCode.outdated, "Update MultiCode"); // FROZEN: matched by deployed clients
       });
     }
-    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const ip = networkKey(request.headers.get("CF-Connecting-IP") ?? "unknown");
     let route: Route;
     if (participantCode) route = { role: "participant", code: participantCode, ip };
     else {
@@ -132,6 +133,7 @@ export default {
 interface RoomState {
   code: string;
   resumeToken: string;
+  /** The owner's network key (see `Route.ip`). Rooms saved before keys existed hold a full address; close releases whatever is stored. */
   ownerIp: string;
   nextConnection: number;
   /** Set while the host is away: when the room closes unless it comes back. */
@@ -222,7 +224,7 @@ export class Room extends DurableObject<Env> {
       }
     }
     if (this.room?.hostAwayUntil != null && this.room.hostAwayUntil <= now && !this.host()) {
-      await this.closeRoom("The host did not reconnect");
+      await this.closeRoom("The host did not reconnect"); // FROZEN: matched by deployed clients
       return;
     }
     const next = this.nextDeadline();
@@ -279,7 +281,7 @@ export class Room extends DurableObject<Env> {
       const previous = this.host();
       if (previous) {
         previous.serializeAttachment({ role: "gone" } satisfies Attachment);
-        try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ }
+        try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ } // FROZEN: matched by deployed clients
       }
       socket.serializeAttachment({ role: "host" } satisfies Attachment);
       room.hostAwayUntil = null;
@@ -308,8 +310,8 @@ export class Room extends DurableObject<Env> {
 
   private async addParticipant(socket: WebSocket): Promise<void> {
     const room = this.room;
-    if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); return; }
-    if (this.participants().length >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; }
+    if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); return; } // FROZEN: matched by deployed clients
+    if (this.participants().length >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
     const conn = room.nextConnection++;
     await this.ctx.storage.put("room", room);
     socket.serializeAttachment({ role: "participant", conn } satisfies Attachment);
@@ -387,7 +389,7 @@ export class Room extends DurableObject<Env> {
       return;
     }
     if (attachment.role !== "host" || !this.room) return;
-    if (code === 1000) { await this.closeRoom("The host ended the room"); return; }
+    if (code === 1000) { await this.closeRoom("The host ended the room"); return; } // FROZEN: matched by deployed clients
     await this.hostAway();
   }
 

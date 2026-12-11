@@ -4,3 +4,5 @@
 - Waves 5-30 use plans/hardening/implement-waves.workflow.js (it adds the code-size rules) with args taken from plans/hardening/waves.json.
 - Waves 5-8: workflow run wf_a5ca788c-bc3 (args = waves.json[4:8]). The gate commits this note.
 - Waves 9-12: workflow run wf_40e2a9f3-842 (args = waves.json[8:12]).
+- Wave 10 gate was run by the main session (see progress/gate-wave-10.md); commit 9cfe12a.
+- Waves 11-16: workflow run wf_f3c72e6b-155 (args = waves.json[10:16]), with the fix-up pass.

@@ -3,6 +3,7 @@ import {
   approvalView,
   canCompactAgent,
   canonicalRoomCode,
+  decisionTransition,
   promptCount,
   reasoningHeadline,
   type AgentConfig,
@@ -30,7 +31,8 @@ export type TranscriptItem = Distribute<
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
   | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
   | { kind: "tool"; name: string; detail: string; status: ToolStatus; output: string; durationMs?: number }
-  | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped"; text: string }
+  /** `expired`: nobody decided; the turn ended, the agent exited, or the agent withdrew the request. */
+  | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped" | "expired"; text: string }
   | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
   | { kind: "turn"; durationMs?: number; status?: string }
   /** The agent's checklist as it stood when the turn ended. */
@@ -312,9 +314,9 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     }
     case "approval.resolved": {
       const approval = state.approvals.find((item) => item.requestId === event.requestId);
-      // The TUI has no 'expired' state yet (client-settle-backstop adds it), so a withdrawn request still reads as stopped.
-      const outcome = ({ approved: "approved", denied: "denied", stopped: "stopped", expired: "stopped" } as const)[approvalOutcome(event).outcome];
-      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text: approval?.isPlan ? "Plan" : approval?.command ?? approval?.summary ?? approval?.title ?? "Request" });
+      const { outcome, reason } = approvalOutcome(event);
+      const text = outcome === "expired" ? `${approvalSubject(approval)} · ${reason ?? "Withdrawn"}` : approvalSubject(approval);
+      return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text });
     }
     case "input.requested":
       return { ...state, questions: [...state.questions.filter((item) => item.requestId !== event.requestId), { requestId: event.requestId, questions: event.questions }] };
@@ -326,17 +328,22 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       }).join(" · ") || "Question answered";
       return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "answered", text });
     }
-    case "input.cancelled":
-      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "skipped", text: event.reason ?? "Question skipped" });
+    case "input.cancelled": {
+      const rest = { ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) };
+      if (!event.withdrawn) return append(rest, { kind: "decision", outcome: "skipped", text: event.reason ?? "Question skipped" });
+      return append(rest, { kind: "decision", outcome: "expired", text: `${questionSubject(state.questions.find((item) => item.requestId === event.requestId))} · ${event.reason?.trim() || "Withdrawn"}` });
+    }
     case "agent.error":
       return append(state, { kind: "log", level: "error", text: event.message });
-    case "agent.exited":
-      if (event.exitCode === 0 || state.connection === "ended") return append(state, { kind: "event", tone: "muted", text: `${state.agent?.displayName ?? "The agent"} stopped` });
-      return append(state, { kind: "log", level: "error", text: `${state.agent?.displayName ?? "The agent"} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
+    case "agent.exited": {
+      const settled = expireOpenDecisions(state, event), agentName = state.agent?.displayName ?? "The agent";
+      if (event.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
+      return append(settled, { kind: "log", level: "error", text: `${agentName} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
+    }
     case "workspace.action.applied":
       return append(state, { kind: "event", tone: "muted", text: `${event.actorName} ${workspaceActionSummary(event)}` });
     case "turn.completed": {
-      let next: SessionState = state;
+      let next: SessionState = expireOpenDecisions(state, event);
       for (const item of state.streaming.filter((candidate) => candidate.turnId === event.turnId)) {
         next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
       }
@@ -344,11 +351,23 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       const { thinking: _thinking, turnStartedAt, plan, ...rest } = next;
       const status = event.status && event.status !== "completed" ? event.status : undefined;
       const withPlan = plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
-      return append({ ...withPlan, activePrompt: null, approvals: [], questions: [] }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
+      return append({ ...withPlan, activePrompt: null }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
     }
     default:
       return state;
   }
+}
+
+const approvalSubject = (approval: PendingApproval | undefined): string => approval?.isPlan ? "Plan" : approval?.command ?? approval?.summary ?? approval?.title ?? "Request";
+const questionSubject = (question: PendingQuestion | undefined): string => question?.questions.map((item) => item.header || item.question).join(" · ") || "Question";
+
+/** A turn end or agent exit leaves no request open (decisionTransition): old hosts and replays never resolve them, so each
+ * still-open approval and question gets an 'expired' line instead of vanishing. */
+function expireOpenDecisions(state: SessionState, event: AgentEvent): SessionState {
+  if (!decisionTransition(event)?.closeAll || (!state.approvals.length && !state.questions.length)) return state;
+  const reason = event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended";
+  const lines = [...state.approvals.map(approvalSubject), ...state.questions.map(questionSubject)].map((subject) => ({ kind: "decision" as const, outcome: "expired" as const, text: `${subject} · ${reason}` }));
+  return append({ ...state, approvals: [], questions: [] }, ...lines);
 }
 
 function startTool(state: SessionState, itemId: string, name: string, detail: string, now: number): SessionState {

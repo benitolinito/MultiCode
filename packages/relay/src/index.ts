@@ -3,3 +3,4 @@
  * end-to-end encrypted frames. See `server.ts`.
  */
 export { RelayServer, type RelayServerOptions, type RelayLogger, type RelayLogLevel } from "./server.js";
+export { describeTrustProxy, parseTrustProxy, type TrustProxy } from "./client-ip.js";

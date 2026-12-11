@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { parseApprovalRequestId, parseInvite, type RoomClientMessage } from "@multicode/protocol";
+import { parseApprovalRequestId, parseInvite, productVersion, type RoomClientMessage } from "@multicode/protocol";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
@@ -32,6 +32,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
       protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
     },
+    clientVersion: productVersion,
     onMessage: (message) => {
       if (message.type === "room.welcome" && message.agentConfig) setActiveAgentDisplayName(message.agentConfig.displayName);
       if (message.type === "agent.config") setActiveAgentDisplayName(message.config.displayName);

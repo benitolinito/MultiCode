@@ -267,7 +267,7 @@ export const chatViewStyles = `
     .decision-title { min-width: 0; flex: 1; font-size: 13px; font-weight: 600; line-height: 1.35; }
     .decision-state { flex: none; color: var(--muted); font-size: 11.5px; }
     .decision-state.approved, .decision-state.answered { color: var(--vscode-testing-iconPassed, var(--muted)); }
-    .decision-state.declined, .decision-state.cancelled { color: var(--muted); }
+    .decision-state.declined, .decision-state.cancelled, .decision-state.expired { color: var(--muted); }
     .decision.settled { background: transparent; }
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }

@@ -453,6 +453,82 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
   });
 
+  describe("settles decisions nobody made as expired", () => {
+    const requested = (requestId: number): RoomServerMessage => ({ type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } } });
+    const question: RoomServerMessage = { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] } };
+    const turnCompleted = (status?: string): RoomServerMessage => ({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "turn", ...(status ? { status } : {}) } });
+    const exited: RoomServerMessage = { type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } };
+    const open = () => { const model = new ChatModel(); model.start("host"); model.handle(welcome()); return model; };
+    const item = (model: ChatModel, id: string) => model.snapshot().timeline.find((entry) => entry.id === id) as (ReturnType<ChatModel["snapshot"]>["timeline"][number] & { expiredReason?: string }) | undefined;
+
+    it("on turn.completed, naming a stopped turn", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Turn ended" });
+      model.handle(requested(2));
+      model.handle(turnCompleted("interrupted"));
+      expect(item(model, "approval:2")).toMatchObject({ status: "expired", expiredReason: "Turn stopped" });
+    });
+
+    it("on agent.exited, approvals and questions alike", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(question);
+      model.handle(exited);
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Agent exited" });
+      expect(item(model, "input:q1")).toMatchObject({ status: "expired", expiredReason: "Agent exited" });
+    });
+
+    it("while sending, and a failed send afterwards does not reopen it", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.approvalSubmitting(1);
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")?.status).toBe("expired");
+      model.approvalFailed(1, "relay closed");
+      model.approvalSubmitting(1);
+      expect(item(model, "approval:1")?.status).toBe("expired");
+    });
+
+    it("when the agent withdraws a request, but a person's stop is still 'cancelled'", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "Codex resolved it" } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Codex resolved it" });
+      // A late resolved for an already-expired item just re-sets it.
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Withdrawn" });
+      model.handle(requested(2));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "cancel" } });
+      expect(item(model, "approval:2")?.status).toBe("cancelled");
+      model.handle(question);
+      model.handle({ type: "agent.event", event: { type: "input.cancelled", requestId: "q1", withdrawn: true } });
+      expect(item(model, "input:q1")).toMatchObject({ status: "expired", expiredReason: "Withdrawn" });
+    });
+
+    it("after replaying a history where the request was never resolved", () => {
+      const model = new ChatModel();
+      model.start("join");
+      model.handle({ ...welcome(), epoch: "epoch-1", history: true } as RoomServerMessage);
+      model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+        { seq: 1, at: 1_000, message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } } },
+        { seq: 2, at: 1_100, message: requested(7) },
+        { seq: 3, at: 1_200, message: turnCompleted() },
+      ] });
+      expect(item(model, "approval:7")?.status).toBe("expired");
+    });
+
+    it("leaves decided ones alone", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept" } });
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")).toMatchObject({ status: "approved" });
+      expect(item(model, "approval:1")?.expiredReason).toBeUndefined();
+    });
+  });
+
   it("reads approvals with the shared approvalView, as the CLI does", () => {
     const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
       { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["npm", "test"], cwd: " /repo " } },

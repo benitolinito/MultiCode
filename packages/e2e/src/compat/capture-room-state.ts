@@ -353,9 +353,9 @@ async function maximal(): Promise<Captured> {
   });
   host.publishAgentConfig(claudeConfig);
   const capabilities = ["agent-config-v1", "generic-tools-v1", "structured-input-v1"] as const;
-  const bob = await memoryParticipant(transport, key, { name: "Bob", rejoin: as("Bob"), author: { name: "Bob Builder", email: "bob@fixtures.invalid" }, protocolCapabilities: [...capabilities] });
-  const grace = await memoryParticipant(transport, key, { name: "Grace", rejoin: as("Grace"), reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
-  const rita = await memoryParticipant(transport, key, { name: "Rita", rejoin: as("Rita"), reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
+  const bob = await memoryParticipant(transport, key, { name: "Bob", rejoin: as("Bob"), history: {}, author: { name: "Bob Builder", email: "bob@fixtures.invalid" }, protocolCapabilities: [...capabilities] });
+  const grace = await memoryParticipant(transport, key, { name: "Grace", rejoin: as("Grace"), history: {}, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
+  const rita = await memoryParticipant(transport, key, { name: "Rita", rejoin: as("Rita"), history: {}, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
   host.setParticipantCapabilities(rita.id, ["viewer", "prompter"]);
   const publish = async (...events: AgentEvent[]) => { for (const event of events) host.publishAgentEvent(event); await tick(); };
   const thread = { threadId: "session-1" };

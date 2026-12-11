@@ -171,6 +171,8 @@ relay
   .option("--max-rooms <count>", "maximum concurrent rooms", process.env.MULTICODE_MAX_ROOMS ?? String(relayDefaults.maxRooms))
   .option("--rooms-per-ip <count>", "maximum active rooms per originating IP", process.env.MULTICODE_ROOMS_PER_IP ?? String(relayDefaults.maxRoomsPerIp))
   .option("--max-participants-per-room <count>", "maximum participants per room, not counting the host", process.env.MULTICODE_MAX_PARTICIPANTS_PER_ROOM ?? String(relayDefaults.maxParticipantsPerRoom))
+  // No default: serveRelay resolves `flag ?? MULTICODE_TRUST_PROXY` so it can tell an explicit choice from none.
+  .option("--trust-proxy <mode>", "how to find a client's address behind a proxy: none, cloudflare, legacy, or the number of proxies")
   .action(serveRelay);
 
 const shouldLaunchInteractiveUi = process.argv.length === 2

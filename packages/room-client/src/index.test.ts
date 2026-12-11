@@ -1,13 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseInvite, roomContentKeys, type RoomServerMessage } from "@multicode/protocol";
+import { helloFloorRefusal, hostFeatures, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "./index.js";
 import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
 
 const secret = randomBytes(32).toString("base64url");
 
-function client(url: string, inviteSecret = secret, options: { messageDelayMs?: number } = {}) {
+function client(url: string, inviteSecret = secret, options: { messageDelayMs?: number; clientVersion?: string } = {}) {
   const messages: RoomServerMessage[] = [];
   const statuses: RoomClientStatus[] = [];
   const notices: RoomClientNotice[] = [];
@@ -19,6 +19,7 @@ function client(url: string, inviteSecret = secret, options: { messageDelayMs?: 
   const room = new RoomClient({
     invite: parseInvite(`${testRoomCode}.${inviteSecret}`, url),
     hello: { name: "Grace" },
+    ...(options.clientVersion ? { clientVersion: options.clientVersion } : {}),
     onMessage: async (message) => {
       messages.push(message);
       if (options.messageDelayMs && messages.length > 1) await new Promise((resolve) => setTimeout(resolve, options.messageDelayMs));
@@ -54,6 +55,17 @@ describe("RoomClient", () => {
 
     expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
     await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+  });
+
+  it("says in its hello what the host's floor needs, its version and its features, and reads the host's back", async () => {
+    const host = await startTestHost(secret, { ...testWelcome, host: { version: "0.5.0", features: ["some-host-feature"] } });
+    cleanups.push(host.close);
+    const { room, messages } = client(host.url, secret, { clientVersion: "0.5.0" });
+    room.start();
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: "0.5.0", features: ["decision-digest-v1"] } });
+    expect(helloFloorRefusal(host.hellos[0] as SessionHello)).toBeUndefined();
+    expect([...hostFeatures(messages[0] as Extract<RoomServerMessage, { type: "room.welcome" }>)]).toEqual(["some-host-feature"]);
   });
 
   it("refuses a message too large for the relay and keeps the connection", async () => {

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode } from "../../room-client/src/test-host.js";
+import { productVersion } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { joinRoom, outdatedHint } from "./join.js";
 
@@ -23,6 +24,8 @@ describe("joinRoom", () => {
 
     await joinRoom(directInvite(host.url), { name: "Grace", bootstrapOnly: true, credit: false });
     expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
+    // The hello meets the host's floor and says which MultiCode this is.
+    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1"] } });
   });
 
   it("fails with the room's reason when the invite's secret is wrong", async () => {

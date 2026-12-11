@@ -9,6 +9,7 @@ import {
   isRoomGoneClose,
   parseApprovalRequestId,
   parsePromptLimit,
+  productVersion,
   promptCount,
   usageTotals,
   roomContentKeys,
@@ -455,6 +456,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       transport,
       promptLimit: parsePromptLimit(options.promptLimit),
       reviewer: { secret: reviewerSecret, code },
+      hostVersion: productVersion,
       ...(saved ? { restore: saved.room } : {}),
       onChange: saveSoon,
       onPrompt: async (prompt) => {

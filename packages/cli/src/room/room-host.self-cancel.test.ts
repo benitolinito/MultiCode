@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, decisionDigest, roomJoinUrl, sessionKey, type AgentEvent, type RoomClientMessage, type RoomServerMessage } from "@multicode/protocol";
+import { ParticipantSession, decisionDigest, newRejoinIdentity, roomJoinUrl, sessionKey, type AgentEvent, type RoomClientMessage, type RoomServerMessage } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -12,7 +12,7 @@ class Client {
   private readonly session: ParticipantSession;
 
   constructor(readonly socket: WebSocket, key: Buffer, name: string) {
-    this.session = new ParticipantSession(key, { name });
+    this.session = new ParticipantSession(key, { name, rejoin: newRejoinIdentity(), history: {} });
     socket.on("message", (data, isBinary) => {
       if (!isBinary) return;
       const { reply, messages } = this.session.receive(new Uint8Array(data as Buffer));

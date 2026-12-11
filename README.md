@@ -298,7 +298,19 @@ MULTICODE_RELAY_HOST=127.0.0.1 MULTICODE_RELAY_PORT=7337 npx multicode relay ser
 curl http://127.0.0.1:7337/health
 ```
 
-Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32). Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing; behind Cloudflare it uses the `CF-Connecting-IP` header for the per-IP limit.
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy so clients cannot fake it to get around the per-IP limit:
+
+| `MULTICODE_TRUST_PROXY` | Use when |
+| --- | --- |
+| `1` | One reverse proxy (nginx, Caddy, Traefik) sets or appends `X-Forwarded-For` |
+| `2` | Cloudflare's proxy sits in front of that reverse proxy (use the number of proxies in the chain, up to 10) |
+| `cloudflare` | The relay is reachable only through Cloudflare or a Cloudflare Tunnel (`cloudflared`), and trusts `CF-Connecting-IP` |
+| `none` | No proxy: use the connection's own address |
+| unset or `legacy` | The old behaviour: trusts the client-sent `CF-Connecting-IP`, then the leftmost `X-Forwarded-For` entry, which anyone can fake |
+
+Every mode except `none` assumes clients can reach the relay only through those proxies, so keep it listening on `127.0.0.1` (the default) or firewalled.
+
+Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting, plus a one-time warning when an address comes from an untrusted or malformed header; they never include addresses. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing.
 
 > [!IMPORTANT]
 > Self-hosted relays: update the relay before or together with clients; see [RELEASING.md](RELEASING.md#3-compatibility-rules) for the compatibility policy.

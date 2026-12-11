@@ -88,7 +88,7 @@ class MemoryTransport implements RoomTransport {
 const settle = async () => { for (let index = 0; index < 3; index += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
 
 describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire capture %s (L2: this RoomHost with old clients)", (label) => {
-  it("admits the old hellos with their roles, queues prompts, interrupts, and takes a granted reviewer's digest-less approval", async () => {
+  it("admits the old hellos with their roles, queues prompts, interrupts, and refuses a granted reviewer's digest-less approval with an upgrade message", async () => {
     const { room, frames } = load(label);
     const key = sessionKey(room.secret, room.code);
     const transport = new MemoryTransport();
@@ -154,6 +154,7 @@ describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire ca
     // Replay every old client message, in the order they were sent.
     const replayed = frames.filter((frame) => frame.dir === "c2h" && frame.plaintext.type !== "session.hello" && peers.has(frame.who as string));
     expect(replayed.length).toBeGreaterThan(0);
+    let refusedAnswers = 0;
     for (const frame of replayed) {
       const peer = peers.get(frame.who as string) as Replayed;
       const from = peer.messages.length;
@@ -169,15 +170,19 @@ describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire ca
       } else if (message.type === "agent.interrupt.request") {
         expect(calls.interrupts).toContain(frame.who);
       } else if (message.type === "approval.resolve" && isReviewer) {
-        // No digest: today's fallback takes a granted reviewer at their word.
+        // No digest: since 0.5.0 a reviewer must prove which request they saw, so the answer is
+        // refused with an upgrade message and never reaches the agent.
         expect(message.digest).toBeUndefined();
-        expect(calls.approvals).toContainEqual({ name: frame.who, requestId: message.requestId, decision: message.decision });
+        expect(errors, `${String(frame.who)}'s digest-less approval is refused`).toContain("Update MultiCode to answer requests in this room.");
+        expect(calls.approvals).not.toContainEqual({ name: frame.who, requestId: message.requestId, decision: message.decision });
+        refusedAnswers += 1;
       } else if (message.type === "approval.resolve") {
         expect(errors.some((error) => /reviewer role/.test(error)), `${String(frame.who)}'s approval is refused`).toBe(true);
       }
     }
     expect(calls.prompts.length).toBeGreaterThan(0);
-    expect(calls.approvals.length).toBeGreaterThan(0);
+    expect(refusedAnswers).toBeGreaterThan(0);
+    expect(calls.approvals).toEqual([]);
     host.close();
   });
 });

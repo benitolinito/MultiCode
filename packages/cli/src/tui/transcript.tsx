@@ -102,12 +102,12 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
       );
     }
     case "decision": {
-      const good = item.outcome === "approved" || item.outcome === "answered";
-      const label = { approved: "Allowed", denied: "Denied", stopped: "Denied and stopped", answered: "Answered", skipped: "Skipped" }[item.outcome];
+      const good = item.outcome === "approved" || item.outcome === "answered", expired = item.outcome === "expired";
+      const label = { approved: "Allowed", denied: "Denied", stopped: "Denied and stopped", answered: "Answered", skipped: "Skipped", expired: "Expired" }[item.outcome];
       return (
         <Box marginTop={1}>
-          <Gutter symbol={good ? "✓" : "✗"} color={good ? "green" : "yellow"} />
-          <Text><Text bold>{label}</Text> <Text dimColor>{truncate(item.text, width - label.length - 4)}</Text></Text>
+          {expired ? <Gutter symbol="○" dim /> : <Gutter symbol={good ? "✓" : "✗"} color={good ? "green" : "yellow"} />}
+          <Text><Text bold={!expired} dimColor={expired}>{label}</Text> <Text dimColor>{truncate(item.text, width - label.length - 4)}</Text></Text>
         </Box>
       );
     }

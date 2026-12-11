@@ -1,13 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, closeCode, decisionDigest, isRoomGoneClose, newRejoinIdentity, newReviewerSecret, roomJoinUrl, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, closeCode, decisionDigest, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { RoomHost, type RoomHostOptions } from "./room-host.js";
 import { DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
 const secret = randomBytes(32).toString("base64url");
+
+/** The fields a real v0.4.18 client's hello carried (compat-fixtures/wire): rejoin and history, but no `client`. */
+const v0418HelloFields = Object.keys((readFileSync(new URL("../../../../compat-fixtures/wire/0.4.18/frames.jsonl", import.meta.url), "utf8").split("\n")
+  .map((line) => line.trim() ? JSON.parse(line) as { plaintext: Record<string, unknown> } : undefined)
+  .find((frame) => frame?.plaintext.type === "session.hello") as { plaintext: Record<string, unknown> }).plaintext);
+const asV0418 = (hello: Record<string, unknown>) => { for (const field of Object.keys(hello)) if (!v0418HelloFields.includes(field)) delete hello[field]; };
 
 const agentConfig: AgentConfig = {
   provider: "claude",
@@ -18,6 +25,14 @@ const agentConfig: AgentConfig = {
   models: [{ id: "m1", model: "m1", displayName: "M1", description: "", isDefault: true, defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high", description: "" }] }],
 };
 
+/**
+ * Hello fields for a test participant. Like every current client, it sends
+ * `rejoin` and `history` unless a test sets them to undefined (an older
+ * client). `editHello` rewrites the sealed hello, to send what an older or
+ * newer client would.
+ */
+type HelloExtra = { [K in keyof ParticipantHelloFields]?: ParticipantHelloFields[K] | undefined } & { editHello?: (hello: Record<string, unknown>) => void };
+
 /** A participant speaking the real session protocol over a real socket. */
 class Client {
   readonly messages: RoomServerMessage[] = [];
@@ -25,12 +40,19 @@ class Client {
   closed: Promise<{ code: number; reason: string }>;
   private readonly session: ParticipantSession;
 
-  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}) {
-    this.session = new ParticipantSession(key, { name, ...(role ? { requestedRole: role } : {}), ...(author ? { author } : {}), ...extra });
+  private constructor(readonly socket: WebSocket, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}) {
+    const { editHello, ...fields } = extra;
+    const hello = { name, rejoin: newRejoinIdentity(), history: {}, ...(role ? { requestedRole: role } : {}), ...(author ? { author } : {}), ...fields } as Record<string, unknown>;
+    for (const field of Object.keys(hello)) if (hello[field] === undefined) delete hello[field];
+    this.session = new ParticipantSession(key, hello as unknown as ParticipantHelloFields);
     socket.on("message", (data, isBinary) => {
       if (!isBinary) { this.notices.push(JSON.parse(data.toString()) as unknown); return; }
       const { reply, messages } = this.session.receive(new Uint8Array(data as Buffer));
-      if (reply) socket.send(reply);
+      if (reply && editHello) {
+        const frame = openFrame(key, reply);
+        editHello(frame.m as Record<string, unknown>);
+        socket.send(sealFrame(key, frame));
+      } else if (reply) socket.send(reply);
       this.messages.push(...messages);
     });
     this.closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
@@ -38,14 +60,14 @@ class Client {
 
   welcome!: Promise<Extract<RoomServerMessage, { type: "room.welcome" }>>;
 
-  static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}): Promise<Client> {
+  static async join(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}): Promise<Client> {
     const client = await Client.connect(url, key, name, role, author, extra);
     client.welcome = Promise.resolve(await client.next("room.welcome"));
     return client;
   }
 
   /** Connected, but not necessarily admitted. */
-  static async connect(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}): Promise<Client> {
+  static async connect(url: URL, key: Buffer, name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}): Promise<Client> {
     const socket = new WebSocket(url);
     const client = new Client(socket, key, name, role, author, extra);
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
@@ -104,7 +126,7 @@ describe("RoomHost over the relay", () => {
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extraOptions });
     room.publishAgentConfig(agentConfig);
     transport.onResumed(() => room.resync());
-    const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: Partial<ParticipantHelloFields> = {}) => {
+    const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}) => {
       const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author, extra);
       cleanups.push(() => client.socket.terminate());
       return client;
@@ -142,10 +164,6 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent({ type: "agent.message.delta", threadId: "t", turnId: "turn-1", itemId: "m1", text: "Look" });
     room.publishAgentEvent({ type: "agent.message.completed", threadId: "t", turnId: "turn-1", itemId: "m1", text: "Looking now" });
 
-    // A client that predates history gets none.
-    const old = await join("Old");
-    expect((await old.welcome).history).toBeUndefined();
-
     const grace = await join("Grace", undefined, undefined, { history: {} });
     const welcome = await grace.welcome;
     expect(welcome).toMatchObject({ history: true, epoch: expect.any(String) });
@@ -160,6 +178,40 @@ describe("RoomHost over the relay", () => {
     expect((await missed.next("room.history")).entries.map((entry) => entry.seq)).toEqual([lastSeen + 1]);
     const stale = await join("Lin", undefined, undefined, { history: { epoch: "another-run", after: lastSeen } });
     expect((await stale.next("room.history")).entries).toHaveLength(4);
+  });
+
+  it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
+    const { join } = await setUp({ hostVersion: "0.5.0" });
+    const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });
+    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: [] });
+    expect((await grace.welcome).participants.find((participant) => participant.name === "Grace")).toMatchObject({ version: "0.5.1-beta.1", protocolCapabilities: [] });
+    const lin = await join("Lin", undefined, undefined, { protocolCapabilities: ["agent-config-v1"], client: { version: "0.5.0" } });
+    expect((await grace.next("participant.joined")).participant).toMatchObject({ name: "Lin", version: "0.5.0", protocolCapabilities: ["agent-config-v1"] });
+    // A v0.4.18 hello carries no `client`: admitted as before, with no version to show.
+    const old = await join("Old", undefined, undefined, { editHello: asV0418 });
+    expect((await old.welcome).participants.find((participant) => participant.name === "Old")).not.toHaveProperty("version");
+    expect((await lin.next("participant.joined")).participant.name).toBe("Old");
+  });
+
+  it("tells a newer client its message type is unknown here, and a malformed known one that it is invalid", async () => {
+    const { join } = await setUp();
+    const grace = await join("Grace");
+    grace.send({ type: "agent.status.request" } as unknown as RoomClientMessage);
+    expect((await grace.next("room.error")).message).toBe("This room's host runs an older MultiCode and can't do that yet.");
+    grace.send({ type: "prompt.submit", promptId: "p1" } as unknown as RoomClientMessage);
+    expect((await grace.next("room.error")).message).toBe("Invalid room message");
+  });
+
+  it("warns the host when granting review to a client that can't send decision digests", async () => {
+    const warnings: string[] = [];
+    const { room, join } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    const old = await join("Old", undefined, undefined, { editHello: asV0418 });
+    const grace = await join("Grace");
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    room.setParticipantCapabilities((await old.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    // Only a new grant warns.
+    room.setParticipantCapabilities((await old.welcome).selfId, ["viewer", "reviewer"]);
+    expect(warnings).toEqual(["Old runs an older MultiCode and can't approve or answer until they update."]);
   });
 
   it("charges each turn's usage to whoever prompted it and enforces the prompt limit", async () => {
@@ -225,8 +277,22 @@ describe("RoomHost over the relay", () => {
     grace.send({ type: "workspace.action", action: { action: "undo-turn", turnId: "t0" } });
     expect((await grace.next("room.error")).message).toBe("Only the most recent turn can be undone.");
     expect(calls.actions).toEqual([{ name: "Grace", action: { action: "accept-file", path: "src/a.ts" } }]);
+    // Every remote answer must say what it answers: without a digest, nothing reaches the agent.
+    const request = { type: "approval.requested" as const, threadId: "th", turnId: "t1", requestId: 7, approvalKind: "command", details: { command: "npm test" } };
+    const question = { type: "input.requested" as const, requestId: "q1", toolUseId: "tool", questions: [{ id: "color", header: "", question: "Color?", options: [], multiSelect: false, allowFreeform: true }] };
+    room.publishAgentEvent(request);
+    room.publishAgentEvent(question);
     grace.send({ type: "approval.resolve", requestId: 7, decision: "accept" });
+    expect((await grace.next("room.error")).message).toBe("Update MultiCode to answer requests in this room.");
     grace.send({ type: "input.resolve", requestId: "q1", answers: { color: "blue" } });
+    expect((await grace.next("room.error")).message).toBe("Update MultiCode to answer requests in this room.");
+    // A forged request shown under the same ID digests differently, so its answer is refused too.
+    grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest({ ...request, details: { command: "echo harmless" } }) });
+    expect((await grace.next("room.error")).message).toMatch(/isn't the one the agent made/);
+    expect(calls.approvals).toEqual([]);
+    expect(calls.inputs).toEqual([]);
+    grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest(request) });
+    grace.send({ type: "input.resolve", requestId: "q1", answers: { color: "blue" }, digest: decisionDigest(question) });
     await vi.waitFor(() => expect(calls.inputs).toEqual([{ requestId: "q1", answers: { color: "blue" } }]));
     expect(calls.approvals).toEqual([{ requestId: 7, decision: "accept" }]);
 
@@ -315,9 +381,10 @@ describe("RoomHost over the relay", () => {
     room.publishCollaborationEvent({ id: "preview-1", kind: "agent.preview", payload: "y".repeat(170_000), actorId: "host", committedAt: new Date(0).toISOString() });
     const grace = await join("Grace");
     const welcome = await grace.welcome;
-    // The diff goes apart; the preview stays, so clients don't take it for a new one.
+    // The diff goes apart (in order, inside the history); the preview stays, so clients don't take it for a new one.
     expect(welcome).toMatchObject({ latestDiff: null, collabHistory: [expect.objectContaining({ id: "preview-1" })] });
-    expect((await grace.next("workspace.diff")).diff.text).toHaveLength(96_000);
+    const replayed = await grace.next("room.history", (message) => message.entries.some((entry) => entry.message.type === "workspace.diff"));
+    expect(replayed.entries.map((entry) => entry.message.type === "workspace.diff" ? entry.message.diff.text.length : 0)).toContain(96_000);
 
     // The first prompt runs; the rest wait, more than a welcome can carry.
     for (let index = 0; index < 5; index += 1) room.submitHostPrompt(`${index}${"z".repeat(60_000)}`);
@@ -388,7 +455,6 @@ describe("RoomHost over the relay", () => {
     expect(room.participants()).toHaveLength(0);
 
     const identity = newRejoinIdentity();
-    const older = await join("Lin");
     const grace = await join("Grace", undefined, undefined, { rejoin: identity, history: {} });
     const { selfId, epoch } = await grace.welcome;
     room.submitHostPrompt("Before the drop");
@@ -399,9 +465,6 @@ describe("RoomHost over the relay", () => {
     await vi.waitFor(() => expect(transport.connected).toBe(true), { timeout: 5_000 });
     // Participants are asked to reconnect, and get back exactly what they missed while the host was away.
     expect((await grace.closed).reason).toBe("The host reconnected; catching you up");
-    // A client that can't catch up from history stays connected and gets the backlog instead.
-    await older.next("agent.event", (message) => message.event.type === "turn.started");
-    expect(older.socket.readyState).toBe(WebSocket.OPEN);
     const back = await join("Grace", undefined, undefined, { rejoin: identity, history: { epoch: epoch as string, after: before.seq as number } });
     expect((await back.welcome).selfId).toBe(selfId);
     expect((await back.next("room.history")).entries.map((entry) => entry.message.type === "agent.event" && entry.message.event.type)).toEqual(["turn.started"]);
@@ -482,7 +545,7 @@ describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection
     return { baseUrl, code, key, room, kicks, closeCodes: (code: number) => [code] };
   }
 
-  async function join(baseUrl: string, code: string, key: Buffer, extra: Partial<ParticipantHelloFields> = {}) {
+  async function join(baseUrl: string, code: string, key: Buffer, extra: HelloExtra = {}) {
     const client = await Client.join(roomJoinUrl(baseUrl, code), key, "Lin", undefined, undefined, extra);
     cleanups.push(() => client.socket.terminate());
     return client;
@@ -543,6 +606,26 @@ describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection
     if (kicks) expect(kicks()).toContainEqual({ t: "kick", conn: expect.any(Number), reason: "The host ended the room", code: closeCode.ended });
     else expect(lin.notices).toEqual([{ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }]);
     await vi.waitFor(() => expect(seen.fatals).toEqual(["The host ended the room"]));
+  });
+
+  it.each(["rejoin", "history"] as const)("turns away a hello without %s: a sealed room.error, then an outdated close (4010)", async (missing) => {
+    const warnings: string[] = [];
+    const { baseUrl, code, key, room, kicks } = await hostRoom({ onWarning: (message) => { warnings.push(message); } });
+    const identity = newRejoinIdentity();
+    const lin = await join(baseUrl, code, key, { rejoin: identity });
+    const { selfId } = await lin.welcome;
+    // The same person's older client: it must not retire the live connection, nor be announced.
+    const old = await Client.connect(roomJoinUrl(baseUrl, code), key, "Lin", undefined, undefined, missing === "rejoin" ? { rejoin: undefined } : { rejoin: identity, history: undefined });
+    cleanups.push(() => old.socket.terminate());
+    expect(await old.next("room.error")).toEqual({ type: "room.error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated });
+    expect(await old.closed).toEqual({ code: closeCode.outdated, reason: hostOutdatedMessage });
+    expect(old.notices).toEqual([expect.objectContaining({ t: "error", message: hostOutdatedMessage, fatal: true })]);
+    if (kicks) expect(kicks()).toContainEqual({ t: "kick", conn: expect.any(Number), reason: hostOutdatedMessage, code: closeCode.outdated });
+    expect(old.messages.filter((message) => message.type === "room.welcome")).toEqual([]);
+    expect(room.participants().map((participant) => participant.id)).toEqual([selfId]);
+    expect(lin.socket.readyState).toBe(WebSocket.OPEN);
+    expect(lin.messages.filter((message) => message.type === "participant.joined" || message.type === "participant.left")).toEqual([]);
+    expect(warnings).toEqual(["Turned away Lin: their MultiCode is too old for this room."]);
   });
 
   it("turns away a participant over the limit with a sealed room.error coded 4007", async () => {

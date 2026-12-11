@@ -126,6 +126,15 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("shows an approval nobody decided as expired when the turn ends", async () => {
+    const { child, instance } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("npm test"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "turn" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Expired npm test · Turn ended"));
+    instance.cleanup();
+  });
+
   it("shows what the agent is thinking about, folds the thought, and prints it in full on /thinking", async () => {
     const { child, instance } = await startHost();
     const reasoning = (type: "agent.reasoning.delta" | "agent.reasoning.completed", text: string) =>

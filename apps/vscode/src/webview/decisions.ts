@@ -11,9 +11,12 @@ function decisionShell(item: WebviewTimelineItem, iconName: string, title: strin
   const body = node('div', 'decision-body');
   const head = node('div', 'decision-head');
   head.append(icon(iconName), node('div', 'decision-title', title));
-  const stateLabels: Record<string, string> = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…' };
+  const stateLabels: Record<string, string> = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
   if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, stateLabels[item.status] || item.status));
   body.append(head);
+  // Nobody decided: the turn ended, the agent exited, or the agent withdrew it. ChatModel sets the reason (see its `expire`).
+  const expiredReason = item.status === 'expired' ? item.expiredReason : undefined;
+  if (expiredReason) { const meta = node('div', 'decision-meta', expiredReason); meta.title = expiredReason; body.append(meta); head.title = expiredReason; }
   wrap.append(body);
   wrap.dataset.decision = pending ? 'pending' : '';
   return { wrap, body };

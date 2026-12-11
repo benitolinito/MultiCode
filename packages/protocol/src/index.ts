@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
 import type { AgentConfig } from "./agent-config.js";
+import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
 
 export * from "./agent-config.js";
@@ -30,7 +31,6 @@ export interface AgentQuestion {
 }
 
 export type AgentInputAnswers = Record<string, string | string[]>;
-export type ProtocolCapability = "agent-config-v1" | "generic-tools-v1" | "structured-input-v1" | "workspace-mirror-v1";
 
 export type ApprovalDecision = "accept" | "decline" | "cancel";
 
@@ -227,6 +227,8 @@ export interface RoomParticipant {
   capabilities: Capability[];
   /** Optional for backward compatibility with clients released before provider negotiation. */
   protocolCapabilities?: ProtocolCapability[];
+  /** The participant's MultiCode version, when its client says. Informational only; see features.ts. */
+  version?: string;
 }
 
 export type Capability = "viewer" | "prompter" | "reviewer" | "host";
@@ -337,6 +339,8 @@ export type RoomServerMessage = { seq?: number } & (
       epoch?: string;
       /** True when `room.history` follows, carrying the conversation so far (or what this participant missed). */
       history?: boolean;
+      /** The host's MultiCode version and features (see features.ts). Absent from older hosts: assume the pipe-v3 baseline. */
+      host?: { version?: string; features: string[] };
     }
   | {
       type: "room.history";
@@ -373,6 +377,7 @@ export type RoomServerMessage = { seq?: number } & (
 
 export * from "./alerts.js";
 export * from "./approval-view.js";
+export * from "./features.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";

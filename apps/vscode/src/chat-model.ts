@@ -1,4 +1,4 @@
-import { approvalText, approvalView, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, approvalView, canCompactAgent, decisionTransition, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, AgentEvent, AgentPlanItem, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
 import type { ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
@@ -19,6 +19,12 @@ function promptView(prompt: QueuedPrompt, selfId?: string) {
     ...(prompt.model ? { model: prompt.model } : {}),
     ...(prompt.effort ? { effort: prompt.effort } : {}),
   };
+}
+
+/** Settles a decision nobody made. */
+function expire(item: TimelineItem, reason: string): void {
+  item.status = "expired";
+  item.expiredReason = reason;
 }
 
 export class ChatModel {
@@ -456,13 +462,22 @@ export class ChatModel {
   /** Marks a decision as being sent, or, given the error, as pending again (unless it was resolved elsewhere meanwhile). */
   private decisionSending(kind: "approval" | "input", requestId: string | number, failure?: string): void {
     const item = this.find(`${kind}:${requestId}`);
-    if (failure === undefined) { if (item) item.status = "resolving"; return; }
+    if (failure === undefined) { if (item?.status === "pending") item.status = "resolving"; return; }
     if (item?.status === "resolving") item.status = "pending";
     this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
 
+  /** The turn ended or the agent exited, so every request still open is dead (as RoomHost and the transcript treat it). Old
+   * hosts and replays never send its resolved event, so settle it here, visibly, instead of leaving live buttons. */
+  private expireOpenDecisions(reason: string): void {
+    for (const item of this.timeline) {
+      if ((item.kind === "approval" || item.kind === "input") && (item.status === "pending" || item.status === "resolving")) expire(item, reason);
+    }
+  }
+
   private handleAgent(event: AgentEvent): void {
     const agentName = this.agentConfig?.displayName ?? "Agent";
+    if (decisionTransition(event)?.closeAll) this.expireOpenDecisions(event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended");
     switch (event.type) {
       case "agent.reasoning.delta":
         this.updateReasoning(event.turnId, event.itemId, event.text, false);
@@ -530,8 +545,11 @@ export class ChatModel {
       case "approval.requested": { const view = approvalView(event, this.agentConfig?.displayName || "the agent"); this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view); break; }
       case "approval.resolved": {
         const current = this.find(`approval:${event.requestId}`);
-        const status = event.decision === "accept" ? "approved" : event.decision === "decline" ? "declined" : "cancelled";
+        const { outcome, reason } = approvalOutcome(event);
+        const status = ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome];
         this.upsert(`approval:${event.requestId}`, "approval", current?.text ?? `Request ${event.requestId}`, "Approval", status, current?.approval);
+        const item = this.find(`approval:${event.requestId}`);
+        if (item && outcome === "expired") expire(item, reason ?? "Withdrawn");
         break;
       }
       case "input.requested":
@@ -542,7 +560,11 @@ export class ChatModel {
         const current = this.find(`input:${event.requestId}`); if (current) { current.status = "answered"; if (current.input) current.input.answers = { ...event.answers }; }
         break;
       }
-      case "input.cancelled": { const current = this.find(`input:${event.requestId}`); if (current) current.status = "cancelled"; break; }
+      case "input.cancelled": {
+        const current = this.find(`input:${event.requestId}`);
+        if (current && event.withdrawn) expire(current, event.reason?.trim() || "Withdrawn"); else if (current) current.status = "cancelled";
+        break;
+      }
       case "workspace.undoable":
         this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
         break;

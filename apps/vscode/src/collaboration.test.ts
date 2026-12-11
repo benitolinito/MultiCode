@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostSession, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
+import { HostSession, productVersion, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
@@ -152,6 +152,7 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
     expect(helloCapabilities(0)).toBeDefined();
     expect(helloCapabilities(0)).not.toContain("workspace-mirror-v1");
+    expect(host.hellos[0]?.client).toEqual({ version: productVersion, features: ["decision-digest-v1"] });
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(1) });
     // Any checkpoint request is sent synchronously when the announcement is
     // received, so once the bridge has seen it, a prompt sent now arrives after

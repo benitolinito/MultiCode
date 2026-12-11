@@ -32,6 +32,15 @@ describe("public join command", () => {
   });
 });
 
+describe("relay serve", () => {
+  it("documents and validates --trust-proxy before binding a port", async () => {
+    const { stdout } = await execFileAsync(process.execPath, [cli, "relay", "serve", "--help"]);
+    expect(stdout).toContain("--trust-proxy <mode>");
+    await expect(execFileAsync(process.execPath, [cli, "relay", "serve", "--port", "0", "--trust-proxy", "bogus"]))
+      .rejects.toMatchObject({ stderr: expect.stringContaining('Invalid MULTICODE_TRUST_PROXY "bogus"') });
+  });
+});
+
 describe("product version", () => {
   const extensionVersion = async () => JSON.parse(await readFile(path.resolve(import.meta.dirname, "../../../apps/vscode/package.json"), "utf8")).version as string;
 

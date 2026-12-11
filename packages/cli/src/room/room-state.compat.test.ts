@@ -13,7 +13,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ParticipantSession, sessionKey, type ParticipantHelloFields, type RoomServerMessage } from "@multicode/protocol";
+import { ParticipantSession, newRejoinIdentity, sessionKey, type ParticipantHelloFields, type RoomServerMessage } from "@multicode/protocol";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TurnHistory } from "../workspace-actions.js";
 import { hostFreshWorkspace, isolatedGitEnv, materializeRoomStateFixture, readRoomStateFixtures, rejoinIdentityFrom, rejoinKeyOf, runGit, type MaterializedRoom, type RoomStateFixture } from "./compat-fixtures.js";
@@ -124,7 +124,7 @@ describe.each(fixtures.map((fixture) => [fixture.name, fixture] as const))("save
   it("ends each turn that was running, in the replay a late joiner gets", async () => {
     const { loaded: { room: saved } } = await load();
     const { host, join } = restoredHost(saved);
-    const replayed = join({ name: "Late", history: {} }).flatMap((message) => (message.type === "room.history" ? message.entries : []));
+    const replayed = join({ name: "Late", rejoin: newRejoinIdentity(), history: {} }).flatMap((message) => (message.type === "room.history" ? message.entries : []));
     for (const turnId of unfinishedTurns(saved)) {
       expect(replayed.some((entry) => entry.seq > saved.room.transcript.seq && entry.message.type === "agent.event" && entry.message.event.type === "turn.completed" && entry.message.event.turnId === turnId && entry.message.event.status === "interrupted")).toBe(true);
     }
@@ -141,7 +141,7 @@ describe.each(fixtures.map((fixture) => [fixture.name, fixture] as const))("save
       if (!remembered) continue;
       // A reviewer by invite proves the invite again; one whose role was revoked comes back without it.
       const reviewer = remembered.reviewerByInvite && saved.reviewerSecret ? { reviewer: { secret: saved.reviewerSecret, code: saved.code } } : {};
-      const welcome = join({ name: participant, rejoin, ...reviewer }).find((message) => message.type === "room.welcome");
+      const welcome = join({ name: participant, rejoin, history: {}, ...reviewer }).find((message) => message.type === "room.welcome");
       if (welcome?.type !== "room.welcome") throw new Error(`${participant} was not admitted`);
       expect(welcome.selfId).toBe(remembered.id);
       expect(welcome.epoch).toBe(saved.room.epoch);

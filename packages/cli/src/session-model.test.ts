@@ -116,9 +116,42 @@ describe("session model", () => {
       const view = approvalView(event, "Codex");
       expect(state.approvals[index]).toMatchObject({ isPlan: view.isPlan, title: view.heading, ...(view.command ? { command: view.command } : {}), ...(view.plan ? { plan: view.plan } : {}) });
     }
-    // Nobody decided a withdrawn request; until the TUI shows 'expired' it still reads as stopped.
-    state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "turn ended" });
-    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "stopped", text: "bash -lc 'rm -rf x; ls'" });
+    // Nobody decided a withdrawn request: it expired. A person's stop still reads as stopped.
+    state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "Codex resolved it" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "expired", text: "bash -lc 'rm -rf x; ls' · Codex resolved it" });
+    state = agent(state, { type: "approval.resolved", requestId: 2, decision: "cancel" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "stopped", text: "Plan" });
+  });
+
+  describe("settles decisions nobody made as expired", () => {
+    const question: AgentEvent = { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] };
+    const requested = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });
+    const decisions = (state: SessionState) => state.transcript.filter((item) => item.kind === "decision");
+
+    it("on turn.completed, one expired line per open approval", () => {
+      let state = agent(hosting(), requested(1));
+      state = agent(state, { type: "turn.completed", ...base, status: "interrupted" });
+      expect(state.approvals).toEqual([]);
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Turn stopped" }]);
+    });
+
+    it("on agent.exited, clearing approvals and questions", () => {
+      let state = agent(agent(hosting(), requested(1)), question);
+      state = agent(state, { type: "agent.exited", exitCode: 1, signal: null });
+      expect(state.approvals).toEqual([]);
+      expect(state.questions).toEqual([]);
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Agent exited" }, { outcome: "expired", text: "Color · Agent exited" }]);
+      expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "error" });
+    });
+
+    it("when the agent withdraws a question, but not when someone skips it", () => {
+      let state = agent(hosting(), question);
+      state = agent(state, { type: "input.cancelled", requestId: "q1", withdrawn: true });
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "Color · Withdrawn" }]);
+      state = agent(agent(state, question), { type: "input.cancelled", requestId: "q1", reason: "Skipped by Ada" });
+      expect(decisions(state).at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped by Ada" });
+      expect(decisions(agent(state, { type: "turn.completed", ...base }))).toHaveLength(2);
+    });
   });
 
   it("follows the queue, participants, and roles for a joining participant", () => {

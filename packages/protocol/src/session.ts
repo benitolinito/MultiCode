@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
-import type { ProtocolCapability, RoomClientMessage, RoomServerMessage } from "./index.js";
+import { baselineClientFeatures, featurePattern, type ProtocolCapability } from "./features.js";
+import type { RoomClientMessage, RoomServerMessage } from "./index.js";
 
 /**
  * The end-to-end encrypted room session that runs over the relay pipe or a
@@ -46,8 +47,25 @@ export const sessionHelloSchema = z.object({
   challenge: z.string().min(16).max(64),
   sid: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
   name: z.string().trim().min(1).max(64),
-  requestedRole: z.enum(["viewer", "participant"]).optional(),
-  protocolCapabilities: z.array(z.enum(["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"])).max(16).optional(),
+  /** Anything but the two real roles maps to 'viewer', the least privilege: undefined would mean the host's default. */
+  requestedRole: z.unknown().transform((role) => role === undefined ? undefined : role === "viewer" || role === "participant" ? role : "viewer" as const).optional(),
+  /**
+   * Parsed per element, so one this host doesn't know costs only itself.
+   * Clients send only `legacyProtocolCapabilities` (hosts before 0.5 refuse
+   * anything else); the host keeps those for `RoomParticipant`.
+   */
+  protocolCapabilities: z.array(z.unknown()).max(32).optional().catch(undefined)
+    .transform((values) => values?.filter((value): value is string => typeof value === "string" && value.length <= 64)).optional(),
+  /**
+   * The client's MultiCode version (informational only) and its features; see
+   * features.ts. Hosts before 0.5 strip this key, so it can grow freely. Each
+   * part is parsed on its own, so a malformed version keeps the features.
+   */
+  client: z.object({
+    version: z.string().max(32).regex(/^[0-9A-Za-z.+-]+$/).optional().catch(undefined),
+    features: z.array(z.unknown()).max(64).optional().catch(undefined)
+      .transform((values) => values && [...new Set(values.filter((value): value is string => typeof value === "string" && featurePattern.test(value)))]).optional(),
+  }).optional().catch(undefined),
   /**
    * The participant's git identity, for Co-authored-by credit when the host
    * opens a pull request. Only the host sees it; a malformed value is dropped
@@ -73,6 +91,8 @@ export const sessionHelloSchema = z.object({
   reviewer: z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).optional().catch(undefined),
 });
 export type SessionHello = z.infer<typeof sessionHelloSchema>;
+/** A hello as a participant sends it. */
+type SentHello = z.input<typeof sessionHelloSchema>;
 
 /** Raised when a frame cannot be decrypted: almost always an invite whose secret does not match the room. */
 export class SessionKeyError extends Error {
@@ -283,6 +303,8 @@ export interface ParticipantHelloFields {
   author?: { name: string; email: string };
   requestedRole?: "viewer" | "participant";
   protocolCapabilities?: ProtocolCapability[];
+  /** This client's version, and features beyond `baselineClientFeatures`. */
+  client?: { version?: string; features?: string[] };
   rejoin?: RejoinIdentity;
   history?: { epoch?: string; after?: number };
 }
@@ -372,13 +394,15 @@ export class ParticipantSession {
       const rejoin = this.hello.rejoin ? signRejoin(this.hello.rejoin, challenge.challenge, this.sid) : undefined;
       const reviewer = this.hello.reviewer && rejoin ? { proof: reviewerProof(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key, name) } : undefined;
       if (this.hello.reviewer && rejoin) this.channelKey = reviewerChannelKey(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key);
-      const hello: SessionHello = {
+      const version = this.hello.client?.version;
+      const hello: SentHello = {
         type: "session.hello",
         challenge: challenge.challenge,
         sid: this.sid,
         name,
         ...(this.hello.requestedRole ? { requestedRole: this.hello.requestedRole } : {}),
         ...(this.hello.protocolCapabilities ? { protocolCapabilities: this.hello.protocolCapabilities } : {}),
+        client: { ...(version ? { version } : {}), features: [...new Set([...baselineClientFeatures, ...(this.hello.client?.features ?? [])])] },
         ...(this.hello.author ? { author: this.hello.author } : {}),
         ...(rejoin ? { rejoin } : {}),
         ...(this.hello.history ? { history: { ...this.hello.history } } : {}),

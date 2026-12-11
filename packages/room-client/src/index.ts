@@ -49,6 +49,8 @@ export interface RoomClientFatalInfo {
 export interface RoomClientOptions {
   invite: ParsedInvite;
   hello: ParticipantHelloFields;
+  /** This MultiCode's version, sent in the hello for the host to show (`productVersion`). Informational only. */
+  clientVersion?: string;
   /** Each room message, in order. A returned promise is awaited before the next message is handled. */
   onMessage: (message: RoomServerMessage, frameBytes: number) => void | Promise<void>;
   onStatus?: (status: RoomClientStatus) => void;
@@ -97,6 +99,7 @@ export class RoomClient {
     this.hello = {
       ...options.hello,
       rejoin: options.hello.rejoin ?? newRejoinIdentity(),
+      ...(options.clientVersion ? { client: { ...options.hello.client, version: options.clientVersion } } : {}),
       ...(invite.reviewerSecret ? { reviewer: { secret: invite.reviewerSecret, code: invite.code } } : {}),
     };
     this.key = sessionKey(options.invite.secret, options.invite.code);

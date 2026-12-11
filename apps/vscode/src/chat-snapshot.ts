@@ -14,6 +14,8 @@ export interface TimelineItem {
   title?: string;
   text: string;
   status?: string;
+  /** Why an approval or question with status "expired" settled without anyone deciding, such as "Turn ended". */
+  expiredReason?: string;
   timestamp: string;
   startedAt?: string;
   finishedAt?: string;

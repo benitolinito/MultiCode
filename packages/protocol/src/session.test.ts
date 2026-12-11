@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
-import { decisionDigest } from "./index.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, sessionHelloSchema, type ParticipantHelloFields, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { decisionDigest, helloFloorRefusal, hostFeatures, hostOutdatedMessage, type ProtocolCapability } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
 const code = "K7MNP-4XQ2R";
@@ -214,3 +215,135 @@ describe("reviewer invites", () => {
   });
 });
 
+
+/**
+ * FROZEN copies of sessionHelloSchema as deployed hosts parse hellos: the
+ * first pipe-v3 host (4550694), v0.4.18 (a7aacab), and this branch before
+ * feature negotiation (631e0de). Never update them: they stand for hosts in
+ * the field.
+ */
+const legacyCapability = z.enum(["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"]);
+const frozenHello4550694 = z.object({
+  type: z.literal("session.hello"),
+  challenge: z.string().min(16).max(64),
+  sid: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
+  name: z.string().trim().min(1).max(64),
+  requestedRole: z.enum(["viewer", "participant"]).optional(),
+  protocolCapabilities: z.array(legacyCapability).max(16).optional(),
+});
+const frozenHelloV0418 = frozenHello4550694.extend({
+  author: z.object({ name: z.string().trim().min(1).max(128), email: z.string().trim().email().max(256) }).optional().catch(undefined),
+  rejoin: z.object({ key: z.string().regex(/^[A-Za-z0-9_-]{43}$/), proof: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }).optional().catch(undefined),
+  history: z.object({ epoch: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), after: z.number().int().min(0).optional() }).optional().catch(undefined),
+});
+const frozenHelloHead = frozenHelloV0418.extend({
+  reviewer: z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).optional().catch(undefined),
+});
+const frozenHelloSchemas = { "4550694": frozenHello4550694, "v0.4.18": frozenHelloV0418, "HEAD before 0.5": frozenHelloHead };
+
+/** The hello a participant sends, as plaintext. */
+function sentHello(fields: ParticipantHelloFields): Record<string, unknown> {
+  const { frame } = new HostSession(key).challenge();
+  const { reply } = new ParticipantSession(key, fields).receive(frame);
+  return openFrame(key, reply as Uint8Array).m as Record<string, unknown>;
+}
+
+describe("feature negotiation in the hello", () => {
+  const base = { type: "session.hello", challenge: "c".repeat(32), sid: "s".repeat(22), name: "Grace" };
+
+  it("parses each field on its own: unknown capabilities and features pass, malformed elements drop alone", () => {
+    const hello = sessionHelloSchema.parse({
+      ...base,
+      protocolCapabilities: ["agent-config-v1", "some-later-capability", 42, "x".repeat(65)],
+      client: { version: "0.5.0", features: ["decision-digest-v1", "future-v9", "Bad Feature", 7, "decision-digest-v1"] },
+    });
+    expect(hello.protocolCapabilities).toEqual(["agent-config-v1", "some-later-capability"]);
+    expect(hello.client).toEqual({ version: "0.5.0", features: ["decision-digest-v1", "future-v9"] });
+    // A malformed version costs only itself.
+    expect(sessionHelloSchema.parse({ ...base, client: { version: "0.5.0; rm -rf", features: ["future-v9"] } }).client).toEqual({ features: ["future-v9"] });
+    expect(sessionHelloSchema.parse({ ...base, client: { version: "1".repeat(33) } }).client).toEqual({});
+    // A malformed list or client object is dropped, never the hello.
+    expect(sessionHelloSchema.parse({ ...base, protocolCapabilities: "agent-config-v1", client: "0.5.0" })).toMatchObject({ protocolCapabilities: undefined, client: undefined });
+    expect(sessionHelloSchema.parse({ ...base, protocolCapabilities: Array(33).fill("agent-config-v1") }).protocolCapabilities).toBeUndefined();
+  });
+
+  it("maps an unknown requested role to viewer, the least privilege", () => {
+    expect(sessionHelloSchema.parse({ ...base, requestedRole: "reviewer" }).requestedRole).toBe("viewer");
+    expect(sessionHelloSchema.parse({ ...base, requestedRole: 42 }).requestedRole).toBe("viewer");
+    expect(sessionHelloSchema.parse({ ...base, requestedRole: "participant" }).requestedRole).toBe("participant");
+    expect(sessionHelloSchema.parse({ ...base, requestedRole: "viewer" }).requestedRole).toBe("viewer");
+    expect(sessionHelloSchema.parse(base).requestedRole).toBeUndefined();
+  });
+
+  it("always sends the client's baseline features, its own, and its version when it has one", () => {
+    expect(sentHello({ name: "Grace" }).client).toEqual({ features: ["decision-digest-v1"] });
+    expect(sentHello({ name: "Grace", client: { version: "0.5.0", features: ["future-v9", "decision-digest-v1"] } }).client).toEqual({ version: "0.5.0", features: ["decision-digest-v1", "future-v9"] });
+  });
+
+  it("is parsed by every frozen host schema for every hello the extension and CLI can send", () => {
+    const base3: ProtocolCapability[] = ["agent-config-v1", "generic-tools-v1", "structured-input-v1"];
+    const capabilitySets: ProtocolCapability[][] = [base3, [...base3, "workspace-mirror-v1"]];
+    const credential = { secret: newReviewerSecret(), code };
+    let checked = 0;
+    for (const protocolCapabilities of capabilitySets) {
+      for (const requestedRole of [undefined, "viewer", "participant"] as const) {
+        for (const reviewer of [false, true]) {
+          for (const rejoin of [false, true]) {
+            for (const history of [undefined, {}, { epoch: "epoch-0001", after: 12 }]) {
+              for (const author of [undefined, { name: "Grace Hopper", email: "grace@example.com" }]) {
+                for (const version of [undefined, "0.5.0"]) {
+                  const fields: ParticipantHelloFields = {
+                    name: "Grace",
+                    protocolCapabilities,
+                    ...(requestedRole ? { requestedRole } : {}),
+                    ...(reviewer ? { reviewer: credential } : {}),
+                    ...(rejoin ? { rejoin: newRejoinIdentity() } : {}),
+                    ...(history ? { history } : {}),
+                    ...(author ? { author } : {}),
+                    ...(version ? { client: { version } } : {}),
+                  };
+                  const hello = sentHello(fields);
+                  for (const [label, schema] of Object.entries(frozenHelloSchemas)) {
+                    const parsed = schema.safeParse(hello);
+                    expect(parsed.success, `${label}: ${JSON.stringify(fields)}`).toBe(true);
+                    // Older hosts strip what they don't know, and see the capabilities exactly as before.
+                    expect(parsed.data).not.toHaveProperty("client");
+                    expect(parsed.data?.protocolCapabilities).toEqual(protocolCapabilities);
+                    expect(parsed.data?.requestedRole).toBe(requestedRole);
+                  }
+                  expect(sessionHelloSchema.parse(hello).client).toEqual({ ...(version ? { version } : {}), features: ["decision-digest-v1"] });
+                  checked += 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBe(2 * 3 * 2 * 2 * 3 * 2 * 2);
+  });
+
+  it("reads host features from the welcome, and none from a host that predates them", () => {
+    const welcome = { type: "room.welcome" as const, roomId: "r", selfId: "s", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] };
+    expect([...hostFeatures(welcome)]).toEqual([]);
+    expect([...hostFeatures({ ...welcome, host: { version: "0.5.0", features: ["agent.status"] } })]).toEqual(["agent.status"]);
+    expect([...hostFeatures({ ...welcome, host: { features: "nope" } } as unknown as typeof welcome)]).toEqual([]);
+  });
+});
+
+describe("the hello security floor", () => {
+  const hello = (fields: ParticipantHelloFields) => sessionHelloSchema.parse(sentHello(fields));
+
+  it("refuses a hello without rejoin or without history, as outdated", () => {
+    expect(helloFloorRefusal(hello({ name: "Grace", rejoin: newRejoinIdentity(), history: {} }))).toBeUndefined();
+    expect(helloFloorRefusal(hello({ name: "Grace", history: {} }))).toBe(hostOutdatedMessage);
+    expect(helloFloorRefusal(hello({ name: "Grace", rejoin: newRejoinIdentity() }))).toBe(hostOutdatedMessage);
+  });
+
+  it("needs rejoin present, not verified: a bad proof is treated downstream as no rejoin key", () => {
+    const parsed = hello({ name: "Grace", rejoin: newRejoinIdentity(), history: {} });
+    const tampered = { ...parsed, rejoin: { key: parsed.rejoin?.key as string, proof: "A".repeat(86) } };
+    expect(helloFloorRefusal(tampered)).toBeUndefined();
+    expect(verifiedRejoinKey(tampered)).toBeUndefined();
+  });
+});

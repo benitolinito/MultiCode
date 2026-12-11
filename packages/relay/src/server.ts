@@ -20,7 +20,8 @@ import {
   type RelayControl,
 } from "@multicode/protocol";
 import WebSocket, { WebSocketServer } from "ws";
-import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } from "./client-ip.js";
 
 /**
  * The MultiCode relay: a pipe between a host and the people in its room.
@@ -40,6 +41,8 @@ export interface RelayServerOptions {
   authenticationTimeoutMs?: number;
   /** How long a room survives its host dropping before it closes; the default is long enough to close a laptop lid or change networks. */
   hostResumeWindowMs?: number;
+  /** How to find a client's address for `maxRoomsPerIp`; the default, `legacy`, trusts client-sent headers. */
+  trustProxy?: TrustProxy;
   logger?: RelayLogger;
 }
 
@@ -54,16 +57,6 @@ const defaultLogger: RelayLogger = (level, event, details) => {
 };
 
 const maxSocketBufferedBytes = 4 * 1024 * 1024;
-function originatingIp(request: IncomingMessage): string {
-  const cloudflareIp = request.headers["cf-connecting-ip"];
-  const forwardedIp = request.headers["x-forwarded-for"];
-  const headerIp = Array.isArray(cloudflareIp)
-    ? cloudflareIp[0]
-    : cloudflareIp ?? (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp?.split(",")[0]);
-  const ip = headerIp?.trim() || request.socket.remoteAddress || "unknown";
-  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
-}
-
 function secretMatches(expected: string, received: string): boolean {
   return timingSafeEqual(createHash("sha256").update(expected).digest(), createHash("sha256").update(received).digest());
 }
@@ -126,7 +119,7 @@ class PipeRoom {
   get connectionCount(): number { return this.connections.size; }
 
   resume(socket: WebSocket): void {
-    if (this.hostSocket && this.hostSocket.readyState === WebSocket.OPEN) this.hostSocket.close(closeCode.hostReplaced, "Host connection replaced");
+    if (this.hostSocket && this.hostSocket.readyState === WebSocket.OPEN) this.hostSocket.close(closeCode.hostReplaced, "Host connection replaced"); // FROZEN: matched by deployed clients
     this.attachHost(socket);
     control(socket, { t: "resumed", code: this.code, conns: [...this.connections.keys()] });
     for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "back" });
@@ -135,7 +128,7 @@ class PipeRoom {
 
   addParticipant(socket: WebSocket): void {
     if (this.closed) { refuse(socket, "Room is closed", closeCode.notFound); return; }
-    if (this.connections.size >= this.maxConnections) { refuse(socket, `Room participant limit of ${this.maxConnections} reached`, closeCode.full); return; }
+    if (this.connections.size >= this.maxConnections) { refuse(socket, `Room participant limit of ${this.maxConnections} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
     const conn = this.nextConnection++;
     const connection: Connection = {
       socket,
@@ -196,11 +189,11 @@ class PipeRoom {
     const disconnected = (code?: number) => {
       if (this.hostSocket !== socket || this.closed) return;
       this.hostSocket = undefined;
-      if (code === 1000) { this.close("The host ended the room", 1000); return; }
+      if (code === 1000) { this.close("The host ended the room", 1000); return; } // FROZEN: matched by deployed clients
       this.log("warn", "room.host_disconnected", { room: this.code, code, resumeWindowMs: this.hostResumeWindowMs });
       this.hostAwayUntil = Date.now() + this.hostResumeWindowMs;
       for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "away", waitMs: this.hostResumeWindowMs });
-      this.hostAwayTimer = setTimeout(() => this.close("The host did not reconnect"), this.hostResumeWindowMs);
+      this.hostAwayTimer = setTimeout(() => this.close("The host did not reconnect"), this.hostResumeWindowMs); // FROZEN: matched by deployed clients
       this.hostAwayTimer.unref();
     };
     socket.once("close", disconnected);
@@ -257,6 +250,8 @@ export class RelayServer {
   private readonly maxParticipantsPerRoom: number;
   private readonly authenticationTimeoutMs: number;
   private readonly hostResumeWindowMs: number;
+  private readonly trustProxy: TrustProxy;
+  private readonly loggedClientIpNotes = new Set<NonNullable<ClientIp["note"]>>();
   private readonly log: RelayLogger;
 
   constructor(private readonly options: RelayServerOptions = {}) {
@@ -265,6 +260,7 @@ export class RelayServer {
     this.maxParticipantsPerRoom = Math.max(1, options.maxParticipantsPerRoom ?? relayDefaults.maxParticipantsPerRoom);
     this.authenticationTimeoutMs = options.authenticationTimeoutMs ?? 5_000;
     this.hostResumeWindowMs = options.hostResumeWindowMs ?? relayDefaults.hostResumeWindowMs;
+    this.trustProxy = options.trustProxy ?? { kind: "legacy" };
     this.log = options.logger ?? defaultLogger;
   }
 
@@ -299,7 +295,7 @@ export class RelayServer {
         webSocket.on("pong", () => this.alive.add(webSocket));
         if (legacy) this.refuseOutdatedClient(webSocket);
         else if (roomCode) this.acceptParticipant(webSocket, roomCode);
-        else this.acceptHost(webSocket, originatingIp(request), url.searchParams.has("room"));
+        else this.acceptHost(webSocket, networkKey(this.clientIp(request).ip), url.searchParams.has("room"));
       });
     });
 
@@ -316,7 +312,7 @@ export class RelayServer {
       throw error;
     }
     const address = httpServer.address() as AddressInfo;
-    this.log("info", "relay.listening", { host: options.host, port: address.port, maxRooms: this.maxRooms, maxRoomsPerIp: this.maxRoomsPerIp, maxParticipantsPerRoom: this.maxParticipantsPerRoom });
+    this.log("info", "relay.listening", { host: options.host, port: address.port, maxRooms: this.maxRooms, maxRoomsPerIp: this.maxRoomsPerIp, maxParticipantsPerRoom: this.maxParticipantsPerRoom, trustProxy: describeTrustProxy(this.trustProxy) });
     // Ping every 25 seconds; a socket that missed the previous ping is dead, so drop it and let the host resume.
     this.heartbeatTimer = setInterval(() => {
       for (const socket of webSocketServer.clients) {
@@ -333,7 +329,7 @@ export class RelayServer {
     this.log("info", "relay.stopping", { rooms: this.rooms.size, connections: this.webSocketServer?.clients.size ?? 0 });
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
-    for (const room of [...this.rooms.values()]) room.close("The relay is restarting");
+    for (const room of [...this.rooms.values()]) room.close("The relay is restarting"); // FROZEN: matched by deployed clients
     this.rooms.clear();
     const webSocketServer = this.webSocketServer;
     const httpServer = this.httpServer;
@@ -348,6 +344,18 @@ export class RelayServer {
     }
     if (httpServer) await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     this.log("info", "relay.stopped", {});
+  }
+
+  /** The address a host's rooms count against; each kind of doubtful address is logged once per relay, never the address itself. */
+  private clientIp(request: IncomingMessage): ClientIp {
+    const resolved = resolveClientIp(request.headers, request.socket.remoteAddress, this.trustProxy);
+    if (resolved.note && !this.loggedClientIpNotes.has(resolved.note)) {
+      this.loggedClientIpNotes.add(resolved.note);
+      if (resolved.note === "untrusted-header") this.log("warn", "relay.client_ip_from_client_header", { hint: "set MULTICODE_TRUST_PROXY; see README" });
+      else if (resolved.note === "missing-hop") this.log("warn", "relay.forwarded_for_shorter_than_trusted_hops", { trustProxy: describeTrustProxy(this.trustProxy) });
+      else this.log("warn", "relay.forwarding_header_invalid", { trustProxy: describeTrustProxy(this.trustProxy) });
+    }
+    return resolved;
   }
 
   /** `resumeOnly`: the connection named a room to resume, so it may not create one. */
@@ -400,7 +408,7 @@ export class RelayServer {
     const room = this.rooms.get(code);
     if (!room) {
       this.log("warn", "participant.room_not_found", { room: code });
-      refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound);
+      refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); // FROZEN: matched by deployed clients
       return;
     }
     room.addParticipant(socket);
@@ -409,7 +417,7 @@ export class RelayServer {
   /** Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show. */
   private refuseOutdatedClient(socket: WebSocket): void {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "room.error", message: relayOutdatedMessage, fatal: true }));
-    socket.close(closeCode.outdated, "Update MultiCode");
+    socket.close(closeCode.outdated, "Update MultiCode"); // FROZEN: matched by deployed clients
   }
 
   private rejectUpgrade(socket: Duplex): void {

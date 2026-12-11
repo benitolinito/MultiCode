@@ -7,7 +7,11 @@ import {
   trackDecisions,
   SessionKeyError,
   checkpointChunkBytes,
+  clientFeature,
   closeCode,
+  currentHostFeatures,
+  helloFloorRefusal,
+  isProtocolCapability,
   maxSealedPayloadBytes,
   roomClientMessageSchema,
   verifiedRejoinKey,
@@ -69,6 +73,8 @@ export interface RoomHostOptions {
   transcriptBytes?: number;
   /** The room's reviewer invite: who proves it is admitted as a reviewer, on a channel of their own. */
   reviewer?: ReviewerCredential;
+  /** This MultiCode's version (`productVersion`), told to participants in the welcome. Informational only. */
+  hostVersion?: string;
   /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. */
   restore?: RoomHostSnapshot;
   /** Something worth saving changed; `message` is what the room broadcast, when it broadcast something. */
@@ -87,7 +93,7 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string> };
 
 /**
  * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
@@ -119,6 +125,9 @@ const maxPromptRecords = 500;
 const maxReturningParticipants = 256;
 
 const maxEventText = 60_000;
+
+/** The message types this host understands; anything else comes from a newer client. */
+const knownClientMessageTypes: ReadonlySet<string> = new Set(roomClientMessageSchema.options.map((option) => option.shape.type.value));
 
 /** Keep agent output small enough that a sealed event always fits in one frame. */
 function fitEvent(event: AgentEvent): AgentEvent {
@@ -319,6 +328,9 @@ export class RoomHost {
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
+    if (!hadReviewer && hasReviewer && !this.findConnection(participantId)?.features.has(clientFeature.decisionDigest)) {
+      this.options.onWarning?.(`${target.participant.name} runs an older MultiCode and can't approve or answer until they update.`);
+    }
     for (const remembered of this.returning.values()) {
       if (remembered.id !== participantId) continue;
       remembered.capabilities = [...target.participant.capabilities];
@@ -340,7 +352,7 @@ export class RoomHost {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
-      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect");
+      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
@@ -360,7 +372,7 @@ export class RoomHost {
   resync(): void {
     for (const [conn, connection] of this.connections) {
       // The relay reports the close, which announces the departure as usual.
-      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up");
+      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up"); // FROZEN: matched by deployed clients
     }
   }
 
@@ -368,7 +380,7 @@ export class RoomHost {
     this.closed = true;
     for (const [conn, connection] of this.connections) {
       if (connection.stage === "challenged") clearTimeout(connection.timer);
-      else this.options.transport.kick(conn, "The host ended the room", "ended");
+      else this.options.transport.kick(conn, "The host ended the room", "ended"); // FROZEN: matched by deployed clients
     }
     this.connections.clear();
   }
@@ -379,7 +391,7 @@ export class RoomHost {
     const timer = setTimeout(() => {
       if (this.connections.get(conn)?.stage !== "challenged") return;
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "The room handshake timed out", "removed");
+      this.options.transport.kick(conn, "The room handshake timed out", "removed"); // FROZEN: matched by deployed clients
     }, this.options.handshakeTimeoutMs ?? 15_000);
     timer.unref?.();
     this.connections.set(conn, { stage: "challenged", challenge, timer });
@@ -398,7 +410,12 @@ export class RoomHost {
       return;
     }
     const parsed = roomClientMessageSchema.safeParse(value);
-    if (!parsed.success) { this.sendTo(conn, { type: "room.error", message: "Invalid room message" }); return; }
+    if (!parsed.success) {
+      const type = (value as { type?: unknown } | null)?.type;
+      const newer = typeof type === "string" && !knownClientMessageTypes.has(type);
+      this.sendTo(conn, { type: "room.error", message: newer ? "This room's host runs an older MultiCode and can't do that yet." : "Invalid room message" });
+      return;
+    }
     this.handle(conn, connection, parsed.data);
   }
 
@@ -409,12 +426,23 @@ export class RoomHost {
       accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer);
     } catch (error) {
       this.connections.delete(conn);
-      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed");
+      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const { hello, channel } = accepted;
+    // The security floor comes before anything the hello could change: a remembered participant's live connection stays.
+    const refusal = helloFloorRefusal(hello);
+    if (refusal) {
+      // `code` is additive: clients that predate it read only `fatal`.
+      this.options.transport.send(conn, channel.seal({ type: "room.error", message: refusal, fatal: true, code: closeCode.outdated }));
+      this.connections.delete(conn);
+      this.options.transport.kick(conn, refusal, "outdated");
+      this.options.onWarning?.(`Turned away ${hello.name}: their MultiCode is too old for this room.`);
+      return;
+    }
     const author = hello.author ? { name: hello.author.name, email: hello.author.email } : undefined;
-    const protocolCapabilities = hello.protocolCapabilities ?? [];
+    const features = new Set([...(hello.protocolCapabilities ?? []), ...(hello.client?.features ?? [])]);
+    const protocolCapabilities = (hello.protocolCapabilities ?? []).filter(isProtocolCapability);
     const rejoinKey = verifiedRejoinKey(hello);
     const remembered = rejoinKey ? this.returning.get(rejoinKey) : undefined;
     if (remembered) {
@@ -423,7 +451,7 @@ export class RoomHost {
       if (previous) {
         this.connections.delete(previous.conn);
         // The client already replaced that socket, so this only tidies up: no fatal control for it.
-        this.options.transport.kick(previous.conn, "Replaced by a newer connection", "catch-up");
+        this.options.transport.kick(previous.conn, "Replaced by a newer connection", "catch-up"); // FROZEN: matched by deployed clients
         this.broadcast({ type: "participant.left", participantId: remembered.id, name: previous.participant.name });
       }
     }
@@ -431,7 +459,7 @@ export class RoomHost {
       // `code` is additive: clients that predate it read only `fatal`.
       this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true, code: closeCode.full }));
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "Room participant limit reached", "removed");
+      this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;
@@ -447,6 +475,7 @@ export class RoomHost {
       synced: !(this.latestCheckpoint && protocolCapabilities.includes("workspace-mirror-v1")),
       capabilities,
       protocolCapabilities,
+      ...(hello.client?.version ? { version: hello.client.version } : {}),
     };
     if (rejoinKey) {
       this.returning.delete(rejoinKey);
@@ -460,7 +489,7 @@ export class RoomHost {
     }
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
+    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",
@@ -476,6 +505,7 @@ export class RoomHost {
       ...this.usageReport(),
       epoch: this.epoch,
       ...(hello.history ? { history: true } : {}),
+      host: { ...(this.options.hostVersion ? { version: this.options.hostVersion } : {}), features: [...currentHostFeatures] },
     });
     // Sent before anything else can be broadcast, so the replay and the live conversation join up exactly.
     if (hello.history) {
@@ -528,12 +558,12 @@ export class RoomHost {
         return;
       }
       case "approval.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, decisionKey(message), message.digest, fail)) return;
+        if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
         void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
         return;
       }
       case "input.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, decisionKey(message), message.digest, fail)) return;
+        if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
         void this.options.onInput(participant, message.requestId, message.answers).catch(failWith(""));
         return;
       }
@@ -608,16 +638,13 @@ export class RoomHost {
   }
 
   /**
-   * Whether an answer is to the request the agent actually made. Clients that
-   * send a digest must match; reviewers on an invite channel must send one.
-   * Older clients, which never send one, are taken at their word.
+   * Whether an answer is to the request the agent actually made: every remote
+   * answer must carry the digest of an open request. Host-local answers don't
+   * come through here.
    */
-  private matchesDecision(connection: Extract<Connection, { stage: "admitted" }>, key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
-    if (digest === undefined && !connection.reviewerByInvite) return true;
+  private matchesDecision(key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
     if (digest !== undefined && this.decisionDigests.get(key) === digest) return true;
-    fail(digest === undefined
-      ? "Update MultiCode to answer requests with a reviewer invite."
-      : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
+    fail(digest === undefined ? "Update MultiCode to answer requests in this room." : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
     return false;
   }
 

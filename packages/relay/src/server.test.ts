@@ -2,7 +2,7 @@ import { closeCode, type RelayControl } from "@multicode/protocol";
 import { afterAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer, relayConformance } from "./conformance.js";
-import { RelayServer } from "./server.js";
+import { RelayServer, type RelayLogger } from "./server.js";
 
 describe("Node relay", () => {
   const servers: RelayServer[] = [];
@@ -27,6 +27,41 @@ describe("Node relay", () => {
     await new Promise((resolve) => host.once("message", resolve));
     expect(await health()).toMatchObject({ rooms: 1 });
     host.terminate();
+  });
+
+  describe("per-IP room limit", () => {
+    /** Open a host with these forwarding headers and report whether its room was created or the error it got. */
+    async function createRoom(base: string, forwardedFor: string): Promise<string> {
+      const peer = new Peer(new WebSocket(`${base}/v3/host`, { headers: { "x-forwarded-for": forwardedFor } }));
+      await new Promise((resolve) => peer.socket.once("open", resolve));
+      peer.send({ t: "create" });
+      const reply = await peer.next<{ t: string; message?: string }>();
+      return reply.t === "created" ? "created" : String(reply.message);
+    }
+
+    it("trusts only the rightmost X-Forwarded-For entry with one trusted hop", async () => {
+      const { base } = await start({ maxRoomsPerIp: 1, trustProxy: { kind: "hops", hops: 1 } });
+      expect(await createRoom(base, "198.51.100.1, 203.0.113.9")).toBe("created");
+      expect(await createRoom(base, "198.51.100.2, 203.0.113.9")).toBe("This network already has 1 open rooms");
+      expect(await createRoom(base, "198.51.100.1, 203.0.113.10")).toBe("created");
+    });
+
+    it("keeps the legacy default, which trusts the leftmost entry, and warns once", async () => {
+      const events: string[] = [];
+      const logger: RelayLogger = (_level, event) => { events.push(event); };
+      const { base } = await start({ maxRoomsPerIp: 1, logger });
+      expect(await createRoom(base, "198.51.100.1, 203.0.113.9")).toBe("created");
+      expect(await createRoom(base, "198.51.100.2, 203.0.113.9")).toBe("created");
+      expect(await createRoom(base, "198.51.100.3, 203.0.113.9")).toBe("created");
+      expect(events.filter((event) => event === "relay.client_ip_from_client_header")).toHaveLength(1);
+    });
+
+    it("counts IPv6 hosts per /64", async () => {
+      const { base } = await start({ maxRoomsPerIp: 1, trustProxy: { kind: "hops", hops: 1 } });
+      expect(await createRoom(base, "2001:db8:1:2::a")).toBe("created");
+      expect(await createRoom(base, "2001:db8:1:2::b")).toBe("This network already has 1 open rooms");
+      expect(await createRoom(base, "2001:db8:1:3::a")).toBe("created");
+    });
   });
 
   it("ends rooms on shutdown: participants get ended, the host 1001 so it tries to resume", async () => {
