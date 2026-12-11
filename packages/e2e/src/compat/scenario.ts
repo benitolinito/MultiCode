@@ -179,7 +179,12 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
   bob.send({ type: "approval.resolve", requestId, decision: "accept" });
   await bob.messages.waitFor((message) => message.type === "room.error" && /reviewer/.test(message.message), { from, what: "Bob's approval to be refused" });
   grace.send({ type: "approval.resolve", requestId, decision: "accept" });
-  for (const who of everyone) {
+  if (options.host.hostFeatures.includes("digest") && !has("digest")) {
+    // The security floor: a host that checks digests refuses an answer from a client that can't send one.
+    await grace.messages.waitFor((message) => message.type === "room.error" && /Update MultiCode/.test(message.message), { from: graceFrom, what: "Grace's digest-less approval to be refused" });
+    bob.send({ type: "agent.interrupt.request" });
+    for (const who of everyone) await turnEnded(who, who === bob ? from : graceFrom);
+  } else for (const who of everyone) {
     await who.messages.waitFor((message) => agentEvent(message)?.type === "approval.resolved", { from: who === bob ? from : graceFrom, what: `${who.name} to see the approval resolved` });
     await turnEnded(who, who === bob ? from : graceFrom);
   }

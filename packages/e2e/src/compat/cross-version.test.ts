@@ -122,8 +122,9 @@ describe.skipIf(!oldRoot)("cross-version (N-1)", { timeout: 180_000 }, () => {
       }
       // The late joiner got the conversation so far.
       expect(JSON.stringify(delivered(frames, "Carol")), `${label}: Carol's history replay`).toContain(JSON.stringify(fakeReply(scenarioText.say)));
-      // The scenario saw Grace's approval accepted. A client with digests sends one: the host checks it when it has
-      // digests too, and an older host strips it. Without one, the host's digest-less fallback accepted it.
+      // A client with digests sends one on Grace's approval: the host checks it when it has digests too, and an
+      // older host strips it. Without one, a host that checks digests refused it (the scenario asserted that) and
+      // a host without digests accepted it.
       const answer = frames.find((frame) => frame.dir === "c2h" && frame.who === "Grace" && (frame.plaintext as { type?: string }).type === "approval.resolve");
       expect(answer, `${label}: Grace's approval`).toBeDefined();
       expect(typeof (answer?.plaintext as { digest?: unknown }).digest === "string", `${label}: digest on Grace's approval`).toBe(client.clientFeatures.includes("digest"));

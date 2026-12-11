@@ -6,3 +6,4 @@
 - Waves 9-12: workflow run wf_40e2a9f3-842 (args = waves.json[8:12]).
 - Wave 10 gate was run by the main session (see progress/gate-wave-10.md); commit 9cfe12a.
 - Waves 11-16: workflow run wf_f3c72e6b-155 (args = waves.json[10:16]), with the fix-up pass.
+- After wave 16 (main session): build, typecheck, lint, full suite green (1689 passed); compat:cross vs v0.4.18 now expects the security-floor refusal of a digest-less reviewer approval, 4/4 passed.
