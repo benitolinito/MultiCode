@@ -87,6 +87,7 @@
   "dependencies": {
     "@multicode/protocol": "0.1.0",
     "@multicode/room-client": "0.1.0",
+    "@multicode/session-core": "0.1.0",
     "@multicode/workspace": "0.1.0",
     "markdown-it": "^14.3.0",
     "ws": "^8.18.0"

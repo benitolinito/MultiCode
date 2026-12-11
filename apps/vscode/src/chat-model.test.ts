@@ -204,7 +204,10 @@ describe("ChatModel", () => {
     expect(snapshot.participants.find((person) => !person.host)?.usage).toBe("1/4 prompts · 2k tokens · ≈$0.02");
     expect(snapshot.usageSummary).toBe("4 prompts · 52k tokens · ≈$0.42");
     expect(snapshot.timeline.some((item) => item.text === "Each participant can run 4 prompts in this room")).toBe(true);
+    // What a participant's "Show Room Usage" reads, with no host process to ask.
+    expect(model.usageReport()).toEqual({ usage: [{ name: host.name, prompts: 3, tokens: 50_000, costUsd: 0.4 }, { name: grace.name, prompts: 1, tokens: 2_000, costUsd: 0.02 }], promptLimit: 4 });
     model.handle({ type: "room.usage", usage: [], promptLimit: null });
+    expect(model.usageReport()).toEqual({ usage: [], promptLimit: null });
     expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Prompt limit removed" });
   });
 

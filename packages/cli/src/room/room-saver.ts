@@ -1,0 +1,57 @@
+import type { RoomServerMessage } from "@multicode/protocol";
+import type { RoomStateStore, SavedRoom } from "./room-state.js";
+
+/** Broadcasts a restart must not miss: a decision or a turn boundary. */
+const urgentEvents = new Set(["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"]);
+const urgent = (message?: RoomServerMessage) => message?.type === "prompt.started" || message?.type === "workspace.checkpoint.available" || message?.type === "participant.capabilities"
+  || (message?.type === "agent.event" && urgentEvents.has(message.event.type));
+
+/**
+ * Keeps a hosted room's saved state current for a restart: 5 s after anything
+ * changes, at once after a decision or turn boundary, and marked alive every
+ * minute. Saves run one at a time, and one that fails is reported without
+ * blocking the next. Saving on change starts at `enable()` and stops at
+ * `close()`; `saveNow()` always saves.
+ */
+export class RoomSaver {
+  private enabled = false;
+  private closed = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private tail: Promise<void> = Promise.resolve();
+  private last: SavedRoom | undefined;
+
+  constructor(private readonly store: Pick<RoomStateStore, "save" | "touch">, private readonly snapshot: () => SavedRoom, private readonly warn: (message: string) => void) {}
+
+  /** Save on change from now on, and keep the last saved room marked alive. */
+  enable(): void {
+    if (this.enabled || this.closed) return;
+    this.enabled = true;
+    this.heartbeat = setInterval(() => { if (this.last) void this.store.touch(this.last.workspace, this.last.roomId).catch(() => undefined); }, 60_000);
+    this.heartbeat.unref();
+  }
+
+  /** Something changed: save soon, or at once when `message` is one a restart must not miss. */
+  saveSoon(message?: RoomServerMessage): void {
+    if (!this.enabled || this.closed) return;
+    if (urgent(message)) { void this.saveNow(); return; }
+    this.timer ??= setTimeout(() => { this.timer = undefined; void this.saveNow(); }, 5_000);
+    this.timer.unref();
+  }
+
+  /** Save the room as it is now, after any save already running. Never rejects. */
+  saveNow(): Promise<void> {
+    clearTimeout(this.timer); this.timer = undefined;
+    const room = this.last = this.snapshot();
+    this.tail = this.tail.then(() => this.store.save(room)).catch((error: unknown) => this.warn(`Could not save the room for a restart: ${error instanceof Error ? error.message : String(error)}`));
+    return this.tail;
+  }
+
+  /** Stop saving on change and the heartbeat; resolves once the saves already started have finished. */
+  close(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.timer); this.timer = undefined;
+    clearInterval(this.heartbeat);
+    return this.tail;
+  }
+}

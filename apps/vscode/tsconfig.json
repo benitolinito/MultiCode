@@ -10,6 +10,7 @@
   "references": [
     { "path": "../../packages/protocol" },
     { "path": "../../packages/room-client" },
+    { "path": "../../packages/session-core" },
     { "path": "../../packages/workspace" }
   ],
   "include": ["src/**/*.ts"],

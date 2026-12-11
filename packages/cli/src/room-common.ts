@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
-import { generateRoomCode, isSensitiveWorkspacePath, publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
 import {
   gitRaw,
   inspectManagedRoomWorktree,
@@ -15,9 +14,6 @@ import { err, out } from "./output.js";
 import { decodeUiInput, emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 
 export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? publicRelayUrl;
-export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode";
-/** @deprecated Use `generateRoomCode` from @multicode/protocol. Kept only for host.ts until its own task switches over; then delete. */
-export const localInviteCode = generateRoomCode;
 
 export async function prepareRoom(dryRun = false, includeSensitive = false): Promise<{
   roomId: string;

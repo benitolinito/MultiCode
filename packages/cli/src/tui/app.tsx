@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import type { AgentProvider, RoomAlert } from "@multicode/protocol";
+import { isWorking } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { append, availableCommands, can, initialSession, latestThinking, type PendingQuestion, type SlashCommand } from "../session-model.js";
@@ -61,7 +62,8 @@ export function InteractiveCli({
   });
   const canApprove = can(session, "reviewer");
   const canPrompt = can(session, "prompter");
-  const working = Boolean(session.activePrompt || session.tools.length || session.streaming.length || session.thinking);
+  // The CLI still keeps its own streams, tools and thinking until the reducer owns them.
+  const working = isWorking(session.room) || Boolean(session.tools.length || session.streaming.length || session.thinking);
   const ended = session.connection === "ended";
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);

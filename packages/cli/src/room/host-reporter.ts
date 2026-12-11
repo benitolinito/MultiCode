@@ -1,0 +1,60 @@
+import chalk from "chalk";
+import { canonicalRoomCode, describeAgentPolicy, type AgentConfig } from "@multicode/protocol";
+import { err, out } from "../output.js";
+import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "../ui-events.js";
+
+/**
+ * Prints the statement of what the agent may do without approval, which the
+ * room also shows, and its warnings. Hosts whose adapter predates the
+ * statement print nothing.
+ */
+export function printPolicyStatement(config: AgentConfig, log: (line: string) => void = console.log, warn: (line: string) => void = console.error): void {
+  if (!config.policy) return;
+  log(`\n${out.label("What the agent may do")}`);
+  for (const line of describeAgentPolicy(config.policy, config.displayName)) log(`  ${out.muted(line)}`);
+  for (const warning of config.policy.warnings ?? []) warn(err.warning(warning));
+}
+
+/**
+ * Announce a room that is up: the hosting and invite events for a UI, the
+ * invite status for VS Code, or the invite banner on a terminal. `transport`
+ * says how participants reach it; `resumed` is set for a resumed room.
+ */
+export function reportReady(ready: {
+  hostName: string; code: string; token: string; reviewerToken: string; joinCommand: (invite: string) => string; agentConfig: AgentConfig;
+  transport: { relayUrl: string } | { listenHost: string; port: number; publicUrl?: string }; resumed?: { reconnecting: number };
+}): void {
+  const { code, token, transport, resumed } = ready;
+  const relayUrl = "relayUrl" in transport ? transport.relayUrl : undefined;
+  const localOnly = !("relayUrl" in transport) && !transport.publicUrl && transport.listenHost === "127.0.0.1";
+  const command = ready.joinCommand(token);
+  if (uiEventsEnabled()) {
+    emitUiEvent({
+      kind: "hosting",
+      self: { id: "host", name: ready.hostName, joinedAt: new Date().toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] },
+      roomCode: canonicalRoomCode(code) ?? code,
+      agentConfig: ready.agentConfig,
+    });
+  }
+  if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, reviewerToken: ready.reviewerToken, ...(resumed ? { resumed: true } : {}) });
+  if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, command, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
+  if (resumed) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalRoomCode(code) ?? code)}`)} ${out.muted(resumed.reconnecting ? `${resumed.reconnecting} ${resumed.reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
+  console.log(`\n${out.label("Invite someone with")}`);
+  if (relayUrl) {
+    console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
+    console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
+  } else if ("listenHost" in transport) console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${transport.listenHost}:${transport.port}`)}`));
+  console.log(`  ${out.command(`${command} --name 'Their name'`)}`);
+  // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
+  if (process.stdout.isTTY) {
+    console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
+    console.log(`  ${out.command(`${ready.joinCommand(ready.reviewerToken)} --name 'Their name'`)}`);
+  } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);
+  if (localOnly) {
+    console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
+  }
+  console.log(`  ${out.muted("VS Code:")} ${out.value("https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode")}`);
+  // The terminal UI shows the same statement from the hosting event's config.
+  printPolicyStatement(ready.agentConfig);
+  console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
+}

@@ -1,6 +1,6 @@
 import { approvalOutcome, approvalText, approvalView, canCompactAgent, decisionTransition, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentPlanItem, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
-import { createRoomView, historyTruncatedNotice, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import type { AgentConfig, AgentEvent, AgentPlanItem, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff } from "@multicode/protocol";
+import { activeTurnIds, createRoomView, historyTruncatedNotice, isTurnRunning, promptLimitNotice, reduceRoom, sameParticipantName, welcomeLimitNotice, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
@@ -32,13 +32,10 @@ export class ChatModel {
   private connection: ConnectionState = "idle";
   private mode: "host" | "join" | undefined;
   private roomLabel: string | undefined;
-  /** Who is here, usage and the limit, the agent's config and context, and what is running: the shared room reducer's view. */
+  /** Who is here, usage and the limit, the agent's config and context, the queue and what is running: the shared room reducer's view. */
   private room: RoomView = createRoomView();
-  private queue: QueuedPrompt[] = [];
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
-  private readonly turnStartedAt = new Map<string, string>();
-  private lastCompletedTurnId: string | undefined;
   /** What the host says an undo would revert next; undefined when the host predates saying so. */
   private undoTarget: { turnId: string | null; author?: string } | undefined;
   private readonly undoneTurnIds = new Set<string>();
@@ -81,10 +78,7 @@ export class ChatModel {
     this.mode = mode;
     this.roomLabel = undefined;
     this.room = createRoomView(mode ? { localRole: mode === "host" ? "host" : "participant" } : {});
-    this.queue = [];
     this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
     this.undoTarget = undefined;
     this.undoneTurnIds.clear();
     this.acceptedFiles.clear();
@@ -112,11 +106,16 @@ export class ChatModel {
 
   handle(message: RoomServerMessage): void {
     const { view, facts } = reduceRoom(this.room, message, Date.now());
-    this.room = view;
-    for (const fact of facts) {
-      // Replayed history runs at the times its messages were first sent, so durations come out right.
-      this.clock = fact.replayed ? fact.at : undefined;
-      try { this.applyFact(fact, message); } finally { this.clock = undefined; }
+    try {
+      for (const fact of facts) {
+        // Replayed history runs at the times its messages were first sent, against the room as it then stood.
+        this.clock = fact.replayed ? fact.at : undefined;
+        if (fact.kind === "received") this.room = fact.view;
+        this.applyFact(fact, message);
+      }
+    } finally {
+      this.clock = undefined;
+      this.room = view;
     }
   }
 
@@ -130,7 +129,6 @@ export class ChatModel {
       case "replaySettled":
         // What the host said is running wins over a replayed turn that looks unfinished.
         if (fact.activePrompt) this.addPrompt(fact.activePrompt);
-        for (const turnId of fact.abandonedTurnIds) this.turnStartedAt.delete(turnId);
         // Only a welcome without history settles itself; its latest diff follows the running prompt.
         if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(message.latestDiff);
         break;
@@ -142,6 +140,11 @@ export class ChatModel {
         // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
         for (const warning of fact.newWarnings) this.upsert(`policy:${this.now()}:${Math.random()}`, "system", warning, undefined, "warning");
         break;
+      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt); break;
+      case "interruptRequested": this.add("system", `${fact.name} stopped the turn`); break;
+      case "turnEnded": this.agentStatus = undefined; this.settleReasoning(fact.turnId); break;
+      // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
+      case "agentExited": for (const turnId of fact.abandonedTurnIds) this.settleReasoning(turnId); break;
     }
   }
 
@@ -150,44 +153,14 @@ export class ChatModel {
       case "room.welcome":
         this.connection = "connected";
         this.roomLabel ??= message.roomId;
-        this.queue = [...message.queue];
         // The host sends the current status again after the welcome and history.
         this.agentStatus = undefined;
-        break;
-      case "prompt.queued":
-        if (!this.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) this.queue.push(message.prompt);
-        break;
-      case "prompt.updated": {
-        const index = this.queue.findIndex((prompt) => prompt.promptId === message.prompt.promptId);
-        if (index >= 0) this.queue[index] = message.prompt;
-        break;
-      }
-      case "prompt.removed":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.promptId);
-        break;
-      case "prompt.steered":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
-        this.addPrompt(message.prompt);
-        break;
-      case "agent.interrupt.requested":
-        this.add("system", `${message.name} stopped the turn`);
-        break;
-      case "prompt.started":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
-        this.addPrompt(message.prompt);
         break;
       case "agent.event":
         this.handleAgent(message.event);
         break;
       case "workspace.diff":
         this.handleWorkspaceDiff(message.diff);
-        break;
-      case "workspace.checkpoint.available":
-      case "workspace.checkpoint.start":
-      case "workspace.checkpoint.chunk":
-      case "workspace.checkpoint.complete":
-        break;
-      case "collab.event":
         break;
       case "room.error":
         if (message.fatal) this.connection = "error";
@@ -198,12 +171,18 @@ export class ChatModel {
 
   private undoableTurnId(): string | undefined {
     if (this.undoTarget) return this.undoTarget.turnId ?? undefined;
-    return this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) ? this.lastCompletedTurnId : undefined;
+    const { lastCompletedTurnId } = this.room;
+    return lastCompletedTurnId && !this.undoneTurnIds.has(lastCompletedTurnId) ? lastCompletedTurnId : undefined;
   }
 
   /** Who prompted the turn an undo would revert, when the host says. */
   undoAuthor(turnId: string): string | undefined {
     return this.undoTarget?.turnId === turnId ? this.undoTarget.author : undefined;
+  }
+
+  /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
+  usageReport(): UsageReport {
+    return { usage: this.room.usage, promptLimit: this.room.promptLimit };
   }
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
@@ -258,7 +237,7 @@ export class ChatModel {
     const totals = usageTotals(room.usage);
     const usageBadge = this.usageBadge(selfName, totals);
     const plan = this.planView();
-    const undoable = this.turnStartedAt.size === 0 ? this.undoableTurnId() : undefined;
+    const undoable = isTurnRunning(room) ? undefined : this.undoableTurnId();
     const canManageQueue = this.mode === "host" || Boolean(self?.capabilities.includes("prompter"));
     const context = room.context ? { ...room.context, percentUsed: Math.min(100, Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) } : undefined;
     return {
@@ -270,10 +249,10 @@ export class ChatModel {
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
       ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
       ...(usageBadge ? { usageBadge } : {}),
-      queue: this.queue.map((prompt) => promptView(prompt, room.selfId)),
+      queue: room.queue.map((prompt) => promptView(prompt, room.selfId)),
       ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),
       ...(room.agentConfig ? { agentConfig: this.cloneAgentConfig(room.agentConfig) } : {}),
-      activeTurnIds: [...this.turnStartedAt.keys()],
+      activeTurnIds: activeTurnIds(room),
       timeline: this.timeline.map((item) => ({
         ...item,
         ...(item.approval ? { approval: { ...item.approval } } : {}),
@@ -295,7 +274,7 @@ export class ChatModel {
 
   private planView(): ChatSnapshot["plan"] {
     if (!this.plan?.items.length) return undefined;
-    const running = this.turnStartedAt.has(this.plan.turnId);
+    const running = isTurnRunning(this.room, this.plan.turnId);
     // A finished list is done with once its turn ends, as in Claude Code.
     if (!running && this.plan.items.every((item) => item.status === "completed")) return undefined;
     return { turnId: this.plan.turnId, items: this.plan.items.map((item) => ({ ...item })), ...(this.plan.explanation ? { explanation: this.plan.explanation } : {}), running };
@@ -334,7 +313,7 @@ export class ChatModel {
   }
 
   private handleWorkspaceDiff(diff: WorkspaceDiff, explicitTurnId?: string): void {
-    const turnId = explicitTurnId ?? [...this.turnStartedAt.keys()].find((candidate) => diff.revision === candidate || diff.revision.startsWith(`${candidate}:`));
+    const turnId = explicitTurnId ?? activeTurnIds(this.room).find((candidate) => diff.revision === candidate || diff.revision.startsWith(`${candidate}:`));
     const files = diff.files?.map((file) => ({ ...file })) ?? [];
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
@@ -414,43 +393,20 @@ export class ChatModel {
       case "plan.updated":
         this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
         break;
-      case "command.started": {
-        const startedAt = this.turnStartedAt.get(event.turnId);
-        this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, {
-          turnId: event.turnId,
-          command: event.command,
-          ...(startedAt ? { startedAt } : {}),
-        });
+      case "command.started":
+        this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, { turnId: event.turnId, command: event.command, ...this.turnStart(event.turnId) });
         break;
-      }
       case "command.output":
         this.append(`command:${event.itemId}`, "command", event.text, "Command", "running");
         break;
-      case "command.exited":
-        {
-          const current = this.find(`command:${event.itemId}`);
-          const finishedAt = this.nowIso();
-          this.upsert(
-            `command:${event.itemId}`,
-            "command",
-            event.output ?? current?.text ?? "",
-            "Command",
-            event.exitCode === 0 ? "completed" : `exit ${event.exitCode ?? "unknown"}`,
-            undefined,
-            {
-              turnId: event.turnId,
-              ...(current?.command ? { command: current.command } : {}),
-              finishedAt,
-              ...(current ? { durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(current.timestamp)) } : {}),
-            },
-          );
-        }
-        break;
-      case "tool.started": {
-        const startedAt = this.turnStartedAt.get(event.turnId);
-        this.upsert(`tool:${event.itemId}`, "command", "", event.displayName, "running", undefined, { turnId: event.turnId, command: event.summary, ...(startedAt ? { startedAt } : {}) });
+      case "command.exited": {
+        const current = this.find(`command:${event.itemId}`); const finishedAt = this.nowIso();
+        this.upsert(`command:${event.itemId}`, "command", event.output ?? current?.text ?? "", "Command", event.exitCode === 0 ? "completed" : `exit ${event.exitCode ?? "unknown"}`, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(current ? { durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(current.timestamp)) } : {}) });
         break;
       }
+      case "tool.started":
+        this.upsert(`tool:${event.itemId}`, "command", "", event.displayName, "running", undefined, { turnId: event.turnId, command: event.summary, ...this.turnStart(event.turnId) });
+        break;
       case "tool.output":
         this.append(`tool:${event.itemId}`, "command", event.text, undefined, "running");
         break;
@@ -476,7 +432,7 @@ export class ChatModel {
         break;
       }
       case "input.requested":
-        { const activeTurnId = this.turnStartedAt.keys().next().value as string | undefined; this.upsert(`input:${event.requestId}`, "input", event.questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, activeTurnId ? { turnId: activeTurnId } : {}); }
+        { const activeTurnId = activeTurnIds(this.room)[0]; this.upsert(`input:${event.requestId}`, "input", event.questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, activeTurnId ? { turnId: activeTurnId } : {}); }
         { const item = this.find(`input:${event.requestId}`); if (item) item.input = { requestId: event.requestId, questions: event.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })) }; }
         break;
       case "input.answered": {
@@ -490,15 +446,6 @@ export class ChatModel {
       }
       case "workspace.undoable":
         this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
-        break;
-      case "turn.completed":
-        this.agentStatus = undefined;
-        this.lastCompletedTurnId = event.turnId;
-        for (const reasoning of this.reasoningItems.values()) {
-          if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
-        }
-        this.renderReasoning(event.turnId, this.nowIso());
-        this.turnStartedAt.delete(event.turnId);
         break;
       case "workspace.action.applied": {
         const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
@@ -530,18 +477,9 @@ export class ChatModel {
         break;
       case "agent.exited":
         this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
-        // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does), so stop showing it as running.
         this.agentStatus = undefined;
-        for (const turnId of [...this.turnStartedAt.keys()]) {
-          for (const reasoning of this.reasoningItems.values()) {
-            if (reasoning.turnId === turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
-          }
-          this.renderReasoning(turnId, this.nowIso());
-        }
-        this.turnStartedAt.clear();
         break;
       case "turn.started":
-        this.turnStartedAt.set(event.turnId, this.nowIso());
         this.acceptedFiles.clear();
         break;
     }
@@ -550,6 +488,20 @@ export class ChatModel {
   private addPrompt(prompt: QueuedPrompt): void {
     const id = `prompt:${prompt.promptId}`;
     if (!this.find(id)) this.upsert(id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
+  }
+
+  /** When the turn started, while the room (as the message being applied found it) has it running. */
+  private turnStart(turnId: string): { startedAt?: string } {
+    const turn = this.room.activeTurns.find((candidate) => candidate.turnId === turnId);
+    return turn ? { startedAt: new Date(turn.startedAt).toISOString() } : {};
+  }
+
+  /** The turn ended, or the agent's exit abandoned it: its thinking is over. */
+  private settleReasoning(turnId: string): void {
+    for (const reasoning of this.reasoningItems.values()) {
+      if (reasoning.turnId === turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
+    }
+    this.renderReasoning(turnId, this.nowIso());
   }
 
   private updateReasoning(turnId: string, itemId: string, text: string, completed: boolean): void {
@@ -569,7 +521,6 @@ export class ChatModel {
     const items = [...this.reasoningItems.values()].filter((item) => item.turnId === turnId);
     if (!items.length) return;
     const text = items.map((item) => item.text.trim()).filter(Boolean).join("\n\n");
-    const startedAt = this.turnStartedAt.get(turnId);
     const done = items.every((item) => item.completed);
     const headline = reasoningHeadline(text, !done);
     // Time spent thinking, not counting the tool calls between thoughts.
@@ -583,7 +534,7 @@ export class ChatModel {
       undefined,
       {
         turnId,
-        ...(startedAt ? { startedAt } : {}),
+        ...this.turnStart(turnId),
         ...(finishedAt ? { finishedAt } : {}),
         ...(headline ? { headline } : {}),
         ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}),

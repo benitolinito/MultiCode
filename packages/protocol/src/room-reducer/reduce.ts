@@ -1,5 +1,5 @@
 import type { AgentConfig } from "../agent-config.js";
-import type { AgentEvent, RoomParticipant, RoomServerMessage } from "../index.js";
+import type { AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
 import type { LocalRole, RoomFact, RoomReduction, RoomView } from "./types.js";
@@ -46,9 +46,9 @@ type Emit = (fact: FactBody) => void;
  * it is total: unknown types yield only `received`, and optional fields are
  * read with fallbacks.
  *
- * Family 1 (identity, replay settlement, membership, usage, agent config and
- * context) is decided here. To settle a replay it also follows the running
- * prompt and turns; their facts belong to the prompt and turn family.
+ * Decided here: family 1 (identity, replay settlement, membership, usage,
+ * agent config and context) and family 2 (queue, prompt start and steer,
+ * interrupts, turns and agent exit).
  */
 export function reduceRoom(view: RoomView, message: RoomServerMessage, now: number): RoomReduction {
   const facts: RoomFact[] = [];
@@ -57,7 +57,7 @@ export function reduceRoom(view: RoomView, message: RoomServerMessage, now: numb
 
 function apply(view: RoomView, message: RoomServerMessage, at: number, replayed: boolean, facts: RoomFact[]): RoomView {
   const emit: Emit = (fact) => { facts.push({ ...fact, at, replayed } as RoomFact); };
-  emit({ kind: "received", message });
+  emit({ kind: "received", message, view });
   switch (message.type) {
     case "room.history": {
       if (message.truncated) emit({ kind: "historyTruncated" });
@@ -92,14 +92,27 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     case "participant.synced":
     case "participant.syncing":
       return updateParticipant(view, message.participantId, { synced: message.type === "participant.synced" });
+    case "prompt.queued":
+      return [view.activePrompt, ...view.queue].some((prompt) => prompt?.promptId === message.prompt.promptId) ? view : { ...view, queue: [...view.queue, message.prompt] };
+    case "prompt.updated":
+      return { ...view, queue: view.queue.map((prompt) => prompt.promptId === message.prompt.promptId ? message.prompt : prompt) };
+    case "prompt.removed":
+      return { ...view, queue: withoutPrompt(view.queue, message.promptId) };
+    case "prompt.steered":
+      emit({ kind: "promptSteered", prompt: message.prompt, self: message.prompt.participantId === view.selfId });
+      return { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };
     case "prompt.started": {
+      emit({ kind: "promptStarted", prompt: message.prompt, self: message.prompt.participantId === view.selfId });
       const replay = replayed && view.replay ? { replay: { ...view.replay, startedPromptIds: [...view.replay.startedPromptIds, message.prompt.promptId] } } : {};
-      return { ...view, ...replay, activePrompt: message.prompt, activePromptStartedAt: at };
+      return { ...view, ...replay, queue: withoutPrompt(view.queue, message.prompt.promptId), activePrompt: message.prompt, activePromptStartedAt: at };
     }
+    case "agent.interrupt.requested":
+      emit({ kind: "interruptRequested", participantId: message.participantId, name: message.name, self: message.participantId === view.selfId });
+      return view;
     case "agent.config":
       return setAgentConfig(view, message.config, emit);
     case "agent.event":
-      return agentEvent(view, message.event, at);
+      return agentEvent(view, message.event, at, emit);
     default:
       return view;
   }
@@ -119,7 +132,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
     localRole: view.localRole ?? "participant",
     selfId: message.selfId, roomId: message.roomId, roomCode, ...(message.epoch ? { epoch: message.epoch } : {}),
     participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null,
-    activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
+    queue: message.queue ?? [], activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
     replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },
   };
   if (message.agentConfig) next = setAgentConfig(next, message.agentConfig, emit);
@@ -145,14 +158,17 @@ function settleReplay(view: RoomView, emit: Emit): RoomView {
   return { ...rest, activePrompt: prompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}), activeTurns: prompt ? view.activeTurns : [] };
 }
 
-function agentEvent(view: RoomView, event: AgentEvent, at: number): RoomView {
+function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): RoomView {
   switch (event.type) {
     case "context.usage":
       return event.windowTokens > 0 ? { ...view, context: { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens } } : view;
     case "turn.started":
-      if (view.activeTurns.some((turn) => turn.turnId === event.turnId)) return view;
+      if (isTurnRunning(view, event.turnId)) return view;
+      emit({ kind: "turnStarted", turnId: event.turnId });
       return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }], activePromptStartedAt: view.activePromptStartedAt ?? at };
     case "turn.completed": {
+      const startedAt = view.activePromptStartedAt ?? view.activeTurns.find((turn) => turn.turnId === event.turnId)?.startedAt;
+      emit({ kind: "turnEnded", turnId: event.turnId, ...(event.status ? { status: event.status } : {}), ...(startedAt !== undefined ? { durationMs: at - startedAt } : {}) });
       const activeTurns = view.activeTurns.filter((turn) => turn.turnId !== event.turnId);
       // As the host does: a turn waiting on a conflict keeps its prompt.
       if (event.status === "pending-conflict") return { ...view, activeTurns };
@@ -160,6 +176,8 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number): RoomView {
       return { ...rest, activeTurns, activePrompt: null, lastCompletedTurnId: event.turnId };
     }
     case "agent.exited": {
+      // The host drops the prompt too; nothing will complete these turns.
+      emit({ kind: "agentExited", exitCode: event.exitCode ?? null, signal: event.signal ?? null, abandonedTurnIds: activeTurnIds(view) });
       const { activePromptStartedAt: _ended, ...rest } = view;
       return { ...rest, activePrompt: null, activeTurns: [] };
     }
@@ -167,6 +185,14 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number): RoomView {
       return view;
   }
 }
+
+const withoutPrompt = (queue: QueuedPrompt[], promptId: string): QueuedPrompt[] => queue.filter((prompt) => prompt.promptId !== promptId);
+
+export const activeTurnIds = (view: RoomView): string[] => view.activeTurns.map((turn) => turn.turnId);
+/** Whether that turn is running, or with no turn given, whether any is. */
+export const isTurnRunning = (view: RoomView, turnId?: string): boolean => turnId === undefined ? view.activeTurns.length > 0 : view.activeTurns.some((turn) => turn.turnId === turnId);
+/** Whether the agent is busy for the room: a prompt is running or a turn is open. */
+export const isWorking = (view: RoomView): boolean => Boolean(view.activePrompt) || isTurnRunning(view);
 
 function setAgentConfig(view: RoomView, config: AgentConfig, emit: Emit): RoomView {
   const previous = view.agentConfig;

@@ -354,7 +354,7 @@ export class RoomHost {
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
-    if (!hadReviewer && hasReviewer && !this.findConnection(participantId)?.features.has(clientFeature.decisionDigest)) {
+    if (!hadReviewer && hasReviewer && !target.connection.features.has(clientFeature.decisionDigest)) {
       this.options.onWarning?.(`${target.participant.name} runs an older MultiCode and can't approve or answer until they update.`);
     }
     for (const remembered of this.returning.values()) {
@@ -689,9 +689,9 @@ export class RoomHost {
     this.broadcast({ type: "participant.left", participantId: connection.participant.id, name: connection.participant.name });
   }
 
-  private findParticipant(participantId: string): { conn: number; participant: RoomParticipant } | undefined {
+  private findParticipant(participantId: string): { conn: number; participant: RoomParticipant; connection: Extract<Connection, { stage: "admitted" }> } | undefined {
     for (const [conn, connection] of this.connections) {
-      if (connection.stage === "admitted" && connection.participant.id === participantId) return { conn, participant: connection.participant };
+      if (connection.stage === "admitted" && connection.participant.id === participantId) return { conn, participant: connection.participant, connection };
     }
     return undefined;
   }
@@ -739,7 +739,7 @@ export class RoomHost {
   private recordPrompt(prompt: QueuedPrompt): void {
     this.lastPromptOwner = prompt.participantName;
     this.usageFor(prompt.participantName).prompts += 1;
-    const connection = prompt.participantId === this.host.id ? undefined : this.findConnection(prompt.participantId);
+    const connection = prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection;
     this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(connection?.author ? { author: { ...connection.author } } : {}) });
     if (this.promptRecords.length > maxPromptRecords) this.promptRecords.shift();
     this.broadcastUsage();
@@ -747,13 +747,6 @@ export class RoomHost {
 
   private broadcastUsage(): void {
     this.broadcast({ type: "room.usage", ...this.usageReport() });
-  }
-
-  private findConnection(participantId: string): Extract<Connection, { stage: "admitted" }> | undefined {
-    for (const connection of this.connections.values()) {
-      if (connection.stage === "admitted" && connection.participant.id === participantId) return connection;
-    }
-    return undefined;
   }
 
   private sendTo(conn: number, message: RoomServerMessage): void {

@@ -6,19 +6,18 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import * as vscode from "vscode";
 import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
-import { hostApprovalCliArgs } from "./approval.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { inviteShareText } from "./invite.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
-import { hostPromptFallbackArgs } from "./host-prompt.js";
+import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { buildWorkspaceHandoff, readWorkspaceHandoffs, withWorkspaceHandoff, workspaceHandoffId, workspaceHandoffsKey, workspaceHandoffSecretKey, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { describeUsage, parseInvite, parseSessionStatusEvent, promptCount, publicRelayUrl, sessionStatusFdEnv, usageTotals } from "@multicode/protocol";
-import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, ParticipantUsage, RoomAlert, SessionStatusEvent, WorkspaceAction } from "@multicode/protocol";
+import type { AgentInputAnswers, AgentPermissionMode, AgentProvider, ApprovalDecision, RoomAlert, SessionStatusEvent, WorkspaceAction } from "@multicode/protocol";
 import { inspectManagedRoomWorktree, inspectRepository } from "@multicode/workspace";
 
 type SessionMode = "host" | "join";
@@ -33,6 +32,8 @@ class MultiCodeController implements vscode.Disposable {
   private roomCode: string | undefined;
   private roomWorkspace: string | undefined;
   private roomSessionId: string | undefined;
+  /** Host mode only, from the host's `workspace` event: every host action goes over its control socket. */
+  private hostControl: HostControl | undefined;
   private stopping = false;
   private agentProvider: AgentProvider = "codex";
   private reviewerGrantPending = false;
@@ -290,15 +291,13 @@ class MultiCodeController implements vscode.Disposable {
     const prompt = text.trim();
     if (!prompt) return;
     if (this.roomWorkspaceReady && this.collaboration.sendPrompt(prompt, settings)) return;
-    // Never write the prompt to the child's stdin: there it would be split into
-    // lines and read as host slash commands. The host's `multicode prompt`
-    // sends it over IPC as one prompt. Model and effort are not carried.
-    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
+    // Never write the prompt to the child's stdin, where it would be split into lines and read as host slash commands.
+    if (this.mode !== "host" || !this.hostControl) {
       void vscode.window.showWarningMessage("MultiCode is reconnecting; the prompt was not sent.");
       return;
     }
     try {
-      await this.cli.run(hostPromptFallbackArgs(this.roomSessionId, prompt), this.roomWorkspace);
+      await this.hostControl.request({ type: "prompt", text: prompt, ...(settings.model ? { model: settings.model } : {}), ...(settings.effort ? { effort: settings.effort } : {}) });
     } catch (error) {
       void vscode.window.showWarningMessage(`MultiCode could not send the prompt: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -324,10 +323,10 @@ class MultiCodeController implements vscode.Disposable {
     void vscode.window.showWarningMessage("MultiCode is reconnecting; the steer was not sent.");
   }
 
-  /** `acknowledgeTruncated` goes to a remote host only: the host's own approval goes through its trusted CLI and needs none. */
+  /** `acknowledgeTruncated` goes to a remote host only: the host's own approval goes over its trusted control socket and needs none. */
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true } = {}): Promise<void> {
-    if (this.mode === "host" && this.roomWorkspace) {
-      await this.cli.run(hostApprovalCliArgs(this.roomSessionId, requestId, decision), this.roomWorkspace);
+    if (this.mode === "host") {
+      await this.ownHostControl("approval").request({ type: "approval.resolve", requestId, decision });
       return;
     }
     if (this.collaboration.resolveApproval(requestId, decision, options)) return;
@@ -335,8 +334,8 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   async resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> {
-    if (this.mode === "host" && this.roomWorkspace) {
-      await this.cli.run(["answer", requestId, answers === null ? "cancel" : JSON.stringify(answers), ...(this.roomSessionId ? ["--session", this.roomSessionId] : [])], this.roomWorkspace);
+    if (this.mode === "host") {
+      await this.ownHostControl("answer").request({ type: "input.resolve", requestId, answers });
       return;
     }
     if (this.collaboration.resolveInput(requestId, answers)) return;
@@ -344,8 +343,8 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   async interruptTurn(): Promise<void> {
-    if (this.mode === "host" && this.roomWorkspace && this.roomSessionId) {
-      await this.cli.run(["interrupt", "--session", this.roomSessionId], this.roomWorkspace);
+    if (this.mode === "host" && this.hostControl) {
+      await this.hostControl.request({ type: "interrupt" });
       return;
     }
     if (!this.collaboration.requestInterrupt()) void vscode.window.showWarningMessage("MultiCode is reconnecting; the stop request was not sent.");
@@ -365,9 +364,8 @@ class MultiCodeController implements vscode.Disposable {
     };
     const confirmation = confirmations[action.action];
     if (confirmation && await vscode.window.showWarningMessage(confirmation.message, { modal: true, detail: confirmation.detail }, confirmation.button) !== confirmation.button) return;
-    if (this.mode === "host" && this.roomWorkspace && this.roomSessionId) {
-      const args = action.action === "undo-turn" ? ["undo", "--turn", action.turnId] : [action.action === "revert-file" ? "revert" : "accept", action.path];
-      await this.cli.run([...args, "--session", this.roomSessionId], this.roomWorkspace);
+    if (this.mode === "host" && this.hostControl) {
+      await this.hostControl.request({ type: "workspace.action", action });
       return;
     }
     if (!this.collaboration.sendWorkspaceAction(action)) void vscode.window.showWarningMessage("MultiCode is reconnecting; the request was not sent.");
@@ -390,12 +388,16 @@ class MultiCodeController implements vscode.Disposable {
     this.collaboration.setAuthor(name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined);
   }
 
-  private hostSession(): { workspace: string; session: string } | undefined {
-    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
-      void vscode.window.showWarningMessage("Only the host can do that, while their room is running.");
-      return undefined;
-    }
-    return { workspace: this.roomWorkspace, session: this.roomSessionId };
+  /** The host's control of its running room, or a warning for anyone else. */
+  private hostSession(warning = "Only the host can do that, while their room is running."): HostControl | undefined {
+    if (this.mode !== "host" || !this.hostControl) void vscode.window.showWarningMessage(warning);
+    return this.mode === "host" ? this.hostControl : undefined;
+  }
+
+  /** Host mode: a decision without a known room id is refused, never sent to whichever room is running. */
+  private ownHostControl(what: string): HostControl {
+    if (!this.hostControl) throw new Error(`MultiCode has not identified the active room yet; the ${what} was not sent`);
+    return this.hostControl;
   }
 
   async openPullRequest(): Promise<void> {
@@ -410,17 +412,16 @@ class MultiCodeController implements vscode.Disposable {
     if (title === undefined) return;
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Opening a pull request…" }, async () => {
       try {
-        const output = await this.cli.run(["pr", "--json", ...(title.trim() ? ["--title", title.trim()] : []), "--session", host.session], host.workspace);
-        const result = JSON.parse(output.trim().split("\n").at(-1) ?? "{}") as { url?: string; compareUrl?: string; note?: string; branch?: string };
+        const result = await host.request({ type: "pr", ...(title.trim() ? { title: title.trim() } : {}), draft: true });
         if (result.url) {
           const choice = await vscode.window.showInformationMessage("Opened a draft pull request.", "Open Pull Request");
           if (choice) await vscode.env.openExternal(vscode.Uri.parse(result.url));
         } else {
-          const choice = await vscode.window.showWarningMessage(`Pushed ${result.branch ?? "the branch"}. ${result.note ?? ""}`.trim(), ...(result.compareUrl ? ["Open on GitHub"] : []));
+          const choice = await vscode.window.showWarningMessage(`Pushed ${result.branch}. ${result.note ?? ""}`.trim(), ...(result.compareUrl ? ["Open on GitHub"] : []));
           if (choice && result.compareUrl) await vscode.env.openExternal(vscode.Uri.parse(result.compareUrl));
         }
       } catch (error) {
-        void vscode.window.showErrorMessage(`Could not open a pull request: ${error instanceof Error ? error.message.replace(/^\s*✗\s*Error\s*/, "") : String(error)}`);
+        void vscode.window.showErrorMessage(`Could not open a pull request: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
   }
@@ -436,22 +437,21 @@ class MultiCodeController implements vscode.Disposable {
       validateInput: (text) => /^(\d{1,6}|off|none)$/i.test(text.trim()) ? undefined : "Enter a whole number, or off",
     });
     if (value === undefined) return;
-    try { await this.cli.run(["limit", value.trim(), "--session", host.session], host.workspace); }
+    try { await host.request({ type: "limit", limit: value.trim() }); }
     catch (error) { void vscode.window.showErrorMessage(`Could not change the prompt limit: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
+  /** The host asks its own process; a participant reads what the welcome and `room.usage` reported. */
   async showUsage(): Promise<void> {
-    const host = this.hostSession();
-    if (!host) return;
     try {
-      const output = await this.cli.run(["usage", "--json", "--session", host.session], host.workspace);
-      const report = JSON.parse(output.trim().split("\n").at(-1) ?? "{}") as { usage?: ParticipantUsage[]; promptLimit?: number | null };
-      const usage = report.usage ?? [];
+      const report = this.mode === "join" ? this.chat.usageReport() : await this.hostSession("Room usage is shown while a room is running.")?.request({ type: "usage" });
+      if (!report) return;
+      const { usage, promptLimit } = report;
       if (!usage.length) { void vscode.window.showInformationMessage("No prompts have run in this room yet."); return; }
       await vscode.window.showQuickPick([
-        ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, report.promptLimit ?? null) })),
+        ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, promptLimit ?? null) })),
         { label: "Total", description: describeUsage(usageTotals(usage)) },
-      ], { title: report.promptLimit ? `Usage in this room · limit ${promptCount(report.promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
+      ], { title: promptLimit ? `Usage in this room · limit ${promptCount(promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
     } catch (error) {
       void vscode.window.showErrorMessage(`Could not read room usage: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -510,24 +510,13 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   async setAgentMode(mode: AgentPermissionMode): Promise<void> {
-    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
-      void vscode.window.showWarningMessage("Only the host can change the agent's approval mode.");
-      return;
-    }
-    await this.cli.run(["mode", mode, "--session", this.roomSessionId], this.roomWorkspace);
+    await this.hostSession("Only the host can change the agent's approval mode.")?.request({ type: "mode", mode });
   }
 
   /** Host only: let someone prompt or review, or take that away, on every connection they have open. */
   async setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): Promise<void> {
-    if (this.mode !== "host" || !this.roomWorkspace || !this.roomSessionId) {
-      void vscode.window.showWarningMessage("Only the host can change what people in the room can do.");
-      return;
-    }
-    try {
-      for (const participantId of participantIds) await this.cli.run([grant ? "grant" : "revoke", participantId, capability, "--session", this.roomSessionId], this.roomWorkspace);
-    } catch (error) {
-      void vscode.window.showErrorMessage(`MultiCode could not change that role: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    const failures = await this.hostSession("Only the host can change what people in the room can do.")?.setRole(participantIds, capability, grant) ?? [];
+    if (failures.length) void vscode.window.showErrorMessage(`MultiCode could not change that role: ${failures.join("; ")}`);
   }
 
   async selectClaudeMode(): Promise<void> {
@@ -671,6 +660,7 @@ class MultiCodeController implements vscode.Disposable {
     this.stopping = false;
     this.roomWorkspace = undefined;
     this.roomSessionId = undefined;
+    this.hostControl = undefined;
     this.roomWorkspaceReady = false;
     this.pendingCollaboration = undefined;
     this.activeCollaboration = undefined;
@@ -723,11 +713,13 @@ class MultiCodeController implements vscode.Disposable {
     if (event.kind === "workspace" && this.mode === "host") {
       this.roomWorkspace = event.path;
       this.roomSessionId = event.sessionId;
+      this.hostControl = new HostControl(event.sessionId);
       this.roomWorkspaceReady = true;
       this.connectCollaborationWhenSafe();
     } else if (event.kind === "invite" && this.mode === "host" && event.token !== this.roomCode) {
       this.roomCode = event.token;
       this.reviewerToken = event.reviewerToken;
+      this.hostControl?.markReady();
       this.chat.ready(this.roomCode.slice(0, 11));
       this.status.text = `$(broadcast) MultiCode: ${this.roomCode.slice(0, 11)}`;
       this.status.tooltip = "Click to send a prompt";
@@ -855,15 +847,10 @@ class MultiCodeController implements vscode.Disposable {
   }
 
   private async grantHostReviewer(participantId: string): Promise<void> {
-    if (this.reviewerGrantPending) return;
+    if (this.reviewerGrantPending || !this.hostControl) return;
     this.reviewerGrantPending = true;
-    try {
-      await this.cli.run(["grant", participantId, "reviewer", ...(this.roomSessionId ? ["--session", this.roomSessionId] : [])], this.roomWorkspace ?? this.workspaceDirectory(false));
-    } catch (error) {
-      this.output.appendLine(`\nUnable to grant the host review controls: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      this.reviewerGrantPending = false;
-    }
+    for (const failure of await this.hostControl.setRole([participantId], "reviewer", true)) this.output.appendLine(`\nUnable to grant the host review controls: ${failure}`);
+    this.reviewerGrantPending = false;
   }
 
   private workspaceDirectory(required = true): string {
@@ -911,6 +898,7 @@ class MultiCodeController implements vscode.Disposable {
     this.resumeFailure = undefined;
     this.roomWorkspace = undefined;
     this.roomSessionId = undefined;
+    this.hostControl = undefined;
     this.roomWorkspaceReady = false;
     this.pendingCollaboration = undefined;
     this.activeCollaboration = undefined;

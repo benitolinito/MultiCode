@@ -91,6 +91,18 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("stops showing the working line once the agent exits mid-turn", async () => {
+    const { child, instance } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p1", participantId: "host", participantName: "Ben", text: "Fix", submittedAt: "" } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "u" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude is working on your prompt"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude exited (exit 1)"));
+    expect(instance.lastFrame()).not.toContain("is working");
+    expect(instance.lastFrame()).not.toContain("Queue another prompt");
+    instance.cleanup();
+  });
+
   it("answers an approval with a single key", async () => {
     const { child, instance, lines } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 42, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "rm -rf dist" } } } } });

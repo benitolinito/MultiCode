@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
-import { createRoomView, hostingView, reduceRoom, type RoomFact, type RoomView } from "./index.js";
+import { activeTurnIds, createRoomView, hostingView, isTurnRunning, isWorking, reduceRoom, type RoomFact, type RoomView } from "./index.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "2026-01-01T00:00:00.000Z", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 
@@ -30,7 +30,7 @@ describe("reduceRoom scaffold", () => {
     const message = { type: "room.future-thing", extra: 1 } as unknown as RoomServerMessage;
     const result = reduceRoom(view, message, 42);
     expect(result.view).toBe(view);
-    expect(result.facts).toEqual([{ kind: "received", message, at: 42, replayed: false }]);
+    expect(result.facts).toEqual([{ kind: "received", message, view, at: 42, replayed: false }]);
   });
 
   it("never mutates a deep-frozen view or message", () => {
@@ -45,11 +45,13 @@ describe("reduceRoom scaffold", () => {
     const first: RoomServerMessage = { type: "prompt.removed", promptId: "p1" };
     const second: RoomServerMessage = { type: "agent.interrupt.requested", participantId: "p_2", name: "Grace" };
     const history: RoomServerMessage = { type: "room.history", epoch: "e1", done: true, entries: [{ seq: 1, at: 10, message: first }, { seq: 2, at: 20, message: second }] };
-    const { facts } = reduceRoom(createRoomView(), history, 99);
+    const view = createRoomView();
+    const { facts } = reduceRoom(view, history, 99);
     expect(facts).toEqual([
-      { kind: "received", message: history, at: 99, replayed: false },
-      { kind: "received", message: first, at: 10, replayed: true },
-      { kind: "received", message: second, at: 20, replayed: true },
+      { kind: "received", message: history, view, at: 99, replayed: false },
+      { kind: "received", message: first, view, at: 10, replayed: true },
+      { kind: "received", message: second, view, at: 20, replayed: true },
+      { kind: "interruptRequested", participantId: "p_2", name: "Grace", self: false, at: 20, replayed: true },
     ]);
   });
 
@@ -122,7 +124,7 @@ describe("reduceRoom family 1: identity, replay, membership, usage, agent", () =
       [welcomeWith({ activePrompt: prompt("Fix"), epoch: "e1", history: true }), 100_000],
       [{ type: "room.history", epoch: "e1", done: true, truncated: true, entries: [{ seq: 9, at: 2_000, message: agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }) }] }, 100_000],
     ]);
-    expect(facts.map((fact) => fact.kind)).toEqual(["joined", "historyTruncated", "replaySettled"]);
+    expect(facts.map((fact) => fact.kind)).toEqual(["joined", "historyTruncated", "turnStarted", "replaySettled"]);
     expect(settled(facts)).toMatchObject([{ activePrompt: prompt("Fix"), promptShown: false, abandonedTurnIds: [] }]);
     expect(view.activePromptStartedAt).toBe(100_000);
   });
@@ -211,6 +213,87 @@ describe("reduceRoom family 1: identity, replay, membership, usage, agent", () =
       { kind: "promptLimit", limit: 2, initial: false, at: 7, replayed: true },
       { kind: "replaySettled", activePrompt: null, promptShown: false, abandonedTurnIds: [], at: 50, replayed: false },
     ]);
+  });
+
+  it("gives each replayed message the room as that message found it", () => {
+    const history: RoomServerMessage = { type: "room.history", epoch: "e1", done: true, entries: [
+      { seq: 1, at: 1, message: agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }) },
+      { seq: 2, at: 2, message: agentEvent({ type: "command.started", threadId: "t", turnId: "turn", itemId: "c", command: "ls" }) },
+      { seq: 3, at: 3, message: agentEvent({ type: "turn.completed", threadId: "t", turnId: "turn" }) },
+    ] };
+    const { view, facts } = reduceRoom(createRoomView(), history, 9);
+    const seen = facts.flatMap((fact) => fact.kind === "received" ? [activeTurnIds(fact.view)] : []);
+    expect(seen).toEqual([[], [], ["turn"], ["turn"]]);
+    expect(activeTurnIds(view)).toEqual([]);
+  });
+});
+
+describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
+  const mine = (promptId: string): QueuedPrompt => ({ ...prompt(promptId), participantId: "p_1", participantName: "Grace" });
+
+  it("follows the queue from the welcome, and takes a started prompt out of it", () => {
+    const { view, facts } = run([
+      [welcomeWith({ queue: [prompt("A")] })],
+      [{ type: "prompt.queued", prompt: mine("B"), position: 2 }],
+      [{ type: "prompt.queued", prompt: mine("B"), position: 2 }],
+      [{ type: "prompt.updated", prompt: { ...mine("B"), text: "edited" } }],
+      [{ type: "prompt.started", prompt: prompt("A") }, 30],
+    ]);
+    expect(view.queue).toEqual([{ ...mine("B"), text: "edited" }]);
+    expect(view).toMatchObject({ activePrompt: prompt("A"), activePromptStartedAt: 30 });
+    expect(facts.filter((fact) => fact.kind === "promptStarted")).toEqual([{ kind: "promptStarted", prompt: prompt("A"), self: false, at: 30, replayed: false }]);
+    expect(run([[{ type: "prompt.removed", promptId: "B" }]], view).view.queue).toEqual([]);
+  });
+
+  it("ignores a queued message for the prompt that is already running", () => {
+    const started = run([[{ type: "prompt.started", prompt: prompt("A") }]]).view;
+    const result = reduceRoom(started, { type: "prompt.queued", prompt: prompt("A"), position: 1 }, 1);
+    expect(result.view).toBe(started);
+  });
+
+  it("takes a steered prompt out of the queue and says whose it was", () => {
+    const { view, facts } = run([[welcomeWith({ queue: [mine("B")] })], [{ type: "prompt.steered", prompt: mine("B") }, 4]]);
+    expect(view.queue).toEqual([]);
+    expect(facts.at(-1)).toEqual({ kind: "promptSteered", prompt: mine("B"), self: true, at: 4, replayed: false });
+  });
+
+  it("says who asked for an interrupt", () => {
+    const { facts } = run([[welcome()], [{ type: "agent.interrupt.requested", participantId: "p_1", name: "Grace" }, 3]]);
+    expect(facts.at(-1)).toEqual({ kind: "interruptRequested", participantId: "p_1", name: "Grace", self: true, at: 3, replayed: false });
+  });
+
+  it("starts the clock on a turn that has no prompt, once", () => {
+    const { view, facts } = run([[agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }), 7], [agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }), 8]]);
+    expect(view).toMatchObject({ activePrompt: null, activePromptStartedAt: 7, activeTurns: [{ turnId: "turn", startedAt: 7 }] });
+    expect(facts).toEqual([{ kind: "turnStarted", turnId: "turn", at: 7, replayed: false }]);
+    expect(isWorking(view)).toBe(true);
+    expect(isTurnRunning(view, "turn")).toBe(true);
+    expect(isTurnRunning(view, "other")).toBe(false);
+  });
+
+  it("times a turn from its prompt's start", () => {
+    const { view, facts } = run([
+      [{ type: "prompt.started", prompt: prompt("A") }, 10],
+      [agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }), 15],
+      [agentEvent({ type: "turn.completed", threadId: "t", turnId: "turn", status: "interrupted" }), 40],
+    ]);
+    expect(facts.at(-1)).toEqual({ kind: "turnEnded", turnId: "turn", status: "interrupted", durationMs: 30, at: 40, replayed: false });
+    expect(isWorking(view)).toBe(false);
+    expect(view.activePromptStartedAt).toBeUndefined();
+  });
+
+  it("clears the running prompt and every turn when the agent exits mid-turn", () => {
+    const { view, facts } = run([
+      [welcomeWith({ queue: [prompt("B")] })],
+      [{ type: "prompt.started", prompt: prompt("A") }, 10],
+      [agentEvent({ type: "turn.started", threadId: "t", turnId: "one" }), 11],
+      [agentEvent({ type: "turn.started", threadId: "t", turnId: "two" }), 12],
+      [agentEvent({ type: "agent.exited", exitCode: 1, signal: null }), 13],
+    ]);
+    expect(facts.at(-1)).toEqual({ kind: "agentExited", exitCode: 1, signal: null, abandonedTurnIds: ["one", "two"], at: 13, replayed: false });
+    expect(view).toMatchObject({ activePrompt: null, activeTurns: [], queue: [prompt("B")] });
+    expect(view.activePromptStartedAt).toBeUndefined();
+    expect(isWorking(view)).toBe(false);
   });
 
   it("clears the running prompt on turn end and agent exit, but not for a turn waiting on a conflict", () => {

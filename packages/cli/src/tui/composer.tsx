@@ -102,18 +102,19 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
 }
 
 export function QueueTray({ state, width }: { state: SessionState; width: number }): React.JSX.Element | null {
-  if (!state.queue.length) return null;
+  const { queue } = state.room;
+  if (!queue.length) return null;
   return (
     <Box flexDirection="column" marginTop={1}>
       <Text dimColor>Up next</Text>
-      {state.queue.slice(0, 3).map((prompt, index) => (
+      {queue.slice(0, 3).map((prompt, index) => (
         <Text key={prompt.promptId} wrap="truncate-end">
           <Text dimColor>  {index + 1}. </Text>
           <Text color={colorFor(prompt.participantName)}>{prompt.participantId === state.room.selfId ? "You" : prompt.participantName}</Text>
           <Text dimColor>  {truncate(prompt.text.replace(/\s+/g, " "), width - prompt.participantName.length - 10)}</Text>
         </Text>
       ))}
-      {state.queue.length > 3 ? <Text dimColor>  … {state.queue.length - 3} more</Text> : null}
+      {queue.length > 3 ? <Text dimColor>  … {queue.length - 3} more</Text> : null}
     </Box>
   );
 }

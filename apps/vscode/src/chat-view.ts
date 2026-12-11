@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
-import type { ApprovalDecision, ApprovalFileView, RoomAlert } from "@multicode/protocol";
+import type { ApprovalDecision, ApprovalFileView, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
@@ -107,6 +107,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   /** Whether a room message needs the person using this window. Call before `handle`. */
   alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
   undoAuthor(turnId: string): string | undefined { return this.model.undoAuthor(turnId); }
+  usageReport(): UsageReport { return this.model.usageReport(); }
 
   /** True while the MultiCode sidebar is on screen. */
   get visible(): boolean { return Boolean(this.view?.visible); }

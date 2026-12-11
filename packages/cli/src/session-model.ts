@@ -62,11 +62,8 @@ export interface PendingQuestion { requestId: string; questions: AgentQuestion[]
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
-  /** Who this is, who else is here, usage and the limit, and the agent's config and context: the shared room reducer's view. */
+  /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue and what is running: the shared room reducer's view. */
   room: RoomView;
-  queue: QueuedPrompt[];
-  activePrompt: QueuedPrompt | null;
-  turnStartedAt?: number;
   streaming: Array<{ itemId: string; turnId: string; text: string }>;
   thinking?: { itemId: string; text: string; startedAt: number };
   /** The running turn's checklist (Claude's todos, Codex's plan), shown under the working line. */
@@ -136,7 +133,7 @@ export function availableCommands({ room }: Pick<SessionState, "room">): SlashCo
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), queue: [], activePrompt: null, streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), streaming: [], tools: [], approvals: [], questions: [], connection: "starting" };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -210,14 +207,17 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     }
     case "historyTruncated":
       return append(state, { kind: "event", tone: "muted", text: historyTruncatedNotice });
-    case "replaySettled": {
-      // What the host said is running wins over a replayed turn that looks unfinished.
-      const { turnStartedAt: _replayed, ...rest } = state;
-      const startedAt = fact.activePrompt ? state.room.activePromptStartedAt : undefined;
-      const next = { ...rest, activePrompt: fact.activePrompt, ...(startedAt !== undefined ? { turnStartedAt: startedAt } : {}) };
+    case "replaySettled":
       // A truncated replay can lose the running prompt's start; a reconnect has already shown it.
-      return fact.activePrompt && !fact.promptShown ? append(next, promptItem(state, fact.activePrompt)) : next;
-    }
+      return fact.activePrompt && !fact.promptShown ? append(state, promptItem(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId)) : state;
+    case "promptStarted":
+    case "promptSteered":
+      return append(state, promptItem(fact.prompt, fact.self, fact.kind === "promptSteered"));
+    case "interruptRequested":
+      return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
+    case "turnEnded":
+      // The turn's own output was settled from `received`, just before.
+      return append(state, { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
     case "promptLimit":
       return append(state, { kind: "event", tone: "muted", text: fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit) });
     case "participantJoined":
@@ -230,28 +230,15 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${fact.to}` });
     case "agentConfigChanged":
       return append(state, ...policyItems(fact.previous, fact.config, fact.newWarnings));
+    default:
+      return state;
   }
 }
 
-const promptItem = (state: SessionState, prompt: QueuedPrompt, steered?: true): NewItem => ({ kind: "prompt", author: prompt.participantName, self: prompt.participantId === state.room.selfId, text: prompt.text, ...(steered ? { steered } : {}) });
+const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}) });
 
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"], now: number): SessionState {
   switch (message.type) {
-    case "room.welcome":
-      return { ...state, queue: message.queue, activePrompt: message.activePrompt, ...(message.activePrompt ? { turnStartedAt: now } : {}) };
-    case "prompt.queued":
-      if (state.activePrompt?.promptId === message.prompt.promptId || state.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) return state;
-      return { ...state, queue: [...state.queue, message.prompt] };
-    case "prompt.updated":
-      return { ...state, queue: state.queue.map((prompt) => prompt.promptId === message.prompt.promptId ? message.prompt : prompt) };
-    case "prompt.removed":
-      return { ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.promptId) };
-    case "prompt.steered":
-      return append({ ...state, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) }, promptItem(state, message.prompt, true));
-    case "prompt.started":
-      return append({ ...state, activePrompt: message.prompt, turnStartedAt: now, queue: state.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId) }, promptItem(state, message.prompt));
-    case "agent.interrupt.requested":
-      return append(state, { kind: "event", tone: "warning", text: `${message.participantId === state.room.selfId ? "You" : message.name} stopped the turn` });
     case "agent.event":
       return applyAgentEvent(state, message.event, now);
     case "workspace.diff":
@@ -265,8 +252,6 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
 
 function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): SessionState {
   switch (event.type) {
-    case "turn.started":
-      return state.turnStartedAt ? state : { ...state, turnStartedAt: now };
     case "agent.message.delta": {
       const current = state.streaming.find((item) => item.itemId === event.itemId);
       const streaming = current
@@ -274,12 +259,8 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
         : [...state.streaming, { itemId: event.itemId, turnId: event.turnId, text: event.text }];
       return { ...state, streaming };
     }
-    case "agent.message.completed": {
-      const buffered = state.streaming.find((item) => item.itemId === event.itemId)?.text ?? "";
-      const text = (event.text || buffered).trim();
-      const next = { ...state, streaming: state.streaming.filter((item) => item.itemId !== event.itemId) };
-      return text ? append(next, { kind: "message", text }) : next;
-    }
+    case "agent.message.completed":
+      return completeMessage(state, event.itemId, event.text);
     case "agent.reasoning.delta": {
       const same = state.thinking?.itemId === event.itemId ? state.thinking : undefined;
       return { ...state, thinking: { itemId: event.itemId, text: (same?.text ?? "") + event.text, startedAt: same?.startedAt ?? now } };
@@ -341,24 +322,16 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
       return event.text ? { ...rest, status: { kind: event.kind, text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } } : rest;
     }
     case "agent.exited": {
-      const { status: _status, ...running } = state;
-      const settled = expireOpenDecisions(running, event), agentName = state.room.agentConfig?.displayName ?? "The agent";
+      // Nothing will finish the turns that were running: settle what they left on screen.
+      const settled = settleTurnOutput(expireOpenDecisions(state, event), undefined, "interrupted", now), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (event.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${event.exitCode !== null ? ` (exit ${event.exitCode})` : event.signal ? ` (${event.signal})` : ""}` });
     }
     case "workspace.action.applied":
       return append(state, { kind: "event", tone: "muted", text: `${event.actorName} ${workspaceActionSummary(event)}` });
-    case "turn.completed": {
-      let next: SessionState = expireOpenDecisions(state, event);
-      for (const item of state.streaming.filter((candidate) => candidate.turnId === event.turnId)) {
-        next = applyAgentEvent(next, { type: "agent.message.completed", threadId: event.threadId, turnId: event.turnId, itemId: item.itemId, text: "" }, now);
-      }
-      for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: event.status === "interrupted" ? "interrupted" : "completed" }, now);
-      const { thinking: _thinking, turnStartedAt, plan, status: _status, ...rest } = next;
-      const status = event.status && event.status !== "completed" ? event.status : undefined;
-      const withPlan = plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
-      return append({ ...withPlan, activePrompt: null }, { kind: "turn", ...(turnStartedAt ? { durationMs: now - turnStartedAt } : {}), ...(status ? { status } : {}) });
-    }
+    case "turn.completed":
+      // Its turnEnded fact adds the turn line next.
+      return settleTurnOutput(expireOpenDecisions(state, event), event.turnId, event.status === "interrupted" ? "interrupted" : "completed", now);
     default:
       return state;
   }
@@ -376,6 +349,21 @@ function expireOpenDecisions(state: SessionState, event: AgentEvent): SessionSta
   const reason = event.type === "agent.exited" ? "Agent exited" : event.type === "turn.completed" && event.status === "interrupted" ? "Turn stopped" : "Turn ended";
   const lines = [...state.approvals.map(approvalSubject), ...state.questions.map(questionSubject)].map((subject) => ({ kind: "decision" as const, outcome: "expired" as const, text: `${subject} · ${reason}` }));
   return append({ ...state, approvals: [], questions: [] }, ...lines);
+}
+
+function completeMessage(state: SessionState, itemId: string, text: string): SessionState {
+  const finished = (text || state.streaming.find((item) => item.itemId === itemId)?.text || "").trim();
+  const next = { ...state, streaming: state.streaming.filter((item) => item.itemId !== itemId) };
+  return finished ? append(next, { kind: "message", text: finished }) : next;
+}
+
+/** A turn ended (or, with no turnId, the agent exited): flush its streamed text, finish the running tools, and show its plan. */
+function settleTurnOutput(state: SessionState, turnId: string | undefined, toolStatus: ToolStatus, now: number): SessionState {
+  let next = state;
+  for (const item of state.streaming) if (turnId === undefined || item.turnId === turnId) next = completeMessage(next, item.itemId, "");
+  for (const tool of next.tools) next = finishTool(next, tool.itemId, { status: toolStatus }, now);
+  const { thinking: _thinking, plan, status: _status, ...rest } = next;
+  return plan?.length ? append(rest, { kind: "plan", items: plan }) : rest;
 }
 
 function startTool(state: SessionState, itemId: string, name: string, detail: string, now: number): SessionState {

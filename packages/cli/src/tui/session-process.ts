@@ -104,15 +104,15 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
           selfId: state.room.selfId,
           selfName: self(state)?.name,
           canReview: can(state, "reviewer"),
-          activePrompt: state.activePrompt,
-          activeStartedAt: state.turnStartedAt,
+          activePrompt: state.room.activePrompt,
+          activeStartedAt: state.room.activePromptStartedAt,
         });
         if (alert) queueMicrotask(() => onAlert(alert));
       }
       return applyUiEvent(state, event);
     }, current))));
     const finish = (code: number, text: string): void => {
-      setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", activePrompt: null, tools: [], streaming: [], approvals: [], questions: [] }));
+      setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", room: { ...current.room, activePrompt: null, activeTurns: [] }, tools: [], streaming: [], approvals: [], questions: [] }));
       child.current = undefined;
       onExit?.(code);
       setTimeout(() => exit(), 50);

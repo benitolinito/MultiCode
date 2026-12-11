@@ -18,8 +18,8 @@ describe("session model", () => {
     const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
     let state = room(initialSession(), welcome, 100_000);
     state = room(state, { type: "room.history", epoch: "epoch-1", done: true, entries: [{ seq: 1, at: 1_000, message: { type: "prompt.started", prompt: prompt("Fix the tests") } }] }, 100_000);
-    expect(state.activePrompt).toBeNull();
-    expect(state.turnStartedAt).toBeUndefined();
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.activePromptStartedAt).toBeUndefined();
   });
 
   it("prints a late joiner's history once, timed as it happened", () => {
@@ -42,12 +42,12 @@ describe("session model", () => {
     let state = room(room(initialSession(), welcome, 100_000), turnOnly, 100_000);
     const prompts = () => state.transcript.filter((item) => item.kind === "prompt").map((item) => item.kind === "prompt" && item.text);
     expect(prompts()).toEqual(["Fix the tests"]);
-    expect(state.activePrompt?.promptId).toBe("Fix the tests");
-    expect(state.turnStartedAt).toBe(100_000);
+    expect(state.room.activePrompt?.promptId).toBe("Fix the tests");
+    expect(state.room.activePromptStartedAt).toBe(100_000);
     // The reconnect's history picks up after what this client saw, so it lacks the prompt's start.
     state = room(room(state, welcome, 200_000), { type: "room.history", epoch: "epoch-1", done: true, entries: [] }, 200_000);
     expect(prompts()).toEqual(["Fix the tests"]);
-    expect(state.turnStartedAt).toBe(100_000);
+    expect(state.room.activePromptStartedAt).toBe(100_000);
     expect(state.transcript.filter((item) => item.kind === "log" && item.text.startsWith("Joined room"))).toHaveLength(2);
   });
 
@@ -55,8 +55,8 @@ describe("session model", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", position: 1, prompt: prompt("queued\u001B]52;c;aGk=\u0007 text", "p", "Eve\u001B[2J") });
     state = room(state, { type: "prompt.started", prompt: prompt("run\u001B]0;owned\u0007 this\u009b2J", "p", "Eve") });
-    expect(state.queue[0]?.text).toBe("queued text");
-    expect(state.queue[0]?.participantName).toBe("Eve");
+    expect(state.room.queue[0]?.text).toBe("queued text");
+    expect(state.room.queue[0]?.participantName).toBe("Eve");
     expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "run this" }));
   });
 
@@ -111,7 +111,7 @@ describe("session model", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", prompt: prompt("Fix the tests"), position: 1 });
     state = room(state, { type: "prompt.started", prompt: prompt("Fix the tests") }, 1_000);
-    expect(state.queue).toEqual([]);
+    expect(state.room.queue).toEqual([]);
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Looking " });
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "now." });
     expect(state.streaming[0]?.text).toBe("Looking now.");
@@ -128,8 +128,22 @@ describe("session model", () => {
     expect(state.transcript[3]).toMatchObject({ text: "Looking now." });
     expect(state.transcript[4]).toMatchObject({ name: "Shell", detail: "npm test", status: "completed", output: "18 passed\n", durationMs: 1_500 });
     expect(state.transcript[5]).toMatchObject({ durationMs: 5_000 });
-    expect(state.activePrompt).toBeNull();
+    expect(state.room.activePrompt).toBeNull();
     expect(state.tools).toEqual([]);
+  });
+
+  it("stops working when the agent exits mid-turn", () => {
+    let state = hosting();
+    state = room(state, { type: "prompt.started", prompt: prompt("Fix the tests") }, 1_000);
+    state = agent(state, { type: "turn.started", ...base }, 1_000);
+    state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Halfway" });
+    state = agent(state, { type: "command.started", ...base, itemId: "c1", command: "npm test" }, 2_000);
+    state = agent(state, { type: "agent.exited", exitCode: 1, signal: null }, 3_000);
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.activeTurns).toEqual([]);
+    expect(state.streaming).toEqual([]);
+    expect(state.tools).toEqual([]);
+    expect(state.transcript.slice(-3)).toMatchObject([{ kind: "message", text: "Halfway" }, { kind: "tool", status: "interrupted", durationMs: 1_000 }, { kind: "log", level: "error", text: "The agent exited (exit 1)" }]);
   });
 
   it("tracks pending approvals and records how they were resolved", () => {
@@ -234,14 +248,14 @@ describe("session model", () => {
     });
     expect(state.room.localRole).toBe("participant");
     expect(state.room.roomCode).toBe("ABCDE-FGHJK");
-    expect(state.queue).toHaveLength(1);
+    expect(state.room.queue).toHaveLength(1);
     expect(can(state, "prompter")).toBe(false);
     state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
     expect(can(state, "prompter")).toBe(true);
     expect(can(state, "reviewer")).toBe(false);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "You are now a prompter" });
     state = room(state, { type: "prompt.removed", promptId: "Later" });
-    expect(state.queue).toEqual([]);
+    expect(state.room.queue).toEqual([]);
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
   });
 

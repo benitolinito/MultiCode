@@ -51,8 +51,8 @@ describe.each(captures.map((entry) => [entry.label, entry] as const))("wire capt
     expect(state.transcript.some((item) => item.kind === "turn" && item.status === "interrupted")).toBe(true);
     expect(state.approvals).toEqual([]);
     expect(state.questions).toEqual([]);
-    expect(state.activePrompt).toBeNull();
-    expect(state.queue).toEqual([]);
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.queue).toEqual([]);
     expect(state.transcript.some((item) => item.kind === "diff")).toBe(true);
   });
 

@@ -44,8 +44,9 @@ export function PlanList({ items, width }: { items: AgentPlanItem[]; width: numb
 export function WorkingLine({ state, canStop }: { state: SessionState; canStop: boolean }): React.JSX.Element {
   const { time } = useAnimation({ interval: 1_000 });
   void time;
-  const elapsed = state.turnStartedAt ? formatDuration(Date.now() - state.turnStartedAt) : undefined;
-  const author = state.activePrompt ? (state.activePrompt.participantId === state.room.selfId ? "your" : `${state.activePrompt.participantName}'s`) : undefined;
+  const { activePrompt, activePromptStartedAt, selfId } = state.room;
+  const elapsed = activePromptStartedAt ? formatDuration(Date.now() - activePromptStartedAt) : undefined;
+  const author = activePrompt ? (activePrompt.participantId === selfId ? "your" : `${activePrompt.participantName}'s`) : undefined;
   const agent = state.room.agentConfig?.displayName ?? "Agent";
   return (
     <Box marginTop={1}>

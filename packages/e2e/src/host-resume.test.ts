@@ -371,7 +371,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
   });
 
   // 9d (a RoomHost or undo-history restore that throws ends the room) has no input that passes the schema and
-  // still throws, so it is covered by the restoringPausedRoom unit tests in packages/cli/src/host.test.ts.
+  // still throws, so it is covered by the restoringPausedRoom unit tests in packages/cli/src/room/resume.test.ts.
 
   // Owned by the approvals cluster.
   it.todo("10. no approval is left pending after a resume, in ChatModel or the session model");

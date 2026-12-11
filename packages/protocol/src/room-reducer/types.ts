@@ -97,7 +97,8 @@ export interface RoomView {
  * message was sent: the `now` passed in, or the history entry's `at`.
  */
 export type RoomFact = { at: number; replayed: boolean } & (
-  | { kind: "received"; message: RoomServerMessage }
+  /** `view`: the room as this message found it; a replay is reduced whole before any fact is applied, so read it here. */
+  | { kind: "received"; message: RoomServerMessage; view: RoomView }
   /** A welcome: `others` are the other people's names; `reconnect` when this client already had an identity. */
   | { kind: "joined"; roomCode: string; selfId: string; others: string[]; reconnect: boolean }
   | { kind: "historyTruncated" }
@@ -117,6 +118,15 @@ export type RoomFact = { at: number; replayed: boolean } & (
   /** `newWarnings`: the policy warnings the previous config did not have. */
   | { kind: "agentConfigChanged"; previous?: AgentConfig; config: AgentConfig; newWarnings: string[] }
   | { kind: "agentModeChanged"; from: string; to: string }
+  /** `self`: this client sent the prompt. */
+  | { kind: "promptStarted"; prompt: QueuedPrompt; self: boolean }
+  | { kind: "promptSteered"; prompt: QueuedPrompt; self: boolean }
+  | { kind: "interruptRequested"; participantId: string; name: string; self: boolean }
+  | { kind: "turnStarted"; turnId: string }
+  /** `durationMs`: since the running prompt started, or else the turn. */
+  | { kind: "turnEnded"; turnId: string; status?: string; durationMs?: number }
+  /** `abandonedTurnIds`: the turns that were running; none of them will complete. */
+  | { kind: "agentExited"; exitCode: number | null; signal: string | null; abandonedTurnIds: string[] }
 );
 
 export interface RoomReduction {

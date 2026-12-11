@@ -1,51 +1,46 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type Interface } from "node:readline";
-import chalk from "chalk";
 import { HostControlClient, LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import {
   canonicalRoomCode,
-  describeAgentPolicy,
+  generateRoomCode,
   isRoomGoneClose,
+  newReviewerSecret,
+  parseHostCommand,
   parsePromptLimit,
   productVersion,
   roomContentKeys,
-  parseHostCommand,
   sessionKey,
   workspaceActionSchema,
-  type AgentConfig,
-  type AgentPermissionMode,
-  type AgentProvider,
-  type RoomServerMessage,
-  type WorkspaceCheckpoint,
-  newReviewerSecret,
+  type AgentAdapter,
 } from "@multicode/protocol";
-import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
+import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, preflightAgentAuthentication, markAgentConfigPublished, rememberAgentSession, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
-import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
+import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
+import { CheckpointPublisher } from "./room/checkpoint-publisher.js";
+import { reportReady } from "./room/host-reporter.js";
+import { endPausedRoom, envelopeOf, launchOptions, loadAfterPausingHost, planResume, restoringPausedRoom } from "./room/resume.js";
 import { RoomHost } from "./room/room-host.js";
-import { RoomStateStore, resumableForMs, savedAgentMode, savedAgentModeFields, type LoadedRoom, type SavedRoom } from "./room/room-state.js";
-import type { SavedRoomEnvelope } from "./room/room-state-schema.js";
+import { RoomSaver } from "./room/room-saver.js";
+import { RoomStateStore, resumableForMs, savedAgentModeFields, type SavedRoom } from "./room/room-state.js";
 import { DirectTransport, RelayRefusal, RelayTransport } from "./room/transports.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "./room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
-import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "./checkpoint-transfer.js";
-import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
+import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { openPullRequest } from "./pull-request.js";
 import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
 
-/**
- * Prints the statement of what the agent may do without approval, which the
- * room also shows, and its warnings. Hosts whose adapter predates the
- * statement print nothing.
- */
-export function printPolicyStatement(config: AgentConfig, log: (line: string) => void = console.log, warn: (line: string) => void = console.error): void {
-  if (!config.policy) return;
-  log(`\n${out.label("What the agent may do")}`);
-  for (const line of describeAgentPolicy(config.policy, config.displayName)) log(`  ${out.muted(line)}`);
-  for (const warning of config.policy.warnings ?? []) warn(err.warning(warning));
+/** Start the agent in `cwd`, remember its session and show its thread; returns the thread. */
+async function startAgent(adapter: AgentAdapter, cwd: string, options: { model?: string; effort?: string }): Promise<string> {
+  const { threadId } = await adapter.start({ cwd, ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) });
+  await rememberAgentSession(adapter, threadId);
+  markAgentConfigPublished(adapter);
+  setActiveAgentDisplayName(adapter.configuration().displayName);
+  if (!uiEventsEnabled()) console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(threadId)}`));
+  return threadId;
 }
 
 /** Run an agent in the current workspace without a shared room. */
@@ -67,11 +62,7 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
     const eventTask = (async () => {
       for await (const event of adapter.events()) printAgentEvent(event);
     })();
-    const { threadId } = await adapter.start({ cwd: hosted.workspacePath, ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) });
-    await rememberAgentSession(adapter, threadId);
-    markAgentConfigPublished(adapter);
-    setActiveAgentDisplayName(adapter.configuration().displayName);
-    console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(threadId)}`));
+    await startAgent(adapter, hosted.workspacePath, options);
     if (options.prompt) await adapter.sendPrompt({ promptId: randomUUID(), text: options.prompt });
     else console.log(`${out.muted("Room is running locally. Pass")} ${out.command("--prompt")} ${out.muted("to begin a turn.")}`);
     try {
@@ -87,100 +78,7 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
 }
 
 const reportError = (error: unknown) => console.error(err.error(error instanceof Error ? error.message : String(error)));
-/** Whether a process is running (one we may not signal still counts). */
-function processAlive(pid: number): boolean {
-  if (pid === process.pid) return true;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-}
-
-/** How long a new host waits for the host that saved a room to finish pausing: the same budget as the workspace lease wait. */
-const pausingHostWaitMs = 15_000;
-
-/**
- * Wait until process `pid` has exited, polling every `intervalMs`. Resolves
- * true once it is gone, or false if it is still running after `timeoutMs`.
- */
-export async function waitForExit(pid: number, options: { timeoutMs: number; intervalMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; now?: () => number }): Promise<boolean> {
-  const isAlive = options.isAlive ?? processAlive;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const now = options.now ?? Date.now;
-  const intervalMs = options.intervalMs ?? 250;
-  const deadline = now() + options.timeoutMs;
-  while (isAlive(pid)) {
-    if (now() >= deadline) return false;
-    await sleep(intervalMs);
-  }
-  return true;
-}
-
-/** The frozen part of whatever was found, which is enough to end its room: every result but none and expired has one. */
-function envelopeOf(loaded: LoadedRoom): SavedRoomEnvelope | undefined {
-  if (loaded.status === "ok") return loaded.room;
-  if (loaded.status === "newer" || loaded.status === "unreadable") return loaded.envelope;
-  return undefined;
-}
-
-/**
- * Load this checkout's saved room once the host that saved it has exited. A
- * host that was just told to pause (a VS Code reload, say) may still be
- * writing its final save; reading before that lands would lose whatever it
- * held and let its late write clobber the new host's numbering. If it is still
- * running after the wait, the first result stands and the lease check reports it.
- */
-export async function loadAfterPausingHost(load: () => Promise<LoadedRoom>, options: { timeoutMs?: number; isAlive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; selfPid?: number } = {}): Promise<LoadedRoom> {
-  const none: LoadedRoom = { status: "none" };
-  const first = await load().catch(() => none);
-  const pid = envelopeOf(first)?.pid;
-  const isAlive = options.isAlive ?? processAlive;
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid === (options.selfPid ?? process.pid) || !isAlive(pid)) return first;
-  const exited = await waitForExit(pid, { timeoutMs: options.timeoutMs ?? pausingHostWaitMs, isAlive, ...(options.sleep ? { sleep: options.sleep } : {}) });
-  if (!exited) return first;
-  return load().catch(() => none);
-}
-
-/** Why a newer build's room can't be resumed here. */
-function newerRoomReason(loaded: Extract<LoadedRoom, { status: "newer" }>): string {
-  const writer = loaded.envelope.writer?.version ? `version ${loaded.envelope.writer.version}` : `format v${loaded.version}`;
-  return `the paused room was saved by a newer MultiCode (${writer}); update MultiCode or run \`multicode end\``;
-}
-
-/** The saved approval mode a resumed agent can start in; a mode it can't take is reported and left out. */
-function resumableAgentMode(provider: AgentProvider, agent: SavedRoom["agent"]): AgentPermissionMode | undefined {
-  const { mode, ignored } = savedAgentMode(agent);
-  if (ignored !== undefined) console.error(err.warning(`Ignoring the paused room's approval mode ${JSON.stringify(ignored)}, which this version does not know.`));
-  if (!mode) return undefined;
-  try {
-    resolveAgentMode({ agent: provider, agentMode: mode });
-    return mode;
-  } catch (error) {
-    console.error(err.warning(`Ignoring the paused room's approval mode ${mode}: ${error instanceof Error ? error.message : String(error)}.`));
-    return undefined;
-  }
-}
-
-/** Why `saved` can't be carried on with these options, if it can't. */
-function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): string | undefined {
-  if (requested.agent && agentProvider(requested.agent) !== saved.agent.provider) return `the paused room runs ${saved.agent.provider === "claude" ? "Claude" : "Codex"}, not ${requested.agent}`;
-  if (requested.local && saved.transport.kind !== "local") return "the paused room uses the relay, not --local";
-  if (!requested.local && requested.relay && (saved.transport.kind !== "relay" || saved.transport.url !== requested.relay)) return "the paused room uses a different relay";
-  return undefined;
-}
-
-/**
- * End a room an earlier host left paused, so its participants hear at once that
- * it is over instead of waiting out the relay's window, and forget it. A room
- * whose host is still running is left alone; one saved without a usable pid
- * counts as not running. Only the envelope is needed, so this also ends rooms
- * whose state is unreadable or from a newer build.
- */
-export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvelope, isAlive: (pid: number) => boolean = processAlive): Promise<boolean> {
-  if (saved.pid !== undefined && isAlive(saved.pid)) return false;
-  await store.delete(saved.workspace, saved.roomId);
-  if (saved.transport.kind === "relay") {
-    await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken).catch(() => undefined);
-  }
-  return true;
-}
+const warn = (message: string) => console.error(err.warning(message));
 
 /** `multicode end`: end the room hosted from this checkout, whether it is running or paused. */
 export async function endRoom(options: { session?: string }): Promise<void> {
@@ -205,24 +103,6 @@ export async function endRoom(options: { session?: string }): Promise<void> {
 }
 
 /**
- * Run a step that restores a paused room (rebuilding the room or its undo
- * history). If it throws, the saved state can never be carried on, and leaving
- * it would keep the room paused with every retry failing the same way, so the
- * room is ended and the failure reported.
- */
-export async function restoringPausedRoom<T>(store: RoomStateStore, saved: SavedRoom | undefined, step: () => T | Promise<T>): Promise<T> {
-  if (!saved) return step();
-  try {
-    return await step();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    emitSessionStatus({ kind: "resume-failed", reason: `the paused room could not be restored (${message})` });
-    await endPausedRoom(store, saved).catch(() => false);
-    throw new Error(`Could not restore paused room ${saved.code} (${message}), so it was ended. Run multicode host to start a new room.`);
-  }
-}
-
-/**
  * Host a shared room. The room (who may do what, the queue, approvals) runs
  * here; participants reach it through the relay, or directly with `--local`.
  * Either way they talk to this process over an end-to-end encrypted session.
@@ -239,114 +119,74 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   ignoreBrokenPipes();
   const store = new RoomStateStore();
   await store.prune().catch(() => undefined);
-  const wantsResume = Boolean(requested.resume || requested.resumeClaude);
-  /** End a paused room that will not be carried on, saying why. */
-  const endUnresumed = async (envelope: SavedRoomEnvelope, reason: string) => { if (await endPausedRoom(store, envelope) && !uiEventsEnabled()) console.error(err.warning(`Ended paused room ${envelope.code}: ${reason}.`)); };
-  const loaded = await loadAfterPausingHost(() => store.load(process.cwd()));
-  let saved = loaded.status === "ok" ? loaded.room : undefined;
-  let notResumed: string | undefined = wantsResume && !saved ? "there is no paused room for this checkout" : undefined;
-  if (loaded.status === "ok") for (const warning of loaded.warnings) console.error(err.warning(`Paused room ${loaded.room.code}: ${warning}.`));
-  if (loaded.status === "newer") {
-    if (wantsResume || requested.resumeRoomOnly) {
-      // Never replace or delete it: the newer build that saved it can still carry it on.
-      const reason = newerRoomReason(loaded);
-      emitSessionStatus({ kind: "resume-failed", reason });
-      if (requested.resumeRoomOnly) { console.error(err.warning(`Not resuming a room: ${reason}.`)); return; }
-      throw new Error(`Could not resume the room: ${reason}.`);
-    }
-    notResumed = "a new room was asked for";
-    await endUnresumed(loaded.envelope, notResumed);
-  } else if (loaded.status === "unreadable") {
-    notResumed = `the paused room's saved state is unreadable (${loaded.reason})`;
-    if (loaded.envelope) {
-      await endUnresumed(loaded.envelope, notResumed);
-    } else {
-      await store.delete(process.cwd(), loaded.roomId).catch(() => undefined);
-      if (!uiEventsEnabled()) console.error(err.warning(`Deleted the paused room ${loaded.roomId}: ${notResumed}.`));
-    }
-  }
-  if (saved) {
-    const conflict = wantsResume ? resumeConflict(saved, requested) : "a new room was asked for";
-    if (conflict) {
-      notResumed = conflict;
-      await endUnresumed(saved, conflict);
-      saved = undefined;
-    }
-  }
-  if (!saved && requested.resumeRoomOnly) {
-    emitSessionStatus({ kind: "resume-failed", reason: notResumed ?? "there is no paused room for this checkout" });
-    console.error(err.warning(`Not resuming a room: ${notResumed ?? "there is no paused room for this checkout"}.`));
+  const plan = await planResume(store, requested, warn);
+  if (plan.kind === "refuse") {
+    emitSessionStatus({ kind: "resume-failed", reason: plan.reason });
+    if (!requested.resumeRoomOnly) throw new Error(`Could not resume the room: ${plan.reason}.`);
+    warn(`Not resuming a room: ${plan.reason}.`);
     return;
   }
+  const saved = plan.kind === "resume" ? plan.saved : undefined;
+  const notResumed = plan.kind === "new" ? plan.notResumed : undefined;
 
   const provider = agentProvider(requested.agent ?? saved?.agent.provider ?? "codex");
   resolveAgentMode({ ...requested, agent: provider });
   const reportAgentVersion = startAgentVersionWarning(provider, requested.agentExecutable);
   const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
-  const resumeAgent = saved?.agent;
-  const resumeMode = resumeAgent && !requested.agentMode && !requested.claudeMode ? resumableAgentMode(provider, resumeAgent) : undefined;
-  const options: HostRoomOptions & { agent: string } = {
-    ...requested,
-    agent: provider,
-    ...(claudeAuth ? { claudeAuth } : {}),
-    ...(resumeAgent?.threadId ? { resumeSessionId: resumeAgent.threadId } : {}),
-    ...(resumeAgent?.model && !requested.model ? { model: resumeAgent.model } : {}),
-    ...(resumeAgent?.effort && !requested.effort ? { effort: resumeAgent.effort } : {}),
-    ...(resumeMode ? { agentMode: resumeMode } : {}),
-  };
+  const options = launchOptions(claudeAuth ? { ...requested, claudeAuth } : requested, provider, saved);
   if (saved) {
-    // The queue was saved with the room; an initial prompt would run again on every restart.
-    delete options.prompt;
     if (!uiEventsEnabled()) console.log(out.success(`${out.label("Resuming room")} ${out.value(saved.code)}`));
   } else {
-    let prepared: Awaited<ReturnType<typeof prepareRoom>>;
-    try {
-      prepared = await prepareRoom(false, options.includeSensitive);
-    } catch (error) {
-      if (notResumed && wantsResume) throw new Error(`Could not resume the room (${notResumed}), and could not start a new one: ${error instanceof Error ? error.message : String(error)}`);
+    const prepared = await prepareRoom(false, options.includeSensitive).catch((error: unknown) => {
+      if (notResumed) throw new Error(`Could not resume the room (${notResumed}), and could not start a new one: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
-    }
+    });
     if (!prepared.workspacePath || !prepared.baseCommit) return;
-    if (wantsResume && notResumed && !uiEventsEnabled()) console.error(err.info("◆", `Starting a new room: ${notResumed}.`));
+    if (notResumed && !uiEventsEnabled()) console.error(err.info("◆", `Starting a new room: ${notResumed}.`));
   }
 
   const local = saved ? saved.transport.kind === "local" : Boolean(options.local);
   const relayUrl = saved?.transport.kind === "relay" ? saved.transport.url : options.relay ?? defaultRelayUrl;
   // Content is end-to-end encrypted regardless; TLS still keeps the room code and traffic off the network.
   if (!local) remoteUrl(relayUrl, "");
-  const relay = local ? undefined : new RelayTransport(relayUrl, (message) => console.error(err.warning(message)));
+  const relay = local ? undefined : new RelayTransport(relayUrl, warn);
   /** The relay credential a paused room was saved with; the transport only holds it once `reopen` succeeds. */
   const savedResumeToken = saved?.transport.kind === "relay" ? saved.transport.resumeToken : "";
-  const code = saved ? saved.code : relay ? (await relay.open()).code : localInviteCode();
+  const code = saved ? saved.code : relay ? (await relay.open()).code : generateRoomCode();
   const direct = relay ? undefined : new DirectTransport(canonicalRoomCode(code) as string);
   const transport = relay ?? (direct as DirectTransport);
   const roomId = code.replace("-", "");
 
+  /*
+   * Start and stop invariants (the HostedRoom split must keep them):
+   * - The agent event pump and the relay's onResumed/onLost hooks are in place before relay.reopen and adapter.start, so no event is missed.
+   * - A restored room's queue waits for room.resumeQueue(), called once adapter.start has finished.
+   * - Saving on change starts once stopping could keep the room: at once for a resumed room (its state is on disk), once a new room is running.
+   * - Stopping runs once. Pausing a room that can be kept saves it, releases everything and leaves it open on the relay. Anything else forgets
+   *   the saved state first, before anything slow, so a cut-short stop never comes back paused; a resumed room that fails before it is running
+   *   and before the relay took it back stays paused, to try again.
+   * - The room outlives an exited agent: only a lost relay room, a signal or `end` stops it. SIGINT ends it and returns; SIGTERM or SIGHUP
+   *   pauses it, then exits 0; `end` from IPC or stdin waits 50 ms (so the reply flushes), ends it, then exits 0.
+   */
   let hosted: DirectHostedWorkspace | undefined;
   let gitSafety: HostGitSafety | undefined;
+  let saver: RoomSaver | undefined;
   let shutdownTask: Promise<void> | undefined;
   let input: Interface | undefined;
   let cleanupSignals: () => void = () => undefined;
   let release: (pausing: boolean) => Promise<void> = async () => undefined;
-  let saveNow: () => Promise<void> = async () => undefined;
   /** True once the room is fully up. */
-  let resumableReached = false;
-  /**
-   * Whether stopping should keep the room for a restart. A new room becomes
-   * resumable once it is fully up; a resumed room already is (its state is
-   * on disk), so a failure while it is coming back leaves it paused, not lost.
-   */
-  let resumable = Boolean(saved);
+  let running = false;
   const forget = async () => { await store.delete(hosted?.workspacePath ?? process.cwd(), roomId).catch(() => undefined); };
   const shutdown = (pausing = false): Promise<void> => {
     shutdownTask ??= (async () => {
       input?.close();
-      if (pausing && resumable) await saveNow().catch((error: unknown) => console.error(err.warning(`Could not save the room: ${error instanceof Error ? error.message : String(error)}`)));
-      // Forget the room before anything slow, so a stop that is cut short never comes back as a paused room.
-      // (A resumed room that failed before reaching the relay is left paused, to try again.)
-      else if (!saved || resumableReached || relay?.connected) await forget();
-      await release(pausing && resumable);
-      if (pausing && resumable) await (relay ?? direct)?.pause();
+      void saver?.close();
+      const keep = pausing && (Boolean(saved) || running);
+      if (keep) await saver?.saveNow();
+      else if (!saved || running || relay?.connected) await forget();
+      await release(keep);
+      if (keep) await (relay ?? direct)?.pause();
       else await (relay ?? direct)?.close();
       // Releasing the checkout must not be blocked by the git config tripwire.
       gitSafety?.close();
@@ -369,25 +209,18 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     filePolicy.catch(() => undefined);
     const secret = saved?.secret ?? roomSecret();
     let reviewerSecret = saved?.reviewerSecret ?? newReviewerSecret();
-    const checkpointKey = roomContentKeys(secret, code).checkpoint;
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hostedWorkspace.sessionDirectory });
     const adapter = await adapterFor(options, { roomId });
     // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
     const snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hostedWorkspace.sessionDirectory, "snapshot.index") });
     const turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
-    // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.
-    let checkpointSequence = saved ? saved.checkpoint.sequence + 1_000 : 0;
-    let checkpointParent = saved?.checkpoint.parent ?? baseCommit;
-    let latestSharedCheckpoint: WorkspaceCheckpoint | undefined;
-    let publishCheckpoint: (force?: boolean, targetParticipantId?: string) => Promise<void> = async () => { throw new Error("Workspace checkpoints are not ready yet"); };
     /** Publish, except while the git config tripwire pauses sharing (the host is told once). */
-    const publishUnlessPaused = (force = false) => publishCheckpoint(force).catch((error: unknown) => { if (!safety.pausedBy(error)) throw error; });
-    let threadId = resumeAgent?.threadId;
+    const publishUnlessPaused = (force = false) => checkpoints.publish(force).catch((error: unknown) => { if (!safety.pausedBy(error)) throw error; });
+    let threadId = saved?.agent.threadId;
     let boundPort = saved?.transport.kind === "local" ? saved.transport.port : parsePort(options.port);
     const listenHost = saved?.transport.kind === "local" ? saved.transport.listen : options.listen;
     const publicUrl = saved?.transport.kind === "local" ? saved.transport.publicUrl : options.publicUrl;
-    const canonicalCode = canonicalRoomCode(code) ?? code;
     const token = `${code}.${secret}`;
     const reviewerToken = () => `${token}.${reviewerSecret}`;
     const joinCommand = (invite: string) => {
@@ -404,17 +237,14 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       room.publishAgentEvent(event);
       if (event.action === "undo-turn") publishUndoTarget();
       printAgentEvent(event);
-      void publishCheckpoint().catch(() => undefined);
+      void checkpoints.publish().catch(() => undefined);
       return event;
     };
 
-    // Saving: soon after anything changes, at once when a decision or turn boundary is broadcast.
-    let saveTimer: ReturnType<typeof setTimeout> | undefined;
-    let saveTail: Promise<void> = Promise.resolve();
     const snapshot = (): SavedRoom => ({
       version: 1,
       roomId,
-      code: canonicalCode,
+      code: canonicalRoomCode(code) ?? code,
       secret,
       reviewerSecret,
       // Until the relay takes the room back, keep the saved token, so a failed reopen leaves the room resumable.
@@ -429,25 +259,11 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       },
       hostName: options.name,
       pid: process.pid,
-      checkpoint: { sequence: checkpointSequence, parent: checkpointParent },
+      checkpoint: checkpoints.state,
       room: room.snapshot(),
       turns: turns.snapshot(),
     });
-    saveNow = () => {
-      if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
-      const room = snapshot();
-      saveTail = saveTail.then(() => store.save(room)).catch((error: unknown) => console.error(err.warning(`Could not save the room for a restart: ${error instanceof Error ? error.message : String(error)}`)));
-      return saveTail;
-    };
-    const urgent = (message?: RoomServerMessage) => message?.type === "prompt.started" || message?.type === "workspace.checkpoint.available" || message?.type === "participant.capabilities"
-      || (message?.type === "agent.event" && ["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"].includes(message.event.type));
-    let roomReady = false;
-    const saveSoon = (message?: RoomServerMessage) => {
-      if (!roomReady || !resumable || shutdownTask) return;
-      if (urgent(message)) { void saveNow(); return; }
-      saveTimer ??= setTimeout(() => { saveTimer = undefined; void saveNow(); }, 5_000);
-      saveTimer.unref();
-    };
+    const roomSaver = saver = new RoomSaver(store, snapshot, warn);
 
     const room = await restoringPausedRoom(store, saved, () => new RoomHost({
       roomId,
@@ -458,7 +274,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       reviewer: { secret: reviewerSecret, code },
       hostVersion: productVersion,
       ...(saved ? { restore: saved.room } : {}),
-      onChange: saveSoon,
+      onChange: (message) => roomSaver.saveSoon(message),
       onPrompt: async (prompt) => {
         await publishUnlessPaused();
         const text = await expandFileMentions(workspacePath, prompt.text, await filePolicy.catch(() => undefined));
@@ -476,11 +292,12 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       // The adapter stamps the name only if this call is the one that settles the request.
       onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
-      onCheckpointRequest: (participantId) => publishCheckpoint(false, participantId),
+      onCheckpointRequest: (participantId) => checkpoints.sendLatestTo(participantId),
       onRoomEvent: (message) => printRoomMessage(message, false),
-      onWarning: (message) => console.error(err.warning(message)),
+      onWarning: warn,
     }));
-    roomReady = true;
+    const checkpoints = new CheckpointPublisher({ authority, room, safety, snapshotter, workspacePath, roomId, baseCommit, key: roomContentKeys(secret, code).checkpoint, ...(saved ? { start: saved.checkpoint } : {}) });
+    if (saved) roomSaver.enable();
     const publishConfig = () => room.publishAgentConfig(adapter.configuration());
     const engine: HostEngine = {
       room,
@@ -491,7 +308,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       resolveApproval: (requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: options.name }),
       resolveInput: (requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: options.name }),
       reviewerInvite: (rotate) => {
-        if (rotate) { reviewerSecret = newReviewerSecret(); room.setReviewerInvite({ secret: reviewerSecret, code }); void saveNow(); }
+        if (rotate) { reviewerSecret = newReviewerSecret(); room.setReviewerInvite({ secret: reviewerSecret, code }); void roomSaver.saveNow(); }
         return { token: reviewerToken(), command: joinCommand(reviewerToken()) };
       },
       end: () => { setTimeout(() => void shutdown(false).then(() => process.exit(0)), 50).unref(); },
@@ -512,31 +329,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
     const previewWatcher = new AgentPreviewWatcher(workspacePath, async (turnId, revision, diff) => {
       room.publishCollaborationEvent(authority.previewEvent(turnId, revision, diff));
     }, { consent: safety.consent, handled: (error) => safety.pausedBy(error), watch: workspaceWatch });
-    publishCheckpoint = serializeWorkspaceCheckpointPublisher(async (force = false, targetParticipantId?: string): Promise<void> => {
-      if (targetParticipantId) {
-        if (!latestSharedCheckpoint) throw new Error("No workspace checkpoint is available yet");
-        room.publishWorkspaceCheckpoint(latestSharedCheckpoint, targetParticipantId);
-        return;
-      }
-      const published = await authority.withWorkspaceLock(async () => {
-        const tree = await safety.checkpointFilter(snapshotter.root, (await snapshotter.capture()).tree);
-        const checkpoint = await commitWorkspaceTree({ root: snapshotter.root, roomId, sequence: checkpointSequence + 1, baseCommit, tree, parent: checkpointParent, force });
-        safety.resumed();
-        if (!checkpoint) return undefined;
-        checkpointSequence = checkpoint.sequence;
-        checkpointParent = checkpoint.commit;
-        const portable = await createPortableWorkspaceCheckpoint({ cwd: workspacePath, roomId, sequence: checkpoint.sequence, baseCommit, sourceCommit: checkpoint.commit });
-        return encryptedWorkspaceCheckpoint(checkpointKey, portable);
-      });
-      if (!published) return;
-      latestSharedCheckpoint = published;
-      room.publishWorkspaceCheckpoint(published);
-    });
     const workspaceWatcher = new HostWorkspaceWatcher(workspacePath, () => publishUnlessPaused(), workspaceWatch);
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
     release = async (pausing) => {
-      if (heartbeat) clearInterval(heartbeat);
-      if (saveTimer) clearTimeout(saveTimer);
       previewWatcher.close();
       workspaceWatcher.close();
       // Pausing leaves the room open on the relay; only ending tells everyone it is over.
@@ -544,7 +338,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       await ipc.close();
       await adapter.stop();
       await authority.close();
-      await saveTail;
+      await roomSaver.close();
     };
 
     const eventTask = (async () => {
@@ -557,9 +351,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
         if (event.type === "turn.completed") {
           previewWatcher.endTurn();
           // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
-          const warn = (error: unknown) => { if (!safety.pausedBy(error)) console.error(err.warning(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`)); };
-          await turns.turnCompleted(event.turnId).then(() => publishCheckpoint()).catch(warn);
-          await readWorkspaceDiff(workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warn);
+          const warnTurn = (error: unknown) => { if (!safety.pausedBy(error)) warn(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`); };
+          await turns.turnCompleted(event.turnId).then(() => checkpoints.publish()).catch(warnTurn);
+          await readWorkspaceDiff(workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warnTurn);
         } else if (event.type === "command.exited") { previewWatcher.reconcileNow(); workspaceWatcher.nudge(); }
         else if (event.type === "tool.completed") workspaceWatcher.nudge();
         room.publishAgentEvent(event);
@@ -590,58 +384,22 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       }
     }
 
-    const { threadId: startedThread } = await adapter.start({ cwd: workspacePath, ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) });
-    threadId = startedThread;
-    await rememberAgentSession(adapter, startedThread);
-    markAgentConfigPublished(adapter);
-    setActiveAgentDisplayName(adapter.configuration().displayName);
+    threadId = await startAgent(adapter, workspacePath, options);
     publishConfig();
     if (saved) publishUndoTarget();
-    if (!uiEventsEnabled()) console.log(out.success(`${out.label(`${activeAgentDisplayName} thread`)} ${out.muted(startedThread)}`));
     previewWatcher.start();
     await publishUnlessPaused(true);
     workspaceWatcher.start();
 
     if (direct) boundPort = (await direct.listen({ host: listenHost, port: boundPort })).port;
-    resumable = true;
-    resumableReached = true;
-    await saveNow();
-    heartbeat = setInterval(() => { void store.touch(workspacePath, roomId).catch(() => undefined); }, 60_000);
-    heartbeat.unref();
-
-    if (uiEventsEnabled()) {
-      emitUiEvent({
-        kind: "hosting",
-        self: { id: "host", name: options.name, joinedAt: new Date().toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] },
-        roomCode: canonicalCode,
-        agentConfig: adapter.configuration(),
-      });
-    }
-    const command = joinCommand(token);
-    const localOnly = !relay && !publicUrl && listenHost === "127.0.0.1";
-    if (relay) emitSessionStatus({ kind: "invite", token, relayUrl, reviewerToken: reviewerToken(), ...(saved ? { resumed: true } : {}) });
-    if (uiEventsEnabled()) emitUiEvent({ kind: "invite", token, command, ...(relay ? { relayUrl } : { localOnly }) });
-    else {
-      if (saved) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalCode)}`)} ${out.muted(reconnecting ? `${reconnecting} ${reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
-      console.log(`\n${out.label("Invite someone with")}`);
-      if (relay) {
-        console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
-        console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
-      } else console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${listenHost}:${boundPort}`)}`));
-      console.log(`  ${out.command(`${command} --name 'Their name'`)}`);
-      // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
-      if (process.stdout.isTTY) {
-        console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
-        console.log(`  ${out.command(`${joinCommand(reviewerToken())} --name 'Their name'`)}`);
-      } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);
-      if (localOnly) {
-        console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
-      }
-      console.log(`  ${out.muted("VS Code:")} ${out.value(marketplaceExtensionUrl)}`);
-      // The terminal UI shows the same statement from the hosting event's config.
-      printPolicyStatement(adapter.configuration());
-      console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
-    }
+    running = true;
+    roomSaver.enable();
+    await roomSaver.saveNow();
+    reportReady({
+      hostName: options.name, code, token, reviewerToken: reviewerToken(), joinCommand, agentConfig: adapter.configuration(),
+      transport: relay ? { relayUrl } : { listenHost, port: boundPort, ...(publicUrl ? { publicUrl } : {}) },
+      ...(saved ? { resumed: { reconnecting } } : {}),
+    });
     // The room is up: warn about an outdated agent CLI without holding up prompts.
     void reportAgentVersion().catch(() => undefined);
     if (saved) room.resumeQueue();
