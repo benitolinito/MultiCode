@@ -364,7 +364,7 @@ export class ParticipantSession {
     // Once on the reviewer channel, a room-key frame claiming to be ours is a fellow invitee's forgery.
     if (!reviewerChannel && this.onReviewerChannel && frame.ch === `d:${this.sid}`) return { messages: [] };
     if (frame.ch === "x") {
-      const challenge = frame.m as Partial<SessionChallenge>;
+      const challenge = (frame.m && typeof frame.m === "object" ? frame.m : {}) as Partial<SessionChallenge>;
       if (this.answered || challenge.type !== "session.challenge" || typeof challenge.challenge !== "string") return { messages: [] };
       this.answered = true;
       // The host trims the name before checking the reviewer proof, so prove the name it will see.
@@ -388,8 +388,9 @@ export class ParticipantSession {
     }
     if (frame.ch === `d:${this.sid}`) {
       if (!this.guard.accept(frame.ch, frame.n)) return { messages: [] };
-      const message = frame.m as { type?: unknown };
-      if (message.type === "session.accepted") {
+      // A non-object `m` is passed on for RoomClient's message check to drop.
+      const message = frame.m as { type?: unknown } | null;
+      if (message && typeof message === "object" && message.type === "session.accepted") {
         if (this.accepted) return { messages: [] };
         const accepted = frame.m as SessionAccepted;
         this.onReviewerChannel = reviewerChannel;

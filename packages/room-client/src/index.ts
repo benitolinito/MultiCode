@@ -1,5 +1,7 @@
 import {
   ParticipantSession,
+  checkHistoryEntries,
+  checkRoomServerMessage,
   decisionDigest,
   newRejoinIdentity,
   SessionKeyError,
@@ -258,27 +260,48 @@ export class RoomClient {
       this.diagnostic("session.accepted", { room: this.code, ...(session.reviewerStatus ? { reviewer: session.reviewerStatus } : {}) });
       if (session.reviewerStatus === "refused") this.notice({ kind: "error", message: "The host didn't accept this reviewer invite (it was replaced, or the host runs an older MultiCode), so you joined without reviewer rights." });
     }
-    for (const message of result.messages) {
+    // The session only decrypts: what is inside comes from whoever holds the room key, so check it before anything reads it.
+    for (const value of result.messages as unknown[]) {
       if (this.generation !== generation) return;
+      if (!isRecord(value) || typeof value.type !== "string") {
+        this.diagnostic("message.invalid", {});
+        continue;
+      }
+      // Before the check, so a message this client cannot handle (a newer type, say) is still not asked for again.
+      this.trackHistory(value);
+      const check = checkRoomServerMessage(value);
+      if (!check.ok) {
+        this.diagnostic("message.invalid", { type: check.type, issue: check.issue });
+        continue;
+      }
+      let message = check.message;
+      if (message.type === "room.history") {
+        const entries = checkHistoryEntries(message.entries);
+        if (entries.length < message.entries.length) this.diagnostic("message.invalid", { type: message.type, issue: "entries", dropped: message.entries.length - entries.length });
+        message = { ...message, entries };
+      }
       if (message.type === "room.error" && message.fatal) {
         // Sealed end to end, so it is final whatever the relay does next. Hosts that know the close-code table add `code`.
-        const code: unknown = message.code;
-        await this.fatal(message.message, typeof code === "number" && Number.isInteger(code) ? { code, outdated: code === closeCode.outdated } : undefined);
+        await this.fatal(message.message, message.code !== undefined ? { code: message.code, outdated: message.code === closeCode.outdated } : undefined);
         return;
       }
-      this.trackHistory(message);
       this.trackDecisions(message);
       await this.options.onMessage(message, bytes.byteLength);
     }
   }
 
-  private trackHistory(message: RoomServerMessage): void {
-    if (message.type === "room.welcome" && message.epoch && message.epoch !== this.historyEpoch) {
+  /** Raw values, not yet checked: only well-formed epochs and seqs (safe non-negative integers) count. */
+  private trackHistory(message: Record<string, unknown>): void {
+    if (message.type === "room.welcome" && typeof message.epoch === "string" && message.epoch && message.epoch !== this.historyEpoch) {
       this.historyEpoch = message.epoch;
       this.historySeq = 0;
     }
-    const seqs = message.type === "room.history" ? message.entries.map((entry) => entry.seq) : [message.seq ?? 0];
-    this.historySeq = Math.max(this.historySeq, ...seqs);
+    if (message.type !== "room.history") this.trackSeq(message.seq);
+    else if (Array.isArray(message.entries)) for (const entry of message.entries) this.trackSeq(isRecord(entry) ? entry.seq : undefined);
+  }
+
+  private trackSeq(seq: unknown): void {
+    if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > this.historySeq) this.historySeq = seq;
   }
 
   /** A plaintext notice from the relay itself. */
@@ -334,8 +357,8 @@ function parseControl(raw: string): ParticipantControl | undefined {
   } catch {
     return undefined;
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const control = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const control = value;
   if (control.t === "host") {
     const { status, waitMs } = control;
     if (status !== "away" && status !== "back") return undefined;
@@ -350,6 +373,10 @@ function parseControl(raw: string): ParticipantControl | undefined {
     return { t: "error", message, ...(fatal !== undefined ? { fatal } : {}), ...(code !== undefined ? { code } : {}) };
   }
   return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function rawBytes(data: WebSocket.RawData): Buffer {

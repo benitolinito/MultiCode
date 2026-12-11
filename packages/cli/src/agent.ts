@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, ClaudeAgentAdapter, CodexAppServerAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, ClaudeAgentAdapter, CodexAppServerAdapter, checkAgentVersion, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -6,7 +6,11 @@ import {
   type AgentProvider,
   type ApprovalDecision,
   type RoomParticipant,
+  type SessionStatusEvent,
 } from "@multicode/protocol";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
@@ -20,7 +24,7 @@ import {
   preflightClaudeAuthentication,
   type ClaudeAuthMode,
 } from "./claude-auth.js";
-import { uiEventsEnabled } from "./ui-events.js";
+import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { readLastAgentSession, recordAgentSession } from "./agent-session.js";
 import { err, out } from "./output.js";
 
@@ -31,6 +35,60 @@ export function agentProvider(value: string): AgentProvider {
 
 export function agentExecutable(provider: AgentProvider, configured?: string): string {
   return configured?.trim() || (provider === "claude" ? process.env.MULTICODE_CLAUDE_EXECUTABLE?.trim() : process.env.MULTICODE_CODEX_EXECUTABLE?.trim()) || provider;
+}
+
+/** The last line a `--version` style command prints, or null when it cannot run or takes longer than `timeoutMs`. */
+export function versionOf(command: string, args: string[], timeoutMs = 5_000): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
+      resolve(error ? null : (stdout || stderr).trim().split("\n").at(-1) ?? null);
+    });
+  });
+}
+
+/** The file `command` runs: itself when it names a path, else the first match on PATH (unchanged when there is none). */
+export async function resolveExecutable(command: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (command.includes("/") || command.includes("\\")) return path.resolve(command);
+  const extensions = process.platform === "win32" ? ["", ...(environment.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")] : [""];
+  for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, `${command}${extension}`);
+      if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+    }
+  }
+  return command;
+}
+
+/** The agent binary's version against the contract; undefined when it cannot be run. */
+export async function agentVersionCheck(provider: AgentProvider, executable: string): Promise<(AgentVersionCheck & { output: string; executablePath: string }) | undefined> {
+  const [output, executablePath] = await Promise.all([versionOf(executable, ["--version"]), resolveExecutable(executable)]);
+  return output === null ? undefined : { ...checkAgentVersion(provider, output, executablePath), output, executablePath };
+}
+
+/**
+ * Starts the agent version check at host start, alongside the sign-in
+ * preflight. Call the returned function once the room is up: it waits at most
+ * `capMs` more, so a slow check never delays the room, and warns only about a
+ * binary older than the contract minimum (one stderr line and one
+ * 'agent-version' status event). Newer, unreadable and missing binaries say
+ * nothing here; `multicode doctor` reports them, and adapter.start reports a
+ * missing binary.
+ */
+export function startAgentVersionWarning(
+  provider: AgentProvider,
+  executablePath: string | undefined,
+  report: { warn: (line: string) => void; emit: (event: SessionStatusEvent) => void } = { warn: (line) => console.error(line), emit: emitSessionStatus },
+  capMs = 1_500,
+): () => Promise<void> {
+  const check = agentVersionCheck(provider, agentExecutable(provider, executablePath)).catch(() => undefined);
+  return async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([check, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), capMs); })]);
+    clearTimeout(timer);
+    if (result?.status !== "older" || !result.version || !result.message) return;
+    report.warn(err.warning(result.message));
+    report.emit({ kind: "agent-version", provider, version: result.version, status: "older", message: result.message });
+  };
 }
 
 export interface AgentLaunchOptions {

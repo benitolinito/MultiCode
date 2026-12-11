@@ -24,7 +24,7 @@ import {
 } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, commitWorkspaceTree, createPortableWorkspaceCheckpoint, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, structuredAnswerCommand } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentModeChanged, agentPolicyOptions, agentProvider, changeAgentMode, denyUnsupportedStructuredInput, isApprovalDecision, preflightAgentAuthentication, publishedAgentModes, rememberAgentSession, startAgentVersionWarning, structuredAnswerCommand } from "./agent.js";
 import { activeAgentDisplayName, err, out, printAgentEvent, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { type HostRoomOptions, defaultRelayUrl, ignoreBrokenPipes, installStopHandlers, inviteUrl, localInviteCode, marketplaceExtensionUrl, parsePort, prepareHostedWorkspace, prepareRoom, promptInput, remoteUrl } from "./room-common.js";
 import { RoomHost } from "./room/room-host.js";
@@ -282,6 +282,7 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
   }
 
   const provider = agentProvider(requested.agent ?? saved?.agent.provider ?? "codex");
+  const reportAgentVersion = startAgentVersionWarning(provider, requested.agentExecutable);
   const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
   const resumeAgent = saved?.agent;
   const options: HostRoomOptions & { agent: string } = {
@@ -653,6 +654,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       console.log(`  ${out.muted("VS Code:")} ${out.value(marketplaceExtensionUrl)}`);
       console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);
     }
+    // The room is up: warn about an outdated agent CLI without holding up prompts.
+    void reportAgentVersion().catch(() => undefined);
     if (saved) room.resumeQueue();
 
     input = promptInput((text) => {

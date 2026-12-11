@@ -263,31 +263,6 @@ export const workspaceDiffSchema = z.object({
   })).max(64).optional(),
 });
 
-export const workspaceCheckpointSchema = z.object({
-  sequence: z.number().int().positive(),
-  baseCommit: z.string().min(1).max(128),
-  commit: z.string().min(1).max(128),
-  ref: z.string().min(1).max(256),
-  bundle: z.string().min(1).max(32 * 1024 * 1024),
-  createdAt: z.string().datetime(),
-});
-
-export const checkpointChunkBytes = 128 * 1024;
-export const maxCheckpointBytes = 32 * 1024 * 1024;
-export const maxCheckpointChunks = Math.ceil(maxCheckpointBytes / checkpointChunkBytes);
-
-export const workspaceCheckpointDescriptorSchema = workspaceCheckpointSchema.omit({ bundle: true }).extend({
-  bundleBytes: z.number().int().nonnegative().max(maxCheckpointBytes),
-  bundleHash: z.string().regex(/^[a-f0-9]{64}$/),
-  chunkCount: z.number().int().positive().max(maxCheckpointChunks),
-});
-
-export const workspaceCheckpointChunkSchema = z.object({
-  sequence: z.number().int().positive(),
-  index: z.number().int().nonnegative().max(maxCheckpointChunks - 1),
-  data: z.string().min(1).max(Math.ceil(checkpointChunkBytes / 3) * 4),
-});
-
 export interface RoomParticipant {
   id: string;
   name: string;
@@ -448,6 +423,7 @@ export * from "./alerts.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";
+export * from "./server-messages.js";
 export * from "./session.js";
 export * from "./session-status.js";
 export * from "./usage.js";

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseInvite, roomContentKeys, type RoomServerMessage } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "./index.js";
-import { startTestHost, testRoomCode } from "./test-host.js";
+import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
 
 const secret = randomBytes(32).toString("base64url");
 
@@ -140,6 +140,74 @@ describe("RoomClient", () => {
     room.start();
     await vi.waitFor(() => expect(fatal).toEqual([wrongSecretMessage]));
     expect(host.paths).toHaveLength(1);
+  });
+
+  describe("host messages", () => {
+    const agentStarted: RoomServerMessage = { type: "agent.event", seq: 2, event: { type: "agent.started", threadId: "t" } };
+
+    it("drops a malformed message with one diagnostic and keeps the connection", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics, fatal } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "agent.event", seq: 1 });
+      host.sendToLatest(agentStarted);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual(agentStarted);
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(1);
+      expect(fatal).toEqual([]);
+      expect(room.admitted).toBe(true);
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("drops values that are not messages at all", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      for (const value of ["room.welcome", [1], { type: 5 }, { kind: "room.welcome" }]) host.sendToLatest(value as unknown as Record<string, unknown>);
+      host.sendToLatest(agentStarted);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(4);
+      expect(room.admitted).toBe(true);
+    });
+
+    it("drops an unknown message type but asks for history only after its seq on reconnect", async () => {
+      const host = await startTestHost(secret, { ...testWelcome, epoch: "epoch-0001", history: false });
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "room.future", seq: 7 });
+      host.sendToLatest({ type: "prompt.removed", promptId: "q", seq: 1.5 });
+      await vi.waitFor(() => expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(2));
+      host.closeLatest(1012, "");
+      await vi.waitFor(() => expect(host.hellos).toHaveLength(2));
+      expect(host.hellos[1]?.history).toEqual({ epoch: "epoch-0001", after: 7 });
+      expect(messages.filter((message) => message.type !== "room.welcome")).toEqual([]);
+      await vi.waitFor(() => expect(room.admitted).toBe(true));
+    });
+
+    it("survives a room.history whose entries is not an array, and filters bad entries out of one that is", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "room.history", epoch: "epoch-0001", entries: "everything", done: true });
+      const good = { seq: 3, at: 30, message: agentStarted };
+      host.sendToLatest({ type: "room.history", epoch: "epoch-0001", entries: [{ seq: 2, at: 20, message: { type: "agent.event" } }, good, 5], done: true });
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual({ type: "room.history", epoch: "epoch-0001", entries: [good], done: true });
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(2);
+      expect(room.admitted).toBe(true);
+    });
   });
 
   describe("relay controls and closes", () => {

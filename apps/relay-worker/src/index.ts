@@ -32,6 +32,8 @@ export interface Env {
   MAX_PARTICIPANTS_PER_ROOM?: string;
   HOST_RESUME_WINDOW_MS?: string;
   WEBSITE_URL?: string;
+  /** The deployed commit, set by scripts/deploy-relay.mjs (`--var RELAY_BUILD:<sha>`) and reported on /health. */
+  RELAY_BUILD?: string;
 }
 
 const outdatedClientMessage = "This MultiCode version is too old for the relay. Update the MultiCode extension or CLI, then try again.";
@@ -108,7 +110,9 @@ function refuseUpgrade(build: (socket: WebSocket) => void): Response {
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") return Response.json({ ok: true, protocol: pipeProtocolVersion });
+    if (request.method === "GET" && url.pathname === "/health") {
+      return Response.json({ ok: true, protocol: pipeProtocolVersion, ...(env.RELAY_BUILD ? { build: env.RELAY_BUILD } : {}) });
+    }
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
     if (!isUpgrade && request.method === "GET" && url.pathname === "/" && env.WEBSITE_URL) return Response.redirect(env.WEBSITE_URL, 302);
     const participantCode = roomCodeFromPath(url.pathname);

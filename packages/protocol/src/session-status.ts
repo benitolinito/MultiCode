@@ -22,6 +22,11 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("resume-failed"), reason: z.string() }),
   /** Participant: the host admitted this connection. */
   z.object({ kind: z.literal("joined"), roomCode: z.string().min(1) }),
+  /**
+   * Host: the agent CLI is older than MultiCode supports. A warning only; the
+   * room still runs. `message` is the text to show, including how to update.
+   */
+  z.object({ kind: z.literal("agent-version"), provider: z.enum(["codex", "claude"]), version: z.string(), status: z.literal("older"), message: z.string() }),
 ]);
 
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;

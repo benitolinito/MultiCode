@@ -1,27 +1,14 @@
-import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import chalk from "chalk";
-import { CodexAppServerAdapter } from "@multicode/agent-adapters";
-import { productVersion } from "@multicode/protocol";
+import { type AgentVersionCheck, CodexAppServerAdapter, agentVersionContracts } from "@multicode/agent-adapters";
+import { type AgentProvider, productVersion } from "@multicode/protocol";
 import { git, inspectRepository } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
-import { agentExecutable, agentPolicyOptions, agentProvider, claudeAuthDetail } from "./agent.js";
+import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, claudeAuthDetail, versionOf } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { out } from "./output.js";
-
-const execFileAsync = promisify(execFile);
-
-export async function versionOf(command: string, args: string[]): Promise<string | null> {
-  try {
-    const { stdout, stderr } = await execFileAsync(command, args, { encoding: "utf8" });
-    return (stdout || stderr).trim().split("\n").at(-1) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The first doctor line. A source checkout reports the same version for every
@@ -57,6 +44,21 @@ interface DoctorCheck {
   /** Works, but less safely than it could: shown with a warning sign, and doctor still passes. */
   warn?: boolean;
   detail: string;
+  /** What to do about a warning, on the next line. */
+  hint?: string;
+}
+
+/**
+ * The agent CLI line: its version against the contract. An older binary is a
+ * warning with the update command; a newer one is noted for bug reports.
+ */
+export function agentCliCheck(provider: AgentProvider, executable: string, check: (AgentVersionCheck & { output: string }) | undefined): DoctorCheck {
+  const name = `${provider === "claude" ? "Claude" : "Codex"} CLI`;
+  const contract = agentVersionContracts[provider];
+  if (!check) return { name, ok: false, detail: `not found (${executable})` };
+  if (check.status === "older") return { name, ok: true, warn: true, detail: `${check.output} · ${chalk.yellow(`older than supported (min ${contract.minimum})`)}`, ...(check.message ? { hint: check.message } : {}) };
+  if (check.status === "newer") return { name, ok: true, detail: `${check.output} · newer than tested (≤ ${contract.testedThrough})` };
+  return { name, ok: true, detail: check.output };
 }
 
 /**
@@ -87,11 +89,12 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
 export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string } = {}): Promise<void> {
   const provider = agentProvider(options.agent ?? "codex");
   const executable = agentExecutable(provider, options.agentExecutable);
-  const [versionLine, gitVersion, agentVersion] = await Promise.all([
+  const [versionLine, gitVersion, agentCheck] = await Promise.all([
     productVersionLine(),
     versionOf("git", ["--version"]),
-    versionOf(executable, ["--version"]),
+    agentVersionCheck(provider, executable),
   ]);
+  const agentVersion = agentCheck?.output ?? null;
   console.log(out.label(versionLine));
 
   const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split(".").map(Number);
@@ -125,7 +128,7 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
     gitVersionCheck(gitVersion),
-    { name: `${provider === "claude" ? "Claude" : "Codex"} CLI`, ok: Boolean(agentVersion), detail: agentVersion ?? `not found (${executable})` },
+    agentCliCheck(provider, executable, agentCheck),
     ...(loginCheck ? [loginCheck] : []),
     ...(sandboxCheck ? [sandboxCheck] : []),
   ];
@@ -133,6 +136,7 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   for (const check of checks) {
     const icon = !check.ok ? chalk.red("✗") : check.warn ? chalk.yellow("!") : chalk.green("✓");
     console.log(`${icon} ${out.label(check.name)} ${out.muted(check.detail)}`);
+    if (check.hint) console.log(`  ${out.muted(check.hint)}`);
   }
 
   try {

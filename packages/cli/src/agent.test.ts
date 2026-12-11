@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { adapterFor, agentPolicyOptions } from "./agent.js";
+import type { SessionStatusEvent } from "@multicode/protocol";
+import { adapterFor, agentPolicyOptions, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
 
@@ -103,5 +104,58 @@ lines.on("line", (line) => {
     process.env.HOME = home;
     await expect(codexSandboxCheck(await fakeCodex(home, "listed"), "codex-cli 9.9.9", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, detail: "MultiCode profile enforced" });
     await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: "not available (codex-cli 0.1.0); update Codex to restore the read sandbox" });
+  });
+});
+
+async function fakeAgent(script: string): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "multicode-agent-version-"));
+  const executable = path.join(directory, "codex");
+  await writeFile(executable, `#!/bin/sh\n${script}\n`);
+  await chmod(executable, 0o755);
+  return executable;
+}
+
+describe.skipIf(process.platform === "win32")("startAgentVersionWarning", () => {
+  const recorder = () => {
+    const lines: string[] = [];
+    const events: SessionStatusEvent[] = [];
+    return { lines, events, report: { warn: (line: string) => lines.push(line), emit: (event: SessionStatusEvent) => events.push(event) } };
+  };
+
+  it("warns once, on stderr and as a status event, about an agent older than the minimum", async () => {
+    const executable = await fakeAgent("echo 'codex-cli 0.1.0'");
+    const { lines, events, report } = recorder();
+    await startAgentVersionWarning("codex", executable, report)();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Codex 0.1.0");
+    expect(lines[0]).toContain(executable);
+    expect(events).toEqual([{ kind: "agent-version", provider: "codex", version: "0.1.0", status: "older", message: expect.stringContaining("older than MultiCode supports") }]);
+  });
+
+  it("says nothing about a newer, unreadable or missing agent", async () => {
+    for (const executable of [await fakeAgent("echo 'codex-cli 99.0.0'"), await fakeAgent("echo garbage"), path.join(tmpdir(), "no-such-codex")]) {
+      const { lines, events, report } = recorder();
+      await startAgentVersionWarning("codex", executable, report)();
+      expect({ executable, lines, events }).toEqual({ executable, lines: [], events: [] });
+    }
+  });
+
+  it("gives up after the cap instead of holding up the room", async () => {
+    const executable = await fakeAgent("sleep 3; echo 'codex-cli 0.1.0'");
+    const { lines, events, report } = recorder();
+    const started = Date.now();
+    await startAgentVersionWarning("codex", executable, report, 50)();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(lines).toEqual([]);
+    expect(events).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("resolveExecutable", () => {
+  it("finds a bare command on PATH and keeps a path as given", async () => {
+    const executable = await fakeAgent("exit 0");
+    expect(await resolveExecutable("codex", { PATH: `/no/such/dir${path.delimiter}${path.dirname(executable)}` })).toBe(executable);
+    expect(await resolveExecutable(executable, { PATH: "" })).toBe(executable);
+    expect(await resolveExecutable("codex", { PATH: "/no/such/dir" })).toBe("codex");
   });
 });

@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type RoomServerMessage } from "@multicode/protocol";
+import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 
 /**
  * Test helper, not part of the package: a minimal host that admits every
@@ -9,7 +9,7 @@ import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, typ
 
 export const testRoomCode = "K7MNP-4XQ2R";
 
-export const testWelcome: RoomServerMessage = {
+export const testWelcome: Extract<RoomServerMessage, { type: "room.welcome" }> = {
   type: "room.welcome",
   roomId: "room-1",
   selfId: "self",
@@ -21,7 +21,8 @@ export const testWelcome: RoomServerMessage = {
   collabHistory: [],
 };
 
-export async function startTestHost(secret: string) {
+/** `welcome`: what each admitted connection is greeted with. */
+export async function startTestHost(secret: string, welcome: RoomServerMessage = testWelcome) {
   const host = new HostSession(sessionKey(secret, testRoomCode));
   const server = new WebSocketServer({ port: 0 });
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
@@ -29,6 +30,7 @@ export async function startTestHost(secret: string) {
   const paths: string[] = [];
   const sockets: WebSocket[] = [];
   const channels: HostChannel[] = [];
+  const hellos: SessionHello[] = [];
   server.on("connection", (socket, request) => {
     paths.push(request.url ?? "");
     sockets.push(socket);
@@ -39,14 +41,16 @@ export async function startTestHost(secret: string) {
       const bytes = new Uint8Array(data as Buffer);
       if (!channel) {
         try {
-          channel = host.acceptHello(challenge, bytes).channel;
+          const accepted = host.acceptHello(challenge, bytes);
+          channel = accepted.channel;
+          hellos.push(accepted.hello);
         } catch {
           socket.close(4001, "Invalid room key");
           return;
         }
         channels.push(channel);
         socket.send(host.accepted(channel));
-        socket.send(channel.seal(testWelcome));
+        socket.send(channel.seal(welcome));
         return;
       }
       received.push(roomClientMessageSchema.parse(channel.open(bytes)));
@@ -58,12 +62,14 @@ export async function startTestHost(secret: string) {
     received,
     paths,
     sockets,
-    /** Seal a message to the most recently admitted connection. */
-    sendToLatest(message: RoomServerMessage): void {
+    /** Each admitted connection's hello, in order. */
+    hellos,
+    /** Seal a message (any value, to test what a broken or hostile host may send) to the most recently admitted connection. */
+    sendToLatest(message: RoomServerMessage | Record<string, unknown>): void {
       const channel = channels.at(-1);
       const socket = sockets.at(-1);
       if (!channel || !socket) throw new Error("No admitted connection");
-      socket.send(channel.seal(message));
+      socket.send(channel.seal(message as RoomServerMessage));
     },
     /** Send a plaintext relay control (any text) to the latest connection, resolving once it is written. */
     sendText(text: string): Promise<void> {

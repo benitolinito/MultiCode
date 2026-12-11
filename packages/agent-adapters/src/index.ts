@@ -8,3 +8,5 @@ export { createAgentAdapter } from "./factory.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
 export type { AgentDiagnostic, AgentDiagnosticSink } from "./diagnostics.js";
 export { redactSecrets, stripAnsi } from "./redact.js";
+export { agentVersionContracts, checkAgentVersion, compareVersions, parseAgentVersion } from "./versions.js";
+export type { AgentVersionCheck, AgentVersionStatus } from "./versions.js";

@@ -82,6 +82,14 @@ describe("room session", () => {
     expect(participant.receive(host.broadcast({ type: "prompt.removed", promptId: "after" })).messages).toHaveLength(1);
   });
 
+  it("does not throw on a sealed frame whose message is null", () => {
+    const participant = new ParticipantSession(key, { name: "Finn" });
+    expect(participant.receive(sealFrame(key, { ch: "x", n: 0, m: null })).messages).toEqual([]);
+    const { channel } = handshake(new HostSession(key), participant);
+    // Passed on unchanged: RoomClient's message check drops it.
+    expect(participant.receive(channel.seal(null as never)).messages).toEqual([null]);
+  });
+
   it("refuses to seal before admission and tampered frames", () => {
     const participant = new ParticipantSession(key, { name: "Eve" });
     expect(() => participant.seal({ type: "agent.interrupt.request" })).toThrow(/not admitted/);

@@ -77,7 +77,7 @@ jobs:
   build:
     name: Test and package VSIX
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     outputs:
       extension-version: ${{ steps.extension-version.outputs.version }}
 
@@ -117,8 +117,22 @@ jobs:
       - name: Verify build does not change the lockfile
         run: git diff --exit-code -- package-lock.json
 
+      # The package script smoke-tests the bundles (scripts/smoke-vsix.mjs)
+      # against the files allowlist before vsce packs them.
       - name: Package extension
         run: npm run package -w multicode-vscode
+
+      # Puts the packed file list in the log.
+      - name: List packed files
+        working-directory: apps/vscode
+        run: npx vsce ls --no-dependencies
+
+      # `Run tests` ran the e2e package against the tsc output; this runs it
+      # against the CLI bundle that ships in the VSIX.
+      - name: E2E tests against the bundled CLI
+        env:
+          MULTICODE_E2E_CLI: apps/vscode/dist/multicode-cli.mjs
+        run: npx vitest run packages/e2e
 
       # Runs after packaging so the notes file can never be packed into the VSIX.
       # Fails the build if CHANGELOG.md has no section for this version.
@@ -138,6 +152,85 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  # Runs the bundles unpacked from the VSIX that release publishes, on the
+  # minimum supported Node (engines: >=22.5) and newer ones.
+  smoke:
+    name: Smoke-test VSIX (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22.5.0
+          - os: ubuntu-latest
+            node: lts/*
+          - os: ubuntu-latest
+            node: current
+          - os: macos-latest
+            node: 22
+
+    steps:
+      - name: Check out smoke script
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Download packaged VSIX
+        uses: actions/download-artifact@v8
+        with:
+          name: multicode-vscode-${{ github.run_number }}
+          path: artifact
+
+      - name: Unpack VSIX
+        run: mkdir vsix && unzip -q artifact/*.vsix -d vsix
+
+      - name: Smoke-test VSIX
+        run: node scripts/smoke-vsix.mjs vsix/extension
+
+  # A separate job rather than a continue-on-error matrix leg, so it can never
+  # block a release. Add it to release.needs once it has been green for a while.
+  smoke-windows:
+    name: Smoke-test VSIX (windows-latest, Node 22)
+    needs: build
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out smoke script
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download packaged VSIX
+        uses: actions/download-artifact@v8
+        with:
+          name: multicode-vscode-${{ github.run_number }}
+          path: artifact
+
+      # 7-Zip is preinstalled on Windows runners.
+      - name: Unpack VSIX
+        shell: bash
+        run: 7z x -ovsix artifact/*.vsix
+
+      - name: Smoke-test VSIX
+        run: node scripts/smoke-vsix.mjs vsix/extension
 
   # Linux runs the full suite in `build`. These legs skip the relay-worker
   # (wrangler) conformance suite, which is platform-independent.
@@ -203,7 +296,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, test-macos]
+    needs: [build, test-macos, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Never cancel a release part-way; a second release run waits for this one.

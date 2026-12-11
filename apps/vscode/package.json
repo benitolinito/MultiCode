@@ -360,7 +360,7 @@
     "build:webview": "node scripts/bundle.mjs --only webview",
     "bundle": "node scripts/bundle.mjs",
     "bundle:dev": "node scripts/bundle.mjs --dev",
-    "package": "npm run bundle && vsce package --no-dependencies",
+    "package": "npm run bundle && node ../../scripts/smoke-vsix.mjs . && vsce package --no-dependencies",
     "clean": "tsc -b --clean && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {

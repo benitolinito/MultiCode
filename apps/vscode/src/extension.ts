@@ -614,11 +614,10 @@ class MultiCodeController implements vscode.Disposable {
     void vscode.commands.executeCommand(`${MultiCodeChatView.viewType}.focus`);
   }
 
-  async doctor(): Promise<void> {
+  async doctor(provider: AgentProvider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex")): Promise<void> {
     const cwd = this.workspaceDirectory(false);
     this.output.clear();
     this.output.show(true);
-    const provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
     const { args: authArgs, credentials } = await this.signIn.doctorLaunch(provider);
     this.output.appendLine(`$ multicode doctor --agent ${provider}\n`);
     const command = this.cli.command();
@@ -744,12 +743,22 @@ class MultiCodeController implements vscode.Disposable {
       this.connectCollaborationWhenSafe();
     } else if (event.kind === "resume-failed" && this.mode === "host") {
       this.resumeFailure = event.reason;
+    } else if (event.kind === "agent-version" && this.mode === "host") {
+      void this.warnAgentVersion(event);
     } else if (event.kind === "joined" && this.mode === "join") {
       this.roomWorkspace ??= this.workspaceDirectory(false);
       this.roomWorkspaceReady = true;
       this.connectCollaborationWhenSafe();
       this.status.text = `$(people) MultiCode: ${this.roomCode?.slice(0, 11) ?? "joined"}`;
     }
+  }
+
+  /** The agent CLI is older than MultiCode supports: say so once per provider and version, with a way to see more. */
+  private async warnAgentVersion(event: Extract<SessionStatusEvent, { kind: "agent-version" }>): Promise<void> {
+    const key = `multicode.agentVersionWarned.${event.provider}`;
+    if (this.context.globalState.get<string>(key) === event.version) return;
+    await this.context.globalState.update(key, event.version);
+    if (await vscode.window.showWarningMessage(event.message, "Run doctor")) await this.doctor(event.provider);
   }
 
   private connectCollaborationWhenSafe(): void {

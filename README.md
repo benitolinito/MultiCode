@@ -266,8 +266,11 @@ The relay only forwards encrypted frames, so it is small and cheap to run. There
 ```bash
 npx wrangler login          # once; a free Cloudflare account, no card needed
 npm install
-npm run relay:deploy
+npm run relay:deploy -- --dry-run --relay-url wss://multicode-relay.<your-subdomain>.workers.dev   # every check, nothing uploaded
+npm run relay:deploy -- --relay-url wss://multicode-relay.<your-subdomain>.workers.dev
 ```
+
+`relay:deploy` is guarded. It refuses uncommitted changes to the relay's inputs (`apps/relay-worker`, `packages/protocol`, `package.json`, `package-lock.json`) and a commit that is not on `main`'s upstream (`--allow-unmerged` deploys a fork's branch anyway). It builds the relay packages and runs the relay tests (`--skip-tests`), then reads the live relay's `/health` and refuses a build that no longer accepts a pipe protocol the live relay accepts (`--allow-protocol-change`), and warns when the commit is older than the live one. The live relay defaults to the public one: pass `--relay-url` (or set `MULTICODE_RELAY_URL`) to compare against yours; on a first deploy, when there is nothing to read yet, it only warns. The deployed commit is recorded in the Worker's version message and on `/health` as `build`. A raw `npx wrangler deploy` in `apps/relay-worker` skips every check and leaves `build` off `/health`.
 
 Wrangler prints the relay's address, such as `https://multicode-relay.<your-subdomain>.workers.dev`. Use it as `wss://multicode-relay.<your-subdomain>.workers.dev`. To use your own domain, add a custom domain to the Worker in the Cloudflare dashboard.
 

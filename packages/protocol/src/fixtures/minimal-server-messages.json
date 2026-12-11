@@ -1,0 +1,385 @@
+{
+ "source": "The smallest message of every host message type and agent-event type that checkRoomServerMessage accepts: required fields only (server-messages.test.ts proves each one is required), arrays with one element and nullable fields with a value. The reducer safety tests feed these to the VS Code chat model and the terminal session model.",
+ "messages": [
+  {
+   "type": "room.welcome",
+   "roomId": "K7MNP-4XQ2R",
+   "selfId": "p1",
+   "participants": [
+    {
+     "id": "p1",
+     "name": "Ada",
+     "capabilities": [],
+     "host": false
+    }
+   ],
+   "activePrompt": {
+    "promptId": "q1",
+    "participantName": "Ada",
+    "text": "fix it"
+   },
+   "queue": [
+    {
+     "promptId": "q1",
+     "participantName": "Ada",
+     "text": "fix it"
+    }
+   ],
+   "latestDiff": {
+    "revision": "t1:1",
+    "text": "diff --git a/a b/a\n+x\n"
+   },
+   "latestCheckpoint": {},
+   "collabHistory": [
+    {
+     "id": "e1",
+     "kind": "agent.preview",
+     "payload": "e30"
+    }
+   ]
+  },
+  {
+   "type": "room.history",
+   "epoch": "e",
+   "entries": [],
+   "done": true
+  },
+  {
+   "type": "room.usage",
+   "usage": [
+    {
+     "name": "Ada",
+     "prompts": 1,
+     "tokens": 10
+    }
+   ]
+  },
+  {
+   "type": "participant.joined",
+   "participant": {
+    "id": "p1",
+    "name": "Ada",
+    "capabilities": [],
+    "host": false
+   }
+  },
+  {
+   "type": "participant.left",
+   "participantId": "p1"
+  },
+  {
+   "type": "participant.capabilities",
+   "participantId": "p1",
+   "capabilities": [
+    "prompter"
+   ]
+  },
+  {
+   "type": "participant.syncing",
+   "participantId": "p1"
+  },
+  {
+   "type": "participant.synced",
+   "participantId": "p1"
+  },
+  {
+   "type": "prompt.queued",
+   "prompt": {
+    "promptId": "q1",
+    "participantName": "Ada",
+    "text": "fix it"
+   }
+  },
+  {
+   "type": "prompt.updated",
+   "prompt": {
+    "promptId": "q1",
+    "participantName": "Ada",
+    "text": "fix it"
+   }
+  },
+  {
+   "type": "prompt.steered",
+   "prompt": {
+    "promptId": "q1",
+    "participantName": "Ada",
+    "text": "fix it"
+   }
+  },
+  {
+   "type": "prompt.started",
+   "prompt": {
+    "promptId": "q1",
+    "participantName": "Ada",
+    "text": "fix it"
+   }
+  },
+  {
+   "type": "prompt.removed",
+   "promptId": "q1"
+  },
+  {
+   "type": "agent.config",
+   "config": {
+    "provider": "codex",
+    "displayName": "Codex",
+    "models": [
+     {
+      "supportedReasoningEfforts": [
+       {}
+      ]
+     }
+    ],
+    "capabilities": {}
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.started"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "turn.started",
+    "turnId": "t1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.message.delta",
+    "text": "hi"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.message.completed",
+    "text": "hi"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.reasoning.delta",
+    "text": "hm"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.reasoning.completed",
+    "text": "hm"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.started",
+    "itemId": "c1",
+    "command": "ls"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.output",
+    "itemId": "c1",
+    "text": "out"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.exited",
+    "itemId": "c1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.started",
+    "itemId": "u1",
+    "displayName": "Read",
+    "summary": "a.ts"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.output",
+    "itemId": "u1",
+    "text": "out"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.completed",
+    "itemId": "u1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "turn.usage",
+    "turnId": "t1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "context.usage"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "plan.updated",
+    "items": [
+     {}
+    ]
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "approval.requested",
+    "requestId": 1,
+    "details": {}
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "approval.resolved"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.requested",
+    "requestId": "r1",
+    "questions": [
+     {
+      "id": "q",
+      "question": "Which?",
+      "options": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.answered",
+    "answers": {}
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.cancelled"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.error"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.exited"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "workspace.undoable"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "workspace.action.applied",
+    "actorName": "Ada",
+    "paths": [
+     "a.ts"
+    ],
+    "skipped": [
+     "b.ts"
+    ]
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "turn.completed",
+    "turnId": "t1"
+   }
+  },
+  {
+   "type": "agent.interrupt.requested"
+  },
+  {
+   "type": "workspace.diff",
+   "diff": {
+    "revision": "t1:1",
+    "text": "diff --git a/a b/a\n+x\n"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.available",
+   "checkpoint": {
+    "sequence": 1,
+    "baseCommit": "b",
+    "commit": "c",
+    "ref": "r",
+    "bundleBytes": 0,
+    "bundleHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chunkCount": 1,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.start",
+   "checkpoint": {
+    "sequence": 1,
+    "baseCommit": "b",
+    "commit": "c",
+    "ref": "r",
+    "bundleBytes": 0,
+    "bundleHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chunkCount": 1,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.chunk",
+   "chunk": {
+    "sequence": 1,
+    "index": 0,
+    "data": "AAAA"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.complete"
+  },
+  {
+   "type": "collab.event",
+   "event": {
+    "id": "e1",
+    "kind": "agent.preview",
+    "payload": "e30"
+   }
+  },
+  {
+   "type": "room.error",
+   "message": "Room error"
+  }
+ ]
+}
