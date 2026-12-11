@@ -1,0 +1,58 @@
+{
+  "source": "Approval events as hosts from wave 15 on send them: approval.requested carries the typed `request` next to `details`, and resolutions and answers carry `actorName`. The Claude events follow ClaudeAgentAdapter.canUseTool, the Codex ones normalizeCodexMessage (workspace /work). `previous` is how the client before `request` (c50fdad's approvalView) renders each request from `details` alone; compat.test.ts checks that reading still holds.",
+  "messages": [
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": "toolu_bash", "approvalKind": "claude.tool.Bash",
+        "details": { "toolName": "Bash", "displayName": "Shell command", "title": "Allow Claude to use Shell command?", "input": { "command": "npm test", "description": "Run the tests" }, "summary": "npm test", "suggestions": [] },
+        "request": { "kind": "command", "title": "Allow Claude to use Shell command?", "toolName": "Bash", "command": "npm test" }
+      } },
+      "previous": { "kind": "command", "heading": "Run this command?", "title": "Allow Claude to use Shell command?", "command": "npm test", "toolName": "Bash" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": "toolu_write", "approvalKind": "claude.tool.Write",
+        "details": { "toolName": "Write", "displayName": "Write file", "title": "Allow Claude to use Write file?", "input": { "file_path": "/work/src/new.ts" }, "summary": "Write file: /work/src/new.ts", "suggestions": [] },
+        "request": { "kind": "file-change", "title": "Allow Claude to use Write file?", "toolName": "Write", "files": [{ "path": "src/new.ts", "change": "create", "content": "export const x = 1;\n" }] }
+      } },
+      "previous": { "kind": "file-change", "heading": "Allow Claude to use Write file?", "title": "Allow Claude to use Write file?", "summary": "Write file: /work/src/new.ts", "toolName": "Write" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": "toolu_edit", "approvalKind": "claude.tool.Edit",
+        "details": { "toolName": "Edit", "displayName": "Edit file", "title": "Allow Claude to use Edit file?", "input": { "file_path": "/work/src/a.ts" }, "summary": "Edit file: /work/src/a.ts", "suggestions": [] },
+        "request": { "kind": "file-change", "title": "Allow Claude to use Edit file?", "toolName": "Edit", "files": [{ "path": "src/a.ts", "change": "edit", "edits": [{ "oldText": "a", "newText": "b" }] }] }
+      } },
+      "previous": { "kind": "file-change", "heading": "Allow Claude to use Edit file?", "title": "Allow Claude to use Edit file?", "summary": "Edit file: /work/src/a.ts", "toolName": "Edit" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": "toolu_plan", "approvalKind": "claude.tool.ExitPlanMode",
+        "details": { "toolName": "ExitPlanMode", "displayName": "Plan approval", "title": "Allow Claude to use Plan approval?", "input": { "plan": "1. do it" }, "summary": "Plan approval", "suggestions": [] },
+        "request": { "kind": "plan", "title": "Allow Claude to use Plan approval?", "toolName": "ExitPlanMode", "plan": "1. do it", "options": [
+          { "id": "accept", "decision": "accept", "label": "Approve plan" }, { "id": "decline", "decision": "decline", "label": "Keep planning" }, { "id": "cancel", "decision": "cancel", "label": "Stop turn" }
+        ] }
+      } },
+      "previous": { "kind": "plan", "heading": "Approve this plan?", "title": "Allow Claude to use Plan approval?", "summary": "Plan approval", "toolName": "ExitPlanMode", "plan": "1. do it" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": 7, "approvalKind": "item/commandExecution/requestApproval",
+        "details": { "threadId": "t", "turnId": "u", "itemId": "cmd_1", "command": ["git", "push", "--force"], "cwd": "/work", "reason": "Writes outside the workspace" },
+        "request": { "kind": "command", "title": "Allow Codex to run a command?", "command": "git push --force", "cwd": "/work", "reason": "Writes outside the workspace" }
+      } },
+      "previous": { "kind": "command", "heading": "Run this command?", "command": "git push --force", "cwd": "/work", "reason": "Writes outside the workspace" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": 8, "approvalKind": "item/fileChange/requestApproval",
+        "details": { "threadId": "t", "turnId": "u", "itemId": "fc_1", "reason": "needs write", "grantRoot": null, "title": "Allow Codex to change files?", "summary": "Edit file: src/a.ts", "paths": ["/work/src/a.ts"] },
+        "request": { "kind": "file-change", "title": "Allow Codex to change files?", "files": [{ "path": "src/a.ts", "change": "patch", "operation": "update", "diff": "@@ -1 +1 @@\n-a\n+b\n" }], "reason": "needs write" }
+      } },
+      "previous": { "kind": "file-change", "heading": "Allow Codex to change files?", "title": "Allow Codex to change files?", "summary": "Edit file: src/a.ts", "reason": "needs write" }
+    },
+    { "message": { "type": "agent.event", "event": { "type": "approval.resolved", "requestId": 7, "decision": "accept", "actorName": "Ana" } } },
+    { "message": { "type": "agent.event", "event": { "type": "input.answered", "requestId": "r1", "answers": { "Which?": ["A"] }, "actorName": "Ana" } } },
+    { "message": { "type": "agent.event", "event": { "type": "input.cancelled", "requestId": "r2", "actorName": "Ana" } } }
+  ]
+}

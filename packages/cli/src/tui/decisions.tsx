@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
-import type { AgentQuestion } from "@multicode/protocol";
+import { fileLine, type AgentQuestion, type ApprovalFileView } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import type { PendingApproval, PendingQuestion } from "../session-model.js";
 import { outputPreview } from "./text.js";
@@ -8,14 +8,29 @@ import { outputPreview } from "./text.js";
 /** Lines of a pending command shown before the rest is summarized. */
 const maxCommandLines = 20;
 
+/** Lines of each file's content shown before the rest is counted. */
+const maxFileLines = 12;
+
 /** The session's padding, the box's border and padding, and the indent around the command. */
 const approvalCommandInset = 8;
 
+/** What a file change writes, as text lines: content, an edit's old and new text, a cell, or the patch. Unknown changes: none. */
+function fileBody(file: ApprovalFileView): string {
+  if (file.change === "create" || file.change === "overwrite") return file.content;
+  if (file.change === "edit") return file.edits.map((edit) => [...edit.oldText.split("\n").map((line) => `- ${line}`), ...edit.newText.split("\n").map((line) => `+ ${line}`)].join("\n")).join("\n");
+  if (file.change === "notebook-cell") return file.source ?? "";
+  return file.change === "patch" ? file.diff : "";
+}
+
+/** `diff`: the lines are old/new or patch lines, so a leading "+" or "-" is colored (never a file's own content). */
+export interface FileDisplay { heading: string; lines: string[]; hidden: number; diff: boolean }
+
 /**
- * The command as it is shown in a box `width` columns wide, wrapped and cut at 20 lines, and what isn't shown: lines past the cut,
- * and bytes the host left out. `partial` means the user can't see all of the request, so allowing it takes two steps.
+ * The command as it is shown in a box `width` columns wide, wrapped and cut at 20 lines, each file's first 12 lines, and what
+ * isn't shown: lines past the cuts, and bytes the host left out. `partial` means the user can't see all of the request, so
+ * allowing it takes two steps.
  */
-export function approvalDisplay(approval: PendingApproval, width: number): { lines: string[]; hiddenLines: number; partial: boolean; hidden?: string } {
+export function approvalDisplay(approval: PendingApproval, width: number): { lines: string[]; files: FileDisplay[]; hiddenLines: number; partial: boolean; hidden?: string } {
   const columns = Math.max(10, width - approvalCommandInset);
   const all = (approval.command ?? "").split("\n").flatMap((line) => {
     const characters = Array.from(line);
@@ -25,19 +40,22 @@ export function approvalDisplay(approval: PendingApproval, width: number): { lin
     return chunks;
   });
   const lines = approval.command ? all.slice(0, maxCommandLines) : [];
-  const hiddenLines = approval.command ? all.length - lines.length : 0;
+  const files = (approval.files ?? []).map((file) => ({ heading: fileLine(file), ...outputPreview(fileBody(file), false, maxFileLines), diff: file.change === "edit" || file.change === "patch" }));
+  const hiddenLines = (approval.command ? all.length - lines.length : 0) + files.reduce((total, file) => total + file.hidden, 0);
   const parts = [
     ...(hiddenLines ? [`${hiddenLines} more ${hiddenLines === 1 ? "line" : "lines"}`] : []),
     ...(approval.truncated ? [approval.omittedBytes ? `≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB` : "part of the request"] : []),
   ];
-  return { lines, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
+  return { lines, files, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
 export function approvalOptions(approval: PendingApproval, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
+  // The agent's own labels when its request names them; a partial accept always says what it skips.
+  const label = (decision: "accept" | "decline" | "cancel", fallback: string) => approval.options?.find((option) => option.decision === decision)?.label ?? fallback;
   return [
-    { label: partial ? (approval.isPlan ? "Approve the plan without seeing all" : "Allow without seeing all") : approval.isPlan ? "Approve the plan" : "Allow", decision: "accept" },
-    { label: approval.isPlan ? "Keep planning" : "Deny", decision: "decline" },
-    { label: "Deny and stop the turn", decision: "cancel" },
+    { label: partial ? (approval.isPlan ? "Approve the plan without seeing all" : "Allow without seeing all") : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
+    { label: label("decline", approval.isPlan ? "Keep planning" : "Deny"), decision: "decline" },
+    { label: label("cancel", "Deny and stop the turn"), decision: "cancel" },
   ];
 }
 
@@ -53,6 +71,13 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {approval.summary ? <Text>  {approval.summary}</Text> : null}
       {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
       {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
+      {shown.files.map((file, index) => (
+        <Box key={index} flexDirection="column">
+          <Text>  {file.heading}</Text>
+          {file.lines.map((line, row) => <Text key={row} {...(!file.diff ? {} : line.startsWith("+") ? { color: "green" as const } : line.startsWith("-") ? { color: "red" as const } : {})}>    {line}</Text>)}
+          {file.hidden ? <Text dimColor>    … {file.hidden} more {file.hidden === 1 ? "line" : "lines"}</Text> : null}
+        </Box>
+      ))}
       {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"))}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
       <Box flexDirection="column" marginTop={1}>
         {actionable

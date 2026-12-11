@@ -1,32 +1,71 @@
 // The one reading of an approval every client shows, and the one rule for which decisions are open. Pure (room-reducer
 // re-exports it). `details` is unvalidated, so every field is checked; digests are over the raw event, not this view.
-import type { AgentEvent } from "./index.js";
+import type { AgentEvent, ApprovalDecision, ApprovalFileChange, ApprovalOption } from "./index.js";
 
 export type ApprovalKind = "command" | "file-change" | "plan" | "permissions" | "network" | "tool";
+const approvalKinds: readonly string[] = ["command", "file-change", "plan", "permissions", "network", "tool"] satisfies ApprovalKind[];
+/** A file change as clients show it; a `change` this version doesn't know becomes "unknown" and shows its path only. */
+export type ApprovalFileView = ApprovalFileChange | { path: string; change: "unknown" };
 export interface ApprovalView {
   requestId: string | number; approvalKind: string; kind: ApprovalKind; isPlan: boolean; truncated: boolean;
   omittedBytes?: number; // roughly how much of a truncated request was left out
   heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
+  files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; // from the typed `request` only
+  actorName?: string; // who decided, once settled (clients set it from approvalOutcome)
 }
 
 const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
+const raw = (value: unknown): string | undefined => typeof value === "string" ? value : undefined; // content keeps its whitespace
+const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 /** A word the shell reads as itself is left alone; anything else is quoted, so argument boundaries show. */
 const shellWord = (part: unknown): string => {
   const word = typeof part === "string" ? part : JSON.stringify(part) ?? String(part); // never drop a part
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
 };
+/** A command Codex sent as an argument array (the legacy form), as one line a person can read. */
+export const shellCommand = (parts: unknown[]): string => parts.map(shellWord).join(" ");
+
+/** One file of a typed request, checked field by field; a known change with a malformed body shows its path only. */
+function fileView(value: unknown): ApprovalFileView[] {
+  const file = record(value), path = text(file?.path), change = raw(file?.change);
+  if (!file || !path) return [];
+  const content = raw(file.content), source = raw(file.source), diff = raw(file.diff), cellId = text(file.cellId), movePath = text(file.movePath);
+  if ((change === "create" || change === "overwrite") && content !== undefined) return [{ path, change, content }];
+  if (change === "edit") {
+    const edits = list(file.edits).flatMap((item) => { const edit = record(item), oldText = raw(edit?.oldText), newText = raw(edit?.newText); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(edit?.replaceAll === true ? { replaceAll: true } : {}) }]; });
+    if (edits.length) return [{ path, change, edits }];
+  }
+  if (change === "notebook-cell" && (file.editMode === "replace" || file.editMode === "insert" || file.editMode === "delete")) return [{ path, change, editMode: file.editMode, ...(cellId ? { cellId } : {}), ...(source !== undefined ? { source } : {}) }];
+  if (change === "patch" && (file.operation === "add" || file.operation === "delete" || file.operation === "update") && diff !== undefined) return [{ path, change, operation: file.operation, diff, ...(movePath ? { movePath } : {}) }];
+  return [{ path, change: "unknown" }];
+}
+
+const decisions: readonly string[] = ["accept", "decline", "cancel"] satisfies ApprovalDecision[];
+function optionView(value: unknown): ApprovalOption[] {
+  const option = record(value), id = text(option?.id), label = text(option?.label), description = text(option?.description);
+  return option && id && label && decisions.includes(option.decision as string) ? [{ id, decision: option.decision as ApprovalDecision, label, ...(description ? { description } : {}) }] : [];
+}
 
 export function approvalView(event: Extract<AgentEvent, { type: "approval.requested" }>, agentName = "The agent"): ApprovalView {
-  const details: Record<string, unknown> = event.details && typeof event.details === "object" ? event.details : {};
-  const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
-  const toolName = text(details.toolName), title = text(details.title), cwd = text(details.cwd);
-  const command = text(Array.isArray(details.command) ? details.command.map(shellWord).join(" ") : details.command) ?? (toolName === "Bash" ? text(input?.command) : undefined);
-  const isPlan = toolName === "ExitPlanMode", plan = isPlan ? text(input?.plan) : undefined;
+  const details: Record<string, unknown> = record(event.details) ?? {};
+  const input = record(details.input);
+  // A typed request of a kind this version knows wins; anything else falls back to the free-form details.
+  const request = record((event as { request?: unknown }).request);
+  const typed = request && approvalKinds.includes(request.kind as string) ? request : undefined;
+  const toolName = text(typed?.toolName) ?? text(details.toolName), title = text(typed?.title) ?? text(details.title), cwd = text(typed?.cwd) ?? text(details.cwd);
+  const command = typed ? text(typed.command)
+    : text(Array.isArray(details.command) ? shellCommand(details.command) : details.command) ?? (toolName === "Bash" ? text(input?.command) : undefined);
+  const isPlan = typed ? typed.kind === "plan" : toolName === "ExitPlanMode";
+  const plan = isPlan ? text(typed ? typed.plan : input?.plan) : undefined;
   const heading = isPlan ? "Approve this plan?" : command ? "Run this command?" : title ?? `${agentName} wants to continue`;
-  const summary = command ? undefined : text(details.summary), reason = text(details.reason) ?? text(details.description);
+  const permissions = typed ? list(typed.permissions).flatMap((line) => text(line) ?? []) : [];
+  const summary = command ? undefined : text(details.summary) ?? (permissions.length ? permissions.join("; ") : undefined);
+  const reason = text(typed?.reason) ?? text(details.reason) ?? text(details.description);
+  const files = typed ? list(typed.files).flatMap(fileView) : [], options = typed ? list(typed.options).flatMap(optionView) : [];
   const approvalKind = typeof event.approvalKind === "string" ? event.approvalKind : "";
-  const kind: ApprovalKind = isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
+  const kind: ApprovalKind = typed ? typed.kind as ApprovalKind : isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
     : approvalKind.includes("fileChange") || ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName ?? "") ? "file-change"
     : approvalKind.includes("permissions") ? "permissions" : "tool";
   // The host marks a request it had to cut on the event itself; `details.truncated` is the older, adapter-set form.
@@ -36,19 +75,28 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
     requestId: event.requestId, approvalKind, kind, heading, isPlan, truncated, ...(omittedBytes ? { omittedBytes } : {}),
     ...(title ? { title } : {}), ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(reason ? { reason } : {}),
     ...(summary && summary !== heading ? { summary } : {}), ...(toolName ? { toolName } : {}), ...(plan ? { plan } : {}),
+    ...(typed && (files.length || Array.isArray(typed.files)) ? { files } : {}), ...(permissions.length ? { permissions } : {}), ...(options.length ? { options } : {}),
   };
 }
 
 /** How a resolved approval ended. A withdrawn request was never decided: it expired with its turn. */
-export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string } {
-  const reason = text(event.reason);
-  return event.decision !== "cancel" ? { outcome: event.decision === "accept" ? "approved" : "denied" } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}) };
+export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string; actorName?: string } {
+  const reason = text(event.reason), actorName = event.withdrawn ? undefined : text(event.actorName), actor = actorName ? { actorName } : {};
+  return event.decision !== "cancel" ? { outcome: event.decision === "accept" ? "approved" : "denied", ...actor } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}), ...actor };
 }
 
-/** The request as multi-line text: the title, then the command (or summary), working directory and reason. */
+/** The request as multi-line text: the title, then the command (or summary), working directory, reason and files. */
 export function approvalText(view: ApprovalView): string {
-  const lines = [view.title, view.command ? `Command: ${view.command}` : view.summary, view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason];
+  const files = (view.files ?? []).map(fileLine);
+  const lines = [view.title, view.command ? `Command: ${view.command}` : view.summary, view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason, ...files];
   return (lines.some(Boolean) ? lines : [view.approvalKind]).filter(Boolean).join("\n");
+}
+
+/** "Edit: src/a.ts", "Delete: old.ts", "Edit: a.ts → b.ts": what a file change does, in one line. */
+export function fileLine(file: ApprovalFileView): string {
+  const verb = file.change === "patch" ? ({ add: "Create", delete: "Delete", update: "Edit" } as const)[file.operation]
+    : ({ create: "Create", overwrite: "Overwrite", edit: "Edit", "notebook-cell": "Edit notebook", unknown: "Change" } as const)[file.change];
+  return `${verb}: ${file.path}${file.change === "patch" && file.movePath ? ` → ${file.movePath}` : ""}`;
 }
 
 /** An approval (`a:`) or question (`i:`) by request ID, for agent events and the client messages answering them. */

@@ -46,6 +46,9 @@ export function printAgentEvent(event: AgentEvent): void {
   writeAgentEvent(sanitizeTerminalValue(event));
 }
 
+/** " by Ana" for a decision a person made (already sanitized); nothing for a withdrawn one or one from an older host. */
+const byActor = (event: { actorName?: string; withdrawn?: true }): string => event.actorName && !event.withdrawn ? ` by ${event.actorName}` : "";
+
 /** Prints an agent event whose text has already been sanitized for the terminal. */
 function writeAgentEvent(event: AgentEvent): void {
   switch (event.type) {
@@ -98,7 +101,7 @@ function writeAgentEvent(event: AgentEvent): void {
       break;
     case "approval.resolved":
       if (event.withdrawn) console.error(`\n${err.warning(`${err.label("Approval withdrawn")} ${err.muted(`(request ${event.requestId} withdrawn: ${event.reason ?? "no longer needed"})`)}`)}`);
-      else console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision})`)}`)}`);
+      else console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision}${byActor(event)})`)}`)}`);
       break;
     case "input.requested":
       console.error(`\n${err.warning(`${err.label("Input required on the host")} ${err.muted(`(request ${event.requestId})`)}`)}`);
@@ -106,10 +109,10 @@ function writeAgentEvent(event: AgentEvent): void {
       console.error(err.muted(`  Resolve with /answer ${event.requestId} {"${event.questions[0]?.id ?? "question"}":"answer"}, or /answer ${event.requestId} cancel.`));
       break;
     case "input.answered":
-      console.error(`\n${err.success(`${err.label("Input answered")} ${err.muted(`(request ${event.requestId})`)}`)}`);
+      console.error(`\n${err.success(`${err.label("Input answered")} ${err.muted(`(request ${event.requestId}${byActor(event)})`)}`)}`);
       break;
     case "input.cancelled":
-      console.error(`\n${err.warning(`${err.label("Input cancelled")} ${err.muted(`(request ${event.requestId}${event.withdrawn ? ` withdrawn: ${event.reason ?? "no longer needed"}` : ""})`)}`)}`);
+      console.error(`\n${err.warning(`${err.label("Input cancelled")} ${err.muted(`(request ${event.requestId}${event.withdrawn ? ` withdrawn: ${event.reason ?? "no longer needed"}` : byActor(event)})`)}`)}`);
       break;
     case "agent.error":
       console.error(`\n${err.error(`${err.label(activeAgentDisplayName)} ${event.message}`)}`);

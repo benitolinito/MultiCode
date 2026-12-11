@@ -15,8 +15,10 @@ import type {
   AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
+  ApprovalRequest,
+  ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, planItemStatus, productVersion } from "@multicode/protocol";
+import { agentStatus, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
@@ -291,6 +293,8 @@ export interface CodexFileChange {
   path: string;
   kind: "add" | "delete" | "update";
   movePath?: string;
+  /** The change itself, for the approval; steps never carry it. */
+  diff?: string;
 }
 
 /**
@@ -314,8 +318,8 @@ export function createCodexNormalizationState(cwd?: string): CodexNormalizationS
   return { fileChanges: new Map(), startedFileSteps: new Map(), ...(cwd ? { cwd } : {}) };
 }
 
-/** File-change items remembered at once; older ones are forgotten first. */
-const rememberedFileChanges = 200;
+/** File-change items remembered at once (they carry diffs); older ones are forgotten first, and all at turn/completed. */
+const rememberedFileChanges = 64;
 /** Above this many files a patch shows as one step, so it cannot flood the timeline. */
 const maxFileSteps = 10;
 const fileStepNames = { add: "Write file", delete: "Delete file", update: "Edit file" } as const;
@@ -328,8 +332,8 @@ function parseChanges(raw: unknown): CodexFileChange[] {
     if (!filePath) return [];
     const kind = object(change?.kind) as Loose<Extract<PatchChangeKind, { type: "update" }>> | undefined;
     const type = string(kind?.type) ?? string(change?.kind);
-    const movePath = string(kind?.move_path);
-    return [{ path: filePath, kind: type === "add" || type === "delete" ? type : "update", ...(movePath ? { movePath } : {}) }];
+    const movePath = string(kind?.move_path), diff = string(change?.diff);
+    return [{ path: filePath, kind: type === "add" || type === "delete" ? type : "update", ...(movePath ? { movePath } : {}), ...(diff !== undefined ? { diff } : {}) }];
   });
 }
 
@@ -409,6 +413,50 @@ function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | und
     summary: summaries.slice(0, 5).join("; ") + (summaries.length > 5 ? "; …" : ""),
     paths: changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]),
   };
+}
+
+/** One line per extra permission a permissions request asks for. */
+function permissionLines(permissions: JsonObject | undefined): string[] {
+  const lines: string[] = [];
+  if (object(permissions?.network)?.enabled === true) lines.push("Network access");
+  const fileSystem = object(permissions?.fileSystem);
+  for (const access of ["read", "write"] as const) {
+    for (const entry of Array.isArray(fileSystem?.[access]) ? fileSystem[access] : []) if (string(entry)) lines.push(`${access === "read" ? "Read" : "Write"}: ${string(entry)}`);
+  }
+  for (const raw of Array.isArray(fileSystem?.entries) ? fileSystem.entries : []) {
+    const entry = object(raw), where = object(entry?.path);
+    const target = string(where?.path) ?? string(where?.pattern) ?? string(object(where?.value)?.kind) ?? JSON.stringify(where?.value ?? where ?? null);
+    lines.push(`${string(entry?.access) ?? "access"}: ${target}`);
+  }
+  return lines;
+}
+
+/**
+ * The typed request a Codex approval shows the room (see ApprovalRequest), from its params and the patch cache. Pure;
+ * undefined for an approval method this version does not know, which clients show from `details`.
+ */
+export function codexApprovalRequest(method: string, params: JsonObject, fileChanges: Map<string, CodexFileChange[]>, cwd?: string): ApprovalRequest | undefined {
+  const reason = string(params.reason)?.trim() || undefined, at = string(params.cwd);
+  if (method === "item/commandExecution/requestApproval" satisfies ServerRequest["method"]) {
+    const network = object(params.networkApprovalContext);
+    const command = Array.isArray(params.command) ? shellCommand(params.command) : string(params.command);
+    const title = params.kind === "writeStdin" ? "Send input to a running command" : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
+    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}) };
+  }
+  if (method === "item/fileChange/requestApproval" satisfies ServerRequest["method"]) {
+    const changes = fileChanges.get(string(params.itemId) ?? "");
+    const grantRoot = string(params.grantRoot);
+    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined].filter(Boolean).join("\n");
+    return {
+      kind: "file-change", title: changes?.length ? "Allow Codex to change files?" : "Codex wants to change files",
+      files: (changes ?? []).map((change) => ({ path: shownPath(change.path, cwd), change: "patch", operation: change.kind, diff: change.diff ?? "", ...(change.movePath ? { movePath: shownPath(change.movePath, cwd) } : {}) })),
+      ...(why ? { reason: why } : {}),
+    };
+  }
+  if (method === "item/permissions/requestApproval" satisfies ServerRequest["method"]) {
+    return { kind: "permissions", title: "Allow Codex more access?", permissions: permissionLines(object(params.permissions)), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}) };
+  }
+  return undefined;
 }
 
 function durationField(value: unknown): { durationMs?: number } {
@@ -528,6 +576,8 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
     const reported = state.erroredTurns?.delete(turnId) === true;
     const failure = status === "failed" && !reported ? string(object(turn?.error)?.message) : undefined;
     if (state.statusShown) state.statusShown = undefined;
+    // Every patch of the turn has completed; its diffs are no longer needed.
+    state.fileChanges.clear(); state.startedFileSteps.clear();
     return [
       ...(failure ? [{ type: "agent.error" as const, message: failure }] : []),
       { type: "turn.completed", threadId: string(p.threadId) ?? "", turnId, ...(status ? { status } : {}) },
@@ -679,11 +729,13 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
     // Codex names no file in a file-change approval; the files come from the item it belongs to.
     // The raw params stay for older parsers. An unknown item adds nothing.
     const changes = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"] ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    const typed = codexApprovalRequest(request, params, state.fileChanges, state.cwd);
     return [{
       type: "approval.requested",
       requestId: message.id,
       approvalKind: request,
       details: changes?.length ? { ...params, ...fileChangeApprovalDetails(changes, state.cwd) } : params,
+      ...(typed ? { request: typed } : {}),
     }];
   }
 
@@ -1314,15 +1366,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.activeTurnId = undefined;
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const approval = this.pendingApprovals.get(requestId);
     if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
+    // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
-    this.eventQueue.push({ type: "approval.resolved", requestId, decision });
+    this.eventQueue.push({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
-  async resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> {
+  async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
     const pending = this.pendingInputs.get(requestId);
     if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
     const reply: ToolRequestUserInputResponse["answers"] = {};
@@ -1333,7 +1386,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     this.write({ id: pending.rpcId, result: { answers: reply } satisfies ToolRequestUserInputResponse });
     this.pendingInputs.delete(requestId);
-    this.eventQueue.push(answers ? { type: "input.answered", requestId, answers } : { type: "input.cancelled", requestId, reason: "Skipped" });
+    const actor = options?.actorName ? { actorName: options.actorName } : {};
+    this.eventQueue.push(answers ? { type: "input.answered", requestId, answers, ...actor } : { type: "input.cancelled", requestId, reason: "Skipped", ...actor });
   }
 
   events(): AsyncIterable<AgentEvent> {

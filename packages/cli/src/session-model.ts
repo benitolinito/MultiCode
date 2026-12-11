@@ -11,6 +11,8 @@ import {
   type AgentPlanItem,
   type AgentStatusEvent,
   type AgentQuestion,
+  type ApprovalFileView,
+  type ApprovalOption,
   type ParticipantUsage,
   type QueuedPrompt,
   type RoomParticipant,
@@ -50,7 +52,11 @@ export type Connection = "starting" | "connected" | "reconnecting" | "ended";
 
 export interface RunningTool { itemId: string; name: string; detail: string; startedAt: number; output: string }
 /** `truncated`: part of the request was too large to send, roughly `omittedBytes` of it; allowing it needs a second confirm. */
-export interface PendingApproval { requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean; truncated?: true; omittedBytes?: number }
+export interface PendingApproval {
+  requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean; truncated?: true; omittedBytes?: number;
+  /** From the typed request: the files and their content, and the agent's own button labels. */
+  files?: ApprovalFileView[]; options?: ApprovalOption[];
+}
 export interface PendingQuestion { requestId: string; questions: AgentQuestion[] }
 
 export interface SessionState {
@@ -314,14 +320,14 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     case "tool.completed":
       return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
     case "approval.requested": {
-      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
+      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, permissions: _permissions, actorName: _actorName, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
       const approval: PendingApproval = { ...view, title: heading, ...(truncated ? { truncated: true as const, ...(omittedBytes ? { omittedBytes } : {}) } : {}) };
       return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
     }
     case "approval.resolved": {
       const approval = state.approvals.find((item) => item.requestId === event.requestId);
-      const { outcome, reason } = approvalOutcome(event);
-      const text = outcome === "expired" ? `${approvalSubject(approval)} · ${reason ?? "Withdrawn"}` : approvalSubject(approval);
+      const { outcome, reason, actorName } = approvalOutcome(event);
+      const text = outcome === "expired" ? `${approvalSubject(approval)} · ${reason ?? "Withdrawn"}` : `${approvalSubject(approval)}${byActor(actorName)}`;
       return append({ ...state, approvals: state.approvals.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome, text });
     }
     case "input.requested":
@@ -332,11 +338,11 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
         const answer = event.answers[question.id];
         return `${question.header || question.question}: ${Array.isArray(answer) ? answer.join(", ") : answer ?? "—"}`;
       }).join(" · ") || "Question answered";
-      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "answered", text });
+      return append({ ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) }, { kind: "decision", outcome: "answered", text: `${text}${byActor(event.actorName)}` });
     }
     case "input.cancelled": {
       const rest = { ...state, questions: state.questions.filter((item) => item.requestId !== event.requestId) };
-      if (!event.withdrawn) return append(rest, { kind: "decision", outcome: "skipped", text: event.reason ?? "Question skipped" });
+      if (!event.withdrawn) return append(rest, { kind: "decision", outcome: "skipped", text: `${event.reason ?? "Question skipped"}${byActor(event.actorName)}` });
       return append(rest, { kind: "decision", outcome: "expired", text: `${questionSubject(state.questions.find((item) => item.requestId === event.requestId))} · ${event.reason?.trim() || "Withdrawn"}` });
     }
     case "agent.error":
@@ -371,6 +377,8 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
   }
 }
 
+/** " · Ana" after a decision someone made; hosts before decision attribution name nobody. */
+const byActor = (actorName: string | undefined): string => actorName?.trim() ? ` · ${actorName.trim()}` : "";
 const approvalSubject = (approval: PendingApproval | undefined): string => approval?.isPlan ? "Plan" : approval?.command ?? approval?.summary ?? approval?.title ?? "Request";
 const questionSubject = (question: PendingQuestion | undefined): string => question?.questions.map((item) => item.header || item.question).join(" · ") || "Question";
 

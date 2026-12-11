@@ -68,7 +68,9 @@ export function InteractiveCli({
   const commands = useMemo(() => availableCommands(session), [session.role, session.agent]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
-  useEffect(() => { setApprovalChoice(0); setConfirmingApproval(undefined); }, [approval?.requestId]);
+  // A new approval starts fresh in the render that shows it: an effect ran too late and undid a press made before it.
+  const [shownApproval, setShownApproval] = useState(approval?.requestId);
+  if (shownApproval !== approval?.requestId) { setShownApproval(approval?.requestId); setApprovalChoice(0); setConfirmingApproval(undefined); }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
     if (!notice) return;

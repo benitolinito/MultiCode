@@ -1,12 +1,28 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
-import type { ApprovalDecision, RoomAlert } from "@multicode/protocol";
+import type { ApprovalDecision, ApprovalFileView, RoomAlert } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
 import type { HostToWebview, WebviewMessage, WebviewState } from "./webview-protocol.js";
+
+/**
+ * An approval's patch files as one unified diff for renderWorkspaceDiff. A patch with no hunk (Codex sends a new or
+ * deleted file's content as is) becomes one, so every line shows. Not capped: the event already fit one frame.
+ */
+export function approvalPatchSource(files: ApprovalFileView[] | undefined): string {
+  return (files ?? []).flatMap((file) => {
+    if (file.change !== "patch" || !file.diff) return [];
+    const header = `diff --git a/${file.path} b/${file.movePath ?? file.path}`;
+    // Only an update is a unified diff: an added or deleted file's content may itself hold "@@ " lines.
+    if (file.operation === "update" && /^@@ /m.test(file.diff)) return [`${header}\n${file.diff}`];
+    const lines = file.diff.replace(/\n$/, "").split("\n"), count = lines.length;
+    const [hunk, mark] = file.operation === "add" ? [`@@ -0,0 +1,${count} @@`, "+"] : file.operation === "delete" ? [`@@ -1,${count} +0,0 @@`, "-"] : [`@@ -1,${count} +1,${count} @@`, " "];
+    return [`${header}\n${hunk}\n${lines.map((line) => mark + line).join("\n")}`];
+  }).join("\n");
+}
 
 const icons = {
   back: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
@@ -218,6 +234,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         }
         if (item.kind === "diff") return { ...item, diffHtml: renderWorkspaceDiff(item.text) };
         if (item.kind === "approval" && item.approval?.plan) return { ...item, planHtml: renderChatMarkdown(item.approval.plan) };
+        // A Codex patch an approval would apply, through the same renderer as the turn's diff; shown while it is open.
+        const patches = item.kind === "approval" && item.status === "pending" ? approvalPatchSource(item.approval?.files) : "";
+        if (patches) return { ...item, diffHtml: renderWorkspaceDiff(patches, Number.MAX_SAFE_INTEGER) };
         return item;
       }),
     };

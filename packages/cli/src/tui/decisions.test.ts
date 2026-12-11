@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentQuestion } from "@multicode/protocol";
-import { freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
+import type { PendingApproval } from "../session-model.js";
+import { approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 
 const question = (multiSelect: boolean, labels = ["Red", "Green", "Blue"]): AgentQuestion => ({
   id: "color",
@@ -61,5 +62,39 @@ describe("questionSubmit", () => {
     expect(questionSubmit(at(0), single, "", { escape: true })).toEqual({ cancel: true });
     expect(questionSubmit(at(0), question(false, []), "", { escape: true })).toEqual({ cancel: true });
     expect(questionSubmit(at(0), question(false, []), "\r", { return: true })).toBeUndefined();
+  });
+});
+
+describe("approvalDisplay with files", () => {
+  const approval = (files: PendingApproval["files"], extra: Partial<PendingApproval> = {}): PendingApproval => ({ requestId: 1, title: "Change files?", isPlan: false, ...(files ? { files } : {}), ...extra });
+  const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
+
+  it("lists each file with its first 12 lines, and asks twice when lines are hidden", () => {
+    const shown = approvalDisplay(approval([
+      { path: "a.ts", change: "create", content: lines(15) },
+      { path: "b.ts", change: "edit", edits: [{ oldText: "x", newText: "y\nz" }] },
+      { path: "c.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-a\n+b", movePath: "d.ts" },
+      { path: "n.ipynb", change: "notebook-cell", editMode: "delete" },
+      { path: "blob.bin", change: "unknown" },
+    ]), 80);
+    expect(shown.files).toEqual([
+      { heading: "Create: a.ts", lines: lines(12).split("\n"), hidden: 3, diff: false },
+      { heading: "Edit: b.ts", lines: ["- x", "+ y", "+ z"], hidden: 0, diff: true },
+      { heading: "Edit: c.ts → d.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], hidden: 0, diff: true },
+      { heading: "Edit notebook: n.ipynb", lines: [], hidden: 0, diff: false },
+      { heading: "Change: blob.bin", lines: [], hidden: 0, diff: false },
+    ]);
+    expect(shown).toMatchObject({ hiddenLines: 3, partial: true, hidden: "… 3 more lines not shown" });
+    expect(approvalOptions(approval([]), shown.partial)[0]?.label).toBe("Allow without seeing all");
+  });
+
+  it("shows a short file whole, with one confirm", () => {
+    expect(approvalDisplay(approval([{ path: "a.ts", change: "overwrite", content: lines(12) }]), 80)).toMatchObject({ hiddenLines: 0, partial: false });
+  });
+
+  it("labels the options as the request does", () => {
+    const options = [{ id: "accept", decision: "accept" as const, label: "Approve plan" }, { id: "decline", decision: "decline" as const, label: "Keep planning" }];
+    expect(approvalOptions(approval(undefined, { isPlan: true, options })).map((option) => option.label)).toEqual(["Approve plan", "Keep planning", "Deny and stop the turn"]);
+    expect(approvalOptions(approval(undefined, { options }), true)[0]?.label).toBe("Allow without seeing all");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalOutcome, approvalText, approvalView, decisionKey, decisionTransition, type AgentEvent, type ApprovalView } from "./index.js";
+import { approvalOutcome, approvalText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
 import * as reducer from "./room-reducer/index.js";
 
 type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
@@ -54,6 +54,57 @@ describe("approvalView", () => {
   });
 });
 
+describe("approvalView with a typed request", () => {
+  const typed = (request: ApprovalRequest | Record<string, unknown>, details: Record<string, unknown> = {}): Requested => ({ ...request_("x", details), request: request as ApprovalRequest });
+  const request_ = (approvalKind: string, details: Record<string, unknown>): Requested => ({ type: "approval.requested", requestId: 1, approvalKind, details });
+
+  it("maps each request field one to one, ahead of details", () => {
+    const files: ApprovalRequest["files"] = [
+      { path: "a.ts", change: "create", content: "  x\n" },
+      { path: "b.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] },
+      { path: "n.ipynb", change: "notebook-cell", cellId: "c1", editMode: "delete" },
+      { path: "c.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-a\n+b", movePath: "d.ts" },
+    ];
+    const options: ApprovalRequest["options"] = [{ id: "accept", decision: "accept", label: "Go" }];
+    const view = approvalView(typed({ kind: "file-change", title: "Change files?", toolName: "Edit", reason: "Why", cwd: "/w", files, options }, { title: "Old title", reason: "Old reason", toolName: "Old" }));
+    expect(view).toEqual({ requestId: 1, approvalKind: "x", kind: "file-change", heading: "Change files?", isPlan: false, truncated: false, title: "Change files?", toolName: "Edit", reason: "Why", cwd: "/w", files, options });
+    expect(approvalText(view).split("\n")).toEqual(["Change files?", "Working directory: /w", "Why", "Create: a.ts", "Edit: b.ts", "Edit notebook: n.ipynb", "Edit: c.ts → d.ts"]);
+  });
+
+  it("reads commands, plans, networks and permissions from the request", () => {
+    expect(approvalView(typed({ kind: "command", title: "Run?", command: "npm test", cwd: "/w" }))).toMatchObject({ kind: "command", heading: "Run this command?", command: "npm test", cwd: "/w" });
+    expect(approvalView(typed({ kind: "plan", title: "Plan", plan: " 1. Fix " }))).toMatchObject({ kind: "plan", isPlan: true, heading: "Approve this plan?", plan: "1. Fix" });
+    expect(approvalView(typed({ kind: "network", title: "Fetch", command: "curl x" }))).toMatchObject({ kind: "network", command: "curl x" });
+    expect(approvalView(typed({ kind: "permissions", title: "More?", permissions: ["Network access", "Write: /tmp", 3] }))).toMatchObject({ kind: "permissions", permissions: ["Network access", "Write: /tmp"], summary: "Network access; Write: /tmp" });
+    // A typed request without a command is not a command, whatever details say.
+    expect(approvalView(typed({ kind: "file-change", title: "Files", files: [] }, { command: "ls" }))).toMatchObject({ kind: "file-change", files: [] });
+  });
+
+  it("falls back to details for an unknown or malformed request", () => {
+    const details = { toolName: "Bash", input: { command: "ls" } };
+    const fallback = approvalView(request_("x", details));
+    expect(approvalView(typed({ kind: "future-kind", title: "New", command: "rm -rf /" }, details))).toEqual(fallback);
+    expect(approvalView({ ...request_("x", details), request: "nope" as never })).toEqual(fallback);
+  });
+
+  it("shows an unknown or malformed file change as its path only, and drops pathless entries and bad options", () => {
+    const view = approvalView(typed({ kind: "file-change", title: "T", files: [
+      { path: "x.bin", change: "binary-blob", bytes: 9 }, { path: "y.ts", change: "edit", edits: "no" }, { change: "create", content: "c" }, null,
+      { path: "z.ts", change: "patch", operation: "rename", diff: "" },
+    ], options: [{ id: "accept", decision: "maybe", label: "?" }, { id: "x", decision: "decline", label: "No", description: "d" }] }));
+    expect(view.files).toEqual([{ path: "x.bin", change: "unknown" }, { path: "y.ts", change: "unknown" }, { path: "z.ts", change: "unknown" }]);
+    expect(view.options).toEqual([{ id: "x", decision: "decline", label: "No", description: "d" }]);
+    expect(fileLine({ path: "x.bin", change: "unknown" })).toBe("Change: x.bin");
+    expect(fileLine({ path: "o.ts", change: "patch", operation: "delete", diff: "" })).toBe("Delete: o.ts");
+  });
+
+  it("is covered by the decision digest", () => {
+    const base = typed({ kind: "file-change", title: "T", files: [{ path: "a", change: "create", content: "one" }] });
+    const other = typed({ kind: "file-change", title: "T", files: [{ path: "a", change: "create", content: "two" }] });
+    expect(decisionDigest(base)).not.toBe(decisionDigest(other));
+  });
+});
+
 describe("approvalOutcome", () => {
   const resolved = (decision: "accept" | "decline" | "cancel", extra: object = {}) => ({ type: "approval.resolved" as const, requestId: 1, decision, ...extra });
   it("covers every way an approval ends", () => {
@@ -61,6 +112,13 @@ describe("approvalOutcome", () => {
     expect(approvalOutcome(resolved("decline"))).toEqual({ outcome: "denied" });
     expect(approvalOutcome(resolved("cancel"))).toEqual({ outcome: "stopped" });
     expect(approvalOutcome(resolved("cancel", { withdrawn: true, reason: "Turn ended" }))).toEqual({ outcome: "expired", reason: "Turn ended" });
+  });
+
+  it("says who decided, and never for a withdrawn request", () => {
+    expect(approvalOutcome(resolved("accept", { actorName: "Ana" }))).toEqual({ outcome: "approved", actorName: "Ana" });
+    expect(approvalOutcome(resolved("cancel", { actorName: "Ben" }))).toEqual({ outcome: "stopped", actorName: "Ben" });
+    expect(approvalOutcome(resolved("cancel", { withdrawn: true, actorName: "Ana" }))).toEqual({ outcome: "expired" });
+    expect(approvalOutcome(resolved("decline", { actorName: " " }))).toEqual({ outcome: "denied" });
   });
 });
 

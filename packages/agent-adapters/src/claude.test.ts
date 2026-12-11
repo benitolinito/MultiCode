@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HookCallbackMatcher, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentEvent } from "@multicode/protocol";
+import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
+  claudeApprovalRequest,
   claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
@@ -430,6 +431,90 @@ describe("ClaudeAgentAdapter", () => {
     ]);
     await expect(adapter.resolveApproval("request-3", "accept")).rejects.toThrow(/no longer pending/);
     await adapter.stop();
+  });
+
+  describe("typed approval requests and who decided", () => {
+    async function started(name: string) {
+      const fake = fakeQueryFactory();
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+      const cwd = await realpath(await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)));
+      await adapter.start({ cwd });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      const canUseTool = fake.options().canUseTool;
+      if (!canUseTool) throw new Error("canUseTool was not passed to the SDK");
+      const ask = (requestId: string, toolName: string, input: Record<string, unknown>, signal = new AbortController().signal) => canUseTool(toolName, input, { signal, toolUseID: `tool-${requestId}`, requestId });
+      const next = async () => (await events.next()).value as AgentEvent;
+      return { adapter, cwd, ask, next };
+    }
+
+    it("types each tool's request", () => {
+      const cwd = "/work";
+      const plain = { title: "T" };
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "npm test", description: "Run tests" }, { title: "T", description: "Run tests" }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "npm test", reason: "Run tests" });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
+      expect(claudeApprovalRequest(cwd, "Write", { file_path: "/work/src/a.ts", content: "x\n" }, plain, false).files).toEqual([{ path: "src/a.ts", change: "create", content: "x\n" }]);
+      expect(claudeApprovalRequest(cwd, "Write", { file_path: "/elsewhere/a.ts", content: "" }, plain, true).files).toEqual([{ path: "/elsewhere/a.ts", change: "overwrite", content: "" }]);
+      expect(claudeApprovalRequest(cwd, "Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b", replace_all: true }, plain, false)).toEqual({ kind: "file-change", title: "T", toolName: "Edit", files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] }] });
+      expect(claudeApprovalRequest(cwd, "MultiEdit", { file_path: "a.ts", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "" }, { bad: 1 }] }, plain, false).files).toEqual([{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "" }] }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", cell_id: "c1", new_source: "print(1)", edit_mode: "insert" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "insert", cellId: "c1", source: "print(1)" }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", cell_id: "c1", new_source: "", edit_mode: "delete" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "delete", cellId: "c1" }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", new_source: "x" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "replace", source: "x" }]);
+      expect(claudeApprovalRequest(cwd, "ExitPlanMode", { plan: "1. Fix" }, plain, false)).toEqual({ kind: "plan", title: "T", toolName: "ExitPlanMode", plan: "1. Fix", options: [
+        { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
+      ] });
+      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch" });
+      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network" });
+      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query" });
+    });
+
+    it("sends a Write's content in the request, keeps it out of details, caps the summary, and keeps its digest through JSON", async () => {
+      const { adapter, cwd, ask, next } = await started("typed");
+      await writeFile(path.join(cwd, "old.txt"), "before");
+      void ask("w1", "Write", { file_path: path.join(cwd, "new.txt"), content: "hello\n" });
+      const created = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(created.request).toMatchObject({ kind: "file-change", files: [{ path: "new.txt", change: "create", content: "hello\n" }] });
+      expect(created.details.input).toEqual({ file_path: path.join(cwd, "new.txt") });
+      void ask("w2", "Write", { file_path: "old.txt", content: "after" });
+      expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toEqual([{ path: "old.txt", change: "overwrite", content: "after" }]);
+      void ask("e1", "Edit", { file_path: "old.txt", old_string: "before", new_string: "after" });
+      const edit = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(edit.details.input).toEqual({ file_path: "old.txt" });
+      const command = `echo ${"é".repeat(2_000)}`;
+      void ask("b1", "Bash", { command });
+      const bash = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(Buffer.byteLength(bash.details.summary as string, "utf8")).toBeLessThanOrEqual(1024);
+      expect(bash.details.summary).toMatch(/…$/);
+      expect(bash.details.input).toEqual({ command });
+      expect(bash.request).toMatchObject({ kind: "command", command });
+      for (const event of [created, edit, bash]) expect(decisionDigest(JSON.parse(JSON.stringify(event)))).toBe(decisionDigest(event));
+      await adapter.stop();
+    });
+
+    it("names who decided, only for the call that settles the request, and never on a withdrawal", async () => {
+      const { adapter, ask, next } = await started("actor");
+      void ask("r1", "Write", { file_path: "a.txt", content: "a" });
+      await next();
+      const results = await Promise.allSettled([adapter.resolveApproval("r1", "accept", { actorName: "Ana" }), adapter.resolveApproval("r1", "decline", { actorName: "Ben" })]);
+      expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect((results[1] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/no longer pending/) });
+      expect(await next()).toEqual({ type: "approval.resolved", requestId: "r1", decision: "accept", actorName: "Ana" });
+      const controller = new AbortController();
+      void ask("r2", "Write", { file_path: "b.txt", content: "b" }, controller.signal);
+      await next();
+      controller.abort();
+      expect(await next()).toEqual({ type: "approval.resolved", requestId: "r2", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" });
+      const questions = { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "" }], multiSelect: false }] };
+      void ask("q1", "AskUserQuestion", questions);
+      const asked = await next() as Extract<AgentEvent, { type: "input.requested" }>;
+      await adapter.resolveInput("q1", { [asked.questions[0]!.id]: "Simple" }, { actorName: "Ana" });
+      expect(await next()).toMatchObject({ type: "input.answered", requestId: "q1", actorName: "Ana" });
+      void ask("q2", "AskUserQuestion", questions);
+      await next();
+      await adapter.resolveInput("q2", null, { actorName: "Ben" });
+      expect(await next()).toEqual({ type: "input.cancelled", requestId: "q2", reason: "Cancelled by user", actorName: "Ben" });
+      await adapter.stop();
+    });
   });
 
   describe("withdrawing requests nobody answered", () => {

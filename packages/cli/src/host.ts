@@ -494,8 +494,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
           throw error;
         }
       },
-      onApproval: async (_participant, requestId, decision) => adapter.resolveApproval(requestId, decision),
-      onInput: async (_participant, requestId, answers) => adapter.resolveInput(requestId, answers),
+      // The adapter stamps the name only if this call is the one that settles the request.
+      onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
+      onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: (participantId) => publishCheckpoint(false, participantId),
       onRoomEvent: (message) => printRoomMessage(message, false),
       onWarning: (message) => console.error(err.warning(message)),
@@ -528,8 +529,8 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       if (request.type === "interrupt") { await adapter.interrupt(); return { interrupted: true }; }
       if (request.type === "workspace.action") return applyWorkspaceAction(withLastTurn((payload as { action?: unknown }).action, turns.lastTurnId), options.name);
       if (request.type === "mode") return changeAgentMode(adapter, request.mode, publishConfig);
-      if (request.type === "approval.resolve" && request.requestId !== undefined && isApprovalDecision(request.decision)) { await adapter.resolveApproval(request.requestId, request.decision); return { resolved: true }; }
-      if (request.type === "input.resolve" && typeof request.requestId === "string") { await adapter.resolveInput(request.requestId, request.answers ?? null); return { resolved: true }; }
+      if (request.type === "approval.resolve" && request.requestId !== undefined && isApprovalDecision(request.decision)) { await adapter.resolveApproval(request.requestId, request.decision, { actorName: options.name }); return { resolved: true }; }
+      if (request.type === "input.resolve" && typeof request.requestId === "string") { await adapter.resolveInput(request.requestId, request.answers ?? null, { actorName: options.name }); return { resolved: true }; }
       if (request.type === "capabilities" && request.participantId && request.capabilities) { room.setParticipantCapabilities(request.participantId, request.capabilities); return { updated: true }; }
       if (request.type === "usage") return room.usageReport();
       if (request.type === "limit") { room.setPromptLimit(parsePromptLimit((payload as { limit?: string | number | null }).limit)); return room.usageReport(); }
@@ -696,9 +697,9 @@ export async function hostRoom(requested: HostRoomOptions): Promise<void> {
       const modeCommand = /^\/mode\s+(\S+)$/.exec(text);
       if (modeCommand) { void changeAgentMode(adapter, modeCommand[1], publishConfig).catch(reportError); return; }
       const approvalCommand = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
-      if (approvalCommand) { void adapter.resolveApproval(parseApprovalRequestId(approvalCommand[1] as string), approvalCommand[2] as ApprovalDecision).catch(reportError); return; }
+      if (approvalCommand) { void adapter.resolveApproval(parseApprovalRequestId(approvalCommand[1] as string), approvalCommand[2] as ApprovalDecision, { actorName: options.name }).catch(reportError); return; }
       if (text.startsWith("/answer ")) {
-        try { const answer = structuredAnswerCommand(text); if (answer) void adapter.resolveInput(answer.requestId, answer.answers).catch(reportError); } catch (error) { reportError(error); }
+        try { const answer = structuredAnswerCommand(text); if (answer) void adapter.resolveInput(answer.requestId, answer.answers, { actorName: options.name }).catch(reportError); } catch (error) { reportError(error); }
         return;
       }
       if (text === "/usage") { for (const line of usageLines(room.usageReport())) console.error(line); return; }

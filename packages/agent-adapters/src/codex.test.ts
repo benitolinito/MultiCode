@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, productVersion } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, type CodexSpawn, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
@@ -75,6 +75,7 @@ describe("normalizeCodexMessage", () => {
       requestId: 91,
       approvalKind: "item/commandExecution/requestApproval",
       details: { threadId: "thr_1", command: "npm test" },
+      request: { kind: "command", title: "Allow Codex to run a command?", command: "npm test" },
     }]);
   });
 
@@ -121,6 +122,25 @@ describe("normalizeCodexMessage", () => {
       expect((await drain(adapter)).filter((event) => event.type.startsWith("approval."))).toEqual([
         expect.objectContaining({ type: "approval.requested", requestId: 91 }),
         { type: "approval.resolved", requestId: 91, decision: "cancel", withdrawn: true, reason: "Codex withdrew the request" },
+      ]);
+    });
+
+    it("names who decided, and only the call that settles the request", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(96));
+      await fake.flush();
+      const results = await Promise.allSettled([adapter.resolveApproval(96, "accept", { actorName: "Ana" }), adapter.resolveApproval(96, "decline", { actorName: "Ben" })]);
+      expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect((results[1] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/no longer pending/) });
+      fake.send(approval(97));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 97 } });
+      await fake.flush();
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.resolved")).toEqual([
+        { type: "approval.resolved", requestId: 96, decision: "accept", actorName: "Ana" },
+        // Withdrawn: nobody decided, so no name.
+        { type: "approval.resolved", requestId: 97, decision: "cancel", withdrawn: true, reason: "Codex withdrew the request" },
       ]);
     });
 
@@ -280,6 +300,21 @@ describe("normalizeCodexMessage", () => {
       expect(await fake.nextWrite()).toEqual({ id: 8, result: { answers: {} } });
       await adapter.stop();
       expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.cancelled", requestId: "codex:8", reason: "Skipped" }]);
+    });
+
+    it("names who answered or skipped a question", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(12, [pick]));
+      fake.send(ask(13, [pick]));
+      await fake.flush();
+      await adapter.resolveInput("codex:12", { db: "Postgres" }, { actorName: "Ana" });
+      await adapter.resolveInput("codex:13", null, { actorName: "Ben" });
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(2)).toEqual([
+        { type: "input.answered", requestId: "codex:12", answers: { db: "Postgres" }, actorName: "Ana" },
+        { type: "input.cancelled", requestId: "codex:13", reason: "Skipped", actorName: "Ben" },
+      ]);
     });
 
     it("withdraws a question Codex resolved itself", async () => {
@@ -1106,9 +1141,19 @@ describe("Codex tool items", () => {
         summary: "Write file: f0.ts; Write file: f1.ts; Write file: f2.ts; Write file: f3.ts; Write file: f4.ts; …",
         paths: ["/work/f0.ts", "/work/f1.ts", "/work/f2.ts", "/work/f3.ts", "/work/f4.ts", "/work/a.ts", "/work/b.ts"],
       },
+      request: {
+        kind: "file-change", title: "Allow Codex to change files?", reason: "needs write",
+        files: [
+          ...Array.from({ length: 5 }, (_, index) => ({ path: `f${index}.ts`, change: "patch", operation: "add", diff: "@@ -1 +1 @@" })),
+          { path: "a.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@", movePath: "b.ts" },
+        ],
+      },
     }]);
     const unknown = { ...params, itemId: "other" };
-    expect(normalizeCodexMessage({ id: 8, method: "item/fileChange/requestApproval", params: unknown }, state)).toEqual([{ type: "approval.requested", requestId: 8, approvalKind: "item/fileChange/requestApproval", details: unknown }]);
+    expect(normalizeCodexMessage({ id: 8, method: "item/fileChange/requestApproval", params: unknown }, state)).toEqual([{
+      type: "approval.requested", requestId: 8, approvalKind: "item/fileChange/requestApproval", details: unknown,
+      request: { kind: "file-change", title: "Codex wants to change files", files: [], reason: "needs write" },
+    }]);
   });
 
   it("shows MCP tool calls with their result, error and progress", () => {
@@ -1157,13 +1202,48 @@ describe("Codex tool items", () => {
     }
   });
 
-  it("forgets the oldest patches beyond 200", () => {
+  it("forgets the oldest patches beyond 64, and every patch when the turn completes", () => {
     const state = createCodexNormalizationState();
-    for (let index = 0; index < 205; index += 1) normalizeCodexMessage(item("item/started", { type: "fileChange", id: `fc${index}`, status: "inProgress", changes: [change("a.ts", { type: "add" })] }), state);
-    expect(state.fileChanges.size).toBe(200);
-    expect(state.startedFileSteps.size).toBe(200);
+    for (let index = 0; index < 70; index += 1) normalizeCodexMessage(item("item/started", { type: "fileChange", id: `fc${index}`, status: "inProgress", changes: [change("a.ts", { type: "add" })] }), state);
+    expect(state.fileChanges.size).toBe(64);
+    expect(state.startedFileSteps.size).toBe(64);
     expect(state.fileChanges.has("fc0")).toBe(false);
-    expect(state.fileChanges.has("fc204")).toBe(true);
+    expect(state.fileChanges.has("fc69")).toBe(true);
+    normalizeCodexMessage({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } }, state);
+    expect(state.fileChanges.size).toBe(0);
+    expect(state.startedFileSteps.size).toBe(0);
+  });
+
+  it("gives a file-change approval the diff as patchUpdated last had it", () => {
+    const state = createCodexNormalizationState("/work");
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [{ path: "/work/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-old\n+first" }] }), state);
+    normalizeCodexMessage({ method: "item/fileChange/patchUpdated", params: { ...base, itemId: "fc", changes: [
+      { path: "/work/a.ts", kind: { type: "update", move_path: "/work/b.ts" }, diff: "@@ -1 +1 @@\n-old\n+second" },
+      { path: "/work/gone.ts", kind: { type: "delete" }, diff: "-bye" },
+    ] } }, state);
+    const [event] = normalizeCodexMessage({ id: 9, method: "item/fileChange/requestApproval", params: { ...base, itemId: "fc", startedAtMs: 0, reason: null, grantRoot: "/work/out" } }, state);
+    expect(event).toMatchObject({ request: {
+      kind: "file-change", title: "Allow Codex to change files?", reason: "Also asks to allow writes under /work/out",
+      files: [
+        { path: "a.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-old\n+second", movePath: "b.ts" },
+        { path: "gone.ts", change: "patch", operation: "delete", diff: "-bye" },
+      ],
+    } });
+    // The steps never carry the diff.
+    expect(JSON.stringify(normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "completed", changes: [] }), state))).not.toContain("second");
+  });
+
+  it("types command, stdin, network and permission approvals", () => {
+    const cache = new Map();
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { command: ["bash", "-lc", "rm -rf x; ls"], cwd: "/w", reason: "Clean" }, cache)).toEqual({ kind: "command", title: "Allow Codex to run a command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/w", reason: "Clean" });
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { kind: "writeStdin", command: "python" }, cache)).toMatchObject({ kind: "command", title: "Send input to a running command", command: "python" });
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { command: "curl x", networkApprovalContext: { host: "x.dev", protocol: "https" } }, cache)).toMatchObject({ kind: "network", title: "Allow Codex to reach x.dev?", command: "curl x" });
+    expect(codexApprovalRequest("item/permissions/requestApproval", { cwd: "/w", reason: null, permissions: {
+      network: { enabled: true },
+      fileSystem: { read: ["/r"], write: ["/w/out"], entries: [{ path: { type: "glob_pattern", pattern: "/h/**" }, access: "read" }, { path: { type: "special", value: { kind: "root" } }, access: "write" }] },
+    } }, cache)).toEqual({ kind: "permissions", title: "Allow Codex more access?", cwd: "/w", permissions: ["Network access", "Read: /r", "Write: /w/out", "read: /h/**", "write: root"] });
+    expect(codexApprovalRequest("item/fileChange/requestApproval", { itemId: "missing" }, cache)).toEqual({ kind: "file-change", title: "Codex wants to change files", files: [] });
+    expect(codexApprovalRequest("item/future/requestApproval", {}, cache)).toBeUndefined();
   });
 
   it("routes a patch's steps through the adapter and enriches its approval", async () => {

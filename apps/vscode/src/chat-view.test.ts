@@ -12,7 +12,7 @@ vi.mock("vscode", () => ({
   window: { showErrorMessage: vscodeMock.showErrorMessage },
 }));
 
-import { MultiCodeChatView, type ChatActions } from "./chat-view.js";
+import { MultiCodeChatView, approvalPatchSource, type ChatActions } from "./chat-view.js";
 
 const actions: ChatActions = {
   back: () => undefined,
@@ -85,6 +85,46 @@ describe("MultiCodeChatView", () => {
     await (view as unknown as { receive(message: unknown): Promise<void> }).receive({ type: "agentMode", mode: "auto-edit" });
     expect(vscodeMock.showErrorMessage).toHaveBeenCalledWith("MultiCode: mode failed");
     expect(posted).toContainEqual({ type: "actionFailed", action: "agentMode" });
+  });
+
+  it("posts every file-change variant of a typed approval, with Codex patches rendered by the diff renderer", () => {
+    const posted: Array<{ type: string; state?: { timeline: Array<Record<string, unknown>> } }> = [];
+    const view = new MultiCodeChatView({} as never, actions);
+    (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(JSON.parse(JSON.stringify(message))); return Promise.resolve(true); } } };
+    view.start("host");
+    const files = [
+      { path: "new.ts", change: "create", content: "line 1\nline 2" },
+      { path: "old.ts", change: "overwrite", content: "x" },
+      { path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] },
+      { path: "n.ipynb", change: "notebook-cell", cellId: "c1", editMode: "insert", source: "print(1)" },
+      { path: "p.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-old\n+new", movePath: "q.ts" },
+      { path: "added.ts", change: "patch", operation: "add", diff: "hello\n" },
+      { path: "blob.bin", change: "binary-delta", bytes: 12 },
+    ];
+    view.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "item/fileChange/requestApproval", details: {}, request: { kind: "file-change", title: "Allow Codex to change files?", files: files as never } } });
+    const item = posted.at(-1)?.state?.timeline.find((entry) => entry.id === "approval:1");
+    expect((item?.approval as { files: unknown }).files).toEqual([...files.slice(0, 6), { path: "blob.bin", change: "unknown" }]);
+    const html = item?.diffHtml as string;
+    expect(html.match(/class="diff-file-heading">([^<]*)</g)).toEqual(['class="diff-file-heading">q.ts<', 'class="diff-file-heading">added.ts<']);
+    expect(html).toContain('<div class="diff-line diff-delete"><span class="diff-marker">−</span><span class="diff-gutter">1</span>');
+    expect(html).toContain('<div class="diff-line diff-add"><span class="diff-marker">+</span><span class="diff-gutter"></span><span class="diff-gutter">1</span><code>hello</code>');
+    expect(html).not.toContain("blob.bin");
+    // Settled, the patch is no longer rendered.
+    view.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" } });
+    const settled = posted.at(-1)?.state?.timeline.find((entry) => entry.id === "approval:1");
+    expect(settled).toMatchObject({ status: "approved", approval: { actorName: "Ana" } });
+    expect(settled?.diffHtml).toBeUndefined();
+  });
+
+  it("builds a unified diff from approval patches, adding a hunk where Codex sent bare content", () => {
+    expect(approvalPatchSource([
+      { path: "gone.ts", change: "patch", operation: "delete", diff: "a\nb\n" },
+      { path: "empty.ts", change: "patch", operation: "add", diff: "" },
+      { path: "x.ts", change: "create", content: "c" },
+    ])).toBe("diff --git a/gone.ts b/gone.ts\n@@ -1,2 +0,0 @@\n-a\n-b");
+    expect(approvalPatchSource(undefined)).toBe("");
+    // A new file whose content looks like a hunk is still shown as added lines.
+    expect(approvalPatchSource([{ path: "fix.patch", change: "patch", operation: "add", diff: "@@ -1 +1 @@\n-a" }])).toBe("diff --git a/fix.patch b/fix.patch\n@@ -0,0 +1,2 @@\n+@@ -1 +1 @@\n+-a");
   });
 
   it("ships a syntactically valid webview bundle", () => {

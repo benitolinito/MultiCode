@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
 import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
+import type { ApprovalKind } from "./approval-view.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
 
@@ -33,6 +34,41 @@ export interface AgentQuestion {
 export type AgentInputAnswers = Record<string, string | string[]>;
 
 export type ApprovalDecision = "accept" | "decline" | "cancel";
+
+/**
+ * One file an approval would change, with the content a reviewer approves. Clients render a `change` value they don't
+ * know as the path alone, so later variants need no coordinated release.
+ */
+export type ApprovalFileChange =
+  | { path: string; change: "create" | "overwrite"; content: string }
+  | { path: string; change: "edit"; edits: Array<{ oldText: string; newText: string; replaceAll?: boolean }> }
+  | { path: string; change: "notebook-cell"; cellId?: string; editMode: "replace" | "insert" | "delete"; source?: string }
+  | { path: string; change: "patch"; operation: "add" | "delete" | "update"; diff: string; movePath?: string };
+
+/** A button an approval offers; absent options mean accept/decline/cancel with the default labels. */
+export interface ApprovalOption { id: "accept" | "decline" | "cancel" | (string & {}); decision: ApprovalDecision; label: string; description?: string }
+
+/**
+ * What an approval asks, typed, so every client shows the same thing. Optional and additive on approval.requested:
+ * clients that predate it read `details`, which still holds everything they ever displayed.
+ */
+export interface ApprovalRequest {
+  kind: ApprovalKind;
+  title: string;
+  toolName?: string;
+  command?: string;
+  cwd?: string;
+  reason?: string;
+  plan?: string;
+  /** Paths are workspace-relative when inside the workspace. */
+  files?: ApprovalFileChange[];
+  /** One line per extra permission asked for. */
+  permissions?: string[];
+  options?: ApprovalOption[];
+}
+
+/** Who answered a decision, passed to the adapter call that settles it, so only the call that succeeds stamps a name. */
+export interface ResolveDecisionOptions { actorName?: string }
 
 /** Preserve JSON-RPC numeric IDs when an approval ID crosses a CLI boundary. */
 export function parseApprovalRequestId(value: string): string | number {
@@ -85,18 +121,19 @@ export type AgentEvent =
    * remote accept without `acknowledgeTruncated`. `omittedBytes` is roughly how much was left out. Other events may
    * carry the same two fields when they were cut.
    */
-  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown>; truncated?: true; omittedBytes?: number }
+  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown>; request?: ApprovalRequest; truncated?: true; omittedBytes?: number }
   /**
    * `withdrawn` means no person decided: the agent or adapter abandoned the
    * request (turn ended, redirected, interrupted, process exited, or the agent
    * withdrew it). `decision` is always "cancel" when withdrawn; `reason` is
-   * display text only.
+   * display text only. `actorName` (here and on input answers) is who decided,
+   * as the host named them; withdrawn events and older hosts carry none.
    */
-  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string }
+  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }
-  | { type: "input.answered"; requestId: string; answers: AgentInputAnswers }
+  | { type: "input.answered"; requestId: string; answers: AgentInputAnswers; actorName?: string }
   /** `withdrawn` has the same meaning as on approval.resolved. */
-  | { type: "input.cancelled"; requestId: string; reason?: string; withdrawn?: true }
+  | { type: "input.cancelled"; requestId: string; reason?: string; withdrawn?: true; actorName?: string }
   | { type: "agent.error"; message: string }
   | AgentStatusEvent
   | { type: "agent.exited"; exitCode: number | null; signal: string | null }
@@ -190,8 +227,8 @@ export interface AgentAdapter {
   sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }>;
   steer(prompt: AgentPrompt): Promise<{ turnId: string }>;
   interrupt(): Promise<void>;
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void>;
-  resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void>;
+  resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void>;
   events(): AsyncIterable<AgentEvent>;
   stop(): Promise<void>;
   /** Present when the host can change the approval policy at runtime. */

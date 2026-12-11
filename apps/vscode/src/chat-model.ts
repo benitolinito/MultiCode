@@ -556,9 +556,11 @@ export class ChatModel {
       }
       case "approval.resolved": {
         const current = this.find(`approval:${event.requestId}`);
-        const { outcome, reason } = approvalOutcome(event);
+        const { outcome, reason, actorName } = approvalOutcome(event);
         const status = ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome];
-        this.upsert(`approval:${event.requestId}`, "approval", current?.text ?? `Request ${event.requestId}`, "Approval", status, current?.approval);
+        // The settled card reads "Allowed by Ana"; hosts before decision attribution name nobody.
+        const approval = current?.approval && actorName ? { ...current.approval, actorName } : current?.approval;
+        this.upsert(`approval:${event.requestId}`, "approval", current?.text ?? `Request ${event.requestId}`, "Approval", status, approval);
         const item = this.find(`approval:${event.requestId}`);
         if (item && outcome === "expired") expire(item, reason ?? "Withdrawn");
         break;

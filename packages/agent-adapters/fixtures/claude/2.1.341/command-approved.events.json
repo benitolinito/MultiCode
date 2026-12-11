@@ -29,6 +29,12 @@
       },
       "summary": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt",
       "suggestions": []
+    },
+    "request": {
+      "kind": "command",
+      "title": "Allow Claude to use Shell command?",
+      "toolName": "Bash",
+      "command": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt"
     }
   },
   {

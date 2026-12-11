@@ -129,6 +129,34 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
   });
 
+  it("names who decided an approval or answered a question, and nobody when an older host doesn't say", () => {
+    let state = hosting();
+    const ask = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });
+    state = agent(agent(state, ask(1)), { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "npm test · Ana" });
+    state = agent(agent(state, ask(2)), { type: "approval.resolved", requestId: 2, decision: "cancel", actorName: "Ben" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "stopped", text: "npm test · Ben" });
+    state = agent(agent(state, ask(3)), { type: "approval.resolved", requestId: 3, decision: "decline" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "denied", text: "npm test" });
+    const question = { id: "q", header: "Color", question: "Which?", options: [], multiSelect: false, allowFreeform: true };
+    state = agent(state, { type: "input.requested", requestId: "i1", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.answered", requestId: "i1", answers: { q: "Red" }, actorName: "Ana" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "answered", text: "Color: Red · Ana" });
+    state = agent(state, { type: "input.requested", requestId: "i2", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.cancelled", requestId: "i2", reason: "Skipped", actorName: "Ben" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped · Ben" });
+    state = agent(state, { type: "input.requested", requestId: "i3", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.answered", requestId: "i3", answers: { q: "Blue" } });
+    expect(state.transcript.at(-1)).toMatchObject({ text: "Color: Blue" });
+  });
+
+  it("keeps a typed request's files and button labels on the pending approval", () => {
+    const files = [{ path: "a.ts", change: "create" as const, content: "x" }];
+    const options = [{ id: "accept", decision: "accept" as const, label: "Approve plan" }];
+    const state = agent(hosting(), { type: "approval.requested", requestId: 1, approvalKind: "x", details: {}, request: { kind: "file-change", title: "Write a.ts?", files, options } });
+    expect(state.approvals[0]).toEqual({ requestId: 1, title: "Write a.ts?", isPlan: false, files, options });
+  });
+
   it("reads approvals with the shared approvalView, shell-quoting an array command", () => {
     const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
       { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["bash", "-lc", "rm -rf x; ls"], cwd: " /repo " } },

@@ -6,7 +6,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { decisionDigest, roomClientMessageSchema } from "./index.js";
+import { approvalView } from "./approval-view.js";
+import { decisionDigest, roomClientMessageSchema, type AgentEvent } from "./index.js";
+import { checkRoomServerMessage } from "./server-messages.js";
 import { HostSession, openFrame, reviewerChannelKey, sessionKey, verifiedRejoinKey, type ReviewerCredential } from "./session.js";
 
 const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
@@ -104,4 +106,37 @@ describe("wire captures below the floor", () => {
     expect(refused).toEqual([]);
   });
   for (const entry of refused) it.todo(`${entry.label} is refused as outdated`);
+});
+
+describe("approval with a typed request (approvals:typed-approval-request)", () => {
+  type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
+  const { messages } = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/approval-with-request.json"), "utf8")) as {
+    messages: Array<{ message: { type: "agent.event"; event: AgentEvent }; previous?: Record<string, unknown> }>;
+  };
+
+  it("passes the server-message guard, request and actorName included", () => {
+    for (const { message } of messages) {
+      const checked = checkRoomServerMessage(message);
+      expect(checked, JSON.stringify(message.event)).toMatchObject({ ok: true });
+      expect(checked.ok && checked.message).toEqual(message);
+    }
+  });
+
+  it("still renders from details for a client that predates request", () => {
+    const requests = messages.filter((entry) => entry.previous);
+    expect(requests.length).toBeGreaterThan(0);
+    for (const { message, previous } of requests) {
+      // A client before request never reads it: the details-only reading is what it shows.
+      const { request: _ignored, ...details } = message.event as Requested;
+      const { requestId: _id, approvalKind: _kind, truncated: _truncated, isPlan: _plan, ...view } = approvalView(details, "Codex");
+      expect(view, String(details.requestId)).toEqual(previous);
+    }
+  });
+
+  it("renders the typed request for a client that knows it", () => {
+    for (const { message } of messages.filter((entry) => entry.previous)) {
+      const event = message.event as Requested;
+      expect(approvalView(event, "Codex").title).toBe(event.request?.title);
+    }
+  });
 });

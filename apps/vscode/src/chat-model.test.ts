@@ -482,6 +482,23 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
   });
 
+  it("carries a typed request's files to the timeline, and who decided to the settled card", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    const files = [{ path: "a.ts", change: "edit" as const, edits: [{ oldText: "a", newText: "b" }] }, { path: "x.bin", change: "future" }];
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Edit", details: { toolName: "Edit", summary: "Edit file: a.ts" }, request: { kind: "file-change", title: "Edit a.ts?", files: files as never } } });
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "x", details: { command: "ls" } } });
+    const approval = (id: number) => model.snapshot().timeline.find((item) => item.id === `approval:${id}`)?.approval;
+    expect(approval(1)).toMatchObject({ kind: "file-change", heading: "Edit a.ts?", files: [files[0], { path: "x.bin", change: "unknown" }] });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "decline" } });
+    expect(approval(1)).toMatchObject({ actorName: "Ana", files: [files[0], { path: "x.bin", change: "unknown" }] });
+    // An older host names nobody, and the card reads as it always did.
+    expect(approval(2)?.actorName).toBeUndefined();
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:2")?.status).toBe("declined");
+  });
+
   it("marks an approval the host had to cut, with roughly how much is missing", () => {
     const model = new ChatModel();
     model.start("join");

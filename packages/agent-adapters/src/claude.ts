@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -29,8 +29,11 @@ import type {
   AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
+  ApprovalFileChange,
+  ApprovalRequest,
+  ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus } from "@multicode/protocol";
+import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { redactSecrets } from "./redact.js";
@@ -230,6 +233,8 @@ function object(value: unknown): JsonObject | undefined {
 }
 
 function text(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
+/** The actor a successful resolve stamps on its event; none when the caller named nobody. */
+function actor(options: ResolveDecisionOptions | undefined): { actorName?: string } { return options?.actorName ? { actorName: options.actorName } : {}; }
 function number(value: unknown): number | undefined { return typeof value === "number" ? value : undefined; }
 
 function toolDisplayName(name: string): string {
@@ -250,6 +255,58 @@ function toolSummary(name: string, input: JsonObject): string {
     if (value) return `${toolDisplayName(name)}: ${value}`;
   }
   return toolDisplayName(name);
+}
+
+/** File tools whose content now travels in the typed request, so these input keys leave `details` (no client reads them). */
+const fileTools = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_source"];
+/** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
+const maxDetailsSummaryBytes = 1024;
+
+/** A path as the room sees it: lexically relative to the workspace when inside it (the policy already checked containment). */
+function workspacePath(cwd: string, filePath: string): string {
+  const relative = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
+  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
+}
+
+/**
+ * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
+ * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
+ */
+export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined }, exists: boolean): ApprovalRequest {
+  const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
+  const reason = options.decisionReason ?? options.description;
+  const base = { title, toolName, ...(reason ? { reason } : {}) };
+  const file = text(input.file_path) ?? text(input.notebook_path);
+  const shown = file ? workspacePath(cwd, file) : undefined;
+  const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
+  const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
+  const command = text(input.command);
+  if (toolName === "Bash") return { kind: "command", ...base, ...(command ? { command } : {}) };
+  if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
+  if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);
+  if (toolName === "MultiEdit" && shown) return files([{ path: shown, change: "edit", edits: (Array.isArray(input.edits) ? input.edits : []).flatMap(edit) }]);
+  if (toolName === "NotebookEdit" && shown) {
+    const mode = text(input.edit_mode), editMode = mode === "insert" || mode === "delete" ? mode : "replace";
+    const cellId = text(input.cell_id), source = text(input.new_source);
+    return files([{ path: shown, change: "notebook-cell", editMode, ...(cellId ? { cellId } : {}), ...(editMode !== "delete" && source !== undefined ? { source } : {}) }]);
+  }
+  if (toolName === "ExitPlanMode") {
+    const plan = text(input.plan);
+    return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: [
+      { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
+    ] };
+  }
+  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base };
+}
+
+/** What `details` carries beside the typed request: the input without a file tool's content, and a capped summary. */
+function legacyApprovalInput(toolName: string, input: JsonObject): JsonObject {
+  return fileTools.has(toolName) ? Object.fromEntries(Object.entries(input).filter(([key]) => !heavyInputKeys.includes(key))) : input;
+}
+
+function cappedSummary(summary: string): string {
+  return Buffer.byteLength(summary, "utf8") <= maxDetailsSummaryBytes ? summary : `${truncateUtf8(summary, maxDetailsSummaryBytes - 3)}…`;
 }
 
 /** The items of a TodoWrite call: `{ todos: [{ content, status, activeForm }] }`. */
@@ -1079,7 +1136,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     void this.reportContextUsage(event.threadId);
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const id = String(requestId);
     const pending = this.pendingPermissions.get(id);
     if (!pending) throw new Error(`Approval request ${id} is no longer pending`);
@@ -1093,17 +1150,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       }
       pending.resolve({ behavior: "allow", updatedInput: pending.input });
     } else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
-    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision });
+    // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
+    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
     if (decision === "cancel") await this.interrupt();
   }
 
-  async resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> {
+  async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
     const pending = this.pendingInputs.get(requestId);
     if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
     this.pendingInputs.delete(requestId); pending.cleanup();
     if (!answers) {
       pending.resolve({ behavior: "deny", message: "Question cancelled by user" });
-      this.eventQueue.push({ type: "input.cancelled", requestId, reason: "Cancelled by user" });
+      this.eventQueue.push({ type: "input.cancelled", requestId, reason: "Cancelled by user", ...actor(options) });
       return;
     }
     const byQuestion: Record<string, string> = {};
@@ -1112,7 +1170,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (answer !== undefined) byQuestion[question.question] = Array.isArray(answer) ? answer.join(", ") : answer;
     }
     pending.resolve({ behavior: "allow", updatedInput: { ...pending.input, answers: byQuestion } });
-    this.eventQueue.push({ type: "input.answered", requestId, answers });
+    this.eventQueue.push({ type: "input.answered", requestId, answers, ...actor(options) });
   }
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
@@ -1236,6 +1294,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const verdict = await this.policyVerdict(toolName, input);
     if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
     const policy = verdict?.decision === "ask" ? verdict : undefined;
+    // Checked before the abort test below, so no await separates that test from the abort listener.
+    const filePath = toolName === "Write" ? text(input.file_path) : undefined;
+    const exists = filePath ? await stat(path.resolve(this.cwd, filePath)).then(() => true, () => false) : false;
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
@@ -1258,12 +1319,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // A policy prompt is for this one call: Claude's "always allow" suggestions are not offered with it.
       const suggestions = policy ? undefined : options.suggestions;
       this.pendingPermissions.set(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
+      const reason = policy?.why ?? options.decisionReason;
+      // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
       this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
         toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
-        reason: policy?.why ?? options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: suggestions ?? [],
+        reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
         // Additive: clients that predate it show the generic approval.
         ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
-      } });
+      }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
     }
     return promise;
   }

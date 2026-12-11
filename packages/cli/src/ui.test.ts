@@ -154,6 +154,24 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("shows a typed request's files, and asks twice when some of a file is hidden", async () => {
+    const { child, instance, lines } = await startHost();
+    const content = Array.from({ length: 20 }, (_, index) => `row ${index + 1}`).join("\n");
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 4, approvalKind: "claude.tool.Write", details: { toolName: "Write", summary: "Write file: notes.md" }, request: { kind: "file-change", title: "Write notes.md?", files: [{ path: "notes.md", change: "create", content }] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Create: notes.md"));
+    expect(instance.lastFrame()).toContain("row 12");
+    expect(instance.lastFrame()).not.toContain("row 13");
+    expect(instance.lastFrame()).toContain("… 8 more lines");
+    expect(instance.lastFrame()).toContain("Allow without seeing all");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Press enter again"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/approve 4 accept"]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 4, decision: "accept", actorName: "Ben" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("· Ben"));
+    instance.cleanup();
+  });
+
   it("applies two arrow keys that arrive in one write to a question", async () => {
     const { child, instance, lines } = await startHost();
     const options = ["Red", "Green", "Blue"].map((label) => ({ label, description: "" }));
