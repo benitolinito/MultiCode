@@ -13,7 +13,7 @@ const H = 'plans/hardening'
 const COMMON =
   `Repo: ${ROOT}, branch architecture-hardening. The implementation plan is ${H}/plan.json (waves[].tasks[] with key, items, owned_files, instructions) and ${H}/PLAN.md; validated specs per cluster are ${H}/<cluster>.md (items are referenced as cluster:id); ${H}/DECISIONS.md holds the owner's decisions and OVERRIDES anything else. ` +
   `Hard rules: never push, deploy (no wrangler deploy), publish, or change GitHub/Cloudflare settings; never touch .env files; do not commit (the gate commits). Deployed Cloudflare relays and older git-cloned hosts/CLIs must keep working or fail with a clear upgrade message; saved room state from earlier versions must still resume. ` +
-  `Builds: other agents work in this same tree concurrently, so NEVER run \`npm run build\`, \`tsc -b\` or \`npm test\` directly; run \`sh ${H}/build-locked.sh\` to rebuild (it serializes builds), then run focused tests with \`npx vitest run <test files>\`. Do not run the full test suite.`
+  `Builds: other agents work in this same tree concurrently, so NEVER run \`npm run build\`, \`tsc -b\` or \`npm test\` directly; run \`sh ${H}/build-locked.sh\` to rebuild (it serializes builds), then run focused tests with \`npx vitest run <test files>\`. Do not run the full test suite. Stop any long-running process you start (wrangler dev, workerd, a host) before you finish.`
 
 const SIZE_RULES = `File-size and duplication rules (owner decision, see ${H}/DECISIONS.md): (a) do not create a new non-test source file under ~50 lines unless at least two modules import it; put small helpers in the module that uses them. (b) when a task consolidates or replaces existing logic (a shared module, a split, a typed command set), DELETE the old copies in the same task; no parallel old and new paths kept 'for now' unless the plan requires a compat fallback, which must be named in a comment. (c) consolidation tasks (marked below) must leave non-test source lines in their owned files lower than before, measured with git diff --numstat against HEAD excluding *test* files.`
 
@@ -71,6 +71,17 @@ for (const wave of args.waves) {
       t => implement(wave, t, 2),
       (impl, t) => impl ? review(wave, t, impl).then(r => ({ key: t.key, impl, review: r })) : { key: t.key, impl: null, review: null })
     results = results.map((r, i) => { const j = retry.indexOf(wave.tasks[i]); return j >= 0 ? again[j] : r })
+  }
+  // A task still unfinished is often blocked on a file another task owned. The rest of the wave is
+  // finished, so one fix-up agent at a time may now edit any file.
+  for (let i = 0; i < wave.tasks.length; i++) {
+    if (isDone(results[i])) continue
+    const t = wave.tasks[i]
+    log(`Wave ${wave.n}: fix-up for ${t.key}`)
+    const fix = await agent(
+      `${COMMON}\n\nTask "${t.key}" of wave ${wave.n} is still unfinished after a retry. Its report and review: ${JSON.stringify(results[i])}. Read its progress log ${H}/progress/${t.key}.md (especially needs-followup and the Review sections). Every other task in this wave is finished, so you are the only agent editing now and you MAY edit any file, including files the task did not own, to finish exactly the missing planned work. Keep compatibility rules. Rebuild with the lock script, run the focused tests for everything you touched, and append a "Fix-up" section to the progress log.`,
+      { label: `w${wave.n}:fixup:${t.key}`, phase: 'Implement', schema: IMPL })
+    if (fix) results[i] = { key: t.key, impl: fix, review: await review(wave, { ...t, files: ['(any file: fix-up pass)'].concat(t.files) }, fix) }
   }
   const unfinished = wave.tasks.filter((t, i) => !isDone(results[i])).map(t => t.key)
   if (unfinished.length) {
