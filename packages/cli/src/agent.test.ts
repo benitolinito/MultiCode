@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, denyUnsupportedStructuredInput, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { readLastAgentSession } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
@@ -271,5 +271,37 @@ describe.skipIf(process.platform === "win32")("resolveExecutable", () => {
     expect(await resolveExecutable("codex", { PATH: `/no/such/dir${path.delimiter}${path.dirname(executable)}` })).toBe(executable);
     expect(await resolveExecutable(executable, { PATH: "" })).toBe(executable);
     expect(await resolveExecutable("codex", { PATH: "/no/such/dir" })).toBe("codex");
+  });
+});
+
+describe("denyUnsupportedStructuredInput", () => {
+  const question = { type: "input.requested" as const, requestId: "codex:7", toolUseId: "item_1", questions: [] };
+
+  async function cancelled(agentName?: string): Promise<{ resolved: Array<[string, unknown]>; warnings: string[] }> {
+    vi.useFakeTimers();
+    vi.stubEnv("MULTICODE_TUI_CHILD", "");
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const resolved: Array<[string, unknown]> = [];
+    try {
+      denyUnsupportedStructuredInput(question, new Map(), async (requestId, answers) => { resolved.push([requestId, answers]); }, ...(agentName ? [agentName] : []));
+      await vi.advanceTimersByTimeAsync(1_500);
+      return { resolved, warnings: warn.mock.calls.map((call) => String(call[0])) };
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  }
+
+  it("names the agent whose question it cancelled", async () => {
+    const { resolved, warnings } = await cancelled("Codex");
+    expect(resolved).toEqual([["codex:7", null]]);
+    expect(warnings).toEqual([expect.stringContaining("Codex's question was cancelled because no connected reviewer supports structured input.")]);
+  });
+
+  it.skipIf(process.platform === "win32")("defaults to the name of the agent adapterFor created", async () => {
+    await adapterFor({ agent: "codex", agentExecutable: path.join(tmpdir(), "no-such-codex") });
+    const { warnings } = await cancelled();
+    expect(warnings).toEqual([expect.stringContaining("Codex's question was cancelled")]);
   });
 });

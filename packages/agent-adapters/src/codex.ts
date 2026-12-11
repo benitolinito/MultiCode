@@ -9,8 +9,10 @@ import type {
   AgentAdapter,
   AgentEvent,
   AgentConfig,
+  AgentInputAnswers,
   AgentModel,
   AgentPrompt,
+  AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
 } from "@multicode/protocol";
@@ -45,6 +47,9 @@ import type { McpToolCallResult } from "./generated/codex/v2/McpToolCallResult.j
 import type { PatchChangeKind } from "./generated/codex/v2/PatchChangeKind.js";
 import type { ThreadItem } from "./generated/codex/v2/ThreadItem.js";
 import type { ThreadTokenUsage } from "./generated/codex/v2/ThreadTokenUsage.js";
+import type { ToolRequestUserInputParams } from "./generated/codex/v2/ToolRequestUserInputParams.js";
+import type { ToolRequestUserInputQuestion } from "./generated/codex/v2/ToolRequestUserInputQuestion.js";
+import type { ToolRequestUserInputResponse } from "./generated/codex/v2/ToolRequestUserInputResponse.js";
 import type { TokenUsageBreakdown } from "./generated/codex/v2/TokenUsageBreakdown.js";
 import type { Turn } from "./generated/codex/v2/Turn.js";
 import type { TurnPlanStep } from "./generated/codex/v2/TurnPlanStep.js";
@@ -100,6 +105,13 @@ interface PendingRequest {
 interface PendingApproval {
   kind: string;
   params: JsonObject;
+}
+
+/** A Codex question the room has yet to answer, under the request id Codex is waiting on. */
+interface PendingInput {
+  rpcId: string | number;
+  turnId: string | undefined;
+  questions: AgentQuestion[];
 }
 
 class AsyncEventQueue<T> implements AsyncIterable<T> {
@@ -219,6 +231,7 @@ async function cachedCodexModels(environment: NodeJS.ProcessEnv | undefined): Pr
  * a method added by a regeneration fails to compile until it has a route: an
  * unanswered request blocks Codex's turn.
  * - approval: routed to the room as approval.requested.
+ * - input: routed to the room as input.requested; secret questions are declined.
  * - decline: answered with a refusal Codex accepts.
  * - unsupported: answered with -32601 and broadcast as agent.error.
  */
@@ -227,7 +240,7 @@ export const serverRequestRoute = {
   "item/fileChange/requestApproval": "approval",
   "item/permissions/requestApproval": "approval",
   "mcpServer/elicitation/request": "decline",
-  "item/tool/requestUserInput": "unsupported",
+  "item/tool/requestUserInput": "input",
   "item/tool/call": "unsupported",
   "account/chatgptAuthTokens/refresh": "unsupported",
   "attestation/generate": "unsupported",
@@ -235,7 +248,7 @@ export const serverRequestRoute = {
   // Deprecated v1 approvals; Codex sends the v2 item/*/requestApproval forms to v2 clients.
   "applyPatchApproval": "unsupported",
   "execCommandApproval": "unsupported",
-} as const satisfies Record<ServerRequest["method"], "approval" | "decline" | "unsupported">;
+} as const satisfies Record<ServerRequest["method"], "approval" | "input" | "decline" | "unsupported">;
 
 export type ServerRequestRoute = (typeof serverRequestRoute)[keyof typeof serverRequestRoute];
 
@@ -734,6 +747,34 @@ const sandboxReasons: Record<CodexSandboxCause, string> = {
 const scanTruncatedWarning = "The workspace has too many files to check them all, so some credential-like files may not be protected from Codex's commands";
 
 /**
+ * Codex's questions as the room asks them: at most 10, each with a short
+ * header and at most 20 options. Questions without an id or text are dropped.
+ */
+function codexQuestions(raw: Array<Loose<ToolRequestUserInputQuestion>>): AgentQuestion[] {
+  const questions: AgentQuestion[] = [];
+  for (const question of raw) {
+    const id = string(question.id);
+    const text = string(question.question)?.trim();
+    if (!id || !text) continue;
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((value) => {
+      const option = object(value);
+      const label = string(option?.label);
+      return label ? [{ label, description: string(option?.description) ?? "" }] : [];
+    }).slice(0, 20);
+    questions.push({
+      id,
+      header: (string(question.header) ?? "").slice(0, 12) || `Question ${questions.length + 1}`,
+      question: text,
+      options,
+      multiSelect: false,
+      allowFreeform: question.isOther === true || !options.length,
+    });
+    if (questions.length === 10) break;
+  }
+  return questions;
+}
+
+/**
  * Replies to server requests MultiCode does not route to the room, so Codex
  * is never left waiting on an answer that will not come.
  */
@@ -878,6 +919,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly eventQueue = new AsyncEventQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
   private readonly pendingApprovals = new Map<string | number, PendingApproval>();
+  private readonly pendingInputs = new Map<string, PendingInput>();
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
@@ -893,7 +935,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     provider: "codex",
     displayName: "Codex",
     models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
   };
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
@@ -1194,7 +1236,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
+      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
@@ -1280,8 +1322,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.eventQueue.push({ type: "approval.resolved", requestId, decision });
   }
 
-  async resolveInput(): Promise<void> {
-    throw new Error("Codex does not support structured input requests");
+  async resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> {
+    const pending = this.pendingInputs.get(requestId);
+    if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
+    const reply: ToolRequestUserInputResponse["answers"] = {};
+    for (const question of answers ? pending.questions : []) {
+      const answer = answers?.[question.id];
+      const list = answer === undefined ? [] : Array.isArray(answer) ? answer : [answer];
+      if (list.length) reply[question.id] = { answers: list };
+    }
+    this.write({ id: pending.rpcId, result: { answers: reply } satisfies ToolRequestUserInputResponse });
+    this.pendingInputs.delete(requestId);
+    this.eventQueue.push(answers ? { type: "input.answered", requestId, answers } : { type: "input.cancelled", requestId, reason: "Skipped" });
   }
 
   events(): AsyncIterable<AgentEvent> {
@@ -1379,6 +1431,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if ((typeof requestId === "string" || typeof requestId === "number") && this.pendingApprovals.has(requestId)) {
         this.withdrawApprovals("Codex withdrew the request", (id) => id === requestId);
       }
+      this.withdrawInputs("Codex continued without an answer", (input) => input.rpcId === requestId);
       return;
     }
     if (message.method === "turn/completed") {
@@ -1387,6 +1440,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const completedTurnId = string(object(object(message.params)?.turn)?.id);
       this.lastCompletedTurnId = completedTurnId;
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => !approval.params.turnId || String(approval.params.turnId) === completedTurnId);
+      this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
     }
     if (message.method === "turn/started" && this.turnStartWaiter) {
       const turnId = string(object(object(message.params)?.turn)?.id);
@@ -1409,6 +1463,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const details = string(p?.details);
       const notice = `Codex ${message.method === "configWarning" ? "config warning" : "deprecation notice"}: ${string(p?.summary) ?? ""}${details ? ` (${details})` : ""}`;
       this.diagnose({ level: "notice", text: redactSecrets(notice, this.options.environment ?? process.env) });
+      return;
+    }
+    if (message.id !== undefined && message.method && serverRequestRouteFor(message.method) === "input") {
+      this.requestInput(message.id, loose<ToolRequestUserInputParams>(message.params));
       return;
     }
     const events = normalizeCodexMessage(message, this.normalization);
@@ -1440,6 +1498,38 @@ export class CodexAppServerAdapter implements AgentAdapter {
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
       else this.eventQueue.push(event);
     }
+  }
+
+  /**
+   * Puts Codex's questions to the room. A request with a secret question is
+   * declined whole, without asking: answers are broadcast and saved with the
+   * room, and a partial answer could mislead Codex.
+   */
+  private requestInput(rpcId: string | number, params: Loose<ToolRequestUserInputParams> | undefined): void {
+    const threadId = string(params?.threadId) ?? this.threadId ?? "";
+    const turnId = string(params?.turnId);
+    const raw = (Array.isArray(params?.questions) ? params.questions : []).flatMap((value) => {
+      const question = loose<ToolRequestUserInputQuestion>(value);
+      return question ? [question] : [];
+    });
+    const decline = (text: string) => {
+      try { this.write({ id: rpcId, result: { answers: {} } satisfies ToolRequestUserInputResponse }); } catch { return; }
+      this.eventQueue.push(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
+    };
+    const secret = raw.find((question) => question.isSecret === true);
+    if (secret) {
+      const label = string(secret.header)?.trim() || string(secret.question)?.trim().slice(0, 60) || "a secret";
+      decline(`Codex asked for a secret (“${label}”). MultiCode doesn't collect secrets in a shared room, so the question was skipped.`);
+      return;
+    }
+    const questions = codexQuestions(raw);
+    if (!questions.length) {
+      decline("Codex asked the room a question with no text, so it was skipped.");
+      return;
+    }
+    const requestId = `codex:${String(rpcId)}`.slice(0, 128);
+    this.pendingInputs.set(requestId, { rpcId, turnId, questions });
+    this.eventQueue.push({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
   }
 
   /**
@@ -1475,6 +1565,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.withdrawApprovals(error.message);
+    this.withdrawInputs(error.message);
+  }
+
+  /** Drops the open questions that match, telling the room each was withdrawn. No reply goes to Codex. */
+  private withdrawInputs(reason: string, match: (input: PendingInput) => boolean = () => true): void {
+    for (const [requestId, input] of this.pendingInputs) {
+      if (!match(input)) continue;
+      this.pendingInputs.delete(requestId);
+      this.eventQueue.push({ type: "input.cancelled", requestId, reason, withdrawn: true });
+    }
   }
 
   /**

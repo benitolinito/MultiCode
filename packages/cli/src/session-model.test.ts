@@ -120,6 +120,10 @@ describe("session model", () => {
     let state = hosting();
     state = agent(state, { type: "approval.requested", requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm run build" }, reason: "Check the build" } });
     expect(state.approvals[0]).toMatchObject({ requestId: 7, title: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false });
+    expect(state.approvals[0]?.truncated).toBeUndefined();
+    state = agent(state, { type: "approval.requested", requestId: 8, approvalKind: "claude.tool", details: { toolName: "Write", title: "Write file" }, truncated: true, omittedBytes: 800_000 });
+    expect(state.approvals[1]).toMatchObject({ requestId: 8, truncated: true, omittedBytes: 800_000 });
+    state = agent(state, { type: "approval.resolved", requestId: 8, decision: "decline" });
     state = agent(state, { type: "approval.resolved", requestId: 7, decision: "decline" });
     expect(state.approvals).toEqual([]);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });

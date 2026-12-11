@@ -171,11 +171,11 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const permissionMode = resolveAgentMode(options);
   const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   const steering = claudeSteering();
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
-  return createAgentAdapter({
+  return hostAgent = createAgentAdapter({
     provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
@@ -349,16 +349,24 @@ export function parseAgentInputAnswers(parsed: unknown): AgentInputAnswers | nul
   return parsed as AgentInputAnswers;
 }
 
+/** The agent adapterFor last created, which names the agent in host messages. */
+let hostAgent: AgentAdapter | undefined;
+
+/**
+ * Cancels an agent's question after 1.5 s when no one in the room can answer
+ * it. `agentName` defaults to the agent adapterFor started.
+ */
 export function denyUnsupportedStructuredInput(
   event: Extract<AgentEvent, { type: "input.requested" }>,
   participants: Map<string, RoomParticipant>,
   resolve: (requestId: string, answers: AgentInputAnswers | null) => Promise<void>,
+  agentName: string = hostAgent?.configuration().displayName ?? "The agent",
 ): void {
   if (process.stdin.isTTY || process.env.MULTICODE_TUI_CHILD === "1" || [...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
   const timer = setTimeout(() => {
     if ([...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
     void resolve(event.requestId, null).catch(() => undefined);
-    console.error(err.warning("Claude's question was cancelled because no connected reviewer supports structured input."));
+    console.error(err.warning(`${agentName}'s question was cancelled because no connected reviewer supports structured input.`));
   }, 1_500);
   timer.unref();
 }

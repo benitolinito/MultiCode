@@ -276,6 +276,8 @@ export const chatViewStyles = `
     .decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
     .decision .markdown { max-height: 320px; overflow: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+    .decision-truncated { color: var(--vscode-editorWarning-foreground, var(--muted)); line-height: 1.45; overflow-wrap: anywhere; }
+    .decision-actions button.confirming { background: var(--vscode-inputValidation-warningBackground, var(--vscode-button-background)); outline: 1px solid var(--vscode-editorWarning-foreground, var(--focus)); }
     .decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 11px; }
     .decision-actions .spacer { flex: 1; }
     .decision-waiting { padding: 0 12px 11px; color: var(--muted); font-size: 12px; }

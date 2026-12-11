@@ -35,6 +35,13 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   if (approval.cwd && pending) { const cwd = node('div', 'decision-meta', approval.cwd); cwd.title = approval.cwd; body.append(cwd); }
   if (approval.reason && pending) body.append(node('div', 'decision-reason', approval.reason));
   if (!command && !approval.summary && !approval.title && !approval.reason && pending) body.append(node('div', 'decision-reason', item.text));
+  // The host cut part of the request to send it (approvalView reads the flag and size from the event).
+  const truncated = approval.truncated === true;
+  if (truncated && pending) {
+    const omitted = approval.omittedBytes;
+    const size = typeof omitted === 'number' && omitted > 0 ? ' (≈' + Math.max(1, Math.round(omitted / 1024)) + ' KB)' : '';
+    body.append(node('div', 'decision-truncated', 'Part of this request' + size + " was too large to show. You haven't seen all of it."));
+  }
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel') => {
@@ -45,10 +52,28 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const actions = node('div', 'decision-actions');
     const cancel = decide('ghost', 'Stop turn', 'cancel');
     cancel.title = 'Deny and end this turn';
-    actions.append(decide('', isPlan ? 'Approve plan' : 'Allow', 'accept'), decide('secondary', isPlan ? 'Keep planning' : 'Deny', 'decline'), node('span', 'spacer'), cancel);
+    actions.append(truncated ? allowUnseen(requestId) : decide('', isPlan ? 'Approve plan' : 'Allow', 'accept'), decide('secondary', isPlan ? 'Keep planning' : 'Deny', 'decline'), node('span', 'spacer'), cancel);
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
+}
+
+/** Allowing a cut request takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. */
+function allowUnseen(requestId: string | number) {
+  const label = 'Allow without seeing all…';
+  const button = node('button', '', label);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  button.addEventListener('click', () => {
+    if (timer === undefined) {
+      button.textContent = 'Click again to allow';
+      button.classList.add('confirming');
+      timer = setTimeout(() => { timer = undefined; button.textContent = label; button.classList.remove('confirming'); }, 5_000);
+      return;
+    }
+    clearTimeout(timer);
+    post('approval', { requestId, decision: 'accept', acknowledgeTruncated: true });
+  });
+  return button;
 }
 
 type QuestionGroup = { question: NonNullable<WebviewTimelineItem['input']>['questions'][number]; group: HTMLInputElement[]; freeform: HTMLTextAreaElement | undefined };

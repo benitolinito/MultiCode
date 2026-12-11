@@ -4,6 +4,7 @@ import {
   HostSession,
   decisionDigest,
   decisionKey,
+  fitAgentEvent,
   trackDecisions,
   SessionKeyError,
   checkpointChunkBytes,
@@ -125,18 +126,20 @@ const maxPromptRecords = 500;
 /** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
 const maxReturningParticipants = 256;
 
-const maxEventText = 60_000;
-
 /** The message types this host understands; anything else comes from a newer client. */
 const knownClientMessageTypes: ReadonlySet<string> = new Set(roomClientMessageSchema.options.map((option) => option.shape.type.value));
 
-/** Keep agent output small enough that a sealed event always fits in one frame. */
-function fitEvent(event: AgentEvent): AgentEvent {
-  const fitted = { ...event } as AgentEvent & { text?: string; output?: string; truncated?: boolean };
-  if (typeof fitted.text === "string" && fitted.text.length > maxEventText) { fitted.text = fitted.text.slice(0, maxEventText); fitted.truncated = true; }
-  if (typeof fitted.output === "string" && fitted.output.length > maxEventText) { fitted.output = fitted.output.slice(0, maxEventText); fitted.truncated = true; }
-  return fitted;
-}
+/** One notice per message type in this long when the host drops a message too large to send. */
+const droppedNoticeMs = 60_000;
+
+/** Readable names for the messages a drop notice can be about. */
+const droppedLabels: Partial<Record<RoomServerMessage["type"], string>> = {
+  "workspace.diff": "the latest changes",
+  "collab.event": "a change preview",
+  "agent.event": "an agent update",
+  "room.history": "part of the conversation history",
+  "room.welcome": "the room's state",
+};
 
 /**
  * The room itself, run by the host: who is here and what they may do, the
@@ -170,8 +173,10 @@ export class RoomHost {
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
   private reviewer: ReviewerCredential | undefined;
-  /** `decisionDigest` of each open approval and question, by request ID. */
-  private readonly decisionDigests = new Map<DecisionKey, string>();
+  /** Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, and whether the request went out cut. */
+  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true }>();
+  /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
+  private readonly droppedNotices = new Map<string, number>();
   /** Whether prompts may start. A restored room waits for `resumeQueue`, so nothing reaches an agent that hasn't started. */
   private ready: boolean;
 
@@ -270,9 +275,9 @@ export class RoomHost {
       if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
     }
     this.trackStatus(event);
-    const fitted = fitEvent(event);
-    trackDecisions(this.decisionDigests, fitted, decisionDigest);
-    if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as DecisionKey);
+    const fitted = fitAgentEvent(event);
+    trackDecisions(this.openDecisions, fitted, (request) => ({ digest: decisionDigest(request), ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}) }));
+    if (this.openDecisions.size > 500) this.openDecisions.delete(this.openDecisions.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
     if (event.type === "turn.completed") {
       this.activePrompt = null;
@@ -577,6 +582,11 @@ export class RoomHost {
       }
       case "approval.resolve": {
         if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
+        // Part of the request never reached this participant: allowing it needs their explicit say-so. Deny and stop never do.
+        if (message.decision === "accept" && this.openDecisions.get(decisionKey(message))?.truncated && message.acknowledgeTruncated !== true) {
+          fail("Part of this request was too large to show, so allowing it needs a confirmation. Update MultiCode, or deny it.");
+          return;
+        }
         void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
         return;
       }
@@ -661,7 +671,7 @@ export class RoomHost {
    * come through here.
    */
   private matchesDecision(key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
-    if (digest !== undefined && this.decisionDigests.get(key) === digest) return true;
+    if (digest !== undefined && this.openDecisions.get(key)?.digest === digest) return true;
     fail(digest === undefined ? "Update MultiCode to answer requests in this room." : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
     return false;
   }
@@ -742,7 +752,23 @@ export class RoomHost {
   }
 
   private sendTo(conn: number, message: RoomServerMessage): void {
-    if (!this.sendIfFits(conn, message)) this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+    if (this.sendIfFits(conn, message)) return;
+    this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+    const notice = this.droppedNotice(message, `${conn}:`);
+    if (notice) this.sendIfFits(conn, notice);
+  }
+
+  /**
+   * A room.error telling people what the host couldn't send, at most one per
+   * message type (per `scope`) a minute, and never about a room.error itself.
+   */
+  private droppedNotice(message: RoomServerMessage, scope = ""): RoomServerMessage | undefined {
+    if (message.type === "room.error") return undefined;
+    const key = `${scope}${message.type}`, now = Date.now(), last = this.droppedNotices.get(key);
+    if (last !== undefined && now - last < droppedNoticeMs) return undefined;
+    this.droppedNotices.set(key, now);
+    if (this.droppedNotices.size > 1_000) this.droppedNotices.delete(this.droppedNotices.keys().next().value as string);
+    return { type: "room.error", message: `The host couldn't send ${droppedLabels[message.type] ?? `a ${message.type} message`} because it was too large.` };
   }
 
   /** Send `message` to one connection. False only when it is too large for a sealed frame (and so was not sent). */
@@ -798,6 +824,8 @@ export class RoomHost {
     if (frame.byteLength > maxSealedPayloadBytes) {
       if (message.seq !== undefined) this.transcript.forget(message.seq);
       this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+      const notice = this.droppedNotice(message);
+      if (notice) this.broadcast(notice);
       return;
     }
     this.options.transport.broadcast(frame);

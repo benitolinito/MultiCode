@@ -10,6 +10,17 @@ import { readGitAuthor } from "./pull-request.js";
 
 export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
 
+/**
+ * `/approve <id> accept|decline|cancel [--partial]`. `--partial` says the user was told part of the request wasn't
+ * shown and allowed it anyway; the host needs that to accept a truncated approval.
+ */
+export function approveCommand(text: string): Extract<RoomClientMessage, { type: "approval.resolve" }> | undefined {
+  const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)(\s+--partial)?$/.exec(text);
+  if (!approval) return undefined;
+  const decision = approval[2] as "accept" | "decline" | "cancel";
+  return { type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision, ...(approval[3] && decision === "accept" ? { acknowledgeTruncated: true as const } : {}) };
+}
+
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
 export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
@@ -37,6 +48,10 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       if (message.type === "room.welcome" && message.agentConfig) setActiveAgentDisplayName(message.agentConfig.displayName);
       if (message.type === "agent.config") setActiveAgentDisplayName(message.config.displayName);
       printRoomMessage(message);
+      // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
+      if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
+        console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${String(message.event.requestId)} accept --partial`));
+      }
       if (message.type === "room.welcome" && !joined) {
         joined = true;
         emitSessionStatus({ kind: "joined", roomCode: invite.code });
@@ -75,8 +90,8 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
     input = promptInput((text) => {
-      const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
-      if (approval) { send({ type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision: approval[2] as "accept" | "decline" | "cancel" }); return; }
+      const approval = approveCommand(text);
+      if (approval) { send(approval); return; }
       if (text === "/stop" || text === "/interrupt") { send({ type: "agent.interrupt.request" }); return; }
       if (text.startsWith("/answer ")) {
         try {

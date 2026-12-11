@@ -40,7 +40,7 @@ export interface ChatActions {
   steerQueuedPrompt(promptId: string): void | Promise<void>;
   setAgentMode(mode: AgentPermissionMode): void | Promise<void>;
   setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
-  approve(requestId: string | number, decision: ApprovalDecision): void | Promise<void>;
+  approve(requestId: string | number, decision: ApprovalDecision, options?: { acknowledgeTruncated?: true }): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
@@ -158,7 +158,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "approval": {
         if ((typeof message.requestId !== "string" && typeof message.requestId !== "number") || !isApprovalDecision(message.decision)) break;
         this.model.approvalSubmitting(message.requestId); this.publish();
-        try { await this.actions.approve(message.requestId, message.decision); }
+        const acknowledged = message.decision === "accept" && message.acknowledgeTruncated === true;
+        try { await (acknowledged ? this.actions.approve(message.requestId, message.decision, { acknowledgeTruncated: true }) : this.actions.approve(message.requestId, message.decision)); }
         catch (error) { this.model.approvalFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;
       }

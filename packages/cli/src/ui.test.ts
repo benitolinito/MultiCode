@@ -101,6 +101,59 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("asks twice before allowing a request a participant hasn't seen all of, and tells the host so", async () => {
+    const child = new FakeSessionProcess();
+    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const lines: string[] = [];
+    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    const me = { id: "me", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"] as Array<"viewer" | "prompter" | "reviewer"> };
+    child.emitUi({ kind: "room", message: { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, me], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], agentConfig } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 5, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "cat big.txt\n…[700 KB not shown]" } }, truncated: true, omittedBytes: 700 * 1024 } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Allow without seeing all"));
+    expect(instance.lastFrame()).toContain("too large to show");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Press enter again"));
+    expect(lines).toEqual([]);
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/approve 5 accept --partial"]));
+    instance.cleanup();
+  });
+
+  it("wraps a long command, and asks twice only when part of it is hidden", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: `echo ${"x".repeat(500)} done` } } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("done"));
+    expect(instance.lastFrame()).not.toContain("without seeing all");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/approve 1 accept"]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept" } } });
+
+    // 2,000 characters wrap past 20 lines at this width: the rest is counted and allowing it takes a second enter.
+    const long = Array.from({ length: 2_000 }, (_, index) => String.fromCharCode(97 + (index % 26))).join("");
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: long } } } } });
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/… \d+ more lines not shown/));
+    expect(instance.lastFrame()).toContain(long.slice(0, 80));
+    expect(instance.lastFrame()).toContain("Allow without seeing all");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Press enter again"));
+    expect(lines).toEqual(["/approve 1 accept"]);
+    instance.stdin.write("\r");
+    // The host's own decision is trusted, so it carries no flag.
+    await waitFor(() => expect(lines).toEqual(["/approve 1 accept", "/approve 2 accept"]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "accept" } } });
+
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 3, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "ls" } } } } });
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/Run this command\?\s*│\s*│\s+ls\s/));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toContain("/approve 3 accept"));
+    instance.cleanup();
+  });
+
   it("applies two arrow keys that arrive in one write to a question", async () => {
     const { child, instance, lines } = await startHost();
     const options = ["Red", "Green", "Blue"].map((label) => ({ label, description: "" }));

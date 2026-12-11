@@ -72,7 +72,7 @@ class MultiCodeController implements vscode.Disposable {
       revertFile: (file) => this.workspaceAction({ action: "revert-file", path: file }),
       acceptFile: (file) => this.workspaceAction({ action: "accept-file", path: file }),
       searchFiles: (query) => this.searchWorkspaceFiles(query),
-      approve: (requestId, decision) => this.resolveApproval(requestId, decision),
+      approve: (requestId, decision, options) => this.resolveApproval(requestId, decision, options),
       answer: (requestId, answers) => this.resolveInput(requestId, answers),
       copyInvite: () => this.copyInvite(),
       openOutput: () => this.openOutput(),
@@ -324,12 +324,13 @@ class MultiCodeController implements vscode.Disposable {
     void vscode.window.showWarningMessage("MultiCode is reconnecting; the steer was not sent.");
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
+  /** `acknowledgeTruncated` goes to a remote host only: the host's own approval goes through its trusted CLI and needs none. */
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true } = {}): Promise<void> {
     if (this.mode === "host" && this.roomWorkspace) {
       await this.cli.run(hostApprovalCliArgs(this.roomSessionId, requestId, decision), this.roomWorkspace);
       return;
     }
-    if (this.collaboration.resolveApproval(requestId, decision)) return;
+    if (this.collaboration.resolveApproval(requestId, decision, options)) return;
     throw new Error("MultiCode is reconnecting; the approval was not sent");
   }
 

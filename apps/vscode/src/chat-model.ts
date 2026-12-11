@@ -549,7 +549,11 @@ export class ChatModel {
         this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
         break;
       }
-      case "approval.requested": { const view = approvalView(event, this.agentConfig?.displayName || "the agent"); this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view); break; }
+      case "approval.requested": {
+        const view = approvalView(event, this.agentConfig?.displayName || "the agent");
+        this.upsert(`approval:${event.requestId}`, "approval", approvalText(view), "Approval required", "pending", view);
+        break;
+      }
       case "approval.resolved": {
         const current = this.find(`approval:${event.requestId}`);
         const { outcome, reason } = approvalOutcome(event);

@@ -607,6 +607,23 @@ describe("decisions", () => {
     expect(text($(".decision-state", article("approval:7")))).toBe("Sending…");
   });
 
+  it("asks twice before allowing a request the host had to cut", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    const cut = { type: "agent.event", event: { type: "approval.requested", requestId: 8, approvalKind: "command", details: { command: "cat big" }, truncated: true, omittedBytes: 40_960 } } as const;
+    await m.room(turnStarted("t1"), cut);
+    const card = $('[data-decision="pending"]');
+    expect(text($(".decision-truncated", card))).toBe("Part of this request (≈40 KB) was too large to show. You haven't seen all of it.");
+    const allow = buttonByText("Allow without seeing all…", card);
+    await click(allow);
+    expect(m.actions.approve).not.toHaveBeenCalled();
+    expect(text(allow)).toBe("Click again to allow");
+    await settle(5_000);
+    expect(text(allow)).toBe("Allow without seeing all…");
+    await click(allow);
+    await click(allow);
+    expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true });
+  });
+
   it("shows a viewer the decision without buttons", async () => {
     const m = await mountRoom({ self: viewerPerson });
     await m.room(approvalRequested("a1", { command: "npm publish" }));

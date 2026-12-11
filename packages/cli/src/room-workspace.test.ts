@@ -212,6 +212,16 @@ describe("readWorkspaceDiff", () => {
     expect(withheld.files).toEqual([]);
   });
 
+  it("caps the diff text by UTF-8 bytes, cut between characters", async () => {
+    const root = await repository({ "a.txt": "one\n" });
+    await writeFile(path.join(root, "a.txt"), `${"漢😀".repeat(32_000)}\n`);
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect(diff.truncated).toBe(true);
+    expect(Buffer.byteLength(diff.text)).toBeLessThanOrEqual(96 * 1024);
+    expect(Buffer.byteLength(diff.text)).toBeGreaterThan(96 * 1024 - 4);
+    expect(diff.text).not.toMatch(/[\ud800-\udbff]$/);
+  });
+
   it("shows raw content, without the repository's textconv or fsmonitor", async () => {
     const root = await repository({ "a.txt": "one\n", ".gitattributes": "*.txt diff=upper\n" });
     const marker = path.join(root, "..", `${path.basename(root)}-ran`);

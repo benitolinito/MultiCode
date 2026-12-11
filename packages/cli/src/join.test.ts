@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode } from "../../room-client/src/test-host.js";
 import { productVersion } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
-import { joinRoom, outdatedHint } from "./join.js";
+import { approveCommand, joinRoom, outdatedHint } from "./join.js";
 
 const secret = randomBytes(32).toString("base64url");
 const cleanups: (() => unknown)[] = [];
@@ -54,5 +54,14 @@ describe("joinRoom", () => {
     await joining;
     expect(errors.join("\n")).toContain(hostOutdatedMessage);
     expect(errors.join("\n")).toContain(outdatedHint);
+  });
+});
+
+describe("approveCommand", () => {
+  it("acknowledges a partly shown request only with --partial", () => {
+    expect(approveCommand("/approve 7 accept --partial")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true });
+    expect(approveCommand("/approve 7 accept")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept" });
+    expect(approveCommand("/approve toolu_1 decline --partial")).toEqual({ type: "approval.resolve", requestId: "toolu_1", decision: "decline" });
+    expect(approveCommand("/approve 7 accept --everything")).toBeUndefined();
   });
 });

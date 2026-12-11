@@ -5,6 +5,7 @@ import type { AgentEvent } from "./index.js";
 export type ApprovalKind = "command" | "file-change" | "plan" | "permissions" | "network" | "tool";
 export interface ApprovalView {
   requestId: string | number; approvalKind: string; kind: ApprovalKind; isPlan: boolean; truncated: boolean;
+  omittedBytes?: number; // roughly how much of a truncated request was left out
   heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
 }
@@ -28,8 +29,11 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   const kind: ApprovalKind = isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
     : approvalKind.includes("fileChange") || ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName ?? "") ? "file-change"
     : approvalKind.includes("permissions") ? "permissions" : "tool";
+  // The host marks a request it had to cut on the event itself; `details.truncated` is the older, adapter-set form.
+  const truncated = event.truncated === true || details.truncated === true;
+  const omittedBytes = truncated && typeof event.omittedBytes === "number" && event.omittedBytes > 0 ? event.omittedBytes : undefined;
   return {
-    requestId: event.requestId, approvalKind, kind, heading, isPlan, truncated: details.truncated === true,
+    requestId: event.requestId, approvalKind, kind, heading, isPlan, truncated, ...(omittedBytes ? { omittedBytes } : {}),
     ...(title ? { title } : {}), ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(reason ? { reason } : {}),
     ...(summary && summary !== heading ? { summary } : {}), ...(toolName ? { toolName } : {}), ...(plan ? { plan } : {}),
   };

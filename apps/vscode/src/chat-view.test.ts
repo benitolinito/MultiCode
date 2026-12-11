@@ -67,6 +67,17 @@ describe("MultiCodeChatView", () => {
     expect(vscodeMock.openExternal).toHaveBeenCalledWith({ value: "https://example.com" });
   });
 
+  it("forwards the acknowledgement for a request the user couldn't see all of, only on an accept", async () => {
+    const approve = vi.fn();
+    const view = new MultiCodeChatView({} as never, { ...actions, approve });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    await receive({ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true });
+    await receive({ type: "approval", requestId: 8, decision: "accept" });
+    await receive({ type: "approval", requestId: 9, decision: "decline", acknowledgeTruncated: true });
+    await receive({ type: "approval", requestId: 10, decision: "accept", acknowledgeTruncated: "yes" });
+    expect(approve.mock.calls).toEqual([[7, "accept", { acknowledgeTruncated: true }], [8, "accept"], [9, "decline"], [10, "accept"]]);
+  });
+
   it("reports a failed host action and resets the approval-mode picker", async () => {
     const posted: unknown[] = [];
     const view = new MultiCodeChatView({} as never, { ...actions, setAgentMode: () => Promise.reject(new Error("mode failed")) });

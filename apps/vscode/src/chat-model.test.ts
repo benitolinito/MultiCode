@@ -482,6 +482,17 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
   });
 
+  it("marks an approval the host had to cut, with roughly how much is missing", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 92, approvalKind: "claude.tool", details: { toolName: "Write", title: "Write file" }, truncated: true, omittedBytes: 700 * 1024 } });
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 93, approvalKind: "x", details: { command: "ls" } } });
+    const approval = (id: number) => model.snapshot().timeline.find((item) => item.id === `approval:${id}`)?.approval;
+    expect(approval(92)).toMatchObject({ requestId: 92, truncated: true, omittedBytes: 700 * 1024 });
+    expect(approval(93)).toMatchObject({ requestId: 93, truncated: false });
+  });
+
   describe("settles decisions nobody made as expired", () => {
     const requested = (requestId: number): RoomServerMessage => ({ type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } } });
     const question: RoomServerMessage = { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] } };

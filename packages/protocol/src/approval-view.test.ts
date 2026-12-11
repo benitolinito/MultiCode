@@ -26,6 +26,7 @@ describe("approvalView", () => {
     ["Codex network command", request("item/commandExecution/requestApproval", { command: "curl x", networkApprovalContext: { host: "x" } }), { kind: "network", command: "curl x" }],
     ["unknown tool", request("claude.tool.WebFetch", { toolName: "WebFetch", input: { command: "not a shell" } }), { kind: "tool", toolName: "WebFetch" }],
     ["truncated", request("execCommandApproval", { command: "ls", truncated: true }), { truncated: true }],
+    ["cut by the host", { ...request("execCommandApproval", { command: "ls" }), truncated: true, omittedBytes: 2048 }, { truncated: true, omittedBytes: 2048 }],
   ];
   it.each(cases)("%s", (_name, event, expected) => {
     expect(approvalView(event)).toMatchObject({ requestId: 1, truncated: false, isPlan: false, ...expected });

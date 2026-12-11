@@ -33,6 +33,8 @@ describe("room alerts", () => {
     const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } };
     expect(roomAlert(approval, context())).toBeUndefined();
     expect(roomAlert(approval, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
+    expect(roomAlert({ ...approval, event: { ...approval.event, truncated: true, omittedBytes: 900_000 } }, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test (too large to show in full)" });
+    expect(roomAlert({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "claude.tool", details: { toolName: "Write" }, truncated: true } }, context({ canReview: true }))).toEqual({ kind: "approval", text: "The agent is waiting for an approval (too large to show in full)" });
     // Codex's legacy array command reads the same as everywhere else (approvalView).
     const arrayCommand = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 2, approvalKind: "execCommandApproval", details: { command: ["npm", "test"] } } };
     expect(roomAlert(arrayCommand, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });

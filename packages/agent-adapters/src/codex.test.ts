@@ -194,10 +194,10 @@ describe("normalizeCodexMessage", () => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake);
     fake.send({ id: 3, method: "mcpServer/elicitation/request", params: { threadId: "thr_1" } });
-    fake.send({ id: 4, method: "item/tool/requestUserInput", params: { threadId: "thr_1" } });
+    fake.send({ id: 4, method: "item/tool/call", params: { threadId: "thr_1" } });
     expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
       { id: 3, result: { action: "decline" } },
-      { id: 4, error: { code: -32601, message: "MultiCode does not support item/tool/requestUserInput" } },
+      { id: 4, error: { code: -32601, message: "MultiCode does not support item/tool/call" } },
     ]);
     const events = adapter.events()[Symbol.asyncIterator]();
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
@@ -218,9 +218,96 @@ describe("normalizeCodexMessage", () => {
       const route = serverRequestRoute[method];
       if (route === "approval") expect(reply, method).toBeUndefined();
       else if (route === "decline") expect(reply, method).toEqual({ id: 100 + index, result: { action: "decline" } });
+      // A request with no questions has nothing to ask the room.
+      else if (route === "input") expect(reply, method).toEqual({ id: 100 + index, result: { answers: {} } });
       else expect(reply, method).toEqual({ id: 100 + index, error: { code: -32601, message: `MultiCode does not support ${method}` } });
     }
     await adapter.stop();
+  });
+
+  describe("Codex questions (item/tool/requestUserInput)", () => {
+    const ask = (id: number, questions: unknown[], turnId = "turn_1") => ({ id, method: "item/tool/requestUserInput", params: { threadId: "thr_1", turnId, itemId: `item_${id}`, isBlocking: true, questions } });
+    const pick = { id: "db", header: "Database choice", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite" }] };
+    const open = { id: "name", header: "", question: "What should the table be called?", isOther: false, isSecret: false, options: null };
+    const inputEvents = (events: AgentEvent[]) => events.filter((event) => event.type.startsWith("input."));
+
+    it("asks the room, with Codex's questions mapped to the room's shape", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(5, [{ ...pick, isOther: true }, open, { id: "blank", header: "x", question: "  ", isOther: false, isSecret: false, options: null }]));
+      await fake.flush();
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter))[0]).toEqual({ type: "input.requested", requestId: "codex:5", toolUseId: "item_5", questions: [
+        { id: "db", header: "Database cho", question: "Which database?", options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite", description: "" }], multiSelect: false, allowFreeform: true },
+        { id: "name", header: "Question 2", question: "What should the table be called?", options: [], multiSelect: false, allowFreeform: true },
+      ] });
+      expect(fake.written().some((message) => message.id === 5)).toBe(false);
+      expect(adapter.configuration().capabilities.structuredQuestions).toBe(true);
+    });
+
+    it("declines a request with a secret question at once and never shows it to the room", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(6, [pick, { ...open, id: "token", header: "API token", isSecret: true }]));
+      expect(await fake.nextWrite()).toEqual({ id: 6, result: { answers: {} } });
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(inputEvents(events)).toEqual([]);
+      const status = events.find((event) => event.type === "agent.status");
+      expect(status).toMatchObject({ kind: "warning", tone: "warning", text: "Codex asked for a secret (“API token”). MultiCode doesn't collect secrets in a shared room, so the question was skipped." });
+      expect(status).not.toHaveProperty("transient");
+      await expect(adapter.resolveInput("codex:6", { token: "x" })).rejects.toThrow("no longer pending");
+    });
+
+    it("replies with the room's answers in Codex's shape, then reports them answered", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(7, [pick, open]));
+      await fake.flush();
+      await adapter.resolveInput("codex:7", { db: "Postgres", name: ["users"], other: "ignored" });
+      expect(await fake.nextWrite()).toEqual({ id: 7, result: { answers: { db: { answers: ["Postgres"] }, name: { answers: ["users"] } } } });
+      await expect(adapter.resolveInput("codex:7", { db: "SQLite" })).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.answered", requestId: "codex:7", answers: { db: "Postgres", name: ["users"], other: "ignored" } }]);
+    });
+
+    it("skips with empty answers when the room cancels", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(8, [pick]));
+      await fake.flush();
+      await adapter.resolveInput("codex:8", null);
+      expect(await fake.nextWrite()).toEqual({ id: 8, result: { answers: {} } });
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.cancelled", requestId: "codex:8", reason: "Skipped" }]);
+    });
+
+    it("withdraws a question Codex resolved itself", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(9, [pick]));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 9 } });
+      await fake.flush();
+      await expect(adapter.resolveInput("codex:9", { db: "Postgres" })).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.cancelled", requestId: "codex:9", reason: "Codex continued without an answer", withdrawn: true }]);
+    });
+
+    it("withdraws the turn's open questions when it completes, and the rest when Codex exits", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(10, [pick]));
+      fake.send(ask(11, [pick], "turn_2"));
+      fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+      await adapter.stop();
+      const events = (await drain(adapter)).filter((event) => event.type.startsWith("input.") || event.type === "turn.completed");
+      expect(events.slice(2)).toEqual([
+        { type: "input.cancelled", requestId: "codex:10", reason: "Turn ended before the question was answered", withdrawn: true },
+        expect.objectContaining({ type: "turn.completed" }),
+        { type: "input.cancelled", requestId: "codex:11", reason: "Codex exited", withdrawn: true },
+      ]);
+    });
   });
 
   it("routes server requests newer than the vendored schema as before", () => {

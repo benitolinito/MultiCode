@@ -3,7 +3,7 @@ import { watch } from "node:fs";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
-import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
 import { egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
@@ -48,7 +48,8 @@ const shownPath = (file: string) => /[\s"\\\x00-\x1f\x7f]/.test(file) ? JSON.str
  * never read.
  */
 export async function readWorkspaceDiff(cwd: string, revision: string, consent: EgressConsent = noConsent): Promise<WorkspaceDiff> {
-  const maxLength = 96_000;
+  /** UTF-8 bytes of diff text kept, so a multibyte diff still fits one sealed frame. */
+  const maxBytes = 96 * 1024;
   let combined: string;
   let files: WorkspaceDiffFile[] = [];
   try {
@@ -95,8 +96,8 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
   const deletions = files.reduce((total, file) => total + file.deletions, 0);
   return {
     revision,
-    text: combined.slice(0, maxLength),
-    truncated: combined.length > maxLength,
+    text: truncateUtf8(combined, maxBytes),
+    truncated: Buffer.byteLength(combined) > maxBytes,
     createdAt: new Date().toISOString(),
     additions,
     deletions,

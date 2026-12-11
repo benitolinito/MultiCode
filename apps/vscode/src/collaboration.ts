@@ -218,8 +218,10 @@ export class CollaborationBridge implements vscode.Disposable {
     return true;
   }
 
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): boolean {
-    if (!this.send({ type: "approval.resolve", requestId, decision })) return false;
+  /** `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it. */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true } = {}): boolean {
+    const acknowledged = decision === "accept" && options.acknowledgeTruncated === true;
+    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}) })) return false;
     this.diagnostic("approval.response_sent", { requestId, decision });
     return true;
   }

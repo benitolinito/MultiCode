@@ -402,6 +402,78 @@ describe("RoomHost over the relay", () => {
     expect(calls.inputs).toEqual([]);
   });
 
+  it("sends a too-large approval cut, and allows it remotely only with an acknowledgement", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code, calls } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const grace = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code } });
+    const lin = await join("Lin");
+    room.setParticipantCapabilities((await lin.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    await grace.welcome;
+    const write = (requestId: number) => ({ type: "approval.requested" as const, requestId, approvalKind: "claude.tool", details: { title: "Write file", toolName: "Write", input: { file_path: "big.ts", content: "a".repeat(1024 * 1024) } } });
+    const hostDigest = (requestId: number) => (room as unknown as { openDecisions: Map<string, { digest: string; truncated?: true }> }).openDecisions.get(`a:${requestId}`);
+
+    room.publishAgentEvent({ type: "turn.started", threadId: "th", turnId: "t1" });
+    room.publishAgentEvent(write(1));
+    const shown = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write> & { truncated?: true };
+    const linShown = (await lin.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
+    expect(shown).toMatchObject({ requestId: 1, truncated: true });
+    expect(decisionDigest(linShown)).toBe(decisionDigest(shown));
+    expect(hostDigest(1)).toEqual({ digest: decisionDigest(shown), truncated: true });
+
+    // Through the reviewer invite's channel and through a granted role alike: no accept without the acknowledgement.
+    for (const [client, requestId] of [[grace, 1], [lin, 1]] as const) {
+      client.send({ type: "approval.resolve", requestId, decision: "accept", digest: decisionDigest(shown) });
+      expect((await client.next("room.error")).message).toMatch(/too large to show/);
+    }
+    expect(calls.approvals).toEqual([]);
+    lin.send({ type: "approval.resolve", requestId: 1, decision: "accept", digest: decisionDigest(shown), acknowledgeTruncated: true });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 1, decision: "accept" }]));
+
+    room.publishAgentEvent(write(2));
+    const second = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
+    grace.send({ type: "approval.resolve", requestId: 2, decision: "decline", digest: decisionDigest(second) });
+    await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 2, decision: "decline" }));
+    room.publishAgentEvent(write(3));
+    const third = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
+    grace.send({ type: "approval.resolve", requestId: 3, decision: "accept", digest: decisionDigest(third), acknowledgeTruncated: true });
+    await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 3, decision: "accept" }));
+
+    // A request that fit needs no acknowledgement; a turn end closes a truncated one like any other.
+    const small = { type: "approval.requested" as const, requestId: 4, approvalKind: "command", details: { command: "npm test" } };
+    room.publishAgentEvent(small);
+    grace.send({ type: "approval.resolve", requestId: 4, decision: "accept", digest: decisionDigest(small) });
+    await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 4, decision: "accept" }));
+    room.publishAgentEvent(write(5));
+    const fifth = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
+    room.publishAgentEvent({ type: "turn.completed", threadId: "th", turnId: "t1" });
+    expect(hostDigest(5)).toBeUndefined();
+    grace.send({ type: "approval.resolve", requestId: 5, decision: "accept", digest: decisionDigest(fifth), acknowledgeTruncated: true });
+    expect((await grace.next("room.error")).message).toMatch(/no longer open/);
+    expect(calls.approvals).toHaveLength(4);
+  });
+
+  it("tells participants once a minute per type when a message was too large to send", async () => {
+    const warnings: string[] = [];
+    const { room, join } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    const grace = await join("Grace");
+    await grace.welcome;
+    const now = vi.spyOn(Date, "now");
+    const diff = (revision: string) => ({ revision, text: "x".repeat(300 * 1024), truncated: true, createdAt: new Date(0).toISOString(), additions: 1, deletions: 0, files: [] });
+    now.mockReturnValue(1_000_000);
+    room.publishWorkspaceDiff(diff("turn-1"));
+    expect((await grace.next("room.error")).message).toBe("The host couldn't send the latest changes because it was too large.");
+    expect(warnings).toEqual(["Dropped an oversized workspace.diff message"]);
+    now.mockReturnValue(1_030_000);
+    room.publishWorkspaceDiff(diff("turn-2"));
+    now.mockReturnValue(1_061_000);
+    room.publishWorkspaceDiff(diff("turn-3"));
+    await grace.next("room.error");
+    now.mockRestore();
+    expect(warnings).toHaveLength(3);
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+  });
+
   it("welcomes a newcomer even when the room's diff, preview, and queue are too large for one frame", async () => {
     const { room, join } = await setUp();
     room.publishWorkspaceDiff({ revision: "turn-1", text: "x".repeat(96_000), truncated: true, createdAt: new Date(0).toISOString(), additions: 1, deletions: 0, files: [] });

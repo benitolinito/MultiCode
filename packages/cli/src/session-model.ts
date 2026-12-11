@@ -49,7 +49,8 @@ export type ToolStatus = "completed" | "failed" | "interrupted";
 export type Connection = "starting" | "connected" | "reconnecting" | "ended";
 
 export interface RunningTool { itemId: string; name: string; detail: string; startedAt: number; output: string }
-export interface PendingApproval { requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean }
+/** `truncated`: part of the request was too large to send, roughly `omittedBytes` of it; allowing it needs a second confirm. */
+export interface PendingApproval { requestId: string | number; title: string; command?: string; cwd?: string; summary?: string; reason?: string; plan?: string; isPlan: boolean; truncated?: true; omittedBytes?: number }
 export interface PendingQuestion { requestId: string; questions: AgentQuestion[] }
 
 export interface SessionState {
@@ -313,8 +314,8 @@ function applyAgentEvent(state: SessionState, event: AgentEvent, now: number): S
     case "tool.completed":
       return finishTool(state, event.itemId, { status: event.status, name: event.displayName, ...(event.output ? { output: event.output } : {}), ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) }, now);
     case "approval.requested": {
-      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated: _truncated, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
-      const approval: PendingApproval = { ...view, title: heading };
+      const { heading, approvalKind: _approvalKind, kind: _kind, title: _title, toolName: _toolName, truncated, omittedBytes, ...view } = approvalView(event, state.agent?.displayName ?? "The agent");
+      const approval: PendingApproval = { ...view, title: heading, ...(truncated ? { truncated: true as const, ...(omittedBytes ? { omittedBytes } : {}) } : {}) };
       return { ...state, approvals: [...state.approvals.filter((item) => item.requestId !== approval.requestId), approval] };
     }
     case "approval.resolved": {

@@ -1,4 +1,4 @@
-import { decisionKey, trackDecisions, type AgentEvent, type DecisionKey, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
+import { decisionKey, fitAgentEvent, trackDecisions, type AgentEvent, type DecisionKey, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 
 /** Roughly what a late joiner is sent, in UTF-8 bytes: small enough for the relay's per-socket buffer. */
 export const defaultTranscriptBytes = 1_500_000;
@@ -155,8 +155,8 @@ export class RoomTranscript {
         streamed.push((e as Delta).text);
         return true;
       });
-      // Clients fall back to the streamed text when the final event has none; keep that text.
-      if (!event.text && streamed.length) return { ...message, event: { ...event, text: streamed.join("") } };
+      // Clients fall back to the streamed text when the final event has none; keep that text, fitted like any live event.
+      if (!event.text && streamed.length) return { ...message, event: fitAgentEvent({ ...event, text: streamed.join("") }) };
     } else if (event.type === "command.exited" || event.type === "tool.completed") {
       const outputType = event.type === "command.exited" ? "command.output" : "tool.output";
       // Keep streamed output only when the final event doesn't carry it.
@@ -189,7 +189,8 @@ export class RoomTranscript {
       this.remove((entry) => entry.message.type === "agent.event" && members.has(entry.message.event));
       const type = first.type === "agent.message.delta" ? "agent.message.completed" : "agent.reasoning.completed";
       const text = deltas.map((delta) => delta.text).join("");
-      this.push({ type: "agent.event", event: { type, threadId: first.threadId, turnId: first.turnId, itemId: first.itemId, text }, seq: ++this.seq }, at, Math.max(0, index));
+      const event = fitAgentEvent({ type, threadId: first.threadId, turnId: first.turnId, itemId: first.itemId, text });
+      this.push({ type: "agent.event", event, seq: ++this.seq }, at, Math.max(0, index));
     }
   }
 

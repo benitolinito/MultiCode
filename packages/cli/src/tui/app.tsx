@@ -5,7 +5,7 @@ import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { append, availableCommands, can, initialSession, latestThinking, type PendingQuestion, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
-import { ApprovalPrompt, QuestionPrompt, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
+import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
 import { LiveTools, PlanList, ThinkingLine, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
@@ -42,6 +42,8 @@ export function InteractiveCli({
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
   const [suggestion, setSuggestion] = useState(0);
   const [approvalChoice, setApprovalChoice] = useState(0);
+  /** The approval whose "allow without seeing all" was pressed once and waits for a second press. */
+  const [confirmingApproval, setConfirmingApproval] = useState<string | number | undefined>(undefined);
   // Progress is keyed by the question's request, so a new question starts fresh in the same render
   // that shows it. Resetting in an effect instead dropped keys pressed before the effect ran.
   const [questionState, setQuestionState] = useState<{ requestId?: string | undefined; progress: QuestionProgress }>({ progress: freshProgress });
@@ -66,7 +68,7 @@ export function InteractiveCli({
   const commands = useMemo(() => availableCommands(session), [session.role, session.agent]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
-  useEffect(() => { setApprovalChoice(0); }, [approval?.requestId]);
+  useEffect(() => { setApprovalChoice(0); setConfirmingApproval(undefined); }, [approval?.requestId]);
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
     if (!notice) return;
@@ -238,14 +240,21 @@ export function InteractiveCli({
     }
 
     if (approval && canApprove) {
-      const options = approvalOptions(approval);
+      const { partial } = approvalDisplay(approval, Math.max(40, columns));
+      const options = approvalOptions(approval, partial);
+      const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
         const option = options[index];
         const id = `approval:${String(approval.requestId)}`;
         if (!option || sentDecisions.current.has(id)) return;
+        // Allowing what the user hasn't fully seen takes a second press. A participant also tells the host, which
+        // won't take a truncated accept without it; the host's own stdin is trusted and takes no flag.
+        if (option.decision === "accept" && partial && !confirming) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); return; }
         sentDecisions.current.add(id);
-        send(`/approve ${String(approval.requestId)} ${option.decision}`);
+        const acknowledge = option.decision === "accept" && approval.truncated && session.role === "participant" ? " --partial" : "";
+        send(`/approve ${String(approval.requestId)} ${option.decision}${acknowledge}`);
       };
+      if (confirming && (key.upArrow || key.downArrow)) setConfirmingApproval(undefined);
       if (key.upArrow) setApprovalChoice((current) => (current + options.length - 1) % options.length);
       else if (key.downArrow) setApprovalChoice((current) => (current + 1) % options.length);
       else if (/^[1-3]$/.test(input)) decide(Number(input) - 1);
@@ -349,7 +358,7 @@ export function InteractiveCli({
             ))}
             {session.thinking ? <ThinkingLine thinking={session.thinking} /> : null}
             <LiveTools tools={session.tools} width={width} />
-            {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} width={width} /> : null}
+            {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} /> : null}
             {working && !decisionOpen && session.plan?.length ? <Box paddingLeft={2}><Result><PlanList items={session.plan} width={width - 8} /></Result></Box> : null}

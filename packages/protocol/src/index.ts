@@ -80,7 +80,12 @@ export type AgentEvent =
   | { type: "context.usage"; threadId: string; usedTokens: number; windowTokens: number }
   /** The agent's task checklist for this turn (Claude's todo list, Codex's plan), replaced whole on every update. */
   | { type: "plan.updated"; threadId: string; turnId: string; items: AgentPlanItem[]; explanation?: string }
-  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown> }
+  /**
+   * `truncated`: part of the request was too large to send, so the host cut it (see `fitAgentEvent`) and won't take a
+   * remote accept without `acknowledgeTruncated`. `omittedBytes` is roughly how much was left out. Other events may
+   * carry the same two fields when they were cut.
+   */
+  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown>; truncated?: true; omittedBytes?: number }
   /**
    * `withdrawn` means no person decided: the agent or adapter abandoned the
    * request (turn ended, redirected, interrupted, process exited, or the agent
@@ -258,6 +263,11 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     decision: approvalDecisionSchema,
     /** `decisionDigest` of the request as this participant saw it; see there. */
     digest: decisionDigestSchema,
+    /**
+     * The participant's user was told part of the request wasn't shown and allowed it anyway. A host refuses a remote
+     * accept of a truncated approval without it. Optional and additive: older hosts strip it.
+     */
+    acknowledgeTruncated: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("input.resolve"),
@@ -444,6 +454,7 @@ export type RoomServerMessage = { seq?: number } & (
 export * from "./alerts.js";
 export * from "./approval-view.js";
 export * from "./features.js";
+export * from "./fit.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";

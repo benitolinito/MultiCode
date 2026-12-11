@@ -1,4 +1,4 @@
-import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
+import { HostSession, maxAgentEventBytes, maxSealedPayloadBytes, type AgentEvent, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { RoomTranscript, belongsInTranscript, restoredSeqGap } from "./transcript.js";
 
@@ -121,6 +121,25 @@ describe("RoomTranscript", () => {
     for (let index = 0; index < 6; index += 1) transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: `m${index}`, text: "漢".repeat(40_000) }));
     for (const message of transcript.replay("epoch-1234")) expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThan(250_000);
     expect(transcript.size).toBeLessThanOrEqual(1_500_000);
+  });
+
+  it("fits text folded from long streams, so every replay chunk seals in one frame", () => {
+    const transcript = new RoomTranscript();
+    // 300 KiB streamed in each of three scripts: one folded at turn end, one into a final event without text.
+    for (const [itemId, unit] of [["m1", "y"], ["m2", "漢"], ["m3", "😀"]] as const) {
+      const count = Math.ceil(300 * 1024 / Buffer.byteLength(unit) / 1000);
+      for (let index = 0; index < count; index += 1) transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u", itemId, text: unit.repeat(1000) }));
+    }
+    transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: "m3", text: "" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u" }));
+    const folded = entries(transcript).flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.message.completed" ? [entry.message.event] : []);
+    expect(folded.map((event) => event.itemId).sort()).toEqual(["m1", "m2", "m3"]);
+    for (const event of folded) {
+      expect(event).toMatchObject({ truncated: true });
+      expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(maxAgentEventBytes);
+    }
+    const session = new HostSession(Buffer.alloc(32, 1));
+    for (const message of transcript.replay("epoch-1234")) expect(session.broadcast(message).byteLength).toBeLessThanOrEqual(maxSealedPayloadBytes);
   });
 
   it("splits a long history into messages that fit a frame", () => {

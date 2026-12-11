@@ -3,34 +3,65 @@ import { Box, Text, type Key } from "ink";
 import type { AgentQuestion } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import type { PendingApproval, PendingQuestion } from "../session-model.js";
-import { outputPreview, truncate } from "./text.js";
+import { outputPreview } from "./text.js";
 
-export function approvalOptions(approval: PendingApproval): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
+/** Lines of a pending command shown before the rest is summarized. */
+const maxCommandLines = 20;
+
+/** The session's padding, the box's border and padding, and the indent around the command. */
+const approvalCommandInset = 8;
+
+/**
+ * The command as it is shown in a box `width` columns wide, wrapped and cut at 20 lines, and what isn't shown: lines past the cut,
+ * and bytes the host left out. `partial` means the user can't see all of the request, so allowing it takes two steps.
+ */
+export function approvalDisplay(approval: PendingApproval, width: number): { lines: string[]; hiddenLines: number; partial: boolean; hidden?: string } {
+  const columns = Math.max(10, width - approvalCommandInset);
+  const all = (approval.command ?? "").split("\n").flatMap((line) => {
+    const characters = Array.from(line);
+    if (!characters.length) return [""];
+    const chunks: string[] = [];
+    for (let index = 0; index < characters.length; index += columns) chunks.push(characters.slice(index, index + columns).join(""));
+    return chunks;
+  });
+  const lines = approval.command ? all.slice(0, maxCommandLines) : [];
+  const hiddenLines = approval.command ? all.length - lines.length : 0;
+  const parts = [
+    ...(hiddenLines ? [`${hiddenLines} more ${hiddenLines === 1 ? "line" : "lines"}`] : []),
+    ...(approval.truncated ? [approval.omittedBytes ? `≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB` : "part of the request"] : []),
+  ];
+  return { lines, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
+}
+
+export function approvalOptions(approval: PendingApproval, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
   return [
-    { label: approval.isPlan ? "Approve the plan" : "Allow", decision: "accept" },
+    { label: partial ? (approval.isPlan ? "Approve the plan without seeing all" : "Allow without seeing all") : approval.isPlan ? "Approve the plan" : "Allow", decision: "accept" },
     { label: approval.isPlan ? "Keep planning" : "Deny", decision: "decline" },
     { label: "Deny and stop the turn", decision: "cancel" },
   ];
 }
 
-export function ApprovalPrompt({ approval, selected, actionable, sending, width }: { approval: PendingApproval; selected: number; actionable: boolean; sending: boolean; width: number }): React.JSX.Element {
+export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width }: { approval: PendingApproval; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number }): React.JSX.Element {
   const plan = approval.plan ? outputPreview(approval.plan, false, 12) : undefined;
+  const shown = approvalDisplay(approval, width);
   return (
     <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
       <Text bold color="yellow">{approval.title}</Text>
-      {approval.command ? <Text color="cyan">  {truncate(approval.command, width * 3)}</Text> : null}
+      {shown.lines.map((line, index) => <Text key={index} color="cyan">  {line}</Text>)}
+      {approval.truncated ? <Text color="yellow">  Part of this request{approval.omittedBytes ? ` (≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB)` : ""} was too large to show. You haven't seen all of it.</Text> : null}
+      {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}
       {approval.summary ? <Text>  {approval.summary}</Text> : null}
       {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
       {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
       {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"))}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
       <Box flexDirection="column" marginTop={1}>
         {actionable
-          ? approvalOptions(approval).map((option, index) => (
+          ? approvalOptions(approval, shown.partial).map((option, index) => (
             <Text key={option.decision} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Text dimColor>{sending ? "Sending…" : "↑↓ or 1–3 to choose · enter to confirm · esc to deny"}</Text> : null}
+      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? "You haven't seen all of this request. Press enter again to allow it anyway · esc to deny" : "↑↓ or 1–3 to choose · enter to confirm · esc to deny"}</Text> : null}
     </Box>
   );
 }
