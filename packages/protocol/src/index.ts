@@ -428,10 +428,14 @@ export interface WorkspaceCheckpoint {
 }
 
 /**
- * A checkpoint as announced and as started. Clients take the transfer
- * parameters (`transferId`, `window`, `ackEvery`) only from
- * `workspace.checkpoint.start`, which carries them only in answer to a
- * `windowed` request; an announcement never does.
+ * A checkpoint as announced and as started. `available` and the welcome
+ * describe one bundle of the checkpoint (the host's incremental announce
+ * bundle); a transfer may carry another (a full one), so clients read only
+ * `sequence` and `commit` from an announcement and take the bundle's size,
+ * hash and chunk count from `workspace.checkpoint.start`, which is
+ * authoritative. Clients take the transfer parameters (`transferId`,
+ * `window`, `ackEvery`) only from `start`, which carries them only in answer
+ * to a `windowed` request; an announcement never does.
  */
 export interface WorkspaceCheckpointDescriptor {
   sequence: number;

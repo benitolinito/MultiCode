@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -385,6 +385,39 @@ describe("HostedRoom", () => {
       for (const room of rooms.splice(0)) await room.stop();
       await proxy.close();
     }
+  });
+
+  it("(mirror) hosts a workspace too large to mirror in full: it starts, prompts run, and only the mirror that asks is told", { timeout: 60_000 }, async () => {
+    await freshRepo();
+    await writeFile(path.join(repo, "big.bin"), randomBytes(33 * 1024 * 1024));
+    await run("git", ["add", "big.bin"], { cwd: repo });
+    await run("git", ["commit", "-qm", "big"], { cwd: repo });
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const token = readies[0]?.token as string;
+    const joinAs = (name: string, mirrors: boolean) => {
+      const messages: RoomServerMessage[] = [];
+      const client: RoomClient = new RoomClient({
+        invite: parseInvite(token, relayUrl), hello: { name, ...(mirrors ? { protocolCapabilities: ["workspace-mirror-v1" as const] } : {}) }, reconnectDelayMs: 100,
+        onMessage: (message) => {
+          messages.push(message);
+          if (mirrors && message.type === "workspace.checkpoint.available") client.send({ type: "workspace.checkpoint.request", sequence: message.checkpoint.sequence });
+        },
+      });
+      clients.push(client);
+      client.start();
+      return messages;
+    };
+    const alan = joinAs("Alan", false);
+    await vi.waitFor(() => expect(alan.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    const grace = joinAs("Grace", true);
+    // The small change-only bundle is announced; the full one is too large for the relay.
+    await vi.waitFor(() => expect(grace.find((message) => message.type === "room.error")).toMatchObject({ message: expect.stringContaining("too large to mirror") }), { timeout: 30_000 });
+    await room.execute({ type: "prompt", text: "still works" });
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]));
+    expect(alan.filter((message) => message.type === "room.error")).toEqual([]);
+    expect(grace.filter((message) => message.type === "workspace.checkpoint.start")).toEqual([]);
   });
 
   it("(loopback) tells the host UI to reconnect when the reviewer invite rotates", async () => {

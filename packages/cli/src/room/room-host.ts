@@ -34,7 +34,7 @@ import {
   type WorkspaceCheckpointDescriptor,
   type WorkspaceDiff,
 } from "@multicode/protocol";
-import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
+import { workspaceCheckpointDescriptor } from "./mirror-publisher.js";
 import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 
@@ -106,8 +106,10 @@ export interface RoomHostOptions {
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
   onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
-  /** A participant asked for the latest checkpoint; answer with `publishWorkspaceCheckpoint(checkpoint, participantId)`. */
+  /** A participant asked for the latest checkpoint; answer with `sendWorkspaceCheckpoint`. A rejection is shown to that participant only. */
   onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean }) => Promise<void> | void;
+  /** A participant that mirrors the workspace (workspace-mirror-v1) was admitted. */
+  onMirrorParticipant?: (participantId: string) => void;
   /** Every message the room broadcasts, for the host's own terminal and bookkeeping. */
   onRoomEvent?: (message: RoomServerMessage) => void;
   onWarning?: (message: string) => void;
@@ -348,15 +350,30 @@ export class RoomHost {
   /**
    * Without a target, announce a new checkpoint; participants that mirror the
    * workspace then ask for it. With a target, send the bundle to that
-   * participant: see `sendWorkspaceCheckpoint`.
+   * participant: see `sendWorkspaceCheckpoint`. The host itself uses
+   * MirrorPublisher; this one-bundle form serves tests and the e2e compat scenario.
    */
   publishWorkspaceCheckpoint(checkpoint: WorkspaceCheckpoint, targetParticipantId?: string, transfer?: { windowed?: boolean }): void {
-    const described = workspaceCheckpointDescriptor(checkpoint);
+    const described = workspaceCheckpointDescriptor(checkpoint, Buffer.from(checkpoint.bundle, "base64"));
     if (targetParticipantId) this.sendWorkspaceCheckpoint(targetParticipantId, described, transfer);
     else this.announceWorkspaceCheckpoint(described.descriptor);
   }
 
-  /** Announce a new checkpoint. Transfers in flight carry on; see `CheckpointSender`. */
+  /** Whether anyone in the room mirrors the workspace, and so wants checkpoints. */
+  hasMirrorParticipants(): boolean {
+    return this.participants().some((participant) => participant.protocolCapabilities?.includes("workspace-mirror-v1"));
+  }
+
+  /** Tell everyone about a problem that isn't any one participant's (a non-fatal room.error). */
+  broadcastError(message: string): void {
+    this.broadcast({ type: "room.error", message });
+  }
+
+  /**
+   * Announce a new checkpoint. The descriptor describes one bundle of it
+   * (the host's announce bundle); each transfer's own `start` is authoritative.
+   * Transfers in flight carry on; see `CheckpointSender`.
+   */
   announceWorkspaceCheckpoint(descriptor: WorkspaceCheckpointDescriptor): void {
     if (this.latestCheckpoint && descriptor.sequence <= this.latestCheckpoint.sequence) throw new Error("Workspace checkpoint sequence must increase");
     this.latestCheckpoint = descriptor;
@@ -574,6 +591,8 @@ export class RoomHost {
     }
     // Unsequenced (clients read a missing seq as 0): it is live state, not history.
     if (this.currentStatus) this.sendTo(conn, { type: "agent.event", event: this.currentStatus });
+    // At once, so a newer checkpoint is being announced before this participant asks for the welcome's.
+    if (protocolCapabilities.includes("workspace-mirror-v1")) this.options.onMirrorParticipant?.(participant.id);
   }
 
   private handle(conn: number, connection: Extract<Connection, { stage: "admitted" }>, message: RoomClientMessage): void {

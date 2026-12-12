@@ -13,7 +13,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import type { RoomServerMessage } from "@multicode/protocol";
+import type { ProtocolCapability, RoomServerMessage } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   appServerPids,
@@ -69,8 +69,10 @@ async function hostedRoom(options: { hostResumeWindowMs?: number } = {}) {
   return { relay, machine, repo, host, invite };
 }
 
+/** Alice mirrors the workspace, so the host announces checkpoints (they are demand-gated). */
 async function join(token: string, name: string, relay: TestRelay): Promise<{ who: Participant; welcome: Welcome }> {
-  const who = participant(token, name, { relayUrl: relay.url });
+  const protocolCapabilities: ProtocolCapability[] = name === "Alice" ? ["workspace-mirror-v1"] : [];
+  const who = participant(token, name, { relayUrl: relay.url, protocolCapabilities });
   return { who, welcome: await who.welcome() };
 }
 

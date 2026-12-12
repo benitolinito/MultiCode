@@ -14,6 +14,7 @@ import { openPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { CheckpointPublisher } from "./checkpoint-publisher.js";
 import type { HostReporter } from "./host-reporter.js";
+import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
@@ -94,6 +95,7 @@ export class HostedRoom implements HostEngine {
   private adapter!: AgentAdapter;
   private turns!: TurnHistory;
   private checkpoints!: CheckpointPublisher;
+  private mirror: MirrorPublisher | undefined;
   private previewWatcher!: AgentPreviewWatcher;
   private workspaceWatcher!: HostWorkspaceWatcher;
 
@@ -183,7 +185,8 @@ export class HostedRoom implements HostEngine {
       // The adapter stamps the name only if this call is the one that settles the request.
       onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
-      onCheckpointRequest: (participantId) => this.checkpoints.sendLatestTo(participantId),
+      onCheckpointRequest: async (participantId, sequence, { windowed }) => this.mirror?.bundleFor(participantId, sequence, { windowed }),
+      onMirrorParticipant: () => this.mirror?.demand(),
       onRoomEvent: reporter.roomEvent,
       onWarning: reporter.warn,
     }));
@@ -195,7 +198,10 @@ export class HostedRoom implements HostEngine {
         reporter.warn(`The local listener for this window's room view could not start (${error instanceof Error ? error.message : String(error)}); it joins through the relay instead.`);
       }
     }
-    this.checkpoints = new CheckpointPublisher({ authority, room, safety, snapshotter, workspacePath, roomId, baseCommit, key: roomContentKeys(secret, code).checkpoint, ...(saved ? { start: saved.checkpoint } : {}) });
+    // Mirror failures (an oversized workspace, say) are the host's to hear about, never a prompt's.
+    const warnMirror = (error: unknown) => { if (!safety.pausedBy(error)) reporter.warn(`Could not share the workspace with mirrors: ${error instanceof Error ? error.message : String(error)}`); };
+    const mirror = this.mirror = new MirrorPublisher({ root: workspacePath, roomId, baseCommit, checkpointKey: roomContentKeys(secret, code).checkpoint, room, hasMirrorDemand: () => room.hasMirrorParticipants(), warn: (message, error) => { if (error === undefined || !safety.pausedBy(error)) reporter.warn(message); } });
+    this.checkpoints = new CheckpointPublisher({ authority, safety, snapshotter, roomId, baseCommit, mirror, warn: warnMirror, ...(saved ? { start: saved.checkpoint } : {}) });
     if (saved) saver.enable();
 
     // The host passes its upper-case room code: pipe names are case-insensitive, so clients' lower-case ids reach it.
@@ -378,7 +384,8 @@ export class HostedRoom implements HostEngine {
         previewWatcher.endTurn();
         // A checkpoint that can't be made (too large, say) must not end the room or swallow the turn's end.
         const warnTurn = (error: unknown) => { if (!safety.pausedBy(error)) reporter.warn(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`); };
-        await turns.turnCompleted(event.turnId).then(() => this.checkpoints.publish()).catch(warnTurn);
+        // The new version is announced before the turn's diff, as mirroring clients expect.
+        await turns.turnCompleted(event.turnId).then(() => this.checkpoints.publish()).then(() => this.checkpoints.mirrored()).catch(warnTurn);
         await readWorkspaceDiff(this.workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warnTurn);
       } else if (event.type === "command.exited") { previewWatcher.reconcileNow(); workspaceWatcher.nudge(); }
       else if (event.type === "tool.completed") workspaceWatcher.nudge();

@@ -1,45 +1,24 @@
-import type { WorkspaceCheckpoint } from "@multicode/protocol";
-import { commitWorkspaceTree, createPortableWorkspaceCheckpoint, type WorkspaceSnapshotter } from "@multicode/workspace";
-import { encryptedWorkspaceCheckpoint, serializeWorkspaceCheckpointPublisher } from "../checkpoint-transfer.js";
+import { commitWorkspaceTree, type WorkspaceSnapshotter } from "@multicode/workspace";
 import type { HostGitSafety, RoomAuthority } from "../room-workspace.js";
-import type { RoomHost } from "./room-host.js";
+import type { MirrorPublisher } from "./mirror-publisher.js";
 
 /**
- * Publishes the workspace to the room as encrypted checkpoints (`key`, from
- * `roomContentKeys`), one at a time: a new one when the tree changed, or always
- * when forced, and the latest again to a participant who asks for it. `safety`
- * filters what may leave the host. A restored room passes its saved numbering
- * as `start`.
+ * Records the workspace as host-chain checkpoints (refs/multicode/checkpoints),
+ * one at a time: a new one when the tree changed, or always when forced. Each
+ * is handed to the mirror, outside the workspace lock and without waiting, so
+ * mirroring never holds up or fails a prompt. `safety` filters what may leave
+ * the host. A restored room passes its saved numbering as `start`.
  */
 export class CheckpointPublisher {
   private sequence: number;
   private parent: string;
-  private latest: WorkspaceCheckpoint | undefined;
-  private readonly run = serializeWorkspaceCheckpointPublisher(async (force = false, targetParticipantId?: string) => {
-    const { authority, room, safety, snapshotter, workspacePath, roomId, baseCommit, key } = this.options;
-    if (targetParticipantId) {
-      if (!this.latest) throw new Error("No workspace checkpoint is available yet");
-      room.publishWorkspaceCheckpoint(this.latest, targetParticipantId);
-      return;
-    }
-    const published = await authority.withWorkspaceLock(async () => {
-      const tree = await safety.checkpointFilter(snapshotter.root, (await snapshotter.capture()).tree);
-      const checkpoint = await commitWorkspaceTree({ root: snapshotter.root, roomId, sequence: this.sequence + 1, baseCommit, tree, parent: this.parent, force });
-      safety.resumed();
-      if (!checkpoint) return undefined;
-      this.sequence = checkpoint.sequence;
-      this.parent = checkpoint.commit;
-      const portable = await createPortableWorkspaceCheckpoint({ cwd: workspacePath, roomId, sequence: checkpoint.sequence, baseCommit, sourceCommit: checkpoint.commit });
-      return encryptedWorkspaceCheckpoint(key, portable);
-    });
-    if (!published) return;
-    this.latest = published;
-    room.publishWorkspaceCheckpoint(published);
-  });
+  private tail: Promise<void> = Promise.resolve();
+  private mirroring: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: {
-    authority: Pick<RoomAuthority, "withWorkspaceLock">; room: Pick<RoomHost, "publishWorkspaceCheckpoint">; safety: Pick<HostGitSafety, "checkpointFilter" | "resumed">;
-    snapshotter: Pick<WorkspaceSnapshotter, "root" | "capture">; workspacePath: string; roomId: string; baseCommit: string; key: Buffer; start?: { sequence: number; parent: string };
+    authority: Pick<RoomAuthority, "withWorkspaceLock">; safety: Pick<HostGitSafety, "checkpointFilter" | "resumed">;
+    snapshotter: Pick<WorkspaceSnapshotter, "root" | "capture">; roomId: string; baseCommit: string;
+    mirror: Pick<MirrorPublisher, "update">; warn: (error: unknown) => void; start?: { sequence: number; parent: string };
   }) {
     // A restarted host skips ahead, so a checkpoint published after the last save never shares a number with a new one.
     this.sequence = options.start ? options.start.sequence + 1_000 : 0;
@@ -49,9 +28,27 @@ export class CheckpointPublisher {
   /** The numbering to save, so a restarted host carries it on. */
   get state(): { sequence: number; parent: string } { return { sequence: this.sequence, parent: this.parent }; }
 
-  /** Publish the workspace if it changed since the last checkpoint, or regardless when `force` is set. */
-  publish(force = false): Promise<void> { return this.run(force); }
+  /** Checkpoint the workspace if it changed since the last checkpoint, or regardless when `force` is set. */
+  publish(force = false): Promise<void> {
+    const result = this.tail.then(() => this.record(force));
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
 
-  /** Send the latest checkpoint to one participant; fails if none has been published yet. */
-  sendLatestTo(participantId: string): Promise<void> { return this.run(false, participantId); }
+  /** Settles (never rejects) once the mirror has taken the latest checkpoint, and announced it if anyone mirrors. */
+  mirrored(): Promise<void> { return this.mirroring; }
+
+  private async record(force: boolean): Promise<void> {
+    const { authority, safety, snapshotter, roomId, baseCommit, mirror, warn } = this.options;
+    const checkpoint = await authority.withWorkspaceLock(async () => {
+      const tree = await safety.checkpointFilter(snapshotter.root, (await snapshotter.capture()).tree);
+      const committed = await commitWorkspaceTree({ root: snapshotter.root, roomId, sequence: this.sequence + 1, baseCommit, tree, parent: this.parent, force });
+      safety.resumed();
+      return committed;
+    });
+    if (!checkpoint) return;
+    this.sequence = checkpoint.sequence;
+    this.parent = checkpoint.commit;
+    this.mirroring = mirror.update({ sequence: checkpoint.sequence, sourceTree: checkpoint.commit, createdAt: checkpoint.createdAt }).catch((error: unknown) => { warn(error); });
+  }
 }

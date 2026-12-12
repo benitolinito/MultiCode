@@ -14,7 +14,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
-import { newRejoinIdentity, parseInvite, parseSessionStatusEvent, type RejoinIdentity, type RoomClientMessage, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { newRejoinIdentity, parseInvite, parseSessionStatusEvent, type ProtocolCapability, type RejoinIdentity, type RoomClientMessage, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 
@@ -372,7 +372,7 @@ export interface Participant {
 }
 
 /** A real RoomClient that joins with `invite` through `relayUrl` and records what it sees. */
-export function participant(invite: string, name: string, options: { relayUrl: string; rejoin?: RejoinIdentity }): Participant {
+export function participant(invite: string, name: string, options: { relayUrl: string; rejoin?: RejoinIdentity; protocolCapabilities?: ProtocolCapability[] }): Participant {
   const messages = new EventLog<RoomServerMessage>();
   const statuses = new EventLog<RoomClientStatus>();
   const notices = new EventLog<RoomClientNotice>();
@@ -381,7 +381,7 @@ export function participant(invite: string, name: string, options: { relayUrl: s
   let selfId: string | undefined;
   const client = new RoomClient({
     invite: parseInvite(invite, options.relayUrl),
-    hello: { name, rejoin, protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"] },
+    hello: { name, rejoin, protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1", ...(options.protocolCapabilities ?? [])] },
     reconnectDelayMs: 100,
     onMessage: (message) => {
       if (message.type === "room.welcome") selfId = message.selfId;

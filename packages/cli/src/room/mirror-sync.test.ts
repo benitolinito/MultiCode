@@ -4,19 +4,25 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { parseInvite, roomContentKeys, sessionKey, type RoomClientMessage, type RoomServerMessage, type WorkspaceCheckpoint } from "@multicode/protocol";
+import { parseInvite, roomContentKeys, sessionKey, type RoomClientMessage, type RoomServerMessage } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient } from "@multicode/room-client";
-import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
+import { createMirrorBundle, createMirrorCommit, createWorkspaceCheckpoint, MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { encryptedWorkspaceCheckpoint } from "../checkpoint-transfer.js";
+import { MirrorPublisher } from "./mirror-publisher.js";
 import { RoomHost } from "./room-host.js";
 import { RelayTransport } from "./transports.js";
 
+vi.mock("@multicode/workspace", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multicode/workspace")>();
+  return { ...actual, createMirrorBundle: vi.fn(actual.createMirrorBundle) };
+});
+
 /**
- * End-to-end workspace mirroring over real sockets: a RoomHost behind an
- * in-process relay, and participants that join with RoomClient and feed the
- * room messages to a MirrorReceiver, the way the VS Code extension does.
+ * End-to-end workspace mirroring over real sockets: a RoomHost and its
+ * MirrorPublisher behind an in-process relay, and participants that join with
+ * RoomClient and feed the room messages to a MirrorReceiver, the way the VS
+ * Code extension does.
  */
 
 const execFileAsync = promisify(execFile);
@@ -51,8 +57,8 @@ async function mirrorSyncHarness(options: { olderHost?: boolean } = {}) {
   await git(repository, "commit", "-qm", "base");
   const baseCommit = await git(repository, "rev-parse", "HEAD");
 
-  let latest: WorkspaceCheckpoint | undefined;
   let parentCommit: string | undefined;
+  let mirror: MirrorPublisher | undefined;
   const checkpointRequests: Array<{ participantId: string; sequence: number }> = [];
   const hostEvents: RoomServerMessage[] = [];
   const room = new RoomHost({
@@ -69,26 +75,34 @@ async function mirrorSyncHarness(options: { olderHost?: boolean } = {}) {
     onCheckpointRequest: (participantId, sequence) => {
       checkpointRequests.push({ participantId, sequence });
       // An older host's request schema strips `windowed`, so it never offers a window.
-      if (latest) room.publishWorkspaceCheckpoint(latest, participantId, options.olderHost ? { windowed: false } : undefined);
+      return mirror?.bundleFor(participantId, sequence, options.olderHost ? { windowed: false } : {});
     },
+    onMirrorParticipant: () => mirror?.demand(),
     onRoomEvent: (message) => hostEvents.push(message),
   });
   cleanups.push(() => room.close());
+  mirror = new MirrorPublisher({
+    root: repository, roomId: code, baseCommit, checkpointKey: roomContentKeys(secret, code).checkpoint, room,
+    hasMirrorDemand: () => room.hasMirrorParticipants(), warn: (message) => { throw new Error(message); },
+  });
 
-  /** Write `files` into the host repository, then checkpoint and announce it, as the CLI host does after a turn. */
-  const publish = async (sequence: number, files: Record<string, string | Buffer>) => {
+  /**
+   * Write `files` into the host repository, then checkpoint it and hand it to
+   * the mirror, as the CLI host does after a turn. Resolves with the version
+   * mirrors get, once it is announced (when anyone mirrors).
+   */
+  const publish = async (sequence: number, files: Record<string, string | Buffer>): Promise<{ sequence: number; commit: string }> => {
     for (const [name, content] of Object.entries(files)) await writeFile(path.join(repository, name), content);
     const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: code, sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
     if (!internal) throw new Error("Expected a checkpoint");
     parentCommit = internal.commit;
-    const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId: code, sequence, baseCommit, sourceCommit: internal.commit });
-    latest = encryptedWorkspaceCheckpoint(roomContentKeys(secret, code).checkpoint, portable);
-    room.publishWorkspaceCheckpoint(latest);
-    return latest;
+    await mirror?.update({ sequence, sourceTree: internal.commit, createdAt: internal.createdAt });
+    // Mirror commits are deterministic, so this is the version mirrors get, announced yet or not.
+    return { sequence, commit: (await createMirrorCommit({ root: repository, baseCommit, sourceTree: internal.commit })).commit };
   };
 
   /** Join as a participant that mirrors the workspace into its own data directory. */
-  const join = async (name: string, joinOptions: { windowed?: boolean; onChunk?: (index: number, client: RoomClient) => Promise<void> | void } = {}) => {
+  const join = async (name: string, joinOptions: { windowed?: boolean; mirrors?: boolean; onChunk?: (index: number, client: RoomClient) => Promise<void> | void } = {}) => {
     const dataDirectory = await temporaryDirectory("multicode-mirror-sync-data-");
     const messages: RoomServerMessage[] = [];
     const sent: RoomClientMessage[] = [];
@@ -107,7 +121,7 @@ async function mirrorSyncHarness(options: { olderHost?: boolean } = {}) {
     });
     client = new RoomClient({
       invite: parseInvite(`${code}.${secret}`, relayUrl),
-      hello: { name, protocolCapabilities: ["workspace-mirror-v1"] },
+      hello: { name, protocolCapabilities: joinOptions.mirrors === false ? [] : ["workspace-mirror-v1"] },
       onMessage: async (message) => {
         messages.push(message);
         switch (message.type) {
@@ -172,6 +186,23 @@ describe("workspace mirror sync over the relay", () => {
     expect(await readFile(path.join(grace.applied[1]?.root as string, "file.txt"), "utf8")).toBe("two\n");
     await vi.waitFor(() => expect(hostEvents).toContainEqual({ type: "participant.synced", participantId: grace.selfId, sequence: 2, commit: second.commit }));
   });
+
+  it("builds no bundle and announces nothing while only participants that don't mirror (CLI joiners) are in the room", async () => {
+    const { publish, join, hostEvents } = await mirrorSyncHarness();
+    vi.mocked(createMirrorBundle).mockClear();
+    const alan = await join("Alan", { mirrors: false });
+    await publish(1, { "file.txt": "one\n" });
+    await publish(2, { "file.txt": "two\n" });
+    expect(createMirrorBundle).not.toHaveBeenCalled();
+    expect(hostEvents.filter((message) => message.type === "workspace.checkpoint.available")).toEqual([]);
+    expect(alan.sent.filter((message) => message.type === "workspace.checkpoint.request")).toEqual([]);
+
+    // A mirror joining brings the latest version, and only it, into being.
+    const grace = await join("Grace");
+    await vi.waitFor(() => expect(grace.applied).toHaveLength(1), { timeout: 10_000 });
+    expect(grace.applied[0]?.sequence).toBe(2);
+    expect(hostEvents.filter((message) => message.type === "workspace.checkpoint.available").map((message) => message.type === "workspace.checkpoint.available" && message.checkpoint.sequence)).toEqual([2]);
+  });
 });
 
 describe("paced checkpoint transfer over the relay", () => {
@@ -216,7 +247,7 @@ describe("paced checkpoint transfer over the relay", () => {
   it("paces an older reader (no window), and one told of N mid-transfer of N-1 ends synced at N", { timeout: 60_000 }, async () => {
     const harness = await mirrorSyncHarness();
     const first = await harness.publish(1, { "big.bin": randomBytes(2 * 1024 * 1024) });
-    let second: Promise<WorkspaceCheckpoint> | undefined;
+    let second: Promise<{ sequence: number; commit: string }> | undefined;
     const startedAt = Date.now();
     const grace = await harness.join("Grace", {
       windowed: false,

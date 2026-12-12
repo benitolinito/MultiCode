@@ -151,6 +151,26 @@ describe("RoomHost over the relay", () => {
       expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
     });
 
+    it("reports mirroring participants as they are admitted, and a failed request to the requester only", async () => {
+      const admitted: string[] = [];
+      const setup = await setUp({
+        onMirrorParticipant: (participantId) => { admitted.push(participantId); expect(setup.room.hasMirrorParticipants()).toBe(true); },
+        onCheckpointRequest: async () => { throw new Error("The shared workspace is too large to mirror"); },
+      });
+      const alan = await setup.join("Alan");
+      expect(setup.room.hasMirrorParticipants()).toBe(false);
+      const grace = await setup.join("Grace", undefined, undefined, { protocolCapabilities: ["workspace-mirror-v1"] });
+      expect(admitted).toEqual([(await grace.welcome).selfId]);
+      setup.room.publishWorkspaceCheckpoint(checkpoint(1));
+      grace.send({ type: "workspace.checkpoint.request", sequence: 1 });
+      expect((await grace.next("room.error")).message).toBe("The shared workspace is too large to mirror");
+      setup.room.broadcastError("Mirrors stay at the last version");
+      expect((await alan.next("room.error")).message).toBe("Mirrors stay at the last version");
+      expect(alan.messages.filter((message) => message.type === "room.error")).toEqual([]);
+      grace.socket.terminate();
+      await vi.waitFor(() => expect(setup.room.hasMirrorParticipants()).toBe(false));
+    });
+
     it("takes 100 progress reports a second without an error", async () => {
       const { room, join } = await setUp();
       const grace = await join("Grace");
