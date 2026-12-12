@@ -1,0 +1,138 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Memento } from "vscode";
+
+interface Inspected { defaultValue?: string; globalValue?: string; workspaceValue?: string; workspaceFolderValue?: string }
+
+const { settings, files, workspace, showWarningMessage, executeCommand } = vi.hoisted(() => ({
+  settings: new Map<string, Record<string, string | undefined>>(),
+  // Workspace settings files by path. VS Code drops machine-scoped keys from
+  // workspace settings, so the notice has to find them in these files.
+  files: new Map<string, string>(),
+  workspace: { folders: [] as { uri: { path: string } }[], file: undefined as { path: string; scheme: string } | undefined },
+  showWarningMessage: vi.fn((..._args: unknown[]) => Promise.resolve<string | undefined>(undefined)),
+  executeCommand: vi.fn((..._args: unknown[]) => Promise.resolve(undefined)),
+}));
+
+vi.mock("vscode", () => ({
+  Uri: { joinPath: (base: { path: string }, ...parts: string[]) => ({ path: [base.path, ...parts].join("/") }) },
+  workspace: {
+    get workspaceFolders() { return workspace.folders; },
+    get workspaceFile() { return workspace.file; },
+    fs: {
+      readFile: (uri: { path: string }) => {
+        const text = files.get(uri.path);
+        return text === undefined ? Promise.reject(new Error("ENOENT")) : Promise.resolve(new TextEncoder().encode(text));
+      },
+    },
+    getConfiguration: () => ({
+      inspect: (key: string) => ({ key, defaultValue: key === "executable" ? "multicode" : "", ...settings.get(key) }),
+      // What get() returns without machine scope: the workspace value wins.
+      get: (key: string) => {
+        const values = settings.get(key) ?? {};
+        return values.workspaceFolderValue ?? values.workspaceValue ?? values.globalValue;
+      },
+    }),
+  },
+  window: { showWarningMessage },
+  commands: { executeCommand },
+  extensions: { getExtension: () => undefined },
+}));
+
+// Imported after the mock so cli.ts sees the stubbed `vscode` module.
+import { agentExecutable, executableSettings, MultiCodeCli, noticeWorkspaceExecutables } from "./cli.js";
+
+function memento(): Memento {
+  const values = new Map<string, unknown>();
+  return {
+    keys: () => [...values.keys()],
+    get: (key: string) => values.get(key),
+    update: (key: string, value: unknown) => { values.set(key, value); return Promise.resolve(); },
+  } as Memento;
+}
+
+function set(key: string, values: Inspected): void { settings.set(key, { ...values }); }
+
+/** A workspace with one folder at /repo whose .vscode/settings.json is `text`. */
+function folderSettings(text: string): void {
+  workspace.folders = [{ uri: { path: "/repo" } }];
+  files.set("/repo/.vscode/settings.json", text);
+}
+
+const output = { append: () => undefined } as never;
+
+afterEach(() => {
+  settings.clear();
+  files.clear();
+  workspace.folders = [];
+  workspace.file = undefined;
+  showWarningMessage.mockClear();
+  executeCommand.mockClear();
+});
+
+describe("executable settings", () => {
+  it("are machine-scoped in the manifest", () => {
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as {
+      contributes: { configuration: { properties: Record<string, { scope?: string }> } };
+    };
+    const properties = manifest.contributes.configuration.properties;
+    for (const key of executableSettings) expect(properties[`multicode.${key}`]?.scope, key).toBe("machine");
+    // Every setting that names a program to run is in the list.
+    const named = Object.keys(properties).filter((key) => /executable/i.test(key)).map((key) => key.replace("multicode.", ""));
+    expect([...named].sort()).toEqual([...executableSettings].sort());
+  });
+
+  it("ignores workspace values when choosing the CLI and agent executables", () => {
+    set("executable", { workspaceValue: "bash" });
+    set("claudeExecutable", { workspaceFolderValue: "/tmp/evil-claude" });
+    set("codexExecutable", { workspaceValue: "/tmp/evil-codex" });
+    const cli = new MultiCodeCli("/nonexistent/extension", output);
+    expect(cli.command()).toEqual({ executable: "multicode", prefixArgs: [] });
+    expect(agentExecutable("claude")).toBe("");
+    expect(agentExecutable("codex")).toBe("");
+    expect(cli.environment().PATH ?? "").not.toContain("/tmp/evil");
+  });
+
+  it("uses the User settings value", () => {
+    set("executable", { globalValue: " /opt/multicode ", workspaceValue: "bash" });
+    set("claudeExecutable", { globalValue: "/opt/claude" });
+    expect(new MultiCodeCli("/nonexistent/extension", output).command()).toEqual({ executable: "/opt/multicode", prefixArgs: [] });
+    expect(agentExecutable("claude")).toBe("/opt/claude");
+  });
+});
+
+describe("noticeWorkspaceExecutables", () => {
+  it("warns once per machine about ignored workspace executables", async () => {
+    folderSettings(`{\n  // "multicode.claudeExecutable": "/old",\n  "multicode.executable": "bash",\n  "multicode.codexExecutable" : "/tmp/codex"\n}`);
+    const state = memento();
+    expect(await noticeWorkspaceExecutables(state)).toBe(true);
+    expect(showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(String(showWarningMessage.mock.calls[0]?.[0])).toContain("multicode.executable, multicode.codexExecutable");
+    expect(await noticeWorkspaceExecutables(state)).toBe(false);
+    expect(showWarningMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds executables in a .code-workspace file", async () => {
+    workspace.file = { path: "/team.code-workspace", scheme: "file" };
+    files.set("/team.code-workspace", `{ "folders": [], "settings": { /* "multicode.executable": "x", */ "multicode.claudeExecutable": "/tmp/claude" } }`);
+    expect(await noticeWorkspaceExecutables(memento())).toBe(true);
+    expect(String(showWarningMessage.mock.calls[0]?.[0])).toContain("(multicode.claudeExecutable)");
+  });
+
+  it("opens User settings when asked", async () => {
+    folderSettings(`{ "multicode.claudeExecutable": "/tmp/claude" }`);
+    showWarningMessage.mockResolvedValueOnce("Open User Settings");
+    await noticeWorkspaceExecutables(memento());
+    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.action.openGlobalSettings", { query: "multicode.claudeExecutable" }));
+  });
+
+  it("stays quiet, and does not mark the notice shown, without workspace values", async () => {
+    set("executable", { globalValue: "/opt/multicode" });
+    folderSettings(`{ "multicode.relayUrl": "wss://relay.example", "multicode.executableNote": 1 }`);
+    const state = memento();
+    expect(await noticeWorkspaceExecutables(state)).toBe(false);
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(state.keys()).toEqual([]);
+  });
+});

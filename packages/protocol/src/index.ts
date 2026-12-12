@@ -1,16 +1,28 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope, type WorkspaceAction } from "./host-command.js";
+import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
+import type { ApprovalKind } from "./approval-view.js";
+import type { AgentPolicySummary } from "./policy.js";
+import type { ProtocolCapability } from "./features.js";
+import type { UsageReport } from "./usage.js";
+import { maxCheckpointChunks } from "./server-messages.js";
 
-const shareableEnvironmentTemplates = new Set([".env.example", ".env.sample", ".env.template"]);
+export * from "./agent-config.js";
+export * from "./policy.js";
 
-export function isSensitiveWorkspacePath(file: string): boolean {
-  return file.split(/[\\/]/).some((segment) => {
-    const name = segment.toLowerCase();
-    if (shareableEnvironmentTemplates.has(name)) return false;
-    return name === ".env"
-      || name.startsWith(".env.")
-      || /^(id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx))$/i.test(name);
-  });
+/**
+ * The policy statement as plain lines for a terminal or a transcript:
+ * what runs without approval, what asks the room, and what is refused.
+ * Warnings are not included; show them as a notice of their own.
+ */
+export function describeAgentPolicy(policy: AgentPolicySummary, agentName: string): string[] {
+  const line = (label: string, items: readonly string[]) => items.length ? [`${label}: ${items.join("; ")}.`] : [];
+  return [
+    ...line(`${agentName} runs without approval`, policy.withoutApproval),
+    ...line(`${agentName} asks the room first for`, policy.alwaysAsks),
+    ...line("Never allowed", policy.neverAllowed),
+  ];
 }
 
 export interface AgentPrompt {
@@ -18,53 +30,6 @@ export interface AgentPrompt {
   text: string;
   model?: string;
   effort?: string;
-}
-
-export interface AgentModel {
-  id: string;
-  model: string;
-  displayName: string;
-  description: string;
-  isDefault: boolean;
-  defaultReasoningEffort: string;
-  supportedReasoningEfforts: Array<{ reasoningEffort: string; description: string }>;
-}
-
-export type AgentProvider = "codex" | "claude";
-
-/**
- * Host-selected approval policy: `ask` needs a room decision for every edit
- * and command, `auto-edit` lets the agent edit workspace files without asking,
- * and `plan` keeps the agent read-only until its plan is approved.
- */
-export type AgentPermissionMode = "ask" | "auto-edit" | "plan";
-export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan"];
-
-export interface AgentCapabilities {
-  modelSelection: boolean;
-  effortSelection: boolean;
-  steering: boolean;
-  interruption: boolean;
-  approvals: boolean;
-  structuredQuestions: boolean;
-  /** The adapter runs `/compact` itself. Absent from hosts that predate it, where only Claude could. */
-  compaction?: boolean;
-}
-
-/** Whether `/compact` works in a room with this agent. */
-export function canCompactAgent(config: Pick<AgentConfig, "provider" | "capabilities"> | undefined): boolean {
-  return Boolean(config && (config.capabilities.compaction ?? config.provider === "claude"));
-}
-
-export interface AgentConfig {
-  provider: AgentProvider;
-  displayName: string;
-  models: AgentModel[];
-  model?: string;
-  effort?: string;
-  /** Present only for agents whose approval policy the host can change. */
-  permissionMode?: AgentPermissionMode;
-  capabilities: AgentCapabilities;
 }
 
 export interface AgentQuestionOption {
@@ -83,9 +48,43 @@ export interface AgentQuestion {
 }
 
 export type AgentInputAnswers = Record<string, string | string[]>;
-export type ProtocolCapability = "agent-config-v1" | "generic-tools-v1" | "structured-input-v1" | "workspace-mirror-v1";
 
 export type ApprovalDecision = "accept" | "decline" | "cancel";
+
+/**
+ * One file an approval would change, with the content a reviewer approves. Clients render a `change` value they don't
+ * know as the path alone, so later variants need no coordinated release.
+ */
+export type ApprovalFileChange =
+  | { path: string; change: "create" | "overwrite"; content: string }
+  | { path: string; change: "edit"; edits: Array<{ oldText: string; newText: string; replaceAll?: boolean }> }
+  | { path: string; change: "notebook-cell"; cellId?: string; editMode: "replace" | "insert" | "delete"; source?: string }
+  | { path: string; change: "patch"; operation: "add" | "delete" | "update"; diff: string; movePath?: string };
+
+/** A button an approval offers; absent options mean accept/decline/cancel with the default labels. */
+export interface ApprovalOption { id: "accept" | "decline" | "cancel" | (string & {}); decision: ApprovalDecision; label: string; description?: string }
+
+/**
+ * What an approval asks, typed, so every client shows the same thing. Optional and additive on approval.requested:
+ * clients that predate it read `details`, which still holds everything they ever displayed.
+ */
+export interface ApprovalRequest {
+  kind: ApprovalKind;
+  title: string;
+  toolName?: string;
+  command?: string;
+  cwd?: string;
+  reason?: string;
+  plan?: string;
+  /** Paths are workspace-relative when inside the workspace. */
+  files?: ApprovalFileChange[];
+  /** One line per extra permission asked for. */
+  permissions?: string[];
+  options?: ApprovalOption[];
+}
+
+/** Who answered a decision, passed to the adapter call that settles it, so only the call that succeeds stamps a name. */
+export interface ResolveDecisionOptions { actorName?: string }
 
 /** Preserve JSON-RPC numeric IDs when an approval ID crosses a CLI boundary. */
 export function parseApprovalRequestId(value: string): string | number {
@@ -133,24 +132,83 @@ export type AgentEvent =
   | { type: "context.usage"; threadId: string; usedTokens: number; windowTokens: number }
   /** The agent's task checklist for this turn (Claude's todo list, Codex's plan), replaced whole on every update. */
   | { type: "plan.updated"; threadId: string; turnId: string; items: AgentPlanItem[]; explanation?: string }
-  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown> }
-  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision }
+  /**
+   * `truncated`: part of the request was too large to send, so the host cut it (see `fitAgentEvent`) and won't take a
+   * remote accept without `acknowledgeTruncated`. `omittedBytes` is roughly how much was left out. Other events may
+   * carry the same two fields when they were cut.
+   */
+  | { type: "approval.requested"; requestId: string | number; approvalKind: string; details: Record<string, unknown>; request?: ApprovalRequest; truncated?: true; omittedBytes?: number }
+  /**
+   * `withdrawn` means no person decided: the agent or adapter abandoned the
+   * request (turn ended, redirected, interrupted, process exited, or the agent
+   * withdrew it). `decision` is always "cancel" when withdrawn; `reason` is
+   * display text only. `actorName` (here and on input answers) is who decided,
+   * as the host named them; withdrawn events and older hosts carry none.
+   * `scope: "session"` (set by the host, never an adapter) marks an accept that made, or was answered by, a session
+   * grant; `subject` is then the command it covers, since an auto-allowed request was never published. Additive.
+   */
+  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string; scope?: ApprovalScope; subject?: string }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }
-  | { type: "input.answered"; requestId: string; answers: AgentInputAnswers }
-  | { type: "input.cancelled"; requestId: string; reason?: string }
+  | { type: "input.answered"; requestId: string; answers: AgentInputAnswers; actorName?: string }
+  /** `withdrawn` has the same meaning as on approval.resolved. */
+  | { type: "input.cancelled"; requestId: string; reason?: string; withdrawn?: true; actorName?: string }
   | { type: "agent.error"; message: string }
+  | AgentStatusEvent
   | { type: "agent.exited"; exitCode: number | null; signal: string | null }
   /** The turn an undo would revert next (newest first), and whose prompt it ran; null when there is none. */
   | { type: "workspace.undoable"; turnId: string | null; author?: string }
   | WorkspaceActionAppliedEvent;
 
-/** A room member's request to change the host's workspace, sent end-to-end encrypted. */
-export const workspaceActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
-  z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
-  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
-]);
-export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
+/**
+ * Something the agent is doing or was told that is not part of its reply: a
+ * retry, a usage limit, a model switch, a warning. Additive: clients that
+ * predate it ignore it (their agent-event switches have default branches).
+ */
+export interface AgentStatusEvent {
+  type: "agent.status";
+  threadId: string;
+  turnId?: string;
+  /** Open set ("retrying", "rate-limited", "model-rerouted", "warning", "notice"…): clients accept unknown kinds. */
+  kind: string;
+  /** At most `agentStatusMaxText` characters. Empty text on a transient status clears the working line. */
+  text: string;
+  /** Shown on the working line only and never kept in the room's history. */
+  transient?: boolean;
+  tone?: "muted" | "warning";
+  /** Epoch milliseconds the status refers to (a retry, a limit reset), on the host's clock. */
+  until?: number;
+}
+
+/** Adapters cap a status's text at this length. */
+export const agentStatusMaxText = 500;
+
+/** Builds a status event with its text capped. */
+export function agentStatus(threadId: string, kind: string, text: string, extra: { turnId?: string | undefined; transient?: boolean | undefined; tone?: AgentStatusEvent["tone"] | undefined; until?: number | undefined } = {}): AgentStatusEvent {
+  const capped = text.length > agentStatusMaxText ? `${text.slice(0, agentStatusMaxText - 1)}…` : text;
+  const event: AgentStatusEvent = { type: "agent.status", threadId, kind, text: capped };
+  if (extra.turnId) event.turnId = extra.turnId;
+  if (extra.transient) event.transient = true;
+  if (extra.tone) event.tone = extra.tone;
+  if (extra.until !== undefined && Number.isFinite(extra.until)) event.until = extra.until;
+  return event;
+}
+
+/**
+ * A status as one line: its text, plus " · retrying in 12s" or " · resets 3:40 PM"
+ * while `until` is ahead. Clocks are not synced, so a time already past shows no suffix.
+ */
+export function describeAgentStatus(status: Pick<AgentStatusEvent, "kind" | "text" | "until">, now = Date.now()): string {
+  const until = status.until;
+  if (typeof until !== "number" || !Number.isFinite(until) || until <= now) return status.text;
+  const seconds = Math.ceil((until - now) / 1000);
+  if (status.kind === "retrying") {
+    const wait = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${status.text} · retrying in ${wait}`;
+  }
+  const time = new Date(until).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const day = until - now > 20 * 3_600_000 ? `${new Date(until).toLocaleDateString(undefined, { weekday: "short" })} ` : "";
+  return `${status.text} · resets ${day}${time}`;
+}
 
 export interface WorkspaceActionAppliedEvent {
   type: "workspace.action.applied";
@@ -169,16 +227,38 @@ export interface AgentStartOptions {
   effort?: string;
 }
 
+/** True for a mode every agent understands; saved and wire values are checked with it before use. */
+export function isAgentPermissionMode(value: unknown): value is AgentPermissionMode {
+  return typeof value === "string" && (agentPermissionModes as readonly string[]).includes(value);
+}
+
+/** The approval mode named by `value`; throws on anything else. Whether the room's agent takes it is checked against agentModesOf. */
+export function parseAgentPermissionMode(value: unknown): AgentPermissionMode {
+  if (isAgentPermissionMode(value)) return value;
+  throw new Error("Mode must be ask, auto-edit, or plan (or sandboxed, for Codex)");
+}
+
+/**
+ * The modes an agent takes: the list its host publishes, else ask, auto-edit
+ * and plan (hosts before `sandboxed` list none, and Claude takes only those).
+ */
+export function agentModesOf(config: Pick<AgentConfig, "permissionModes"> | undefined): readonly AgentPermissionMode[] {
+  return config?.permissionModes?.length ? config.permissionModes : agentPermissionModes.filter((mode) => mode !== "sandboxed");
+}
+
 export interface AgentAdapter {
+  readonly provider: AgentProvider;
   start(options: AgentStartOptions): Promise<{ threadId: string }>;
   configuration(): AgentConfig;
   sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }>;
   steer(prompt: AgentPrompt): Promise<{ turnId: string }>;
   interrupt(): Promise<void>;
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void>;
-  resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void>;
+  resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void>;
   events(): AsyncIterable<AgentEvent>;
   stop(): Promise<void>;
+  /** Present when the host can change the approval policy at runtime. */
+  setPermissionMode?(mode: AgentPermissionMode): Promise<void>;
 }
 
 /**
@@ -239,22 +319,44 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("workspace.checkpoint.request"),
     sequence: z.number().int().positive(),
+    /** The client acknowledges chunks with `workspace.checkpoint.progress`. Optional and additive: older hosts strip it. */
+    windowed: z.literal(true).optional().catch(undefined),
+    /**
+     * The mirror commit the client holds, so the host may send a thin bundle
+     * against it (its `start` then names it as `prerequisite`). Optional and
+     * additive: older hosts strip it, and a malformed one reads as absent.
+     */
+    have: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).optional().catch(undefined),
+  }),
+  /**
+   * How many chunks of transfer `transferId` arrived. Sent only for a `start`
+   * that carried a `transferId`, which only hosts that understand it send.
+   */
+  z.object({
+    type: z.literal("workspace.checkpoint.progress"),
+    sequence: z.number().int().positive(),
+    transferId: z.string().min(1).max(32),
+    received: z.number().int().nonnegative().max(maxCheckpointChunks),
   }),
   z.object({
     type: z.literal("approval.resolve"),
-    requestId: z.union([z.string().min(1).max(128), z.number().int()]),
-    decision: z.enum(["accept", "decline", "cancel"]),
+    requestId: approvalRequestIdSchema,
+    decision: approvalDecisionSchema,
     /** `decisionDigest` of the request as this participant saw it; see there. */
     digest: decisionDigestSchema,
+    /**
+     * The participant's user was told part of the request wasn't shown and allowed it anyway. A host refuses a remote
+     * accept of a truncated approval without it. Optional and additive: older hosts strip it.
+     */
+    acknowledgeTruncated: z.literal(true).optional(),
+    /** Make the accept a session grant. Optional and additive: older hosts strip it and do a plain accept. */
+    scope: approvalScopeSchema.optional(),
   }),
   z.object({
     type: z.literal("input.resolve"),
     requestId: z.string().min(1).max(128),
     digest: decisionDigestSchema,
-    answers: z.record(z.string().min(1).max(512), z.union([
-      z.string().max(10_000),
-      z.array(z.string().max(1_000)).max(20),
-    ])).nullable(),
+    answers: agentInputAnswersSchema.nullable(),
   }),
 ]);
 
@@ -275,31 +377,6 @@ export const workspaceDiffSchema = z.object({
   })).max(64).optional(),
 });
 
-export const workspaceCheckpointSchema = z.object({
-  sequence: z.number().int().positive(),
-  baseCommit: z.string().min(1).max(128),
-  commit: z.string().min(1).max(128),
-  ref: z.string().min(1).max(256),
-  bundle: z.string().min(1).max(32 * 1024 * 1024),
-  createdAt: z.string().datetime(),
-});
-
-export const checkpointChunkBytes = 128 * 1024;
-export const maxCheckpointBytes = 32 * 1024 * 1024;
-export const maxCheckpointChunks = Math.ceil(maxCheckpointBytes / checkpointChunkBytes);
-
-export const workspaceCheckpointDescriptorSchema = workspaceCheckpointSchema.omit({ bundle: true }).extend({
-  bundleBytes: z.number().int().nonnegative().max(maxCheckpointBytes),
-  bundleHash: z.string().regex(/^[a-f0-9]{64}$/),
-  chunkCount: z.number().int().positive().max(maxCheckpointChunks),
-});
-
-export const workspaceCheckpointChunkSchema = z.object({
-  sequence: z.number().int().positive(),
-  index: z.number().int().nonnegative().max(maxCheckpointChunks - 1),
-  data: z.string().min(1).max(Math.ceil(checkpointChunkBytes / 3) * 4),
-});
-
 export interface RoomParticipant {
   id: string;
   name: string;
@@ -309,6 +386,8 @@ export interface RoomParticipant {
   capabilities: Capability[];
   /** Optional for backward compatibility with clients released before provider negotiation. */
   protocolCapabilities?: ProtocolCapability[];
+  /** The participant's MultiCode version, when its client says. Informational only; see features.ts. */
+  version?: string;
 }
 
 export type Capability = "viewer" | "prompter" | "reviewer" | "host";
@@ -358,6 +437,16 @@ export interface WorkspaceCheckpoint {
   createdAt: string;
 }
 
+/**
+ * A checkpoint as announced and as started. `available` and the welcome
+ * describe one bundle of the checkpoint (the host's incremental announce
+ * bundle); a transfer may carry another (a full one), so clients read only
+ * `sequence` and `commit` from an announcement and take the bundle's size,
+ * hash and chunk count from `workspace.checkpoint.start`, which is
+ * authoritative. Clients take the transfer parameters (`transferId`,
+ * `window`, `ackEvery`) only from `start`, which carries them only in answer
+ * to a `windowed` request; an announcement never does.
+ */
 export interface WorkspaceCheckpointDescriptor {
   sequence: number;
   baseCommit: string;
@@ -367,7 +456,23 @@ export interface WorkspaceCheckpointDescriptor {
   bundleHash: string;
   chunkCount: number;
   createdAt: string;
+  /** This transfer, for `workspace.checkpoint.progress` (1..32 characters). */
+  transferId?: string;
+  /** At most this many chunks are sent beyond the last `received` the client reported (1..64). */
+  window?: number;
+  /** Report progress after every this many chunks, and at the last one (1..32). */
+  ackEvery?: number;
+  /**
+   * On `start` only: the bundle is thin, built against this commit (the
+   * `have` of the request), which the client must hold to apply it.
+   */
+  prerequisite?: string;
 }
+
+/** The window a host offers a windowed checkpoint transfer: 12 sealed chunks stay under the relays' 2.5 MiB slow-reader budget. */
+export const checkpointWindowChunks = 12;
+/** How often a windowed client reports progress, in chunks. */
+export const checkpointAckEvery = 4;
 
 export interface WorkspaceCheckpointChunk {
   sequence: number;
@@ -383,9 +488,6 @@ export interface CollaborationEvent {
   committedAt?: string | undefined;
   actorId?: string | undefined;
   recipientId?: string | undefined;
-  transactionId?: string | undefined;
-  partIndex?: number | undefined;
-  partCount?: number | undefined;
 }
 
 /** A conversation message the host kept, so late joiners and reconnecting participants see it. */
@@ -422,6 +524,8 @@ export type RoomServerMessage = { seq?: number } & (
       epoch?: string;
       /** True when `room.history` follows, carrying the conversation so far (or what this participant missed). */
       history?: boolean;
+      /** The host's MultiCode version and features (see features.ts). Absent from older hosts: assume the pipe-v3 baseline. */
+      host?: { version?: string; features: string[] };
     }
   | {
       type: "room.history";
@@ -432,7 +536,7 @@ export type RoomServerMessage = { seq?: number } & (
       /** Older conversation was dropped to keep the room's history small. */
       truncated?: boolean;
     }
-  | { type: "room.usage"; usage: ParticipantUsage[]; promptLimit: number | null }
+  | ({ type: "room.usage" } & UsageReport)
   | { type: "participant.joined"; participant: RoomParticipant }
   | { type: "participant.left"; participantId: string; name: string }
   | { type: "participant.capabilities"; participantId: string; capabilities: Capability[] }
@@ -452,12 +556,20 @@ export type RoomServerMessage = { seq?: number } & (
   | { type: "agent.interrupt.requested"; participantId: string; name: string }
   | { type: "collab.event"; event: CollaborationEvent }
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
-  | { type: "room.error"; message: string; fatal?: boolean }
+  /** `code` (close-code table) is additive: hosts before it send none, and clients before it read only `fatal`. */
+  | { type: "room.error"; message: string; fatal?: boolean; code?: number }
 );
 
 export * from "./alerts.js";
+export * from "./approval-view.js";
+export * from "./features.js";
+export * from "./fit.js";
+export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";
+export * from "./room-commands.js";
+export * from "./server-messages.js";
 export * from "./session.js";
 export * from "./session-status.js";
 export * from "./usage.js";
+export * from "./version.js";

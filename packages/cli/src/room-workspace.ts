@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { watch } from "node:fs";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
-import { isSensitiveWorkspacePath, roomContentKeys, sealContent, type CollaborationEvent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
+import { egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
-import { execFileAsync } from "./room-common.js";
 
 export async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
   try {
@@ -20,35 +20,84 @@ export async function untrackedFileSummary(cwd: string, file: string): Promise<W
   }
 }
 
-export async function readWorkspaceDiff(cwd: string, revision: string): Promise<WorkspaceDiff> {
-  const maxLength = 96_000;
+const noConsent: EgressConsent = { sharedSensitive: new Set() };
+/** Command-line room for the paths a filtered preview diff names; the text is cut at 96 000 characters anyway. */
+const maxPathspecBytes = 128 * 1024;
+
+interface StatusEntry { code: string; path: string; from?: string }
+
+/** `git status --porcelain=v1 -z`: `XY path`, followed by the source path for renames and copies. */
+function parseStatus(text: string): StatusEntry[] {
+  const records = text.split("\0");
+  const entries: StatusEntry[] = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index] as string;
+    if (record.length < 4) continue;
+    const code = record.slice(0, 2);
+    entries.push({ code, path: record.slice(3), ...(/[RC]/.test(code) ? { from: records[++index] ?? "" } : {}) });
+  }
+  return entries;
+}
+
+const shownPath = (file: string) => /[\s"\\\x00-\x1f\x7f]/.test(file) ? JSON.stringify(file) : file;
+
+/**
+ * The preview of the host workspace sent to the room. Paths are listed first
+ * and those that may not leave the host (mayLeaveHost "preview") are dropped
+ * from the status, the file list and the diff; untracked sensitive files are
+ * never read.
+ */
+export async function readWorkspaceDiff(cwd: string, revision: string, consent: EgressConsent = noConsent): Promise<WorkspaceDiff> {
+  /** UTF-8 bytes of diff text kept, so a multibyte diff still fits one sealed frame. */
+  const maxBytes = 96 * 1024;
   let combined: string;
   let files: WorkspaceDiffFile[] = [];
   try {
-    const [status, diff, numstat, untracked] = await Promise.all([
-      execFileAsync("git", ["--no-optional-locks", "status", "--short"], { cwd, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }),
-      execFileAsync("git", ["--no-optional-locks", "diff", "--no-ext-diff", "--unified=3", "HEAD", "--"], {
-        cwd,
-        encoding: "utf8",
-        maxBuffer: 10 * 1024 * 1024,
-      }),
-      execFileAsync("git", ["--no-optional-locks", "diff", "--no-ext-diff", "--numstat", "-z", "HEAD", "--"], { cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }),
-      execFileAsync("git", ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"], { cwd, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }),
+    const [status, numstat, untracked] = await Promise.all([
+      gitRaw(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "-z"], { maxBuffer: 4 * 1024 * 1024 }),
+      gitRaw(cwd, ["--no-optional-locks", ...gitDiffArgs(["--numstat", "-z", "HEAD", "--"])], { maxBuffer: 4 * 1024 * 1024 }),
+      gitRaw(cwd, ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"], { maxBuffer: 2 * 1024 * 1024 }),
     ]);
-    combined = [`Status:\n${status.stdout.trim() || "(clean)"}`, diff.stdout.trim()].filter(Boolean).join("\n\n");
-    files = parseWorkspaceNumstat(numstat.stdout).filter((file) => file.path.length <= 2_048).slice(0, 64);
+    const allowed = (file: string) => mayLeaveHost("preview", file.replace(/\/$/, ""), consent);
+    const isTracked = (entry: StatusEntry) => entry.code !== "??" && entry.code !== "!!";
+    const withheld = new Set<string>();
+    const kept: StatusEntry[] = [];
+    let trackedWithheld = false;
+    for (const entry of parseStatus(status)) {
+      if (allowed(entry.path) && (entry.from === undefined || allowed(entry.from))) { kept.push(entry); continue; }
+      trackedWithheld ||= isTracked(entry);
+      for (const file of [entry.path, entry.from]) if (file !== undefined) withheld.add(file);
+    }
+    let diffPaths: string[] | undefined;
+    if (trackedWithheld) {
+      diffPaths = [];
+      let bytes = 0;
+      for (const file of kept.filter(isTracked).flatMap((entry) => entry.from === undefined ? [entry.path] : [entry.path, entry.from])) {
+        bytes += Buffer.byteLength(file) + 1;
+        if (bytes > maxPathspecBytes) break;
+        diffPaths.push(file);
+      }
+    }
+    // Only the kept tracked paths are diffed when anything is withheld, so a `git add`-ed secret never reaches the text.
+    const diff = diffPaths?.length === 0
+      ? ""
+      : await gitRaw(cwd, ["--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "HEAD", "--", ...(diffPaths ?? [])])]);
+    const statusText = kept.map((entry) => `${entry.code} ${entry.from === undefined ? "" : `${shownPath(entry.from)} -> `}${shownPath(entry.path)}`).join("\n");
+    combined = [`Status:\n${statusText || "(clean)"}`, diff.trim()].filter(Boolean).join("\n\n");
+    files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);
     const trackedPaths = new Set(files.map((file) => file.path));
-    const untrackedPaths = untracked.stdout.split("\0").filter((file) => file && file.length <= 2_048 && !trackedPaths.has(file)).slice(0, 64 - files.length);
+    const untrackedPaths = untracked.split("\0").filter((file) => file && file.length <= 2_048 && !trackedPaths.has(file) && allowed(file)).slice(0, 64 - files.length);
     files.push(...await Promise.all(untrackedPaths.map((file) => untrackedFileSummary(cwd, file))));
   } catch (error) {
+    if (error instanceof GitConfigChangedError) throw error;
     combined = `Unable to read workspace diff: ${error instanceof Error ? error.message : String(error)}`;
   }
   const additions = files.reduce((total, file) => total + file.additions, 0);
   const deletions = files.reduce((total, file) => total + file.deletions, 0);
   return {
     revision,
-    text: combined.slice(0, maxLength),
-    truncated: combined.length > maxLength,
+    text: truncateUtf8(combined, maxBytes),
+    truncated: Buffer.byteLength(combined) > maxBytes,
     createdAt: new Date().toISOString(),
     additions,
     deletions,
@@ -64,6 +113,57 @@ export function safeRoomFile(root: string, file: string): { fileId: string; targ
   const canonicalRoot = path.resolve(root);
   if (!target.startsWith(`${canonicalRoot}${path.sep}`)) throw new Error("Workspace file path escapes the room workspace");
   return { fileId: normalized, target };
+}
+
+/**
+ * The host's git safety for one room: the local git config tripwire, with one
+ * host-only alert while it is tripped, and the room's consent to share
+ * sensitive files with the checkpoint egress filter built from it.
+ */
+export class HostGitSafety {
+  readonly checkpointFilter: MirrorTreeFilter;
+  private paused = false;
+  private readonly announced = new Set<string>();
+
+  private constructor(readonly consent: EgressConsent, baseCommit: string, private readonly unregister: () => void) {
+    this.checkpointFilter = egressTreeFilter({ point: "checkpoint", consent, reference: baseCommit, onWithheld: (paths) => this.announce(paths) });
+  }
+
+  /** Call as the first git work once the room's checkout is prepared or resumed: a restart re-baselines the tripwire. */
+  static async start(workspacePath: string, baseCommit: string): Promise<HostGitSafety> {
+    let unregister = () => undefined as void;
+    try {
+      const guard = await RepositoryConfigGuard.snapshot(workspacePath);
+      unregister = registerConfigGuard(workspacePath, guard);
+      const risky = guard.riskyKeys();
+      if (risky.length) console.error(err.info("◆", `This repository's local git config sets ${risky.join(", ")}. MultiCode's own git work skips hooks and fsmonitor; changing these keys during the room pauses sharing until it restarts.`));
+    } catch (error) {
+      console.error(err.warning(`Could not read the repository's git config, so changes to it will not pause the room: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    return new HostGitSafety(await egressConsent(workspacePath, baseCommit), baseCommit, unregister);
+  }
+
+  /** True, after alerting the host once, when `error` is the tripwire; any other error is the caller's. */
+  pausedBy(error: unknown): boolean {
+    if (!(error instanceof GitConfigChangedError)) return false;
+    if (!this.paused) console.error(err.warning(error.message));
+    this.paused = true;
+    return true;
+  }
+
+  /** Call after git work succeeds, so a later change alerts again. */
+  resumed(): void {
+    if (this.paused) console.error(err.success("The repository's git configuration is restored; workspace sharing resumed."));
+    this.paused = false;
+  }
+
+  close(): void { this.unregister(); }
+
+  private announce(paths: string[]): void {
+    const fresh = paths.filter((file) => !this.announced.has(file));
+    for (const file of fresh) this.announced.add(file);
+    if (fresh.length) console.error(err.info("◆", `Not sharing ${fresh.length === 1 ? "a sensitive file" : `${fresh.length} sensitive files`} with the room: ${fresh.slice(0, 5).join(", ")}${fresh.length > 5 ? ", …" : ""}`));
+  }
 }
 
 export class RoomAuthority {
@@ -111,44 +211,145 @@ export class RoomAuthority {
   }
 }
 
+/** What WorkspaceWatch needs from fs.watch; injectable for tests. */
+export interface WatchHandle { on(event: "error", listener: (error: unknown) => void): unknown; close(): void }
+export type WatchFactory = (root: string, onChange: (filename: string | null) => void) => WatchHandle;
 
-export class AgentPreviewWatcher {
-  private watcher: FSWatcher | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+const recursiveWatch: WatchFactory = (root, onChange) => watch(root, { recursive: true }, (_event, filename) => onChange(filename?.toString() ?? null));
+
+interface WatchSubscriber { changed(file: string): void; healthChanged(): void }
+
+/**
+ * One recursive fs.watch of the room workspace, shared by every watcher (on
+ * Linux each recursive watch costs an inotify watch per directory). An error
+ * from the watch closes it and leaves it unhealthy, so subscribers fall back
+ * to polling; it never reaches the process as an unhandled 'error'.
+ */
+export class WorkspaceWatch {
+  private handle: WatchHandle | undefined;
+  private failed = false;
+  private readonly subscribers = new Set<WatchSubscriber>();
+
+  constructor(private readonly root: string, private readonly factory: WatchFactory = recursiveWatch) {}
+
+  get healthy(): boolean { return !this.failed; }
+
+  /** Opens the watch with the first subscriber and closes it after the last. Returns the unsubscribe function. */
+  subscribe(subscriber: WatchSubscriber): () => void {
+    this.subscribers.add(subscriber);
+    if (!this.handle && !this.failed) {
+      try {
+        this.handle = this.factory(this.root, (filename) => {
+          const file = filename?.split(path.sep).join("/") ?? "";
+          if (file) for (const entry of this.subscribers) entry.changed(file);
+        });
+        this.handle.on("error", (error) => this.fail(error));
+      } catch (error) {
+        this.fail(error);
+      }
+    }
+    return () => {
+      this.subscribers.delete(subscriber);
+      if (!this.subscribers.size) { this.handle?.close(); this.handle = undefined; }
+    };
+  }
+
+  private fail(error: unknown): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.handle?.close();
+    this.handle = undefined;
+    console.error(err.warning(`Watching the workspace for changes stopped (${error instanceof Error ? error.message : String(error)}); checking it every few seconds instead.`));
+    for (const entry of this.subscribers) entry.healthChanged();
+  }
+}
+
+/** A subscriber to the shared watch with a periodic reconcile whose interval may follow its state. */
+abstract class ReconcilingWatcher {
+  private unsubscribe: (() => void) | undefined;
   private reconcileTimer: ReturnType<typeof setInterval> | undefined;
-  private revision = 0;
-  private turnId = "idle";
-  /** What was last published, so an unchanged workspace isn't sent again every couple of seconds. */
-  private published: string | undefined;
 
-  constructor(private readonly workspacePath: string, private readonly publish: (turnId: string, revision: number, diff: WorkspaceDiff) => Promise<void> | void) {}
+  protected constructor(protected readonly watch: WorkspaceWatch, private readonly ignored: RegExp) {}
 
   start(): void {
-    try {
-      this.watcher = watch(this.workspacePath, { recursive: true }, (_event, filename) => {
-        const file = filename?.toString().split(path.sep).join("/") ?? "";
-        if (!file || /(^|\/)(\.git|node_modules|dist|build|\.cache|coverage)(\/|$)/.test(file) || isSensitiveWorkspacePath(file)) return;
-        this.schedule();
-      });
-    } catch { /* Periodic reconciliation below is the portable watcher fallback. */ }
-    this.reconcileTimer = setInterval(() => this.schedule(), 2_000);
+    this.unsubscribe ??= this.watch.subscribe({
+      changed: (file) => { if (!this.ignored.test(file) && !isSensitiveWorkspacePath(file)) this.changed(); },
+      healthChanged: () => this.rearm(),
+    });
+    this.rearm();
+  }
+
+  close(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = undefined;
+    this.stopped();
+  }
+
+  protected get started(): boolean { return this.unsubscribe !== undefined; }
+
+  /** Restart the periodic reconcile, after its interval may have changed. */
+  protected rearm(): void {
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = undefined;
+    if (!this.started) return;
+    this.reconcileTimer = setInterval(() => this.reconcileTick(), this.reconcileInterval());
     this.reconcileTimer.unref();
   }
 
-  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.published = undefined; this.schedule(); }
+  protected abstract changed(): void;
+  protected abstract reconcileTick(): void;
+  protected abstract reconcileInterval(): number;
+  protected abstract stopped(): void;
+}
+
+/** The preview is a UI convenience, not the source of truth, so it skips build output as well. */
+const previewIgnored = /(^|\/)(\.git|node_modules|dist|build|\.cache|coverage)(\/|$)/;
+
+export class AgentPreviewWatcher extends ReconcilingWatcher {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private revision = 0;
+  private turnId = "idle";
+  private inTurn = false;
+  /** What was last published, so an unchanged workspace isn't sent again every couple of seconds. */
+  private published: string | undefined;
+
+  constructor(
+    private readonly workspacePath: string,
+    private readonly publish: (turnId: string, revision: number, diff: WorkspaceDiff) => Promise<void> | void,
+    /** `handled` takes errors the host reports itself, such as the git config tripwire; `read` is for tests. */
+    private readonly options: { consent?: EgressConsent; handled?: (error: unknown) => boolean; watch?: WorkspaceWatch; read?: typeof readWorkspaceDiff } = {},
+  ) {
+    super(options.watch ?? new WorkspaceWatch(workspacePath), previewIgnored);
+  }
+
+  /** Starts watching and sends the first preview soon after. */
+  override start(): void { super.start(); this.schedule(); }
+  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.published = undefined; this.inTurn = true; this.rearm(); this.schedule(); }
+  /** Back to the idle reconcile interval; the last turn's id stays on later previews. */
+  endTurn(): void { this.inTurn = false; this.rearm(); }
   reconcileNow(): void { this.schedule(0); }
-  close(): void { this.watcher?.close(); this.watcher = undefined; if (this.timer) clearTimeout(this.timer); if (this.reconcileTimer) clearInterval(this.reconcileTimer); }
+
+  protected changed(): void { this.schedule(); }
+  protected reconcileTick(): void { this.schedule(); }
+  protected reconcileInterval(): number { return !this.inTurn ? 30_000 : this.watch.healthy ? 5_000 : 2_000; }
+  protected stopped(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
 
   private schedule(delay = 200): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.timer = undefined; void this.reconcile().catch((error: unknown) => console.error(err.warning(`Agent preview reconciliation failed: ${error instanceof Error ? error.message : String(error)}`))); }, delay);
+    const onError = (error: unknown) => {
+      if (!this.options.handled?.(error)) console.error(err.warning(`Agent preview reconciliation failed: ${error instanceof Error ? error.message : String(error)}`));
+    };
+    this.timer = setTimeout(() => { this.timer = undefined; void this.reconcile().catch(onError); }, delay);
   }
 
   private async reconcile(): Promise<void> {
+    const read = this.options.read ?? readWorkspaceDiff;
     const candidateRevision = this.revision + 1;
-    const first = await readWorkspaceDiff(this.workspacePath, `${this.turnId}:${candidateRevision}`);
+    const first = await read(this.workspacePath, `${this.turnId}:${candidateRevision}`, this.options.consent);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const second = await readWorkspaceDiff(this.workspacePath, `${this.turnId}:${candidateRevision}`);
+    const second = await read(this.workspacePath, `${this.turnId}:${candidateRevision}`, this.options.consent);
     const hash = createHash("sha256").update(second.text).digest("hex");
     if (createHash("sha256").update(first.text).digest("hex") !== hash) { this.schedule(); return; }
     // Each relayed message costs the relay a request; only changes are worth one.
@@ -159,37 +360,41 @@ export class AgentPreviewWatcher {
   }
 }
 
-export class HostWorkspaceWatcher {
-  private watcher: FSWatcher | undefined;
+/** Build output may be tracked, so only git's own data is skipped (and sensitive files, which never leave). */
+const checkpointIgnored = /(^|\/)\.git(\/|$)/;
+const publishDebounceMs = 1_000;
+const publishMaxWaitMs = 5_000;
+
+/**
+ * Publishes workspace checkpoints: 1 s after changes settle, but no later than
+ * 5 s after the first pending one, so a continuous writer cannot defer them.
+ * A reconcile runs every 30 s, or every 5 s while the watch is broken.
+ */
+export class HostWorkspaceWatcher extends ReconcilingWatcher {
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private reconcileTimer: ReturnType<typeof setInterval> | undefined;
+  private pendingSince: number | undefined;
 
-  constructor(private readonly workspacePath: string, private readonly publish: () => Promise<void>) {}
-
-  start(): void {
-    try {
-      this.watcher = watch(this.workspacePath, { recursive: true }, (_event, filename) => {
-        const file = filename?.toString().split(path.sep).join("/") ?? "";
-        if (!file || /(^|\/)(\.git|node_modules|dist|build|\.cache|coverage)(\/|$)/.test(file) || isSensitiveWorkspacePath(file)) return;
-        this.schedule();
-      });
-    } catch { /* Periodic reconciliation below is the portable watcher fallback. */ }
-    this.reconcileTimer = setInterval(() => this.schedule(0), 2_000);
-    this.reconcileTimer.unref();
+  constructor(workspacePath: string, private readonly publish: () => Promise<void>, watch: WorkspaceWatch = new WorkspaceWatch(workspacePath)) {
+    super(watch, checkpointIgnored);
   }
 
-  close(): void {
-    this.watcher?.close();
-    this.watcher = undefined;
+  /** Something probably changed the workspace (an agent's tool or command finished); bursts coalesce. */
+  nudge(): void { if (this.started) this.schedule(); }
+
+  protected changed(): void { this.schedule(); }
+  protected reconcileTick(): void { this.flush(); }
+  protected reconcileInterval(): number { return this.watch.healthy ? 30_000 : 5_000; }
+  protected stopped(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.pendingSince = undefined; }
+
+  private schedule(): void {
+    const now = Date.now();
+    this.pendingSince ??= now;
     if (this.timer) clearTimeout(this.timer);
-    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.timer = setTimeout(() => this.flush(), Math.max(0, Math.min(publishDebounceMs, this.pendingSince + publishMaxWaitMs - now)));
   }
 
-  private schedule(delay = 1_000): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.publish().catch((error: unknown) => console.error(err.warning(`Workspace synchronization failed: ${error instanceof Error ? error.message : String(error)}`)));
-    }, delay);
+  private flush(): void {
+    this.stopped();
+    void this.publish().catch((error: unknown) => console.error(err.warning(`Workspace synchronization failed: ${error instanceof Error ? error.message : String(error)}`)));
   }
 }

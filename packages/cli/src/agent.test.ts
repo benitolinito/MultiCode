@@ -1,0 +1,369 @@
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
+import { createAgentAdapter } from "@multicode/agent-adapters";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { readLastAgentSession } from "./agent-session.js";
+import { agentLogPath } from "./agent-log.js";
+import { codexSandboxCheck } from "./doctor.js";
+
+const previousHome = process.env.HOME;
+afterEach(() => {
+  if (previousHome === undefined) delete process.env.HOME;
+  else process.env.HOME = previousHome;
+});
+
+async function eventually(read: () => Promise<string>, done: (contents: string) => boolean): Promise<string> {
+  for (let attempt = 0; attempt < 250; attempt += 1) {
+    const contents = await read().catch(() => "");
+    if (done(contents)) return contents;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return read();
+}
+
+describe.skipIf(process.platform === "win32")("adapterFor", () => {
+  it("sends the agent's stderr to the host's agent log, labelled with the room, and keeps it out of the room", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-agent-home-"));
+    process.env.HOME = home;
+    const executable = path.join(home, "codex");
+    await writeFile(executable, "#!/bin/sh\necho 'error: failed to load config.toml' >&2\nexit 1\n");
+    await chmod(executable, 0o755);
+
+    const adapter = await adapterFor({ agent: "codex", agentExecutable: executable }, { roomId: "room42" });
+    const events: string[] = [];
+    const reading = (async () => { for await (const event of adapter.events()) events.push(event.type); })();
+    await expect(adapter.start({ cwd: home })).rejects.toThrow(/Codex exited with code 1\nCodex output:\nerror: failed to load config.toml/);
+    await reading;
+    expect(events).toEqual(["agent.exited"]);
+
+    // Codex exited before initialize with MultiCode's permission profile, so it ran once more without it.
+    const log = await eventually(
+      () => readFile(agentLogPath(path.join(home, ".multicode")), "utf8"),
+      (contents) => contents.includes("Sandbox partial") && contents.split("error: failed to load config.toml").length > 2,
+    );
+    const lines = log.trimEnd().split("\n");
+    expect(lines.every((line) => /^\S+Z \[codex room42\] /.test(line))).toBe(true);
+    expect(lines.filter((line) => line.endsWith("] error: failed to load config.toml"))).toHaveLength(2);
+    expect(lines.some((line) => line.includes("Sandbox partial: Codex did not start with MultiCode's permission profile"))).toBe(true);
+    await adapter.stop();
+  });
+});
+
+describe("agentConfigChanged", () => {
+  it("is true once per change of the agent's mode or model", () => {
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {}, permissionMode: "plan", model: "claude-a" } as unknown as AgentConfig;
+    const adapter = { configuration: () => config } as unknown as AgentAdapter;
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+    config.permissionMode = "ask";
+    expect(agentConfigChanged(adapter)).toBe(true);
+    config.model = "claude-b";
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+  });
+
+  it("is true when policy enforcement drops to partial, as when Claude's sandbox turns out unavailable", () => {
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {}, permissionMode: "ask", policy: { version: 1, enforcement: "full", withoutApproval: [], alwaysAsks: [], neverAllowed: [] } } as unknown as AgentConfig;
+    const adapter = { configuration: () => config } as unknown as AgentAdapter;
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+    config.policy = { ...config.policy!, enforcement: "partial" };
+    expect(agentConfigChanged(adapter)).toBe(true);
+    expect(agentConfigChanged(adapter)).toBe(false);
+  });
+});
+
+function fakeAdapter(provider: "claude" | "codex", modes: boolean): AgentAdapter & { modes: string[] } {
+  const config = { provider, displayName: provider === "claude" ? "Claude" : "Codex", models: [], capabilities: {}, ...(modes ? { permissionMode: "ask" } : {}) } as unknown as AgentConfig;
+  const modesSet: string[] = [];
+  return {
+    provider,
+    modes: modesSet,
+    configuration: () => config,
+    ...(modes ? { setPermissionMode: async (mode: NonNullable<AgentConfig["permissionMode"]>) => { modesSet.push(mode); config.permissionMode = mode; } } : {}),
+  } as unknown as AgentAdapter & { modes: string[] };
+}
+
+describe("changeAgentMode", () => {
+  it("refuses an agent without runtime approval modes", async () => {
+    const publish = vi.fn();
+    await expect(changeAgentMode(fakeAdapter("codex", false), "plan", publish)).rejects.toThrow("Codex does not support approval modes");
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("sets the mode through the adapter, records it as published and republishes", async () => {
+    const adapter = fakeAdapter("claude", true);
+    agentConfigChanged(adapter);
+    const publish = vi.fn();
+    await expect(changeAgentMode(adapter, "bogus", publish)).rejects.toThrow("Mode must be ask, auto-edit, or plan");
+    await expect(changeAgentMode(adapter, "plan", publish)).resolves.toEqual({ mode: "plan" });
+    expect(adapter.modes).toEqual(["plan"]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(agentConfigChanged(adapter)).toBe(false);
+    // An agent that lists no modes takes ask, auto-edit and plan only.
+    await expect(changeAgentMode(adapter, "sandboxed", publish)).rejects.toThrow("Claude has no sandboxed mode; use ask, auto-edit, plan");
+    expect(adapter.modes).toEqual(["plan"]);
+  });
+
+  it("changes a Codex room's mode, sandboxed included", async () => {
+    const adapter = createAgentAdapter({ provider: "codex" });
+    const publish = vi.fn();
+    expect(adapter.configuration().permissionMode).toBe("sandboxed");
+    await expect(changeAgentMode(adapter, "auto-edit", publish)).resolves.toEqual({ mode: "auto-edit" });
+    expect(adapter.configuration().permissionMode).toBe("auto-edit");
+    await expect(changeAgentMode(adapter, "sandboxed", publish)).resolves.toEqual({ mode: "sandboxed" });
+    expect(adapter.configuration()).toMatchObject({ permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("defaultAgentMode", () => {
+  it("is ask for Claude and sandboxed for Codex, as each adapter and the extension's setting start", () => {
+    expect(defaultAgentMode("claude")).toBe("ask");
+    expect(defaultAgentMode("codex")).toBe("sandboxed");
+    expect(createAgentAdapter({ provider: "codex" }).configuration().permissionMode).toBe(defaultAgentMode("codex"));
+    expect(createAgentAdapter({ provider: "codex", permissionMode: "plan" }).configuration().permissionMode).toBe("plan");
+    expect(() => createAgentAdapter({ provider: "claude", permissionMode: "sandboxed" })).toThrow("Claude has no sandboxed mode");
+  });
+
+  it("matches the multicode.codexMode and multicode.claudeMode defaults in the VS Code extension", async () => {
+    const manifest = JSON.parse(await readFile(path.resolve(import.meta.dirname, "../../../apps/vscode/package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } };
+    expect(manifest.contributes.configuration.properties["multicode.codexMode"]?.default).toBe(defaultAgentMode("codex"));
+    expect(manifest.contributes.configuration.properties["multicode.claudeMode"]?.default).toBe(defaultAgentMode("claude"));
+  });
+
+  it("names the mode a resumed room now runs in, once, as a persistent notice", () => {
+    expect(legacyModeNotice("thr_1", "Codex", "sandboxed")).toEqual({ type: "agent.status", threadId: "thr_1", kind: "mode", text: "Codex now uses sandboxed mode; the host can change it with /mode" });
+  });
+});
+
+describe("rememberAgentSession", () => {
+  it("records the conversation under the adapter's provider", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-remember-"));
+    process.env.HOME = home;
+    await rememberAgentSession(fakeAdapter("codex", false), "thr_remembered");
+    expect(await readLastAgentSession("codex", process.cwd(), path.join(home, ".multicode"))).toBe("thr_remembered");
+    expect(await readLastAgentSession("claude", process.cwd(), path.join(home, ".multicode"))).toBeUndefined();
+  });
+});
+
+describe("resolveAgentMode", () => {
+  it("takes --agent-mode or its Claude alias, and agrees when both say the same", () => {
+    expect(resolveAgentMode({ agent: "claude" })).toBeUndefined();
+    expect(resolveAgentMode({ agent: "claude", agentMode: "plan" })).toBe("plan");
+    expect(resolveAgentMode({ agent: "claude", claudeMode: "auto-edit" })).toBe("auto-edit");
+    expect(resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "plan" })).toBe("plan");
+    expect(resolveAgentMode({ agent: "codex" })).toBeUndefined();
+  });
+
+  it("rejects conflicting, unknown and unsupported modes", () => {
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
+    expect(() => resolveAgentMode({ agent: "codex", claudeProjectSettings: true })).toThrow(/require --agent claude/);
+    expect(() => resolveAgentMode({ agent: "codex", claudeSandbox: true })).toThrow(/require --agent claude/);
+    expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
+    expect(() => resolveAgentMode({ agent: "claude", claudeMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
+  });
+
+  it("takes every Codex mode, sandboxed included", () => {
+    for (const mode of ["sandboxed", "ask", "auto-edit", "plan"]) expect(resolveAgentMode({ agent: "codex", agentMode: mode })).toBe(mode);
+  });
+});
+
+describe("claudeSteering", () => {
+  it("injects only when the host opts in, and otherwise interrupts and resends", () => {
+    expect(claudeSteering({})).toBe("interrupt");
+    expect(claudeSteering({ [claudeSteeringVariable]: "inject" })).toBe("inject");
+    expect(claudeSteering({ [claudeSteeringVariable]: " Inject " })).toBe("inject");
+    expect(claudeSteering({ [claudeSteeringVariable]: "interrupt" })).toBe("interrupt");
+    expect(claudeSteering({ [claudeSteeringVariable]: "yes" })).toBe("interrupt");
+  });
+
+  describe.skipIf(process.platform === "win32")("adapterFor", () => {
+    const previous = process.env[claudeSteeringVariable];
+    afterEach(() => {
+      if (previous === undefined) delete process.env[claudeSteeringVariable];
+      else process.env[claudeSteeringVariable] = previous;
+    });
+
+    /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
+    async function claudeArguments(launch: { claudeSandbox?: boolean } = {}): Promise<string> {
+      const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
+      process.env.HOME = home;
+      const executable = path.join(home, "claude");
+      await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
+      await chmod(executable, 0o755);
+      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key", ...launch });
+      await expect(adapter.start({ cwd: home })).rejects.toThrow();
+      await adapter.stop();
+      return readFile(path.join(home, "arguments"), "utf8");
+    }
+
+    it("passes MULTICODE_CLAUDE_STEERING=inject to the Claude adapter", async () => {
+      process.env[claudeSteeringVariable] = "inject";
+      expect(await claudeArguments()).toContain("--replay-user-messages");
+    });
+
+    it("leaves Claude's arguments as before by default", async () => {
+      delete process.env[claudeSteeringVariable];
+      const args = await claudeArguments();
+      expect(args).not.toContain("--replay-user-messages");
+      expect(args).not.toContain("sandbox");
+    });
+
+    it("passes --claude-sandbox to Claude Code as its sandbox settings, denying reads of ~/.multicode", async () => {
+      delete process.env[claudeSteeringVariable];
+      const args = await claudeArguments({ claudeSandbox: true });
+      expect(args).toContain("\"sandbox\"");
+      expect(args).toContain("\"autoAllowBashIfSandboxed\":false");
+      expect(args).toMatch(/"denyRead":\[[^\]]*\.multicode/);
+    });
+  });
+});
+
+describe("agentPolicyOptions", () => {
+  const run = promisify(execFile);
+
+  it("reads host-control paths from the environment and the repository's git inputs", async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-agent-policy-")));
+    await run("git", ["init", "-q"], { cwd: root });
+    await writeFile(path.join(root, "shared.gitconfig"), "");
+    await run("git", ["config", "include.path", "../shared.gitconfig"], { cwd: root });
+    await run("git", ["config", "core.hooksPath", ".githooks"], { cwd: root });
+    const storage = path.join(root, "..", "storage");
+    const options = await agentPolicyOptions(root, { MULTICODE_HOST_CONTROL_PATHS: [storage, "relative", ""].join(path.delimiter) });
+    expect(options).toEqual({
+      hostControlPaths: [storage],
+      gitDirectories: [path.join(root, ".git")],
+      extraProtected: [".githooks", "shared.gitconfig"],
+    });
+  });
+
+  it("falls back to the built-in rules outside a repository", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-agent-policy-plain-"));
+    expect(await agentPolicyOptions(directory, {})).toEqual({});
+  });
+});
+
+describe.skipIf(process.platform === "win32")("codexSandboxCheck", () => {
+  /** A stand-in app-server: `profiles` decides how permissionProfile/list answers; command/exec is always refused. */
+  async function fakeCodex(home: string, profiles: "listed" | "missing"): Promise<string> {
+    const executable = path.join(home, `codex-${profiles}`);
+    await writeFile(executable, `#!/usr/bin/env node
+const lines = require("node:readline").createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "permissionProfile/list") {
+    if (${JSON.stringify(profiles)} === "missing") return send({ id, error: { code: -32601, message: "Method not found" } });
+    return send({ id, result: { data: [{ id: "multicode-room", description: null, allowed: true }], nextCursor: null } });
+  }
+  if (method === "command/exec") return send({ id, result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } });
+  if (method === "thread/start") return send({ id, error: { message: "doctor must not start a thread" } });
+  send({ id, result: {} });
+});
+`);
+    await chmod(executable, 0o755);
+    return executable;
+  }
+
+  it("reports an enforced profile, or an older Codex without one", async () => {
+    const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-doctor-sandbox-")));
+    process.env.HOME = home;
+    await expect(codexSandboxCheck(await fakeCodex(home, "listed"), "codex-cli 9.9.9", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, detail: "MultiCode profile enforced" });
+    await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: "not available (codex-cli 0.1.0); update Codex to restore the read sandbox" });
+  });
+});
+
+async function fakeAgent(script: string): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "multicode-agent-version-"));
+  const executable = path.join(directory, "codex");
+  await writeFile(executable, `#!/bin/sh\n${script}\n`);
+  await chmod(executable, 0o755);
+  return executable;
+}
+
+describe.skipIf(process.platform === "win32")("startAgentVersionWarning", () => {
+  const recorder = () => {
+    const lines: string[] = [];
+    const events: SessionStatusEvent[] = [];
+    return { lines, events, report: { warn: (line: string) => lines.push(line), emit: (event: SessionStatusEvent) => events.push(event) } };
+  };
+
+  it("warns once, on stderr and as a status event, about an agent older than the minimum", async () => {
+    const executable = await fakeAgent("echo 'codex-cli 0.1.0'");
+    const { lines, events, report } = recorder();
+    await startAgentVersionWarning("codex", executable, report)();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Codex 0.1.0");
+    expect(lines[0]).toContain(executable);
+    expect(events).toEqual([{ kind: "agent-version", provider: "codex", version: "0.1.0", status: "older", message: expect.stringContaining("older than MultiCode supports") }]);
+  });
+
+  it("says nothing about a newer, unreadable or missing agent", async () => {
+    for (const executable of [await fakeAgent("echo 'codex-cli 99.0.0'"), await fakeAgent("echo garbage"), path.join(tmpdir(), "no-such-codex")]) {
+      const { lines, events, report } = recorder();
+      await startAgentVersionWarning("codex", executable, report)();
+      expect({ executable, lines, events }).toEqual({ executable, lines: [], events: [] });
+    }
+  });
+
+  it("gives up after the cap instead of holding up the room", async () => {
+    const executable = await fakeAgent("sleep 3; echo 'codex-cli 0.1.0'");
+    const { lines, events, report } = recorder();
+    const started = Date.now();
+    await startAgentVersionWarning("codex", executable, report, 50)();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(lines).toEqual([]);
+    expect(events).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("resolveExecutable", () => {
+  it("finds a bare command on PATH and keeps a path as given", async () => {
+    const executable = await fakeAgent("exit 0");
+    expect(await resolveExecutable("codex", { PATH: `/no/such/dir${path.delimiter}${path.dirname(executable)}` })).toBe(executable);
+    expect(await resolveExecutable(executable, { PATH: "" })).toBe(executable);
+    expect(await resolveExecutable("codex", { PATH: "/no/such/dir" })).toBe("codex");
+  });
+});
+
+describe("denyUnsupportedStructuredInput", () => {
+  const question = { type: "input.requested" as const, requestId: "codex:7", toolUseId: "item_1", questions: [] };
+
+  async function cancelled(agentName?: string): Promise<{ resolved: Array<[string, unknown]>; warnings: string[] }> {
+    vi.useFakeTimers();
+    vi.stubEnv("MULTICODE_TUI_CHILD", "");
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const resolved: Array<[string, unknown]> = [];
+    try {
+      denyUnsupportedStructuredInput(question, new Map(), async (requestId, answers) => { resolved.push([requestId, answers]); }, ...(agentName ? [agentName] : []));
+      await vi.advanceTimersByTimeAsync(1_500);
+      return { resolved, warnings: warn.mock.calls.map((call) => String(call[0])) };
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  }
+
+  it("names the agent whose question it cancelled", async () => {
+    const { resolved, warnings } = await cancelled("Codex");
+    expect(resolved).toEqual([["codex:7", null]]);
+    expect(warnings).toEqual([expect.stringContaining("Codex's question was cancelled because no connected reviewer supports structured input.")]);
+  });
+
+  it.skipIf(process.platform === "win32")("defaults to the name of the agent adapterFor created", async () => {
+    await adapterFor({ agent: "codex", agentExecutable: path.join(tmpdir(), "no-such-codex") });
+    const { warnings } = await cancelled();
+    expect(warnings).toEqual([expect.stringContaining("Codex's question was cancelled")]);
+  });
+});

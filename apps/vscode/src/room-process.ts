@@ -1,0 +1,89 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
+import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
+import type { AgentCredentials, MultiCodeCli } from "./cli.js";
+
+/** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
+const unknownOption = /unknown option '(--[a-z0-9-]+)'/;
+
+/**
+ * `multicode host` flags for multicode.codexMode: none for the default mode
+ * (`defaultMode`, the setting's package.json default), so a custom
+ * multicode.executable from before Codex had modes still starts a room.
+ */
+export function codexModeArguments(mode: string | undefined, defaultMode: string | undefined): string[] {
+  return mode && mode !== defaultMode ? ["--agent-mode", mode] : [];
+}
+
+export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
+
+/** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */
+export class RoomProcess {
+  private child: ChildProcess | undefined;
+  private stopping = false;
+
+  constructor(
+    private readonly cli: Pick<MultiCodeCli, "command" | "environment">,
+    private readonly output: { append(text: string): void },
+    private readonly events: { onStatus(event: SessionStatusEvent): void; onExit(exit: RoomProcessExit): void; onError(error: Error): void },
+  ) {}
+
+  get running(): boolean { return this.child !== undefined; }
+
+  /**
+   * `env` is added to the CLI environment, for the caller's own switches. A
+   * host is asked for a loopback listener for this window's own room view
+   * (`hostUiEnv`); a CLI that predates it ignores the variable.
+   */
+  start(mode: "host" | "join", args: readonly string[], cwd: string, options: { credentials?: AgentCredentials | undefined; env?: NodeJS.ProcessEnv } = {}): void {
+    const command = this.cli.command();
+    this.stopping = false;
+    // The CLI reports the room's state as JSON lines on fd 3 (see `sessionStatusFdEnv`); stdout and stderr are its text log.
+    const child = spawn(command.executable, [...command.prefixArgs, ...args], {
+      cwd,
+      env: { ...this.cli.environment(options.credentials), ...(mode === "host" ? { [hostUiEnv]: "loopback" } : {}), ...options.env, [sessionStatusFdEnv]: "3" },
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
+    this.child = child;
+    const log = (data: Buffer) => this.output.append(data.toString());
+    let refusedOption: string | undefined;
+    child.stdout?.on("data", log);
+    child.stderr?.on("data", (data: Buffer) => {
+      log(data);
+      refusedOption ??= unknownOption.exec(data.toString())?.[1];
+    });
+    createInterface({ input: child.stdio[3] as Readable }).on("line", (line) => {
+      const event = parseSessionStatusEvent(line);
+      if (event && this.child === child) this.events.onStatus(event);
+    });
+    child.once("error", (error) => this.events.onError(error));
+    child.once("close", (code, signal) => {
+      if (this.child !== child) return;
+      this.child = undefined;
+      this.output.append(`\nMultiCode ${mode} session ended (${signal ?? `code ${code ?? "unknown"}`}).\n`);
+      if (refusedOption) this.output.append(`This MultiCode CLI does not support ${refusedOption}, which a MultiCode setting turned on. Update the CLI that multicode.executable names, or turn the setting off.\n`);
+      this.events.onExit({ code, signal, stopping: this.stopping });
+    });
+  }
+
+  /** Ends the room: SIGINT, then SIGKILL after 10 s if the same child is still running. */
+  stop(): void {
+    const child = this.child;
+    if (!child) return;
+    this.stopping = true;
+    // Not SIGTERM: that pauses a room for a restart, and Stop means end it.
+    child.kill("SIGINT");
+    setTimeout(() => { if (this.child === child) child.kill("SIGKILL"); }, 10_000);
+  }
+
+  /**
+   * Lets go of the child first, so its exit reports nothing, then signals it.
+   * SIGTERM pauses a hosted room, which the next window resumes; a fatal room error passes SIGINT to end it.
+   */
+  pause(signal: NodeJS.Signals = "SIGTERM"): void {
+    const child = this.child;
+    this.child = undefined;
+    child?.kill(signal);
+  }
+}

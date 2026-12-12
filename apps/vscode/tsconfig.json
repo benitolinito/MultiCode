@@ -3,13 +3,14 @@
   "compilerOptions": {
     "composite": true,
     "rootDir": "src",
-    "outDir": "dist",
-    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    "outDir": "out",
+    "tsBuildInfoFile": "out/.tsbuildinfo",
     "types": ["node", "vscode"]
   },
   "references": [
     { "path": "../../packages/protocol" },
     { "path": "../../packages/room-client" },
+    { "path": "../../packages/session-core" },
     { "path": "../../packages/workspace" }
   ],
   "include": ["src/**/*.ts"],

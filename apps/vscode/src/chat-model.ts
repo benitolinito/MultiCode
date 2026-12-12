@@ -1,88 +1,12 @@
-import { describeUsage, formatCost, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, AgentEvent, AgentInputAnswers, AgentPlanItem, AgentQuestion, ParticipantUsage, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, WorkspaceDiff } from "@multicode/protocol";
+import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
+import { activeTurnIds, alertContext, can, canCompact, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
-export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
-export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
+// The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
+export type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
-export interface TimelineItem {
-  id: string;
-  kind: TimelineKind;
-  title?: string;
-  text: string;
-  status?: string;
-  timestamp: string;
-  startedAt?: string;
-  finishedAt?: string;
-  turnId?: string;
-  command?: string;
-  durationMs?: number;
-  /** For thinking: a short headline, such as "Planning the fix". */
-  headline?: string;
-  authorId?: string;
-  approval?: {
-    requestId: string | number;
-    approvalKind: string;
-    command?: string;
-    cwd?: string;
-    reason?: string;
-    title?: string;
-    summary?: string;
-    toolName?: string;
-    plan?: string;
-  };
-  input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
-  changes?: {
-    additions: number;
-    deletions: number;
-    files: Array<{ path: string; additions: number; deletions: number; binary?: boolean }>;
-  };
-}
-
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes">>;
-
-export interface ParticipantView {
-  name: string;
-  host: boolean;
-  synced: boolean;
-  /** Every connection under this name: one person can join from more than one window. */
-  ids: string[];
-  canPrompt: boolean;
-  canReview: boolean;
-  /** This is you. */
-  self?: boolean;
-  /** "4 prompts · 120k tokens · ≈$0.31" */
-  usage?: string;
-}
-
-export interface ChatSnapshot {
-  connection: ConnectionState;
-  mode?: "host" | "join";
-  roomId?: string;
-  roomLabel?: string;
-  participants: ParticipantView[];
-  /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
-  usageSummary?: string;
-  promptLimit?: number;
-  /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
-  usageBadge?: { text: string; title: string; warn?: boolean };
-  queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
-  activePrompt?: { id: string; name: string; text: string };
-  agentConfig?: AgentConfig;
-  activeTurnIds: string[];
-  timeline: TimelineItem[];
-  canApprove: boolean;
-  canManageQueue: boolean;
-  canReturnToStart: boolean;
-  /** The most recent finished turn, while it can still be undone. */
-  undoableTurnId?: string;
-  undoneTurnIds: string[];
-  /** Files accepted (staged) since the current turn began. */
-  acceptedFiles: string[];
-  /** How full the agent's context window was after the last turn. */
-  context?: { usedTokens: number; windowTokens: number; percentUsed: number };
-  /** The agent's checklist, while it has unfinished items or its turn is still running. */
-  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
-}
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input">>;
 
 const maxTimelineItems = 300;
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
@@ -98,51 +22,23 @@ function promptView(prompt: QueuedPrompt, selfId?: string) {
   };
 }
 
+/** Settles a decision nobody made. */
+const expire = (item: TimelineItem | undefined, expiredReason: string): void => { if (item) Object.assign(item, { status: "expired", expiredReason }); };
+
 export class ChatModel {
   private connection: ConnectionState = "idle";
   private mode: "host" | "join" | undefined;
-  private roomId: string | undefined;
   private roomLabel: string | undefined;
-  private readonly participants = new Map<string, RoomParticipant>();
-  private queue: QueuedPrompt[] = [];
-  private activePrompt: QueuedPrompt | undefined;
-  private agentConfig: AgentConfig | undefined;
-  private selfId: string | undefined;
+  /** Who is here, usage and the limit, the agent's config and context, the queue, what is running, the plan and the undo target: the shared room reducer's view. */
+  private room: RoomView = createRoomView();
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
-  private readonly turnStartedAt = new Map<string, string>();
-  private lastCompletedTurnId: string | undefined;
-  /** What the host says an undo would revert next; undefined when the host predates saying so. */
-  private undoTarget: { turnId: string | null; author?: string } | undefined;
-  private readonly undoneTurnIds = new Set<string>();
-  private readonly acceptedFiles = new Set<string>();
-  private usage: ParticipantUsage[] = [];
-  private promptLimit: number | null = null;
-  private activePromptStartedAt: number | undefined;
-  private plan: { turnId: string; items: AgentPlanItem[]; explanation?: string } | undefined;
-  private context: { usedTokens: number; windowTokens: number } | undefined;
+  private agentStatus: AgentStatusView | undefined;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
-    this.usage = [];
-    this.promptLimit = null;
-    this.activePromptStartedAt = undefined;
-    this.mode = mode;
-    this.roomId = undefined;
+    this.clear(mode);
     this.roomLabel = roomLabel;
-    this.participants.clear();
-    this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
-    this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
-    this.context = undefined;
     this.timeline.splice(0);
     this.add("system", startingLine[mode]);
   }
@@ -159,47 +55,23 @@ export class ChatModel {
 
   stopped(message = "Room closed"): void {
     this.connection = "idle";
-    this.mode = undefined;
-    this.roomId = undefined;
-    this.roomLabel = undefined;
-    this.participants.clear();
-    this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
-    this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
-    this.context = undefined;
+    this.clear();
     this.add("system", message);
   }
 
   reset(): void {
     this.connection = "idle";
-    this.usage = [];
-    this.promptLimit = null;
-    this.activePromptStartedAt = undefined;
-    this.mode = undefined;
-    this.roomId = undefined;
-    this.roomLabel = undefined;
-    this.participants.clear();
-    this.queue = [];
-    this.activePrompt = undefined;
-    this.agentConfig = undefined;
-    this.selfId = undefined;
-    this.reasoningItems.clear();
-    this.turnStartedAt.clear();
-    this.lastCompletedTurnId = undefined;
-    this.undoTarget = undefined;
-    this.undoneTurnIds.clear();
-    this.acceptedFiles.clear();
-    this.plan = undefined;
-    this.context = undefined;
+    this.clear();
     this.timeline.splice(0);
+  }
+
+  /** Forgets the room (not the timeline): a new one starts in `mode`, or none is open. */
+  private clear(mode?: "host" | "join"): void {
+    this.mode = mode;
+    this.roomLabel = undefined;
+    this.room = createRoomView(mode ? { localRole: mode === "host" ? "host" : "participant" } : {});
+    this.reasoningItems.clear();
+    this.agentStatus = undefined;
   }
 
   fail(message: string): void {
@@ -212,283 +84,234 @@ export class ChatModel {
   }
 
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void {
-    this.handleWorkspaceDiff({ ...diff, revision: `${turnId}:${revision}` }, turnId);
+    this.handleWorkspaceDiff(Date.now(), { ...diff, revision: `${turnId}:${revision}` }, turnId);
   }
 
-  /** While replaying history, the time the replayed message was first sent. */
-  private clock: number | undefined;
-  /** The welcome's word on what is running, which the end of a history replay must agree with. */
-  private replayAuthority: { prompt: QueuedPrompt | undefined; startedAt: number | undefined } | undefined;
-  private now(): number { return this.clock ?? Date.now(); }
-  private nowIso(): string { return new Date(this.now()).toISOString(); }
-
   handle(message: RoomServerMessage): void {
-    switch (message.type) {
-      case "room.history":
-        if (message.truncated) this.add("system", "Earlier conversation not shown");
-        for (const entry of message.entries) {
-          this.clock = entry.at;
-          try { this.handle(entry.message); } finally { this.clock = undefined; }
+    const { view, facts } = reduceRoom(this.room, message, Date.now());
+    try {
+      for (const fact of facts) {
+        // Each fact applies against the room as its message found it, and is timed by it (a replayed one, when first sent).
+        if (fact.kind === "received") this.room = fact.view;
+        this.applyFact(fact, message);
+      }
+    } finally {
+      this.room = view;
+    }
+  }
+
+  private applyFact(fact: RoomFact, message: RoomServerMessage): void {
+    const { at } = fact, agentName = this.room.agentConfig?.displayName ?? "Agent";
+    switch (fact.kind) {
+      case "received": this.handleMessage(fact.message, at); break;
+      case "joined": this.replaceStartingLine(`Connected to room ${fact.roomCode}`, at); break;
+      case "historyTruncated": this.add("system", historyTruncatedNotice, undefined, at); break;
+      case "promptLimit": this.add("system", fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit), undefined, at); break;
+      case "participantLeft": if (fact.lastConnection) this.add("system", `${fact.name} left`, undefined, at); break;
+      case "replaySettled":
+        // What the host said is running wins over a replayed turn that looks unfinished.
+        if (fact.activePrompt) this.addPrompt(fact.activePrompt, at);
+        // Only a welcome without history settles itself; its latest diff follows the running prompt.
+        if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(at, message.latestDiff, diffTurnId(this.room, message.latestDiff.revision));
+        break;
+      case "participantJoined":
+        // One person on two connections (the CLI handing over to the extension) is not news.
+        if (fact.firstConnection && !this.removeTrailingLeftMessage(fact.participant.name)) this.add("system", `${fact.participant.name} joined`, undefined, at);
+        break;
+      case "agentConfigChanged":
+        // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
+        for (const warning of fact.newWarnings) this.upsert(at, `policy:${at}:${Math.random()}`, "system", warning, undefined, "warning");
+        break;
+      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt, at); break;
+      case "interruptRequested": this.add("system", `${fact.name} stopped the turn`, undefined, at); break;
+      // The turn's streams and tools were settled just before; its thinking is over.
+      case "turnEnded": this.agentStatus = undefined; this.renderReasoning(at, fact.turnId, true); break;
+      // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
+      case "agentExited":
+        this.add("error", `${agentName} exited${fact.exitCode === null ? "" : ` with code ${fact.exitCode}`}`, undefined, at);
+        this.agentStatus = undefined;
+        for (const turnId of fact.abandonedTurnIds) this.renderReasoning(at, turnId, true);
+        break;
+      case "diff": this.handleWorkspaceDiff(at, fact.diff, fact.turnId, fact.files); break;
+      case "workspaceAction": this.add("system", workspaceActionText(fact.event), undefined, at); break;
+      case "streamDelta": case "streamCompleted": {
+        const completed = fact.kind === "streamCompleted", text = completed ? fact.text : fact.chunk;
+        if (fact.stream === "reasoning") this.updateReasoning(at, fact.turnId, fact.itemId, text, completed);
+        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : `${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`, agentName, completed ? "completed" : undefined);
+        break;
+      }
+      case "toolStarted": {
+        const { tool } = fact;
+        this.upsert(at, `${tool.kind}:${tool.itemId}`, "command", "", tool.kind === "command" ? "Command" : tool.name, "running", undefined, { turnId: tool.turnId, command: tool.detail, ...this.turnStart(tool.turnId) });
+        break;
+      }
+      case "toolOutput": {
+        // Late output for an item a turn end already settled does not set it spinning again.
+        const id = `${fact.toolKind}:${fact.itemId}`, current = this.find(id);
+        this.upsert(at, id, "command", `${current?.text ?? ""}${fact.chunk}`, undefined, current?.status ?? "running");
+        break;
+      }
+      case "toolFinished": {
+        // A command says how it exited ("exit unknown" when the agent did not report it); one a turn end settled was interrupted or completed.
+        const id = `${fact.toolKind}:${fact.itemId}`, current = this.find(id), command = fact.toolKind === "command" && fact.exitCode !== undefined;
+        const status = command ? (fact.exitCode === 0 ? "completed" : `exit ${fact.exitCode ?? "unknown"}`) : fact.status;
+        this.upsert(at, id, "command", fact.output ?? current?.text ?? "", fact.toolKind === "command" ? "Command" : fact.name, status, undefined, { turnId: fact.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt: new Date(at).toISOString(), ...(fact.durationMs !== undefined ? { durationMs: Math.max(0, fact.durationMs) } : {}) });
+        break;
+      }
+      case "agentStarted": this.add("system", `${agentName} connected`, undefined, at); break;
+      case "agentError": this.add("error", fact.message, agentName, at); break;
+      case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
+      case "approvalResolved": {
+        // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
+        const id = `approval:${fact.requestId}`, current = this.find(id), resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved;
+        // A session grant answered a request this window never saw: one line saying whose grant allowed what.
+        if (resolved.session && !current) { this.add("system", sessionGrantText(resolved), undefined, at); break; }
+        const approval = current?.approval && (actorName || resolved.session) ? { ...current.approval, ...(actorName ? { actorName } : {}), ...(resolved.session ? { session: true as const } : {}) } : current?.approval;
+        this.upsert(at, id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
+        if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
+        break;
+      }
+      case "questionAsked": {
+        const { requestId, questions, turnId } = fact.question;
+        this.upsert(at, `input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...(turnId ? { turnId } : {}), input: { requestId, questions } });
+        break;
+      }
+      case "questionAnswered": case "questionCancelled": {
+        const current = this.find(`input:${fact.requestId}`);
+        if (fact.kind === "questionCancelled" && fact.event.withdrawn) expire(current, fact.reason?.trim() || "Withdrawn");
+        else if (current) Object.assign(current, fact.kind === "questionAnswered" ? { status: "answered", ...(current.input ? { input: { ...current.input, answers: { ...fact.answers } } } : {}) } : { status: "cancelled" });
+        break;
+      }
+      case "decisionsExpired":
+        // Old hosts and replays never resolve these: settle them visibly instead of leaving live buttons.
+        for (const id of [...fact.approvals.map((approval) => `approval:${approval.requestId}`), ...fact.questions.map((question) => `input:${question.requestId}`)]) {
+          const item = this.find(id);
+          if (item?.status === "pending" || item?.status === "resolving") expire(item, decisionExpiryNotice[fact.reason]);
         }
-        if (message.done) this.settleReplay();
-        break;
-      case "room.welcome":
-        this.connection = "connected";
-        this.roomId = message.roomId;
-        this.selfId = message.selfId;
-        this.roomLabel ??= message.roomId;
-        this.participants.clear();
-        for (const participant of message.participants) this.participants.set(participant.id, participant);
-        this.queue = [...message.queue];
-        this.activePrompt = message.activePrompt ?? undefined;
-        this.agentConfig = message.agentConfig;
-        this.usage = message.usage ?? [];
-        this.promptLimit = message.promptLimit ?? null;
-        this.activePromptStartedAt = message.activePrompt ? Date.now() : undefined;
-        this.replayAuthority = message.history ? { prompt: message.activePrompt ?? undefined, startedAt: this.activePromptStartedAt } : undefined;
-        // With history, the prompt and diff arrive in order inside it.
-        if (message.activePrompt && !message.history) this.addPrompt(message.activePrompt);
-        if (message.latestDiff && !message.history) this.handleWorkspaceDiff(message.latestDiff);
-        this.replaceStartingLine(`Connected to room ${message.roomId}`);
-        if (this.promptLimit) this.add("system", `Each participant can run ${promptCount(this.promptLimit)} in this room`);
-        break;
-      case "room.usage": {
-        const changed = message.promptLimit !== this.promptLimit;
-        this.usage = message.usage;
-        this.promptLimit = message.promptLimit;
-        if (changed) this.add("system", message.promptLimit ? `Prompt limit: ${promptCount(message.promptLimit)} per participant (the host and reviewers are exempt)` : "Prompt limit removed");
-        break;
-      }
-      case "participant.joined": {
-        const alreadyPresent = [...this.participants.values()].some((participant) => this.sameParticipantName(participant.name, message.participant.name));
-        this.participants.set(message.participant.id, message.participant);
-        if (!alreadyPresent && !this.removeTrailingLeftMessage(message.participant.name)) {
-          this.add("system", `${message.participant.name} joined`);
-        }
-        break;
-      }
-      case "participant.left":
-        this.participants.delete(message.participantId);
-        if (![...this.participants.values()].some((participant) => this.sameParticipantName(participant.name, message.name))) {
-          this.add("system", `${message.name} left`);
-        }
-        break;
-      case "participant.capabilities": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, capabilities: [...message.capabilities] });
-        break;
-      }
-      case "participant.synced": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, synced: true });
-        break;
-      }
-      case "participant.syncing": {
-        const participant = this.participants.get(message.participantId);
-        if (participant) this.participants.set(message.participantId, { ...participant, synced: false });
-        break;
-      }
-      case "prompt.queued":
-        if (!this.queue.some((prompt) => prompt.promptId === message.prompt.promptId)) this.queue.push(message.prompt);
-        break;
-      case "prompt.updated": {
-        const index = this.queue.findIndex((prompt) => prompt.promptId === message.prompt.promptId);
-        if (index >= 0) this.queue[index] = message.prompt;
-        break;
-      }
-      case "prompt.removed":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.promptId);
-        break;
-      case "prompt.steered":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
-        this.addPrompt(message.prompt);
-        break;
-      case "agent.interrupt.requested":
-        this.add("system", `${message.name} stopped the turn`);
-        break;
-      case "prompt.started":
-        this.queue = this.queue.filter((prompt) => prompt.promptId !== message.prompt.promptId);
-        this.activePrompt = message.prompt;
-        this.activePromptStartedAt = this.now();
-        this.addPrompt(message.prompt);
-        break;
-      case "agent.config":
-        this.agentConfig = message.config;
-        break;
-      case "agent.event":
-        this.handleAgent(message.event);
-        break;
-      case "workspace.diff":
-        this.handleWorkspaceDiff(message.diff);
-        break;
-      case "workspace.checkpoint.available":
-      case "workspace.checkpoint.start":
-      case "workspace.checkpoint.chunk":
-      case "workspace.checkpoint.complete":
-        break;
-      case "collab.event":
-        break;
-      case "room.error":
-        if (message.fatal) this.connection = "error";
-        this.addError(message.message);
         break;
     }
   }
 
-  /**
-   * Replayed history can leave a turn looking unfinished (a prompt that failed
-   * to start, an agent that exited mid-turn). What the host said is running
-   * wins; the replay only supplies its start time and its place in the timeline.
-   */
-  private settleReplay(): void {
-    const authority = this.replayAuthority;
-    this.replayAuthority = undefined;
-    if (!authority) return;
-    const replayedStart = this.activePrompt?.promptId === authority.prompt?.promptId ? this.activePromptStartedAt : undefined;
-    this.activePrompt = authority.prompt;
-    this.activePromptStartedAt = authority.prompt ? replayedStart ?? authority.startedAt : undefined;
-    if (authority.prompt) this.addPrompt(authority.prompt);
-    else this.turnStartedAt.clear();
-  }
-
-  private undoableTurnId(): string | undefined {
-    if (this.undoTarget) return this.undoTarget.turnId ?? undefined;
-    return this.lastCompletedTurnId && !this.undoneTurnIds.has(this.lastCompletedTurnId) ? this.lastCompletedTurnId : undefined;
+  /** What no reducer family decides: the connection, room errors and the agent's status. */
+  private handleMessage(message: RoomServerMessage, at: number): void {
+    switch (message.type) {
+      case "room.welcome":
+        this.connection = "connected";
+        this.roomLabel ??= message.roomId;
+        // The host sends the current status again after the welcome and history.
+        this.agentStatus = undefined;
+        break;
+      case "agent.event": {
+        const { event } = message;
+        if (event.type !== "agent.status" || typeof event.text !== "string") break;
+        if (event.transient) this.agentStatus = event.text ? { kind: String(event.kind), text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } : undefined;
+        else if (event.text) this.upsert(at, `status:${at}:${Math.random()}`, "system", event.text, undefined, event.tone === "warning" ? "warning" : undefined);
+        break;
+      }
+      case "room.error":
+        if (message.fatal) this.connection = "error";
+        this.addError(message.message, at);
+        break;
+    }
   }
 
   /** Who prompted the turn an undo would revert, when the host says. */
-  undoAuthor(turnId: string): string | undefined {
-    return this.undoTarget?.turnId === turnId ? this.undoTarget.author : undefined;
+  undoAuthor(turnId: string): string | undefined { return undoAuthor(this.room, turnId); }
+
+  /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
+  usageReport(): UsageReport {
+    return { usage: this.room.usage, promptLimit: this.room.promptLimit };
   }
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
   alertFor(message: RoomServerMessage, now = Date.now()): RoomAlert | undefined {
-    const self = this.selfId ? this.participants.get(this.selfId) : undefined;
-    return roomAlert(message, {
-      selfId: this.selfId,
-      selfName: self?.name,
-      canReview: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
-      activePrompt: this.activePrompt ?? null,
-      activeStartedAt: this.activePromptStartedAt,
-    }, now);
+    return roomAlert(message, alertContext(this.room), now);
   }
 
-  private usageBadge(selfName: string | undefined, totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
-    const self = selfName ? [...this.participants.values()].find((participant) => participant.name.toLocaleLowerCase() === selfName) : undefined;
-    const limited = this.promptLimit && this.mode !== "host" && !self?.capabilities.includes("reviewer");
-    if (limited && this.promptLimit) {
-      const used = this.usage.find((entry) => entry.name.toLocaleLowerCase() === selfName)?.prompts ?? 0;
-      const left = Math.max(0, this.promptLimit - used);
-      return { text: `${used}/${this.promptLimit}`, title: `You've used ${used} of your ${promptCount(this.promptLimit)} in this room; ${left} left.`, ...(left <= Math.max(1, Math.floor(this.promptLimit / 5)) ? { warn: true } : {}) };
-    }
+  /** The composer's chip: your prompts against the limit when one applies to you, or else what the room has cost. */
+  private usageBadge(totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
+    const { limited, used, limit, left, warn } = promptAllowance(this.room);
+    if (limited && limit) return { text: `${used}/${limit}`, title: `You've used ${used} of your ${promptCount(limit)} in this room; ${left} left.`, ...(warn ? { warn } : {}) };
     if (!totals.prompts) return undefined;
     return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
   }
 
   snapshot(): ChatSnapshot {
-    const byName = new Map<string, ParticipantView>();
-    const selfName = this.selfId ? this.participants.get(this.selfId)?.name.toLocaleLowerCase() : undefined;
-    const usageByName = new Map(this.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
-    for (const participant of this.participants.values()) {
-      const key = participant.name.toLocaleLowerCase();
-      const current = byName.get(key);
-      const usage = usageByName.get(key);
-      const host = Boolean(current?.host || participant.host);
-      byName.set(key, {
-        name: participant.name,
-        host,
-        synced: Boolean(current?.synced || participant.synced),
-        ids: [...(current?.ids ?? []), participant.id],
-        canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
-        canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
-        ...(key === selfName ? { self: true } : {}),
-        ...(usage ? { usage: describeUsage(usage, host ? null : this.promptLimit) } : {}),
-      });
-    }
-    const totals = usageTotals(this.usage);
-    const usageBadge = this.usageBadge(selfName, totals);
-    const plan = this.planView();
-    const undoable = this.turnStartedAt.size === 0 ? this.undoableTurnId() : undefined;
+    const { room } = this, totals = usageTotals(room.usage), usageBadge = this.usageBadge(totals);
+    const plan = planView(room), undoable = undoableTurnId(room), context = contextView(room);
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
-      ...(this.roomId ? { roomId: this.roomId } : {}),
+      ...(room.roomId ? { roomId: room.roomId } : {}),
       ...(this.roomLabel ? { roomLabel: this.roomLabel } : {}),
-      participants: [...byName.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name)),
+      participants: participantGroups(room).map(({ usage, ...group }) => ({ ...group, ...(usage ? { usage: describeUsage(usage, group.host ? null : room.promptLimit) } : {}) })),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
-      ...(this.promptLimit ? { promptLimit: this.promptLimit } : {}),
+      ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
       ...(usageBadge ? { usageBadge } : {}),
-      queue: this.queue.map((prompt) => promptView(prompt, this.selfId)),
-      ...(this.activePrompt ? { activePrompt: promptView(this.activePrompt, this.selfId) } : {}),
-      ...(this.agentConfig ? { agentConfig: this.cloneAgentConfig(this.agentConfig) } : {}),
-      activeTurnIds: [...this.turnStartedAt.keys()],
+      queue: room.queue.map((prompt) => promptView(prompt, room.selfId)),
+      ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),
+      ...(room.agentConfig ? { agentConfig: this.cloneAgentConfig(room.agentConfig) } : {}),
+      activeTurnIds: activeTurnIds(room),
       timeline: this.timeline.map((item) => ({
         ...item,
         ...(item.approval ? { approval: { ...item.approval } } : {}),
         ...(item.input ? { input: { ...item.input, questions: item.input.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })), ...(item.input.answers ? { answers: { ...item.input.answers } } : {}) } } : {}),
         ...(item.changes ? { changes: { ...item.changes, files: item.changes.files.map((file) => ({ ...file })) } } : {}),
       })),
-      canApprove: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("reviewer")),
-      canManageQueue: this.mode === "host" || Boolean(this.selfId && this.participants.get(this.selfId)?.capabilities.includes("prompter")),
+      canApprove: can(room, "reviewer"),
+      canManageQueue: can(room, "prompter"),
+      canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(undoable ? { undoableTurnId: undoable } : {}),
-      undoneTurnIds: [...this.undoneTurnIds],
-      acceptedFiles: [...this.acceptedFiles],
+      undoneTurnIds: [...room.undoneTurnIds],
+      acceptedFiles: [...room.acceptedFiles],
       ...(plan ? { plan } : {}),
-      ...(this.context ? { context: { ...this.context, percentUsed: Math.min(100, Math.round((this.context.usedTokens / this.context.windowTokens) * 100)) } } : {}),
+      ...(this.agentStatus ? { agentStatus: { ...this.agentStatus } } : {}),
+      ...(context ? { context, contextSummary: `${formatTokens(context.usedTokens)} of ${formatTokens(context.windowTokens)} tokens (${context.percentUsed}%)` } : {}),
     };
   }
 
-  private planView(): ChatSnapshot["plan"] {
-    if (!this.plan?.items.length) return undefined;
-    const running = this.turnStartedAt.has(this.plan.turnId);
-    // A finished list is done with once its turn ends, as in Claude Code.
-    if (!running && this.plan.items.every((item) => item.status === "completed")) return undefined;
-    return { turnId: this.plan.turnId, items: this.plan.items.map((item) => ({ ...item })), ...(this.plan.explanation ? { explanation: this.plan.explanation } : {}), running };
-  }
-
   private cloneAgentConfig(config: AgentConfig): AgentConfig {
+    const { policy } = config;
     return {
       ...config,
       models: config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
       })),
+      ...(policy ? { policy: { ...policy, withoutApproval: [...policy.withoutApproval], alwaysAsks: [...policy.alwaysAsks], neverAllowed: [...policy.neverAllowed], ...(policy.warnings ? { warnings: [...policy.warnings] } : {}) } } : {}),
     };
   }
 
   /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
-  private replaceStartingLine(text: string): void {
+  private replaceStartingLine(text: string, at: number): void {
     const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
-    if (starting) starting.text = text; else this.add("system", text);
+    if (starting) starting.text = text; else this.add("system", text, undefined, at);
   }
 
-  private addError(message: string): void {
+  private addError(message: string, at: number): void {
     const last = this.timeline.at(-1);
     if (last?.kind === "error" && last.text === message) return;
-    this.add("error", message);
-  }
-
-  private sameParticipantName(left: string, right: string): boolean {
-    return left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
+    this.add("error", message, undefined, at);
   }
 
   private removeTrailingLeftMessage(name: string): boolean {
     const last = this.timeline.at(-1);
     const suffix = " left";
-    if (last?.kind !== "system" || !last.text.endsWith(suffix) || !this.sameParticipantName(last.text.slice(0, -suffix.length), name)) return false;
+    if (last?.kind !== "system" || !last.text.endsWith(suffix) || !sameParticipantName(last.text.slice(0, -suffix.length), name)) return false;
     this.timeline.pop();
     return true;
   }
 
-  private handleWorkspaceDiff(diff: WorkspaceDiff, explicitTurnId?: string): void {
-    const turnId = explicitTurnId ?? [...this.turnStartedAt.keys()].find((candidate) => diff.revision === candidate || diff.revision.startsWith(`${candidate}:`));
-    const files = diff.files?.map((file) => ({ ...file })) ?? [];
+  /** `files`: per-file counts, from the patch text when an older host sent none. */
+  private handleWorkspaceDiff(at: number, diff: WorkspaceDiff, turnId: string | undefined, counted: WorkspaceDiffFile[] = diff.files?.length ? diff.files : filesFromPatch(diff.text ?? "")): void {
+    const files = counted.map((file) => ({ ...file }));
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
     // A report that nothing changed isn't worth an empty "Workspace changes" card.
     if (!existed && !files.length && !diff.text?.trim()) return;
     this.upsert(
+      at,
       id,
       "diff",
       diff.text || "No tracked workspace changes.",
@@ -522,178 +345,53 @@ export class ChatModel {
     this.timeline.splice(insertionIndex, 0, item);
   }
 
-  approvalSubmitting(requestId: string | number): void {
-    const item = this.find(`approval:${requestId}`);
-    if (item) item.status = "resolving";
+  approvalSubmitting(requestId: string | number): void { this.decisionSending("approval", requestId); }
+  approvalFailed(requestId: string | number, message: string): void { this.decisionSending("approval", requestId, message); }
+  inputSubmitting(requestId: string): void { this.decisionSending("input", requestId); }
+  inputFailed(requestId: string, message: string): void { this.decisionSending("input", requestId, message); }
+
+  /** Marks a decision as being sent, or, given the error, as pending again (unless it was resolved elsewhere meanwhile). */
+  private decisionSending(kind: "approval" | "input", requestId: string | number, failure?: string): void {
+    const item = this.find(`${kind}:${requestId}`);
+    if (failure === undefined) { if (item?.status === "pending") item.status = "resolving"; return; }
+    if (item?.status === "resolving") item.status = "pending";
+    this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
 
-  approvalFailed(requestId: string | number, message: string): void {
-    const item = this.find(`approval:${requestId}`);
-    if (item) item.status = "pending";
-    this.add("error", `Approval ${requestId} was not sent: ${message}`, "Approval");
-  }
-
-  inputSubmitting(requestId: string): void { const item = this.find(`input:${requestId}`); if (item) item.status = "resolving"; }
-  inputFailed(requestId: string, message: string): void { const item = this.find(`input:${requestId}`); if (item) item.status = "pending"; this.add("error", `Input ${requestId} was not sent: ${message}`, "Input"); }
-
-  private handleAgent(event: AgentEvent): void {
-    const agentName = this.agentConfig?.displayName ?? "Agent";
-    switch (event.type) {
-      case "agent.reasoning.delta":
-        this.updateReasoning(event.turnId, event.itemId, event.text, false);
-        break;
-      case "agent.reasoning.completed":
-        this.updateReasoning(event.turnId, event.itemId, event.text, true);
-        break;
-      case "agent.message.delta":
-        this.append(`message:${event.itemId}`, "assistant", event.text, agentName);
-        break;
-      case "agent.message.completed":
-        this.complete(`message:${event.itemId}`, "assistant", event.text, agentName);
-        break;
-      case "context.usage":
-        if (event.windowTokens > 0) this.context = { usedTokens: Math.max(0, event.usedTokens), windowTokens: event.windowTokens };
-        break;
-      case "plan.updated":
-        this.plan = { turnId: event.turnId, items: event.items.map((item) => ({ ...item })), ...(event.explanation ? { explanation: event.explanation } : {}) };
-        break;
-      case "command.started": {
-        const startedAt = this.turnStartedAt.get(event.turnId);
-        this.upsert(`command:${event.itemId}`, "command", "", "Command", "running", undefined, {
-          turnId: event.turnId,
-          command: event.command,
-          ...(startedAt ? { startedAt } : {}),
-        });
-        break;
-      }
-      case "command.output":
-        this.append(`command:${event.itemId}`, "command", event.text, "Command", "running");
-        break;
-      case "command.exited":
-        {
-          const current = this.find(`command:${event.itemId}`);
-          const finishedAt = this.nowIso();
-          this.upsert(
-            `command:${event.itemId}`,
-            "command",
-            event.output ?? current?.text ?? "",
-            "Command",
-            event.exitCode === 0 ? "completed" : `exit ${event.exitCode ?? "unknown"}`,
-            undefined,
-            {
-              turnId: event.turnId,
-              ...(current?.command ? { command: current.command } : {}),
-              finishedAt,
-              ...(current ? { durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(current.timestamp)) } : {}),
-            },
-          );
-        }
-        break;
-      case "tool.started": {
-        const startedAt = this.turnStartedAt.get(event.turnId);
-        this.upsert(`tool:${event.itemId}`, "command", "", event.displayName, "running", undefined, { turnId: event.turnId, command: event.summary, ...(startedAt ? { startedAt } : {}) });
-        break;
-      }
-      case "tool.output":
-        this.append(`tool:${event.itemId}`, "command", event.text, undefined, "running");
-        break;
-      case "tool.completed": {
-        const current = this.find(`tool:${event.itemId}`); const finishedAt = this.nowIso();
-        this.upsert(`tool:${event.itemId}`, "command", event.output ?? current?.text ?? "", event.displayName, event.status, undefined, { turnId: event.turnId, ...(current?.command ? { command: current.command } : {}), finishedAt, ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}) });
-        break;
-      }
-      case "approval.requested":
-        this.upsert(`approval:${event.requestId}`, "approval", this.approvalText(event), "Approval required", "pending", {
-          requestId: event.requestId,
-          approvalKind: event.approvalKind,
-          ...this.approvalDetails(event),
-        });
-        break;
-      case "approval.resolved": {
-        const current = this.find(`approval:${event.requestId}`);
-        const status = event.decision === "accept" ? "approved" : event.decision === "decline" ? "declined" : "cancelled";
-        this.upsert(`approval:${event.requestId}`, "approval", current?.text ?? `Request ${event.requestId}`, "Approval", status, current?.approval);
-        break;
-      }
-      case "input.requested":
-        { const activeTurnId = this.turnStartedAt.keys().next().value as string | undefined; this.upsert(`input:${event.requestId}`, "input", event.questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, activeTurnId ? { turnId: activeTurnId } : {}); }
-        { const item = this.find(`input:${event.requestId}`); if (item) item.input = { requestId: event.requestId, questions: event.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })) }; }
-        break;
-      case "input.answered": {
-        const current = this.find(`input:${event.requestId}`); if (current) { current.status = "answered"; if (current.input) current.input.answers = { ...event.answers }; }
-        break;
-      }
-      case "input.cancelled": { const current = this.find(`input:${event.requestId}`); if (current) current.status = "cancelled"; break; }
-      case "workspace.undoable":
-        this.undoTarget = { turnId: event.turnId, ...(event.author ? { author: event.author } : {}) };
-        break;
-      case "turn.completed":
-        this.activePrompt = undefined;
-        this.lastCompletedTurnId = event.turnId;
-        for (const reasoning of this.reasoningItems.values()) {
-          if (reasoning.turnId === event.turnId && !reasoning.completed) Object.assign(reasoning, { completed: true, finishedAt: this.now() });
-        }
-        this.renderReasoning(event.turnId, this.nowIso());
-        this.turnStartedAt.delete(event.turnId);
-        break;
-      case "workspace.action.applied": {
-        const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-        if (event.action === "undo-turn") {
-          if (event.turnId) this.undoneTurnIds.add(event.turnId);
-          this.add("system", `${event.actorName} undid the last turn · restored ${files(event.paths.length)}${event.skipped.length ? ` · kept ${files(event.skipped.length)} changed since` : ""}`);
-        } else if (event.action === "revert-file") {
-          for (const file of event.paths) this.acceptedFiles.delete(file);
-          this.add("system", `${event.actorName} reverted ${event.paths.join(", ")}`);
-        } else {
-          for (const file of event.paths) this.acceptedFiles.add(file);
-          this.add("system", `${event.actorName} accepted ${event.paths.join(", ")}`);
-        }
-        break;
-      }
-      case "agent.error":
-        this.add("error", event.message, agentName);
-        break;
-      case "agent.started":
-        this.add("system", `${agentName} connected`);
-        break;
-      case "agent.exited":
-        this.add("error", `${agentName} exited${event.exitCode === null ? "" : ` with code ${event.exitCode}`}`);
-        break;
-      case "turn.started":
-        this.turnStartedAt.set(event.turnId, this.nowIso());
-        this.acceptedFiles.clear();
-        break;
-    }
-  }
-
-  private addPrompt(prompt: QueuedPrompt): void {
+  private addPrompt(prompt: QueuedPrompt, at: number): void {
     const id = `prompt:${prompt.promptId}`;
-    if (!this.find(id)) this.upsert(id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
+    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
   }
 
-  private updateReasoning(turnId: string, itemId: string, text: string, completed: boolean): void {
+  /** When the turn started, while the room (as the message being applied found it) has it running. */
+  private turnStart(turnId: string): { startedAt?: string } {
+    const turn = this.room.activeTurns.find((candidate) => candidate.turnId === turnId);
+    return turn ? { startedAt: new Date(turn.startedAt).toISOString() } : {};
+  }
+
+  private updateReasoning(at: number, turnId: string, itemId: string, text: string, completed: boolean): void {
     const current = this.reasoningItems.get(itemId);
-    const now = this.now();
     this.reasoningItems.set(itemId, {
       turnId,
       text: completed ? (text || current?.text || "") : `${current?.text ?? ""}${text}`,
       completed,
-      startedAt: current?.startedAt ?? now,
-      ...(completed ? { finishedAt: current?.finishedAt ?? now } : {}),
+      startedAt: current?.startedAt ?? at,
+      ...(completed ? { finishedAt: current?.finishedAt ?? at } : {}),
     });
-    this.renderReasoning(turnId);
+    this.renderReasoning(at, turnId);
   }
 
-  private renderReasoning(turnId: string, finishedAt?: string): void {
+  /** `turnEnded`: the turn ended, or the agent's exit abandoned it, so its thinking is over. */
+  private renderReasoning(at: number, turnId: string, turnEnded = false): void {
     const items = [...this.reasoningItems.values()].filter((item) => item.turnId === turnId);
     if (!items.length) return;
     const text = items.map((item) => item.text.trim()).filter(Boolean).join("\n\n");
-    const startedAt = this.turnStartedAt.get(turnId);
     const done = items.every((item) => item.completed);
     const headline = reasoningHeadline(text, !done);
     // Time spent thinking, not counting the tool calls between thoughts.
     const durationMs = done ? items.reduce((total, item) => total + Math.max(0, (item.finishedAt ?? item.startedAt) - item.startedAt), 0) : undefined;
     this.upsert(
+      at,
       `reasoning:${turnId}`,
       "reasoning",
       text,
@@ -702,69 +400,25 @@ export class ChatModel {
       undefined,
       {
         turnId,
-        ...(startedAt ? { startedAt } : {}),
-        ...(finishedAt ? { finishedAt } : {}),
+        ...this.turnStart(turnId),
+        ...(turnEnded ? { finishedAt: new Date(at).toISOString() } : {}),
         ...(headline ? { headline } : {}),
         ...(durationMs !== undefined && durationMs >= 1_000 ? { durationMs } : {}),
       },
     );
   }
 
-  private add(kind: TimelineKind, text: string, title?: string): void {
-    this.upsert(`local:${this.now()}:${Math.random()}`, kind, text, title);
-  }
-
-  private append(id: string, kind: TimelineKind, text: string, title?: string, status?: string): void {
-    const current = this.find(id);
-    this.upsert(id, kind, `${current?.text ?? ""}${text}`, title, status ?? current?.status);
-  }
-
-  private complete(id: string, kind: TimelineKind, text: string, title?: string): void {
-    const current = this.find(id);
-    this.upsert(id, kind, text || current?.text || "", title, "completed");
+  /** `at`: when it happened (a replayed message's original time); a local action happens now. */
+  private add(kind: TimelineKind, text: string, title?: string, at = Date.now()): void {
+    this.upsert(at, `local:${at}:${Math.random()}`, kind, text, title);
   }
 
   private find(id: string): TimelineItem | undefined {
     return this.timeline.find((item) => item.id === id);
   }
 
-  private approvalText(event: Extract<AgentEvent, { type: "approval.requested" }>): string {
-    const { command, cwd, reason, title, summary } = this.approvalDetails(event);
-    return [title, command ? `Command: ${command}` : summary, cwd ? `Working directory: ${cwd}` : undefined, reason, !title && !command && !summary && !cwd && !reason ? event.approvalKind : undefined].filter(Boolean).join("\n");
-  }
-
-  private approvalDetails(event: Extract<AgentEvent, { type: "approval.requested" }>): {
-    command?: string;
-    cwd?: string;
-    reason?: string;
-    title?: string;
-    summary?: string;
-    toolName?: string;
-    plan?: string;
-  } {
-    const details = event.details;
-    const textValue = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
-    const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : undefined;
-    const toolName = textValue(details.toolName);
-    // Claude reports shell commands inside the tool input rather than as a top-level field.
-    const command = textValue(details.command) ?? (toolName === "Bash" ? textValue(input?.command) : undefined);
-    const cwd = textValue(details.cwd);
-    const reason = textValue(details.reason) ?? textValue(details.description);
-    const title = textValue(details.title);
-    const summary = command ? undefined : textValue(details.summary);
-    const plan = toolName === "ExitPlanMode" ? textValue(input?.plan) : undefined;
-    return {
-      ...(command ? { command } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(reason ? { reason } : {}),
-      ...(title ? { title } : {}),
-      ...(summary ? { summary } : {}),
-      ...(toolName ? { toolName } : {}),
-      ...(plan ? { plan } : {}),
-    };
-  }
-
-  private upsert(id: string, kind: TimelineKind, text: string, title?: string, status?: string, approval?: TimelineItem["approval"], metadata?: TimelineMetadata): void {
+  /** `at` times a new item. */
+  private upsert(at: number, id: string, kind: TimelineKind, text: string, title?: string, status?: string, approval?: TimelineItem["approval"], metadata?: TimelineMetadata): void {
     const current = this.find(id);
     if (current) {
       current.text = text;
@@ -775,7 +429,7 @@ export class ChatModel {
       if (metadata) Object.assign(current, metadata);
       return;
     }
-    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? this.nowIso(), ...metadata });
+    this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? new Date(at).toISOString(), ...metadata });
     if (this.timeline.length > maxTimelineItems) this.timeline.splice(0, this.timeline.length - maxTimelineItems);
   }
 }

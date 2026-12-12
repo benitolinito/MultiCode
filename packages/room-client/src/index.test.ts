@@ -1,28 +1,40 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseInvite, roomContentKeys, type RoomServerMessage } from "@multicode/protocol";
-import { RoomClient, wrongSecretMessage, type RoomClientNotice, type RoomClientStatus } from "./index.js";
-import { startTestHost, testRoomCode } from "./test-host.js";
+import { helloFloorRefusal, hostFeatures, newReviewerInvite, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
+import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
+import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "./index.js";
+import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
 
 const secret = randomBytes(32).toString("base64url");
 
-function client(url: string, inviteSecret = secret) {
+function client(url: string, inviteSecret = secret, options: { messageDelayMs?: number; clientVersion?: string } = {}) {
   const messages: RoomServerMessage[] = [];
   const statuses: RoomClientStatus[] = [];
   const notices: RoomClientNotice[] = [];
   const fatal: string[] = [];
+  const fatalInfo: (RoomClientFatalInfo | undefined)[] = [];
+  const diagnostics: string[] = [];
+  /** Every status, notice and fatal, in the order they happened. */
+  const events: string[] = [];
   const room = new RoomClient({
     invite: parseInvite(`${testRoomCode}.${inviteSecret}`, url),
     hello: { name: "Grace" },
-    onMessage: (message) => { messages.push(message); },
-    onStatus: (status) => statuses.push(status),
-    onNotice: (notice) => notices.push(notice),
-    onFatal: (message) => { fatal.push(message); },
+    ...(options.clientVersion ? { clientVersion: options.clientVersion } : {}),
+    onMessage: async (message) => {
+      messages.push(message);
+      if (options.messageDelayMs && messages.length > 1) await new Promise((resolve) => setTimeout(resolve, options.messageDelayMs));
+    },
+    onStatus: (status) => { statuses.push(status); events.push(`status:${status}`); },
+    onNotice: (notice) => { notices.push(notice); events.push(`notice:${notice.kind}`); },
+    onFatal: (message, info) => { fatal.push(message); fatalInfo.push(info); events.push("fatal"); },
+    onDiagnostic: (event) => diagnostics.push(event),
     reconnectDelayMs: 20,
   });
   cleanups.push(() => room.close());
-  return { room, messages, statuses, notices, fatal };
+  return { room, messages, statuses, notices, fatal, fatalInfo, diagnostics, events };
 }
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -43,6 +55,54 @@ describe("RoomClient", () => {
 
     expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
     await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+  });
+
+  it("says in its hello what the host's floor needs, its version and its features, and reads the host's back", async () => {
+    const host = await startTestHost(secret, { ...testWelcome, host: { version: "0.5.0", features: ["some-host-feature"] } });
+    cleanups.push(host.close);
+    const { room, messages } = client(host.url, secret, { clientVersion: "0.5.0" });
+    room.start();
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: "0.5.0", features: ["decision-digest-v1"] } });
+    expect(helloFloorRefusal(host.hellos[0] as SessionHello)).toBeUndefined();
+    expect([...hostFeatures(messages[0] as Extract<RoomServerMessage, { type: "room.welcome" }>)]).toEqual(["some-host-feature"]);
+  });
+
+  it("joins with a v2 reviewer invite as a reviewer, and as a participant with a notice where the host can't verify it", async () => {
+    const minted = newReviewerInvite();
+    const refused = "The host didn't accept this reviewer invite (it was replaced, or the host runs an older MultiCode), so you joined without reviewer rights.";
+    const v2Host = await startTestHost(secret, testWelcome, { code: testRoomCode, keys: [minted.key] });
+    cleanups.push(v2Host.close);
+    const reviewer = client(v2Host.url, `${secret}.${minted.segment}`);
+    reviewer.room.start();
+    await vi.waitFor(() => expect(reviewer.messages).toHaveLength(1));
+    expect(v2Host.hellos[0]?.reviewer).toMatchObject({ v: 2, key: minted.key.id });
+    expect(reviewer.notices).toEqual([]);
+    // Its own frames travel on the reviewer channel, which the host opens.
+    expect(reviewer.room.send({ type: "agent.interrupt.request" })).toBe(true);
+    await vi.waitFor(() => expect(v2Host.received).toEqual([{ type: "agent.interrupt.request" }]));
+
+    const olderHost = await startTestHost(secret);
+    cleanups.push(olderHost.close);
+    const participant = client(olderHost.url, `${secret}.${minted.segment}`);
+    participant.room.start();
+    await vi.waitFor(() => expect(participant.messages).toHaveLength(1));
+    expect(olderHost.hellos[0]?.reviewer).toBeUndefined();
+    expect(participant.notices).toEqual([{ kind: "error", message: refused }]);
+  });
+
+  it("refuses a message too large for the relay and keeps the connection", async () => {
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    const { room, messages, notices } = client(host.url);
+    room.start();
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+    expect(room.send({ type: "prompt.submit", promptId: "big", text: "x".repeat(300_000) })).toBe(false);
+    expect(notices).toEqual([{ kind: "error", message: oversizedMessage }]);
+    expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
+    await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+    expect(host.paths).toHaveLength(1);
   });
 
   it("derives the same content keys as the host", () => {
@@ -115,5 +175,173 @@ describe("RoomClient", () => {
     room.start();
     await vi.waitFor(() => expect(fatal).toEqual([wrongSecretMessage]));
     expect(host.paths).toHaveLength(1);
+  });
+
+  describe("host messages", () => {
+    const agentStarted: RoomServerMessage = { type: "agent.event", seq: 2, event: { type: "agent.started", threadId: "t" } };
+
+    it("drops a malformed message with one diagnostic and keeps the connection", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics, fatal } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "agent.event", seq: 1 });
+      host.sendToLatest(agentStarted);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual(agentStarted);
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(1);
+      expect(fatal).toEqual([]);
+      expect(room.admitted).toBe(true);
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("drops values that are not messages at all", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      for (const value of ["room.welcome", [1], { type: 5 }, { kind: "room.welcome" }]) host.sendToLatest(value as unknown as Record<string, unknown>);
+      host.sendToLatest(agentStarted);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(4);
+      expect(room.admitted).toBe(true);
+    });
+
+    it("drops an unknown message type but asks for history only after its seq on reconnect", async () => {
+      const host = await startTestHost(secret, { ...testWelcome, epoch: "epoch-0001", history: false });
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "room.future", seq: 7 });
+      host.sendToLatest({ type: "prompt.removed", promptId: "q", seq: 1.5 });
+      await vi.waitFor(() => expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(2));
+      host.closeLatest(1012, "");
+      await vi.waitFor(() => expect(host.hellos).toHaveLength(2));
+      expect(host.hellos[1]?.history).toEqual({ epoch: "epoch-0001", after: 7 });
+      expect(messages.filter((message) => message.type !== "room.welcome")).toEqual([]);
+      await vi.waitFor(() => expect(room.admitted).toBe(true));
+    });
+
+    it("survives a room.history whose entries is not an array, and filters bad entries out of one that is", async () => {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const { room, messages, diagnostics } = client(host.url);
+      room.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      host.sendToLatest({ type: "room.history", epoch: "epoch-0001", entries: "everything", done: true });
+      const good = { seq: 3, at: 30, message: agentStarted };
+      host.sendToLatest({ type: "room.history", epoch: "epoch-0001", entries: [{ seq: 2, at: 20, message: { type: "agent.event" } }, good, 5], done: true });
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual({ type: "room.history", epoch: "epoch-0001", entries: [good], done: true });
+      expect(diagnostics.filter((event) => event === "message.invalid")).toHaveLength(2);
+      expect(room.admitted).toBe(true);
+    });
+  });
+
+  describe("relay controls and closes", () => {
+    async function admitted(options?: { messageDelayMs?: number }) {
+      const host = await startTestHost(secret);
+      cleanups.push(host.close);
+      const participant = client(host.url, secret, options);
+      participant.room.start();
+      await vi.waitFor(() => expect(participant.messages).toHaveLength(1));
+      return { host, ...participant };
+    }
+
+    it("reconnects silently on a catch-up close (4021)", async () => {
+      const { host, messages, statuses, notices, fatal } = await admitted();
+      host.closeLatest(closeCode.catchUp, "Catching you up");
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(statuses).toEqual(["connecting", "connected", "reconnecting", "reconnecting", "connected"]);
+      expect(notices).toEqual([]);
+      expect(fatal).toEqual([]);
+    });
+
+    it("shows one notice and reconnects on a reconnect close (4022)", async () => {
+      const { host, messages, notices, fatal } = await admitted();
+      await host.sendText(JSON.stringify({ t: "error", message: "The host replaced the reviewer invite", fatal: false, code: closeCode.reconnect }));
+      host.closeLatest(closeCode.reconnect, "The host replaced the reviewer invite");
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(notices).toEqual([{ kind: "error", message: "The host replaced the reviewer invite", code: closeCode.reconnect }]);
+      expect(fatal).toEqual([]);
+    });
+
+    it("reports an outdated refusal (coded control plus 4010) once, as outdated", async () => {
+      const { host, fatal, fatalInfo, statuses, notices } = await admitted();
+      await host.sendText(JSON.stringify({ t: "error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated }));
+      host.closeLatest(closeCode.outdated, hostOutdatedMessage);
+      await vi.waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
+      await settle();
+      expect(fatalInfo).toEqual([{ code: closeCode.outdated, outdated: true }]);
+      expect(statuses).not.toContain("reconnecting");
+      expect(notices).toEqual([]);
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("legacy: an uncoded fatal catch-up control plus 4003 reconnects silently", async () => {
+      const { host, messages, notices, fatal } = await admitted();
+      await host.sendText(JSON.stringify({ t: "error", message: "The host reconnected; catching you up", fatal: true }));
+      host.closeLatest(4003, "The host reconnected; catching you up");
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(notices).toEqual([]);
+      expect(fatal).toEqual([]);
+    });
+
+    it("legacy: an uncoded fatal 'Rate limit exceeded' control plus 4008 stays fatal", async () => {
+      const { host, fatal, fatalInfo } = await admitted();
+      await host.sendText(JSON.stringify({ t: "error", message: "Rate limit exceeded", fatal: true }));
+      host.closeLatest(4008, "Rate limit exceeded");
+      await vi.waitFor(() => expect(fatal).toEqual(["Rate limit exceeded"]));
+      await settle();
+      expect(fatalInfo).toEqual([{ outdated: false }]);
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("legacy: a 1001 'The host ended the room' close with no control is fatal", async () => {
+      const { host, fatal } = await admitted();
+      host.closeLatest(1001, "The host ended the room");
+      await vi.waitFor(() => expect(fatal).toEqual(["The host ended the room"]));
+      await settle();
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("decides a close only after the frames and controls received before it", async () => {
+      const { host, events, fatal, messages } = await admitted({ messageDelayMs: 100 });
+      host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] });
+      await host.sendText(JSON.stringify({ t: "error", message: "The room has ended", fatal: true, code: closeCode.ended }));
+      host.closeLatest(1006);
+      await vi.waitFor(() => expect(fatal).toEqual(["The room has ended"]));
+      await settle();
+      expect(messages).toHaveLength(2);
+      expect(events).toEqual(["status:connecting", "status:connected", "status:closed", "fatal"]);
+      expect(host.paths).toHaveLength(1);
+    });
+
+    it("reports a sealed fatal room.error with code 4010 just before the close once, as outdated", async () => {
+      const { host, fatal, fatalInfo, statuses } = await admitted();
+      host.sendToLatest({ type: "room.error", message: hostOutdatedMessage, fatal: true, code: closeCode.outdated });
+      host.closeLatest(closeCode.outdated, hostOutdatedMessage);
+      await vi.waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
+      await settle();
+      expect(fatalInfo).toEqual([{ code: closeCode.outdated, outdated: true }]);
+      expect(statuses).not.toContain("reconnecting");
+    });
+
+    it("ignores malformed controls with a diagnostic", async () => {
+      const { host, room, notices, fatal, diagnostics } = await admitted();
+      for (const control of [{ t: "host", status: "x" }, { t: "error" }, [], { t: "error", message: "Bad", fatal: "yes" }, { t: "host", status: "away", waitMs: "soon" }]) await host.sendText(JSON.stringify(control));
+      await host.sendText("not json");
+      await vi.waitFor(() => expect(diagnostics.filter((event) => event === "relay.control_invalid")).toHaveLength(6));
+      expect(notices).toEqual([]);
+      expect(fatal).toEqual([]);
+      expect(room.admitted).toBe(true);
+    });
   });
 });

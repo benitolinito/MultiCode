@@ -1,0 +1,11 @@
+{
+  "version": 4,
+  "roomId": "{{SESSION_ID}}",
+  "repositoryRoot": "{{WORKSPACE}}",
+  "workspacePath": "{{WORKSPACE}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "initialTree": "{{TREE_1}}",
+  "checkpointCommit": "{{COMMIT_2}}",
+  "leasePath": "{{LEASE_PATH}}",
+  "creationNonce": "{{NONCE}}"
+}

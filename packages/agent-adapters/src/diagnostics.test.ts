@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { redactSecrets, stripAnsi } from "./diagnostics.js";
+
+describe("redactSecrets", () => {
+  it("removes API keys by shape", () => {
+    expect(redactSecrets("key sk-ant-api03-abc_DEF-123 here", {})).toBe("key [REDACTED] here");
+    expect(redactSecrets("openai sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", {})).toBe("openai [REDACTED]");
+    expect(redactSecrets("url?key%3Dsk-ant-api03-abc_DEF-123&x", {})).toBe("url?key%3D[REDACTED]&x");
+    expect(redactSecrets("legacy sk-ABCDEFGHIJKLMNOPQRSTUVWX done", {})).toBe("legacy [REDACTED] done");
+    // Too short to be a key: ordinary words that start with sk- stay.
+    expect(redactSecrets("a sk-short flag", {})).toBe("a sk-short flag");
+  });
+
+  it("removes bearer tokens", () => {
+    expect(redactSecrets("Authorization: Bearer abc.def.ghi rest", {})).toBe("Authorization: Bearer [REDACTED] rest");
+  });
+
+  it.each(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"])("removes the value of %s", (name) => {
+    expect(redactSecrets("token=custom-credential-value!", { [name]: "custom-credential-value" })).toBe("token=[REDACTED]!");
+  });
+
+  it("replaces the longest credential first and ignores short or unrelated values", () => {
+    expect(redactSecrets("long-secret-value-extended", { OPENAI_API_KEY: "long-secret-value", CODEX_API_KEY: "long-secret-value-extended" })).toBe("[REDACTED]");
+    expect(redactSecrets("1 2 3", { OPENAI_API_KEY: "1" })).toBe("1 2 3");
+    expect(redactSecrets("PATH=/usr/bin", { PATH: "/usr/bin" })).toBe("PATH=/usr/bin");
+  });
+
+  it("reads process.env by default", () => {
+    const previous = process.env.CODEX_API_KEY;
+    process.env.CODEX_API_KEY = "ambient-codex-credential";
+    try {
+      expect(redactSecrets("saw ambient-codex-credential")).toBe("saw [REDACTED]");
+    } finally {
+      if (previous === undefined) delete process.env.CODEX_API_KEY;
+      else process.env.CODEX_API_KEY = previous;
+    }
+  });
+});
+
+describe("stripAnsi", () => {
+  it("removes colour and cursor sequences", () => {
+    expect(stripAnsi("\u001b[31mERROR\u001b[0m codex \u001b[2K\u001b]0;title\u0007done")).toBe("ERROR codex done");
+  });
+});

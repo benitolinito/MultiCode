@@ -1,0 +1,88 @@
+/**
+ * The snapshot ChatModel hands the chat view: the renderer contract between
+ * the extension host and the webview. Type-only, so the webview type program
+ * compiles this file instead of all of chat-model.ts.
+ */
+import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, AgentStatusEvent, ApprovalView } from "@multicode/protocol";
+
+export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
+export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
+
+export interface TimelineItem {
+  id: string;
+  kind: TimelineKind;
+  title?: string;
+  text: string;
+  status?: string;
+  /** Why an approval or question with status "expired" settled without anyone deciding, such as "Turn ended". */
+  expiredReason?: string;
+  timestamp: string;
+  startedAt?: string;
+  finishedAt?: string;
+  turnId?: string;
+  command?: string;
+  durationMs?: number;
+  /** For thinking: a short headline, such as "Planning the fix". */
+  headline?: string;
+  authorId?: string;
+  approval?: ApprovalView;
+  input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
+  changes?: {
+    additions: number;
+    deletions: number;
+    files: Array<{ path: string; additions: number; deletions: number; binary?: boolean }>;
+  };
+}
+
+/** A transient agent status (a retry, a usage limit) the working line shows in place of "Working". */
+export type AgentStatusView = Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
+
+export interface ParticipantView {
+  name: string;
+  host: boolean;
+  synced: boolean;
+  /** Every connection under this name: one person can join from more than one window. */
+  ids: string[];
+  canPrompt: boolean;
+  canReview: boolean;
+  /** This is you. */
+  self?: boolean;
+  /** "4 prompts · 120k tokens · ≈$0.31" */
+  usage?: string;
+}
+
+export interface ChatSnapshot {
+  connection: ConnectionState;
+  mode?: "host" | "join";
+  roomId?: string;
+  roomLabel?: string;
+  participants: ParticipantView[];
+  /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
+  usageSummary?: string;
+  promptLimit?: number;
+  /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
+  usageBadge?: { text: string; title: string; warn?: boolean };
+  queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
+  activePrompt?: { id: string; name: string; text: string };
+  agentConfig?: AgentConfig;
+  activeTurnIds: string[];
+  timeline: TimelineItem[];
+  canApprove: boolean;
+  canManageQueue: boolean;
+  /** Whether /compact is offered: the agent can compact and you can manage the queue. */
+  canCompact: boolean;
+  canReturnToStart: boolean;
+  /** The most recent finished turn, while it can still be undone. */
+  undoableTurnId?: string;
+  undoneTurnIds: string[];
+  /** Files accepted (staged) since the current turn began. */
+  acceptedFiles: string[];
+  /** How full the agent's context window was after the last turn. */
+  context?: { usedTokens: number; windowTokens: number; percentUsed: number };
+  /** Set with context: "1.5k of 200k tokens (1%)". */
+  contextSummary?: string;
+  /** The agent's checklist, while it has unfinished items or its turn is still running. */
+  plan?: { turnId: string; items: AgentPlanItem[]; explanation?: string; running: boolean };
+  /** The agent's current status, shown on the working line while it is set. */
+  agentStatus?: AgentStatusView;
+}

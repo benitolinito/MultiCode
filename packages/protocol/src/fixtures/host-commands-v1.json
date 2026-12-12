@@ -1,0 +1,33 @@
+{
+  "description": "Every host IPC payload the CLI (packages/cli/src/index.ts, session-commands.ts, host.ts, live-session.ts) and, through the CLI, the VS Code extension sent before the typed HostCommand schema. Hosts must keep accepting each one unchanged.",
+  "commands": [
+    { "source": "multicode status / participants / grant / revoke, live-session probe", "payload": { "type": "status" } },
+    { "source": "multicode prompt <text>", "payload": { "type": "prompt", "text": "Add a test for the parser" } },
+    { "source": "multicode mode ask", "payload": { "type": "mode", "mode": "ask" } },
+    { "source": "multicode mode auto-edit", "payload": { "type": "mode", "mode": "auto-edit" } },
+    { "source": "multicode mode plan", "payload": { "type": "mode", "mode": "plan" } },
+    { "source": "multicode usage", "payload": { "type": "usage" } },
+    { "source": "multicode limit off", "payload": { "type": "limit", "limit": "off" } },
+    { "source": "multicode limit 3", "payload": { "type": "limit", "limit": "3" } },
+    { "source": "numeric limit (accepted by parsePromptLimit)", "payload": { "type": "limit", "limit": 3 } },
+    { "source": "multicode pr --title", "payload": { "type": "pr", "title": "Fix the parser", "draft": true } },
+    { "source": "multicode pr", "payload": { "type": "pr", "draft": true } },
+    { "source": "multicode pr --ready", "payload": { "type": "pr", "draft": false } },
+    { "source": "multicode end", "payload": { "type": "end" } },
+    { "source": "multicode reviewer-invite", "payload": { "type": "reviewer-invite", "rotate": false } },
+    { "source": "multicode reviewer-invite --new", "payload": { "type": "reviewer-invite", "rotate": true } },
+    { "source": "multicode interrupt", "payload": { "type": "interrupt" } },
+    { "source": "multicode undo", "payload": { "type": "workspace.action", "action": { "action": "undo-turn" } } },
+    { "source": "multicode undo --turn", "payload": { "type": "workspace.action", "action": { "action": "undo-turn", "turnId": "turn_42" } } },
+    { "source": "multicode revert <path>", "payload": { "type": "workspace.action", "action": { "action": "revert-file", "path": "src/parser.ts" } } },
+    { "source": "multicode accept <path>", "payload": { "type": "workspace.action", "action": { "action": "accept-file", "path": "src/parser.ts" } } },
+    { "source": "multicode approve 91 accept (Codex JSON-RPC id)", "payload": { "type": "approval.resolve", "requestId": 91, "decision": "accept" } },
+    { "source": "multicode approve <id> decline", "payload": { "type": "approval.resolve", "requestId": "toolu_01ABC", "decision": "decline" } },
+    { "source": "multicode approve <id> cancel", "payload": { "type": "approval.resolve", "requestId": "approval-91", "decision": "cancel" } },
+    { "source": "multicode answer <id> <json>", "payload": { "type": "input.resolve", "requestId": "input_1", "answers": { "q1": "Yes", "q2": ["Tests", "Docs"] } } },
+    { "source": "multicode answer <id> cancel", "payload": { "type": "input.resolve", "requestId": "input_1", "answers": null } },
+    { "source": "multicode grant <participant> reviewer", "payload": { "type": "capabilities", "participantId": "p_7f3a", "capabilities": ["prompter", "reviewer"] } },
+    { "source": "multicode revoke <participant> prompter", "payload": { "type": "capabilities", "participantId": "p_7f3a", "capabilities": [] } },
+    { "source": "multicode grant on the host's own entry (the host drops 'host')", "payload": { "type": "capabilities", "participantId": "host", "capabilities": ["host", "prompter", "reviewer", "viewer"] } }
+  ]
+}

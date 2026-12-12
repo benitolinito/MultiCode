@@ -2,20 +2,34 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
+  approvalView,
   decisionDigest,
+  decisionKey,
+  fitAgentEvent,
+  trackDecisions,
   SessionKeyError,
-  checkpointChunkBytes,
+  clientFeature,
+  closeCode,
+  currentHostFeatures,
+  helloFloorRefusal,
+  isProtocolCapability,
   maxSealedPayloadBytes,
+  roleRefusal,
   roomClientMessageSchema,
   verifiedRejoinKey,
   type AgentConfig,
   type AgentEvent,
+  type AgentStatusEvent,
   type AgentInputAnswers,
   type ApprovalDecision,
+  type ApprovalScope,
   type CollaborationEvent,
+  type DecisionKey,
+  type KickKind,
   type ParticipantUsage,
   type QueuedPrompt,
-  type ReviewerCredential,
+  type ReviewerExchange,
+  type ReviewerVerifier,
   type RoomClientMessage,
   type RoomParticipant,
   type RoomServerMessage,
@@ -24,7 +38,8 @@ import {
   type WorkspaceCheckpointDescriptor,
   type WorkspaceDiff,
 } from "@multicode/protocol";
-import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
+import { workspaceCheckpointDescriptor } from "./mirror-publisher.js";
+import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 
 /**
@@ -36,8 +51,30 @@ export interface RoomTransport {
   attach(events: RoomTransportEvents): void;
   send(conn: number, frame: Uint8Array): void;
   broadcast(frame: Uint8Array): void;
-  /** Close a connection; `reason` is shown to it in plain text. `fatal: false` asks it to reconnect instead of leaving. */
-  kick(conn: number, reason: string, fatal?: boolean): void;
+  /**
+   * Close a connection; `reason` is shown to it in plain text. `kind` says what
+   * the client should do: leave ('removed', 'ended', 'outdated'), or reconnect,
+   * silently ('catch-up') or with a notice of the reason ('reconnect').
+   * Transports map it to a close code from `closeCode`.
+   */
+  kick(conn: number, reason: string, kind: KickKind): void;
+  /**
+   * The rest is optional, for pacing checkpoint transfers (see
+   * `CheckpointSender`); a transport without it is paced like a relay.
+   * `kind`: a relay forwards with no backpressure of its own, a direct
+   * listener's sockets show each reader's backlog.
+   */
+  readonly kind?: "relay" | "direct";
+  /** False while the transport can't deliver (a relay resuming). */
+  readonly connected?: boolean;
+  /** Bytes written but not yet on the network: for one connection, or for the whole uplink without `conn`. */
+  bufferedAmount?(conn?: number): number;
+  /** How long a bulk send of `bytes` should wait to keep the relay's host budget in reserve; 0 to send now. */
+  bulkDelayMs?(bytes: number): number;
+  /** Called when the transport drops and frames sent to the connections `affects` picks may be lost. */
+  onOutage?(handler: (affects: (conn: number) => boolean) => void): void;
+  /** The transport that carries `conn`, and its number there, for a transport made of several. */
+  partFor?(conn: number): { transport: RoomTransport; conn: number } | undefined;
 }
 
 export interface RoomTransportEvents {
@@ -57,27 +94,35 @@ export interface RoomHostOptions {
   promptLimit?: number | null;
   /** How much conversation to keep for late joiners, in bytes. */
   transcriptBytes?: number;
-  /** The room's reviewer invite: who proves it is admitted as a reviewer, on a channel of their own. */
-  reviewer?: ReviewerCredential;
-  /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. */
+  /** The room's reviewer invites (a v1 secret, v2 public keys): who proves one is admitted as a reviewer, on a channel of their own. */
+  reviewer?: ReviewerVerifier;
+  /** This MultiCode's version (`productVersion`), told to participants in the welcome. Informational only. */
+  hostVersion?: string;
+  /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. Holds dispatch like `holdDispatch`. */
   restore?: RoomHostSnapshot;
+  /** Start no prompt until `startDispatch()`, so nothing reaches an agent that hasn't started. */
+  holdDispatch?: boolean;
   /** Something worth saving changed; `message` is what the room broadcast, when it broadcast something. */
   onChange?: (message?: RoomServerMessage) => void;
   onPrompt: (prompt: QueuedPrompt) => Promise<void>;
   onSteer: (prompt: QueuedPrompt) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
-  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
+  /** `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant. */
+  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision, options: { scope?: ApprovalScope }) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
-  onCheckpointRequest: (participantId: string, sequence: number) => Promise<void> | void;
+  /** A participant asked for the latest checkpoint; answer with `sendWorkspaceCheckpoint`. A rejection is shown to that participant only. */
+  onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean; have?: string }) => Promise<void> | void;
+  /** A participant that mirrors the workspace (workspace-mirror-v1) was admitted. */
+  onMirrorParticipant?: (participantId: string) => void;
   /** Every message the room broadcasts, for the host's own terminal and bookkeeping. */
   onRoomEvent?: (message: RoomServerMessage) => void;
   onWarning?: (message: string) => void;
 }
 
 type Connection =
-  | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string };
+  | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
 
 /**
  * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
@@ -85,7 +130,7 @@ type Connection =
  * every connection. `reviewerRevoked`: the host took the role away, so the
  * invite no longer gives it to them.
  */
-interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
+export interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
 
 export interface GitAuthor { name: string; email: string }
 
@@ -108,15 +153,20 @@ const maxPromptRecords = 500;
 /** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
 const maxReturningParticipants = 256;
 
-const maxEventText = 60_000;
+/** The message types this host understands; anything else comes from a newer client. */
+const knownClientMessageTypes: ReadonlySet<string> = new Set(roomClientMessageSchema.options.map((option) => option.shape.type.value));
 
-/** Keep agent output small enough that a sealed event always fits in one frame. */
-function fitEvent(event: AgentEvent): AgentEvent {
-  const fitted = { ...event } as AgentEvent & { text?: string; output?: string; truncated?: boolean };
-  if (typeof fitted.text === "string" && fitted.text.length > maxEventText) { fitted.text = fitted.text.slice(0, maxEventText); fitted.truncated = true; }
-  if (typeof fitted.output === "string" && fitted.output.length > maxEventText) { fitted.output = fitted.output.slice(0, maxEventText); fitted.truncated = true; }
-  return fitted;
-}
+/** One notice per message type in this long when the host drops a message too large to send. */
+const droppedNoticeMs = 60_000;
+
+/** Readable names for the messages a drop notice can be about. */
+const droppedLabels: Partial<Record<RoomServerMessage["type"], string>> = {
+  "workspace.diff": "the latest changes",
+  "collab.event": "a change preview",
+  "agent.event": "an agent update",
+  "room.history": "part of the conversation history",
+  "room.welcome": "the room's state",
+};
 
 /**
  * The room itself, run by the host: who is here and what they may do, the
@@ -133,6 +183,7 @@ export class RoomHost {
   private activePrompt: QueuedPrompt | null = null;
   private latestDiff: WorkspaceDiff | null = null;
   private latestPreview: CollaborationEvent | undefined;
+  private currentStatus: AgentStatusEvent | undefined;
   private latestCheckpoint: WorkspaceCheckpointDescriptor | null = null;
   private agentConfig: AgentConfig | undefined;
   private readonly host: RoomParticipant;
@@ -148,11 +199,23 @@ export class RoomHost {
   private readonly transcript: RoomTranscript;
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
-  private reviewer: ReviewerCredential | undefined;
-  /** `decisionDigest` of each open approval and question, by request ID. */
-  private readonly decisionDigests = new Map<string, string>();
+  private reviewer: ReviewerVerifier | undefined;
+  /**
+   * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
+   * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
+   */
+  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; session?: true }>();
+  /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
+  private readonly droppedNotices = new Map<string, number>();
+  /** Whether prompts may start; see `holdDispatch`. */
+  private ready: boolean;
+  private readonly checkpointSender: CheckpointSender;
 
   constructor(private readonly options: RoomHostOptions) {
+    this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
+    // Frames in flight when the transport drops may be lost; the receivers reset and ask again.
+    options.transport.onOutage?.((affects) => this.checkpointSender.cancelAll(affects));
+    this.ready = !options.restore && !options.holdDispatch;
     this.session = new HostSession(options.key);
     this.reviewer = options.reviewer;
     const restore = options.restore;
@@ -200,8 +263,11 @@ export class RoomHost {
     return { ...(this.agentConfig?.model ? { model: this.agentConfig.model } : {}), ...(this.agentConfig?.effort ? { effort: this.agentConfig.effort } : {}) };
   }
 
-  /** Start running prompts that were queued before the host restarted. Call once the agent is ready. */
-  resumeQueue(): void { this.dispatchNext(); }
+  /** Start running queued prompts (a restored room's included). Call once the agent has started. */
+  startDispatch(): void {
+    this.ready = true;
+    this.dispatchNext();
+  }
 
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
@@ -223,6 +289,11 @@ export class RoomHost {
     return this.promptRecords.map((record) => ({ ...record, ...(record.author ? { author: { ...record.author } } : {}) }));
   }
 
+  /** Tells the room the host is stopping the turn, as a participant's stop does; there is nothing to announce between turns. */
+  noteHostInterrupt(): void {
+    if (this.activePrompt) this.broadcast({ type: "agent.interrupt.requested", participantId: this.host.id, name: this.host.name });
+  }
+
   setPromptLimit(limit: number | null): void {
     this.promptLimit = normalizeLimit(limit);
     this.broadcastUsage();
@@ -242,15 +313,34 @@ export class RoomHost {
       if (owner) this.turnOwners.set(event.turnId, owner);
       if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
     }
-    const fitted = fitEvent(event);
-    this.trackDecision(fitted);
+    this.trackStatus(event);
+    const fitted = fitAgentEvent(event);
+    trackDecisions(this.openDecisions, fitted, (request) => ({
+      digest: decisionDigest(request),
+      ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}),
+      ...(request.type === "approval.requested" && approvalView(request).sessionOption ? { session: true as const } : {}),
+    }));
+    if (this.openDecisions.size > 500) this.openDecisions.delete(this.openDecisions.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
-    if (event.type === "turn.completed" && event.status !== "pending-conflict") {
+    if (event.type === "turn.completed") {
       this.activePrompt = null;
       this.dispatchNext();
     } else if (event.type === "agent.exited") {
       this.activePrompt = null;
     }
+  }
+
+  /**
+   * The transient status on the working line (a retry, a usage limit), so a
+   * joiner sees it too. The agent moving on, or its turn ending, clears it.
+   */
+  private trackStatus(event: AgentEvent): void {
+    if (event.type === "agent.status") {
+      if (event.transient) this.currentStatus = event.text ? event : undefined;
+      return;
+    }
+    const progress = event.type === "agent.message.delta" || event.type === "agent.reasoning.delta" || event.type === "tool.started" || event.type === "command.started";
+    if (progress || event.type === "turn.completed" || event.type === "agent.exited") this.currentStatus = undefined;
   }
 
   publishAgentConfig(config: AgentConfig): void {
@@ -271,29 +361,50 @@ export class RoomHost {
 
   /**
    * Without a target, announce a new checkpoint; participants that mirror the
-   * workspace then ask for it. With a target, stream the bundle to that participant.
+   * workspace then ask for it. With a target, send the bundle to that
+   * participant: see `sendWorkspaceCheckpoint`. The host itself uses
+   * MirrorPublisher; this one-bundle form serves tests and the e2e compat scenario.
    */
-  publishWorkspaceCheckpoint(checkpoint: WorkspaceCheckpoint, targetParticipantId?: string): void {
-    const { descriptor, bundle } = workspaceCheckpointDescriptor(checkpoint);
-    if (!targetParticipantId) {
-      if (this.latestCheckpoint && descriptor.sequence <= this.latestCheckpoint.sequence) throw new Error("Workspace checkpoint sequence must increase");
-      this.latestCheckpoint = descriptor;
-      for (const participant of this.participants()) {
-        if (!participant.protocolCapabilities?.includes("workspace-mirror-v1")) continue;
-        participant.synced = false;
-        this.broadcast({ type: "participant.syncing", participantId: participant.id, sequence: descriptor.sequence });
-      }
-      this.broadcast({ type: "workspace.checkpoint.available", checkpoint: descriptor });
-      return;
+  publishWorkspaceCheckpoint(checkpoint: WorkspaceCheckpoint, targetParticipantId?: string, transfer?: { windowed?: boolean }): void {
+    const described = workspaceCheckpointDescriptor(checkpoint, Buffer.from(checkpoint.bundle, "base64"));
+    if (targetParticipantId) this.sendWorkspaceCheckpoint(targetParticipantId, described, transfer);
+    else this.announceWorkspaceCheckpoint(described.descriptor);
+  }
+
+  /** Whether anyone in the room mirrors the workspace, and so wants checkpoints. */
+  hasMirrorParticipants(): boolean {
+    return this.participants().some((participant) => participant.protocolCapabilities?.includes("workspace-mirror-v1"));
+  }
+
+  /** Tell everyone about a problem that isn't any one participant's (a non-fatal room.error). */
+  broadcastError(message: string): void {
+    this.broadcast({ type: "room.error", message });
+  }
+
+  /**
+   * Announce a new checkpoint. The descriptor describes one bundle of it
+   * (the host's announce bundle); each transfer's own `start` is authoritative.
+   * Transfers in flight carry on; see `CheckpointSender`.
+   */
+  announceWorkspaceCheckpoint(descriptor: WorkspaceCheckpointDescriptor): void {
+    if (this.latestCheckpoint && descriptor.sequence <= this.latestCheckpoint.sequence) throw new Error("Workspace checkpoint sequence must increase");
+    this.latestCheckpoint = descriptor;
+    for (const participant of this.participants()) {
+      if (!participant.protocolCapabilities?.includes("workspace-mirror-v1")) continue;
+      participant.synced = false;
+      this.broadcast({ type: "participant.syncing", participantId: participant.id, sequence: descriptor.sequence });
     }
-    const target = this.findParticipant(targetParticipantId);
+    this.broadcast({ type: "workspace.checkpoint.available", checkpoint: descriptor });
+  }
+
+  /**
+   * Stream an encrypted checkpoint to one participant, paced. `windowed`
+   * defaults to what their last request asked for.
+   */
+  sendWorkspaceCheckpoint(participantId: string, checkpoint: { descriptor: WorkspaceCheckpointDescriptor; bundle: Buffer }, transfer: { windowed?: boolean } = {}): void {
+    const target = this.findParticipant(participantId);
     if (!target) throw new Error("Checkpoint target participant is no longer connected");
-    this.sendTo(target.conn, { type: "workspace.checkpoint.start", checkpoint: descriptor });
-    for (let index = 0; index < descriptor.chunkCount; index += 1) {
-      const data = bundle.subarray(index * checkpointChunkBytes, (index + 1) * checkpointChunkBytes).toString("base64");
-      this.sendTo(target.conn, { type: "workspace.checkpoint.chunk", chunk: { sequence: descriptor.sequence, index, data } });
-    }
-    this.sendTo(target.conn, { type: "workspace.checkpoint.complete", sequence: descriptor.sequence });
+    this.checkpointSender.request({ conn: target.conn, ...checkpoint, windowed: transfer.windowed ?? target.connection.windowedCheckpoints === true });
   }
 
   setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): void {
@@ -302,6 +413,9 @@ export class RoomHost {
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
+    if (!hadReviewer && hasReviewer && !target.connection.features.has(clientFeature.decisionDigest)) {
+      this.options.onWarning?.(`${target.participant.name} runs an older MultiCode and can't approve or answer until they update.`);
+    }
     for (const remembered of this.returning.values()) {
       if (remembered.id !== participantId) continue;
       remembered.capabilities = [...target.participant.capabilities];
@@ -313,17 +427,19 @@ export class RoomHost {
   }
 
   /**
-   * Replace the reviewer invite (after it leaked, say). Everyone whose reviewer
-   * role came from the old invite loses it; give the new invite to the people
-   * who should keep it.
+   * Replace the reviewer invites (after one leaked, say). Everyone whose
+   * reviewer role came from an old invite loses it; give the new invite to the
+   * people who should keep it. `revoke: false` only adds invites (another v2
+   * key), so the earlier ones keep working.
    */
-  setReviewerInvite(reviewer: ReviewerCredential | undefined): void {
+  setReviewerInvite(reviewer: ReviewerVerifier | undefined, revoke = true): void {
     this.reviewer = reviewer;
+    if (!revoke) return;
     for (const [conn, connection] of this.connections) {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
-      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", false);
+      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
@@ -339,33 +455,37 @@ export class RoomHost {
    * up from history to reconnect, so each gets exactly what it missed. Call
    * this before the transport flushes its backlog, so those participants don't
    * receive part of it first. Older clients stay and get the backlog.
+   * `only` limits it to the connections that went through the relay (a
+   * loopback client never lost anything).
    */
-  resync(): void {
+  resync(only: (conn: number) => boolean = () => true): void {
     for (const [conn, connection] of this.connections) {
       // The relay reports the close, which announces the departure as usual.
-      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", false);
+      if (connection.stage === "admitted" && connection.history && only(conn)) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up"); // FROZEN: matched by deployed clients
     }
   }
 
   close(): void {
     this.closed = true;
+    this.checkpointSender.cancelAll();
     for (const [conn, connection] of this.connections) {
       if (connection.stage === "challenged") clearTimeout(connection.timer);
-      else this.options.transport.kick(conn, "The host ended the room");
+      else this.options.transport.kick(conn, "The host ended the room", "ended"); // FROZEN: matched by deployed clients
     }
     this.connections.clear();
   }
 
   private opened(conn: number): void {
     if (this.closed || this.connections.has(conn)) return;
-    const { challenge, frame } = this.session.challenge();
+    // Only a room with v2 reviewer invites offers the key exchange they need.
+    const { challenge, frame, exchange } = this.session.challenge(Boolean(this.reviewer?.keys?.length));
     const timer = setTimeout(() => {
       if (this.connections.get(conn)?.stage !== "challenged") return;
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "The room handshake timed out");
+      this.options.transport.kick(conn, "The room handshake timed out", "removed"); // FROZEN: matched by deployed clients
     }, this.options.handshakeTimeoutMs ?? 15_000);
     timer.unref?.();
-    this.connections.set(conn, { stage: "challenged", challenge, timer });
+    this.connections.set(conn, { stage: "challenged", challenge, timer, ...(exchange ? { exchange } : {}) });
     this.options.transport.send(conn, frame);
   }
 
@@ -381,7 +501,12 @@ export class RoomHost {
       return;
     }
     const parsed = roomClientMessageSchema.safeParse(value);
-    if (!parsed.success) { this.sendTo(conn, { type: "room.error", message: "Invalid room message" }); return; }
+    if (!parsed.success) {
+      const type = (value as { type?: unknown } | null)?.type;
+      const newer = typeof type === "string" && !knownClientMessageTypes.has(type);
+      this.sendTo(conn, { type: "room.error", message: newer ? "This room's host runs an older MultiCode and can't do that yet." : "Invalid room message" });
+      return;
+    }
     this.handle(conn, connection, parsed.data);
   }
 
@@ -389,15 +514,26 @@ export class RoomHost {
     clearTimeout(connection.timer);
     let accepted: ReturnType<HostSession["acceptHello"]>;
     try {
-      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer);
+      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer, connection.exchange);
     } catch (error) {
       this.connections.delete(conn);
-      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake");
+      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const { hello, channel } = accepted;
+    // The security floor comes before anything the hello could change: a remembered participant's live connection stays.
+    const refusal = helloFloorRefusal(hello);
+    if (refusal) {
+      // `code` is additive: clients that predate it read only `fatal`.
+      this.options.transport.send(conn, channel.seal({ type: "room.error", message: refusal, fatal: true, code: closeCode.outdated }));
+      this.connections.delete(conn);
+      this.options.transport.kick(conn, refusal, "outdated");
+      this.options.onWarning?.(`Turned away ${hello.name}: their MultiCode is too old for this room.`);
+      return;
+    }
     const author = hello.author ? { name: hello.author.name, email: hello.author.email } : undefined;
-    const protocolCapabilities = hello.protocolCapabilities ?? [];
+    const features = new Set([...(hello.protocolCapabilities ?? []), ...(hello.client?.features ?? [])]);
+    const protocolCapabilities = (hello.protocolCapabilities ?? []).filter(isProtocolCapability);
     const rejoinKey = verifiedRejoinKey(hello);
     const remembered = rejoinKey ? this.returning.get(rejoinKey) : undefined;
     if (remembered) {
@@ -405,18 +541,21 @@ export class RoomHost {
       const previous = this.findParticipant(remembered.id);
       if (previous) {
         this.connections.delete(previous.conn);
-        this.options.transport.kick(previous.conn, "Replaced by a newer connection");
+        // The client already replaced that socket, so this only tidies up: no fatal control for it.
+        this.options.transport.kick(previous.conn, "Replaced by a newer connection", "catch-up"); // FROZEN: matched by deployed clients
         this.broadcast({ type: "participant.left", participantId: remembered.id, name: previous.participant.name });
       }
     }
     if (this.participants().length >= this.maxParticipants) {
-      this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true }));
+      // `code` is additive: clients that predate it read only `fatal`.
+      this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true, code: closeCode.full }));
       this.connections.delete(conn);
-      this.options.transport.kick(conn, "Room participant limit reached");
+      this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;
-    let capabilities: RoomParticipant["capabilities"] = remembered ? [...remembered.capabilities] : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
+    // Host authority is local IPC only: no connection holds 'host', whatever saved state says.
+    let capabilities: RoomParticipant["capabilities"] = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
     // An invite reviewer proves the invite on every connection; without the proof, the role isn't theirs on this one.
     if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
     if (reviewerByInvite) capabilities = [...new Set<RoomParticipant["capabilities"][number]>([...capabilities, "viewer", "reviewer"])];
@@ -428,6 +567,7 @@ export class RoomHost {
       synced: !(this.latestCheckpoint && protocolCapabilities.includes("workspace-mirror-v1")),
       capabilities,
       protocolCapabilities,
+      ...(hello.client?.version ? { version: hello.client.version } : {}),
     };
     if (rejoinKey) {
       this.returning.delete(rejoinKey);
@@ -441,9 +581,9 @@ export class RoomHost {
     }
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
+    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
     this.options.transport.send(conn, this.session.accepted(channel));
-    this.sendTo(conn, {
+    this.welcome(conn, {
       type: "room.welcome",
       roomId: this.options.roomId,
       selfId: participant.id,
@@ -457,12 +597,17 @@ export class RoomHost {
       ...this.usageReport(),
       epoch: this.epoch,
       ...(hello.history ? { history: true } : {}),
+      host: { ...(this.options.hostVersion ? { version: this.options.hostVersion } : {}), features: [...currentHostFeatures] },
     });
     // Sent before anything else can be broadcast, so the replay and the live conversation join up exactly.
     if (hello.history) {
       const after = hello.history.epoch === this.epoch ? hello.history.after ?? 0 : 0;
       for (const message of this.transcript.replay(this.epoch, after)) this.sendTo(conn, message);
     }
+    // Unsequenced (clients read a missing seq as 0): it is live state, not history.
+    if (this.currentStatus) this.sendTo(conn, { type: "agent.event", event: this.currentStatus });
+    // At once, so a newer checkpoint is being announced before this participant asks for the welcome's.
+    if (protocolCapabilities.includes("workspace-mirror-v1")) this.options.onMirrorParticipant?.(participant.id);
   }
 
   private handle(conn: number, connection: Extract<Connection, { stage: "admitted" }>, message: RoomClientMessage): void {
@@ -471,7 +616,7 @@ export class RoomHost {
     const failWith = (prefix: string) => (error: unknown) => fail(`${prefix}${error instanceof Error ? error.message : String(error)}`);
     const can = (capability: "prompter" | "reviewer") => {
       if (participant.capabilities.includes(capability)) return true;
-      fail(`You need the ${capability} role in this room to do that`);
+      fail(roleRefusal(capability));
       return false;
     };
     const allow = (key: string, limit: number) => {
@@ -482,6 +627,8 @@ export class RoomHost {
 
     switch (message.type) {
       case "workspace.ack": {
+        // An ack for an older checkpoint is routine: a newer one was announced while it was in flight.
+        if (this.latestCheckpoint && message.sequence < this.latestCheckpoint.sequence) return;
         if (!this.latestCheckpoint || message.sequence !== this.latestCheckpoint.sequence || message.commit !== this.latestCheckpoint.commit) {
           fail("Workspace acknowledgement does not match the latest checkpoint");
           return;
@@ -491,9 +638,18 @@ export class RoomHost {
         return;
       }
       case "workspace.checkpoint.request": {
+        // So is a request for an older one: the client asks for the newer one when its announcement arrives.
+        if (this.latestCheckpoint && message.sequence < this.latestCheckpoint.sequence) return;
         if (!this.latestCheckpoint || message.sequence !== this.latestCheckpoint.sequence) { fail("Requested workspace checkpoint is no longer available"); return; }
         if (!allow("checkpoint", 30)) return;
-        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence)).catch(failWith(""));
+        const windowed = message.windowed === true;
+        connection.windowedCheckpoints = windowed;
+        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence, { windowed, ...(message.have ? { have: message.have } : {}) })).catch(failWith(""));
+        return;
+      }
+      case "workspace.checkpoint.progress": {
+        // No rate limit and no error: the sender ignores anything but a step forward, and the transport bounds the frame rate.
+        this.checkpointSender.progress(conn, message);
         return;
       }
       case "agent.interrupt.request": {
@@ -509,12 +665,21 @@ export class RoomHost {
         return;
       }
       case "approval.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, `a:${String(message.requestId)}`, message.digest, fail)) return;
-        void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
+        if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
+        const open = this.openDecisions.get(decisionKey(message));
+        // A scope means something on an accept only; deny and stop ignore it.
+        const session = message.decision === "accept" && message.scope === "session";
+        if (session && !open?.session) { fail("That request can't be allowed for the session."); return; }
+        // Part of the request never reached this participant: allowing it (for once or the session) needs their explicit say-so. Deny and stop never do.
+        if (message.decision === "accept" && open?.truncated && message.acknowledgeTruncated !== true) {
+          fail("Part of this request was too large to show, so allowing it needs a confirmation. Update MultiCode, or deny it.");
+          return;
+        }
+        void this.options.onApproval(participant, message.requestId, message.decision, session ? { scope: "session" } : {}).catch(failWith(""));
         return;
       }
       case "input.resolve": {
-        if (!can("reviewer") || !this.matchesDecision(connection, `i:${message.requestId}`, message.digest, fail)) return;
+        if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
         void this.options.onInput(participant, message.requestId, message.answers).catch(failWith(""));
         return;
       }
@@ -589,26 +754,14 @@ export class RoomHost {
   }
 
   /**
-   * Whether an answer is to the request the agent actually made. Clients that
-   * send a digest must match; reviewers on an invite channel must send one.
-   * Older clients, which never send one, are taken at their word.
+   * Whether an answer is to the request the agent actually made: every remote
+   * answer must carry the digest of an open request. Host-local answers don't
+   * come through here.
    */
-  private matchesDecision(connection: Extract<Connection, { stage: "admitted" }>, key: string, digest: string | undefined, fail: (text: string) => void): boolean {
-    if (digest === undefined && !connection.reviewerByInvite) return true;
-    if (digest !== undefined && this.decisionDigests.get(key) === digest) return true;
-    fail(digest === undefined
-      ? "Update MultiCode to answer requests with a reviewer invite."
-      : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
+  private matchesDecision(key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
+    if (digest !== undefined && this.openDecisions.get(key)?.digest === digest) return true;
+    fail(digest === undefined ? "Update MultiCode to answer requests in this room." : "That request is no longer open, or isn't the one the agent made. Nothing was answered.");
     return false;
-  }
-
-  private trackDecision(event: AgentEvent): void {
-    if (event.type === "approval.requested") this.decisionDigests.set(`a:${String(event.requestId)}`, decisionDigest(event));
-    else if (event.type === "input.requested") this.decisionDigests.set(`i:${event.requestId}`, decisionDigest(event));
-    else if (event.type === "approval.resolved") this.decisionDigests.delete(`a:${String(event.requestId)}`);
-    else if (event.type === "input.answered" || event.type === "input.cancelled") this.decisionDigests.delete(`i:${event.requestId}`);
-    else if (event.type === "turn.completed" || event.type === "agent.exited") this.decisionDigests.clear();
-    if (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as string);
   }
 
   private disconnected(conn: number): void {
@@ -616,12 +769,13 @@ export class RoomHost {
     if (!connection) return;
     this.connections.delete(conn);
     if (connection.stage === "challenged") { clearTimeout(connection.timer); return; }
+    this.checkpointSender.cancel(conn);
     this.broadcast({ type: "participant.left", participantId: connection.participant.id, name: connection.participant.name });
   }
 
-  private findParticipant(participantId: string): { conn: number; participant: RoomParticipant } | undefined {
+  private findParticipant(participantId: string): { conn: number; participant: RoomParticipant; connection: Extract<Connection, { stage: "admitted" }> } | undefined {
     for (const [conn, connection] of this.connections) {
-      if (connection.stage === "admitted" && connection.participant.id === participantId) return { conn, participant: connection.participant };
+      if (connection.stage === "admitted" && connection.participant.id === participantId) return { conn, participant: connection.participant, connection };
     }
     return undefined;
   }
@@ -644,7 +798,7 @@ export class RoomHost {
   }
 
   private dispatchNext(): void {
-    if (this.closed || this.activePrompt || this.queue.length === 0) return;
+    if (!this.ready || this.closed || this.activePrompt || this.queue.length === 0) return;
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
     const prompt = this.queue.shift();
     if (!prompt) return;
@@ -669,7 +823,7 @@ export class RoomHost {
   private recordPrompt(prompt: QueuedPrompt): void {
     this.lastPromptOwner = prompt.participantName;
     this.usageFor(prompt.participantName).prompts += 1;
-    const connection = prompt.participantId === this.host.id ? undefined : this.findConnection(prompt.participantId);
+    const connection = prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection;
     this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(connection?.author ? { author: { ...connection.author } } : {}) });
     if (this.promptRecords.length > maxPromptRecords) this.promptRecords.shift();
     this.broadcastUsage();
@@ -679,32 +833,61 @@ export class RoomHost {
     this.broadcast({ type: "room.usage", ...this.usageReport() });
   }
 
-  private findConnection(participantId: string): Extract<Connection, { stage: "admitted" }> | undefined {
-    for (const connection of this.connections.values()) {
-      if (connection.stage === "admitted" && connection.participant.id === participantId) return connection;
-    }
-    return undefined;
+  private sendTo(conn: number, message: RoomServerMessage): void {
+    if (this.sendIfFits(conn, message)) return;
+    this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+    const notice = this.droppedNotice(message, `${conn}:`);
+    if (notice) this.sendIfFits(conn, notice);
   }
 
-  private sendTo(conn: number, message: RoomServerMessage): void {
+  /**
+   * A room.error telling people what the host couldn't send, at most one per
+   * message type (per `scope`) a minute, and never about a room.error itself.
+   */
+  private droppedNotice(message: RoomServerMessage, scope = ""): RoomServerMessage | undefined {
+    if (message.type === "room.error") return undefined;
+    const key = `${scope}${message.type}`, now = Date.now(), last = this.droppedNotices.get(key);
+    if (last !== undefined && now - last < droppedNoticeMs) return undefined;
+    this.droppedNotices.set(key, now);
+    if (this.droppedNotices.size > 1_000) this.droppedNotices.delete(this.droppedNotices.keys().next().value as string);
+    return { type: "room.error", message: `The host couldn't send ${droppedLabels[message.type] ?? `a ${message.type} message`} because it was too large.` };
+  }
+
+  /** Send `message` to one connection. False only when it is too large for a sealed frame (and so was not sent). */
+  private sendIfFits(conn: number, message: RoomServerMessage): boolean {
     const connection = this.connections.get(conn);
-    if (connection?.stage !== "admitted") return;
+    if (connection?.stage !== "admitted") return true;
     const frame = connection.channel.seal(message);
-    if (frame.byteLength > maxSealedPayloadBytes) { this.options.onWarning?.(`Dropped an oversized ${message.type} message`); return; }
+    if (frame.byteLength > maxSealedPayloadBytes) return false;
     this.options.transport.send(conn, frame);
+    return true;
+  }
+
+  /**
+   * Welcome a newcomer. A large workspace diff and its preview (or a long
+   * queue) can take the welcome past one sealed frame; then it goes without
+   * them, one at a time, and what it left out follows as messages of their
+   * own, which each fit. The preview stays in the welcome when it can, since
+   * a preview sent on its own reads to clients as a new one.
+   */
+  private welcome(conn: number, welcome: Extract<RoomServerMessage, { type: "room.welcome" }>): void {
+    if (this.sendIfFits(conn, welcome)) return;
+    const withoutDiff = { ...welcome, latestDiff: null };
+    const withoutPreview = { ...withoutDiff, collabHistory: [] };
+    const withoutQueue = { ...withoutPreview, queue: [] };
+    const sent = [withoutDiff, withoutPreview].find((candidate) => this.sendIfFits(conn, candidate)) ?? withoutQueue;
+    if (sent === withoutQueue) this.sendTo(conn, withoutQueue);
+    // With history, the latest diff arrives in order inside it.
+    if (welcome.latestDiff && !welcome.history) this.sendTo(conn, { type: "workspace.diff", diff: welcome.latestDiff });
+    if (sent !== withoutDiff) for (const event of welcome.collabHistory) this.sendTo(conn, { type: "collab.event", event });
+    if (sent === withoutQueue) {
+      welcome.queue.forEach((prompt, index) => this.sendTo(conn, { type: "prompt.queued", prompt, position: index + 1 + (welcome.activePrompt ? 1 : 0) }));
+    }
   }
 
   /** A turn that was running when the previous host stopped never finishes; end it for everyone, live and in replay. */
   private endUnfinishedTurns(): void {
-    const unfinished = new Map<string, string>();
-    for (const entry of this.transcript.snapshot().entries) {
-      if (entry.message.type !== "agent.event") continue;
-      const event = entry.message.event;
-      if (event.type === "turn.started") unfinished.set(event.turnId, event.threadId);
-      else if (event.type === "turn.completed") unfinished.delete(event.turnId);
-      else if (event.type === "agent.exited") unfinished.clear();
-    }
-    for (const [turnId, threadId] of unfinished) this.broadcast({ type: "agent.event", event: { type: "turn.completed", threadId, turnId, status: "interrupted" } });
+    for (const { turnId, threadId } of this.transcript.unfinishedTurns()) this.broadcast({ type: "agent.event", event: { type: "turn.completed", threadId, turnId, status: "interrupted" } });
   }
 
   private broadcast(original: RoomServerMessage): void {
@@ -715,6 +898,8 @@ export class RoomHost {
     if (frame.byteLength > maxSealedPayloadBytes) {
       if (message.seq !== undefined) this.transcript.forget(message.seq);
       this.options.onWarning?.(`Dropped an oversized ${message.type} message`);
+      const notice = this.droppedNotice(message);
+      if (notice) this.broadcast(notice);
       return;
     }
     this.options.transport.broadcast(frame);

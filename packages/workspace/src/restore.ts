@@ -1,7 +1,7 @@
 import { mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { git, gitWithEnv, inspectRepository } from "./git.js";
+import { git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -20,7 +20,7 @@ function splitNul(value: string): string[] {
 /** Files that differ between two trees (or commits), as repository-relative paths. */
 export async function changedPathsBetween(cwd: string, from: string, to: string): Promise<string[]> {
   const repository = await inspectRepository(cwd);
-  return splitNul(await git(repository.root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]));
+  return splitNul(await gitRaw(repository.root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]));
 }
 
 /** `mode blob` for each requested path present in the tree; absent paths are missing from the map. */
@@ -29,7 +29,7 @@ export async function treeEntries(cwd: string, treeish: string, paths: string[])
   if (!paths.length) return entries;
   const repository = await inspectRepository(cwd);
   // `--full-tree` with literal pathspecs keeps results root-relative whatever the cwd.
-  const output = await git(repository.root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", treeish, "--", ...paths]);
+  const output = await gitRaw(repository.root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", treeish, "--", ...paths]);
   for (const record of splitNul(output)) {
     const tab = record.indexOf("\t");
     if (tab < 0) continue;

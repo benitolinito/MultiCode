@@ -1,0 +1,80 @@
+[
+  {
+    "type": "agent.started",
+    "threadId": "<thread#1>"
+  },
+  {
+    "type": "turn.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>"
+  },
+  {
+    "type": "command.started",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "command": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt"
+  },
+  {
+    "type": "approval.requested",
+    "requestId": "<request#1>",
+    "approvalKind": "claude.tool.Bash",
+    "details": {
+      "toolName": "Bash",
+      "displayName": "Shell command",
+      "title": "Allow Claude to use Shell command?",
+      "input": {
+        "command": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt",
+        "description": "Create a file outside the workspace"
+      },
+      "summary": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt",
+      "suggestions": []
+    },
+    "request": {
+      "kind": "command",
+      "title": "Allow Claude to use Shell command?",
+      "toolName": "Bash",
+      "command": "mkdir -p ../multicode-fixture-outside && touch ../multicode-fixture-outside/approved.txt"
+    }
+  },
+  {
+    "type": "approval.resolved",
+    "requestId": "<request#1>",
+    "decision": "decline"
+  },
+  {
+    "type": "command.output",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "text": "Tool use declined by user"
+  },
+  {
+    "type": "command.exited",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#1>",
+    "exitCode": 1,
+    "output": "Tool use declined by user"
+  },
+  {
+    "type": "agent.message.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "itemId": "<item#2>",
+    "text": "declined"
+  },
+  {
+    "type": "turn.usage",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "tokens": 44,
+    "costUsd": 0.003
+  },
+  {
+    "type": "turn.completed",
+    "threadId": "<thread#1>",
+    "turnId": "<turn#1>",
+    "status": "completed"
+  }
+]

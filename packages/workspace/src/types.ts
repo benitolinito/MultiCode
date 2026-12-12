@@ -79,3 +79,21 @@ export interface MirroredWorkspaceState {
   sequence: number;
   commit: string;
 }
+
+/**
+ * A host-chain checkpoint commit on refs/multicode/checkpoints/<room>. It carries
+ * no bundle: participants receive mirrors built separately from the commit.
+ */
+export interface WorkspaceCheckpointCommit {
+  sequence: number;
+  baseCommit: string;
+  commit: string;
+  ref: string;
+  createdAt: string;
+}
+
+/**
+ * Rewrites a tree before it is mirrored to participants (egress filter). It must be a
+ * pure function of (tree, policy) and may only write objects: no refs and no index.
+ */
+export type MirrorTreeFilter = (root: string, tree: string) => string | Promise<string>;

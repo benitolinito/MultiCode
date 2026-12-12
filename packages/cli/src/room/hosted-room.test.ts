@@ -1,0 +1,529 @@
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { createConnection, createServer, type Socket } from "node:net";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { RelayServer } from "@multicode/relay";
+import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
+import { HostControlClient } from "@multicode/session-core";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { HostReporter } from "./host-reporter.js";
+import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
+import { launchOptions } from "./resume.js";
+import { RoomStateStore, type SavedRoom } from "./room-state.js";
+import { DirectTransport, RelayTransport } from "./transports.js";
+
+const run = promisify(execFile);
+// Short on purpose: the control socket lives under HOME, and a Unix socket path must fit in about 104 bytes.
+const temporaryRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+const directories: string[] = [];
+const temporary = async (prefix: string) => { const directory = await realpath(await mkdtemp(path.join(temporaryRoot, prefix))); directories.push(directory); return directory; };
+
+const config: AgentConfig = {
+  provider: "codex",
+  displayName: "Codex",
+  capabilities: { modelSelection: false, effortSelection: false, steering: false, interruption: true, approvals: true, structuredQuestions: false },
+  models: [],
+};
+
+/** An agent that records what reached it, starts a turn per prompt and never finishes one; `gate` holds `start` until released. */
+function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: AgentConfig = config) {
+  const log: string[] = [];
+  const pending: AgentEvent[] = [];
+  let wake: () => void = () => undefined;
+  let ended = false;
+  let turns = 0;
+  const finish = () => { ended = true; wake(); };
+  const adapter: AgentAdapter = {
+    provider: "codex",
+    start: async () => { await gate; log.push("start"); return { threadId: "thread-1" }; },
+    configuration: () => agentConfig,
+    sendPrompt: async (prompt) => {
+      log.push(`prompt:${prompt.text}`);
+      const turnId = `turn-${++turns}`;
+      pending.push({ type: "turn.started", threadId: "thread-1", turnId });
+      wake();
+      return { turnId };
+    },
+    steer: async () => ({ turnId: "steer" }),
+    interrupt: async () => undefined,
+    resolveApproval: async () => undefined,
+    resolveInput: async () => undefined,
+    async *events() {
+      for (;;) {
+        const event = pending.shift();
+        if (event) { yield event; continue; }
+        if (ended) return;
+        await new Promise<void>((resolve) => { wake = resolve; });
+      }
+    },
+    stop: async () => finish(),
+  };
+  return { adapter, log, finish };
+}
+
+describe("HostedRoom", () => {
+  const home = process.env.HOME;
+  const cwd = process.cwd();
+  let repo: string;
+  let relay: RelayServer;
+  let relayUrl: string;
+  let store: RoomStateStore;
+  const rooms: HostedRoom[] = [];
+  const clients: RoomClient[] = [];
+  const readies: Parameters<HostReporter["ready"]>[0][] = [];
+  const statuses: SessionStatusEvent[] = [];
+  const takeovers: RelayTransport[] = [];
+  /** Status kinds and `ready`, in the order they were reported. */
+  const order: string[] = [];
+  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); order.push(event.kind); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
+
+  beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
+  afterAll(async () => {
+    process.env.HOME = home;
+    await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true })));
+  });
+
+  beforeAll(async () => {
+    relay = new RelayServer({ logger: () => undefined });
+    relayUrl = `ws://127.0.0.1:${(await relay.listen({ host: "127.0.0.1", port: 0 })).port}`;
+  });
+  afterAll(async () => { await relay.close(); });
+
+  afterEach(async () => {
+    for (const client of clients.splice(0)) client.close();
+    for (const room of rooms.splice(0)) await room.stop();
+    for (const takeover of takeovers.splice(0)) await takeover.close();
+    readies.length = 0;
+    statuses.length = 0;
+    order.length = 0;
+    delete process.env[hostUiEnv];
+    delete process.env[sessionStatusFdEnv];
+    process.chdir(cwd);
+  });
+
+  async function freshRepo(): Promise<void> {
+    repo = await temporary("mc-repo-");
+    for (const args of [["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]]) await run("git", args, { cwd: repo });
+    await writeFile(path.join(repo, "README.md"), "# room\n");
+    await run("git", ["add", "."], { cwd: repo });
+    await run("git", ["commit", "-qm", "base"], { cwd: repo });
+    process.chdir(repo);
+    store = new RoomStateStore(path.join(process.env.HOME as string, ".multicode"));
+  }
+
+  async function open(agent: ReturnType<typeof scriptedAgent>, saved?: SavedRoom, url = relayUrl): Promise<HostedRoom> {
+    const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: url, agent: "codex" };
+    const options: HostedRoomOptions = saved ? launchOptions(requested, "codex", saved) : { ...requested, agent: "codex" };
+    const room = await HostedRoom.open(saved, options, { store, reporter, createAdapter: async () => agent.adapter });
+    rooms.push(room);
+    return room;
+  }
+
+  async function savedRoom(): Promise<SavedRoom> {
+    const loaded = await store.load(repo);
+    if (loaded.status !== "ok") throw new Error(`No saved room: ${loaded.status}`);
+    return loaded.room;
+  }
+
+  it("(a) holds a prompt sent over IPC during start until the agent has started", async () => {
+    await freshRepo();
+    let release: () => void = () => undefined;
+    const agent = scriptedAgent(new Promise<void>((resolve) => { release = resolve; }));
+    const room = await open(agent);
+    const starting = room.start();
+    await expect(HostControlClient.forSession(room.status().roomId).request({ type: "prompt", text: "early" })).resolves.toEqual({ queued: true });
+    // Still queued: nothing was handed to the agent.
+    expect(room.room.snapshot().queue.map((prompt) => prompt.text)).toEqual(["early"]);
+    expect(agent.log).toEqual([]);
+    release();
+    await starting;
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:early"]));
+  });
+
+  it("(b) carries a paused room on: its queue, roles and transcript, ending the turn that was running", async () => {
+    await freshRepo();
+    const first = scriptedAgent();
+    const room = await open(first);
+    await room.start();
+    const messages: RoomServerMessage[] = [];
+    const grace = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Grace", rejoin: newRejoinIdentity(), history: {} }, reconnectDelayMs: 100, onMessage: (message) => { messages.push(message); } });
+    clients.push(grace);
+    grace.start();
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    await room.execute({ type: "role", participant: "Grace", capability: "reviewer", grant: true });
+    await room.execute({ type: "prompt", text: "first" });
+    await room.execute({ type: "prompt", text: "second" });
+    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true));
+    await room.pause();
+    expect(await room.done).toBe("paused");
+    expect(first.log).toEqual(["start", "prompt:first"]);
+
+    const second = scriptedAgent();
+    const resumed = await open(second, await savedRoom());
+    const restored = resumed.room.snapshot();
+    expect(restored.queue.map((prompt) => prompt.text)).toEqual(["second"]);
+    expect(restored.returning.map(([, remembered]) => remembered.capabilities)).toEqual([expect.arrayContaining(["reviewer"])]);
+    expect(restored.transcript.entries.map((entry) => entry.message.type === "agent.event" ? entry.message.event : undefined)).toContainEqual(
+      expect.objectContaining({ type: "turn.completed", turnId: "turn-1", status: "interrupted" }));
+    // The restored queue, too, waits for the agent.
+    expect(second.log).toEqual([]);
+    await resumed.start();
+    await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]));
+  });
+
+  it("(b2) tells a room saved before Codex had modes which mode Codex now uses, once", async () => {
+    await freshRepo();
+    const sandboxed: AgentConfig = { ...config, permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] };
+    const notices = (room: HostedRoom) => room.room.snapshot().transcript.entries.flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.status" && entry.message.event.kind === "mode" ? [entry.message.event.text] : []);
+    const first = await open(scriptedAgent(Promise.resolve(), sandboxed));
+    await first.start();
+    expect(notices(first)).toEqual([]);
+    await first.pause();
+    expect(await first.done).toBe("paused");
+    // As an older CLI saved it: no approval mode for Codex.
+    const legacy = await savedRoom();
+    expect(legacy.agent.permissionMode).toBe("sandboxed");
+    delete legacy.agent.permissionMode;
+
+    const resumed = await open(scriptedAgent(Promise.resolve(), sandboxed), legacy);
+    await resumed.start();
+    expect(notices(resumed)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
+    await resumed.pause();
+    expect(await resumed.done).toBe("paused");
+    // Saved with its mode now, so the next resume says nothing new.
+    expect((await savedRoom()).agent.permissionMode).toBe("sandboxed");
+    const again = await open(scriptedAgent(Promise.resolve(), sandboxed), await savedRoom());
+    await again.start();
+    expect(notices(again)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
+  });
+
+  it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await savedRoom();
+    await room.stop();
+    expect((await store.load(repo)).status).toBe("none");
+
+    const paused = await open(scriptedAgent());
+    await paused.start();
+    await paused.pause();
+    const saved = await savedRoom();
+    // The relay is unreachable, so the room is not taken back.
+    const offline = await open(scriptedAgent(), { ...saved, transport: { kind: "relay", url: "ws://127.0.0.1:9", resumeToken: saved.transport.kind === "relay" ? saved.transport.resumeToken : "" } }, "ws://127.0.0.1:9");
+    await expect(offline.start()).rejects.toThrow();
+    await offline.stop();
+    expect((await store.load(repo)).status).toBe("ok");
+  });
+
+  it("(d) settles done with 'ended' after an IPC end", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await expect(HostControlClient.forSession(room.status().roomId).request({ type: "end" })).resolves.toEqual({ ending: true });
+    expect(await room.done).toBe("ended");
+    expect(room.state).toBe("closed");
+  });
+
+  it("(e) outlives the agent's event stream", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    agent.finish();
+    expect(await Promise.race([room.done, new Promise((resolve) => setTimeout(() => resolve("open"), 300))])).toBe("open");
+    expect(room.state).toBe("running");
+  });
+
+  /** Run a room, let `meddle` change the checkout lease, then resume the room on the relay from elsewhere, as a second host would. */
+  async function supersede(meddle: (lease: Record<string, unknown>) => Record<string, unknown> | undefined) {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const saved = await savedRoom();
+    const leasePath = path.join(repo, ".git", "multicode", "checkout-lease.json");
+    const changed = meddle(JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>);
+    if (changed) await writeFile(leasePath, JSON.stringify(changed));
+    // The room's state and the checkout's pointer to it (which every save stamps with the time).
+    const data = path.join(process.env.HOME as string, ".multicode");
+    const statePaths = [path.join(data, "sessions", saved.roomId, "room-state.json"), path.join(data, "rooms", `${createHash("sha256").update(await realpath(repo)).digest("hex")}.json`)];
+    const before = await Promise.all(statePaths.map((file) => readFile(file)));
+    const takeover = new RelayTransport(relayUrl);
+    takeovers.push(takeover);
+    await takeover.reopen(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "");
+    expect(await room.done).toBe("superseded");
+    return { room, agent, leasePath, takeover, before, after: await Promise.all(statePaths.map((file) => readFile(file))) };
+  }
+
+  it("(g) stops when another host takes the room over, leaving its saved state and the other run's lease alone", async () => {
+    const { room, leasePath, takeover, before, after } = await supersede((lease) => ({ ...lease, nonce: "another-run-holds-this-checkout-now", pid: process.pid + 1 }));
+    const otherLease = await readFile(leasePath, "utf8");
+    expect(room.state).toBe("closed");
+    expect(after).toEqual(before);
+    expect(statuses).toContainEqual({ kind: "resume-failed", reason: "another host took over" });
+    // Stopping again (hostRoom's finally) changes nothing: the room stays the other host's.
+    await room.stop();
+    expect(await readFile(leasePath, "utf8")).toBe(otherLease);
+    expect(JSON.parse(otherLease)).toMatchObject({ nonce: "another-run-holds-this-checkout-now" });
+    expect(await store.load(repo)).toMatchObject({ status: "ok" });
+    expect(takeover.connected).toBe(true);
+    // Its control socket is closed too.
+    await expect((async () => HostControlClient.forSession(room.status().roomId).request({ type: "status" }))()).rejects.toThrow();
+  });
+
+  it("(h) releases the checkout lease after a takeover when this run still holds it", async () => {
+    const { leasePath, before, after } = await supersede(() => undefined);
+    expect(after).toEqual(before);
+    await expect(readFile(leasePath)).rejects.toThrow();
+  });
+
+  /** As VS Code starts the host. The status fd is 1 here, which is never written to (fds up to 2 are ignored), as the test reporter takes the events. */
+  function asVsCodeHost(): void {
+    process.env[hostUiEnv] = "loopback";
+    process.env[sessionStatusFdEnv] = "1";
+  }
+
+  /** A TCP proxy to the relay whose connections can be cut, and refused until restored. */
+  async function cuttableProxy(target: string) {
+    const { port: targetPort } = new URL(target);
+    const sockets = new Set<Socket>();
+    let cut = false;
+    const server = createServer((socket) => {
+      if (cut) { socket.destroy(); return; }
+      const upstream = createConnection({ host: "127.0.0.1", port: Number(targetPort) });
+      for (const end of [socket, upstream]) { sockets.add(end); end.on("error", () => undefined); end.once("close", () => sockets.delete(end)); }
+      socket.pipe(upstream).pipe(socket);
+      socket.once("close", () => upstream.destroy());
+      upstream.once("close", () => socket.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as { port: number };
+    return {
+      url: `ws://127.0.0.1:${address.port}`,
+      cut: () => { cut = true; for (const socket of sockets) socket.destroy(); },
+      restore: () => { cut = false; },
+      close: () => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
+    };
+  }
+
+  it("(loopback f) announces the loopback listener before the invite, and has none without the env var", async () => {
+    await freshRepo();
+    const plain = await open(scriptedAgent());
+    await plain.start();
+    expect(order).not.toContain("loopback");
+    expect((plain as unknown as { loopback?: unknown }).loopback).toBeUndefined();
+    await plain.stop();
+    order.length = 0;
+
+    asVsCodeHost();
+    const room = await open(scriptedAgent());
+    await room.start();
+    expect(order.filter((kind) => kind === "loopback" || kind === "ready")).toEqual(["loopback", "ready"]);
+    const loopback = statuses.find((event) => event.kind === "loopback");
+    expect(loopback?.kind === "loopback" && loopback.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/host-ui\/[A-Za-z0-9_-]{43}$/);
+    // Never saved.
+    const saved = JSON.stringify(await savedRoom());
+    expect(saved).not.toContain((loopback?.kind === "loopback" ? loopback.url : "").split("/host-ui/")[1]);
+  });
+
+  it("(loopback) still hosts, through the relay only, when the loopback listener cannot bind", async () => {
+    await freshRepo();
+    asVsCodeHost();
+    const listen = vi.spyOn(DirectTransport.prototype, "listen").mockRejectedValueOnce(Object.assign(new Error("listen EACCES: permission denied 127.0.0.1"), { code: "EACCES" }));
+    try {
+      const room = await open(scriptedAgent());
+      await room.start();
+      expect(order).not.toContain("loopback");
+      expect(order).toContain("ready");
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it("(loopback e) keeps the loopback client fed while the relay is cut, then resyncs only the relay client", { timeout: 30_000 }, async () => {
+    await freshRepo();
+    asVsCodeHost();
+    const proxy = await cuttableProxy(relayUrl);
+    try {
+      const room = await open(scriptedAgent(), undefined, proxy.url);
+      await room.start();
+      const loopbackUrl = (statuses.find((event) => event.kind === "loopback") as Extract<SessionStatusEvent, { kind: "loopback" }>).url;
+      const watch = (base: string, token: string, name: string) => {
+        const seen = { messages: [] as RoomServerMessage[], statuses: [] as RoomClientStatus[] };
+        const client = new RoomClient({ invite: parseInvite(token, base), hello: { name }, reconnectDelayMs: 100, onMessage: (message) => { seen.messages.push(message); }, onStatus: (status) => { seen.statuses.push(status); } });
+        clients.push(client);
+        client.start();
+        return seen;
+      };
+      const welcomes = (seen: { messages: RoomServerMessage[] }) => seen.messages.filter((message) => message.type === "room.welcome").length;
+      const ui = watch(loopbackUrl, readies[0]?.reviewerToken() as string, "Ada");
+      // Participants reach the relay itself, not through the host's proxy.
+      const grace = watch(relayUrl, readies[0]?.token as string, "Grace");
+      await vi.waitFor(() => { expect(welcomes(ui)).toBe(1); expect(welcomes(grace)).toBe(1); }, { timeout: 5_000 });
+      expect(room.room.participants().find((participant) => participant.name === "Ada")?.capabilities).toContain("reviewer");
+
+      proxy.cut();
+      await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "reconnecting" }), { timeout: 5_000 });
+      await room.execute({ type: "prompt", text: "during the outage" });
+      await vi.waitFor(() => expect(ui.messages).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })), { timeout: 5_000 });
+      expect(grace.messages).not.toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) }));
+
+      proxy.restore();
+      await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "connected" }), { timeout: 15_000 });
+      await vi.waitFor(() => expect(welcomes(grace)).toBe(2), { timeout: 5_000 });
+      // Caught up from history on its reconnect.
+      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })));
+      expect(welcomes(ui)).toBe(1);
+      expect(ui.statuses).not.toContain("reconnecting");
+    } finally {
+      for (const client of clients.splice(0)) client.close();
+      for (const room of rooms.splice(0)) await room.stop();
+      await proxy.close();
+    }
+  });
+
+  it("(mirror) hosts a workspace too large to mirror in full: it starts, prompts run, and only the mirror that asks is told", { timeout: 60_000 }, async () => {
+    await freshRepo();
+    await writeFile(path.join(repo, "big.bin"), randomBytes(33 * 1024 * 1024));
+    await run("git", ["add", "big.bin"], { cwd: repo });
+    await run("git", ["commit", "-qm", "big"], { cwd: repo });
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const token = readies[0]?.token as string;
+    const joinAs = (name: string, mirrors: boolean) => {
+      const messages: RoomServerMessage[] = [];
+      const client: RoomClient = new RoomClient({
+        invite: parseInvite(token, relayUrl), hello: { name, ...(mirrors ? { protocolCapabilities: ["workspace-mirror-v1" as const] } : {}) }, reconnectDelayMs: 100,
+        onMessage: (message) => {
+          messages.push(message);
+          if (mirrors && message.type === "workspace.checkpoint.available") client.send({ type: "workspace.checkpoint.request", sequence: message.checkpoint.sequence });
+        },
+      });
+      clients.push(client);
+      client.start();
+      return messages;
+    };
+    const alan = joinAs("Alan", false);
+    await vi.waitFor(() => expect(alan.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    const grace = joinAs("Grace", true);
+    // The small change-only bundle is announced; the full one is too large for the relay.
+    await vi.waitFor(() => expect(grace.find((message) => message.type === "room.error")).toMatchObject({ message: expect.stringContaining("too large to mirror") }), { timeout: 30_000 });
+    await room.execute({ type: "prompt", text: "still works" });
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]));
+    expect(alan.filter((message) => message.type === "room.error")).toEqual([]);
+    expect(grace.filter((message) => message.type === "workspace.checkpoint.start")).toEqual([]);
+  });
+
+  it("(loopback) tells the host UI to reconnect when the reviewer invite rotates", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    const { token } = room.reviewerInvite(true);
+    expect(statuses).toContainEqual({ kind: "reviewer-invite", reviewerToken: token });
+  });
+
+  describe("reviewer invites", () => {
+    /** Join with `token` as `name` and wait to be admitted; true when the room made them a reviewer. */
+    const joinsAsReviewer = async (room: HostedRoom, token: string, name: string) => {
+      const client = new RoomClient({ invite: parseInvite(token, relayUrl), hello: { name, rejoin: newRejoinIdentity(), history: {} }, reconnectDelayMs: 100, onMessage: () => undefined });
+      clients.push(client);
+      client.start();
+      let admitted: string[] | undefined;
+      await vi.waitFor(() => { admitted = room.room.participants().find((participant) => participant.name === name)?.capabilities; expect(admitted).toBeDefined(); }, { timeout: 5_000 });
+      client.close();
+      return (admitted as string[]).includes("reviewer");
+    };
+    const segmentOf = (token: string) => token.split(".")[2] as string;
+
+    it("mints a v2 invite for a new room and saves only its public key", async () => {
+      await freshRepo();
+      const room = await open(scriptedAgent());
+      await room.start();
+      const { token } = room.reviewerInvite(false);
+      expect(reviewerSeed(segmentOf(token))).toBeDefined();
+      expect(room.reviewerInvite(false).token).toBe(token);
+      expect(readies[0]?.reviewerToken()).toBe(token);
+      expect(await joinsAsReviewer(room, token, "Grace")).toBe(true);
+      await room.pause();
+      const saved = await savedRoom();
+      expect(saved.reviewerSecret).toBeUndefined();
+      expect(saved.reviewerKeys).toHaveLength(1);
+      const file = await readFile(path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId, "room-state.json"), "utf8");
+      expect(file).not.toContain(segmentOf(token));
+      expect(file).not.toContain((reviewerSeed(segmentOf(token)) as Buffer).toString("base64url"));
+    });
+
+    it("mints a v1 invite with --legacy-reviewer-invite", async () => {
+      await freshRepo();
+      const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: relayUrl, agent: "codex" as const, legacyReviewerInvite: true };
+      const room = await HostedRoom.open(undefined, requested, { store, reporter, createAdapter: async () => scriptedAgent().adapter });
+      rooms.push(room);
+      await room.start();
+      const { token } = room.reviewerInvite(false);
+      expect(segmentOf(token)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(await joinsAsReviewer(room, token, "Grace")).toBe(true);
+      await room.pause();
+      expect(await savedRoom()).toMatchObject({ reviewerSecret: segmentOf(token) });
+      expect((await savedRoom()).reviewerKeys).toBeUndefined();
+    });
+
+    it("after a restart mints one more v2 invite, and the earlier ones keep working until --new", async () => {
+      await freshRepo();
+      const first = await open(scriptedAgent());
+      await first.start();
+      const before = first.reviewerInvite(false).token;
+      await first.pause();
+      const resumed = await open(scriptedAgent(), await savedRoom());
+      await resumed.start();
+      const after = resumed.reviewerInvite(false).token;
+      expect(after).not.toBe(before);
+      expect(resumed.reviewerInvite(false).token).toBe(after);
+      expect(await joinsAsReviewer(resumed, before, "Grace")).toBe(true);
+      expect(await joinsAsReviewer(resumed, after, "Rita")).toBe(true);
+      const rotated = resumed.reviewerInvite(true).token;
+      expect(await joinsAsReviewer(resumed, before, "Bob")).toBe(false);
+      expect(await joinsAsReviewer(resumed, rotated, "Carol")).toBe(true);
+      await resumed.pause();
+      expect((await savedRoom()).reviewerKeys).toHaveLength(1);
+    });
+
+    it("keeps a v1 invite an older host saved until --new, which replaces it with v2", async () => {
+      await freshRepo();
+      const first = await open(scriptedAgent());
+      await first.start();
+      await first.pause();
+      const legacySecret = newReviewerSecret();
+      // As an older CLI saved it: a v1 secret and no keys.
+      const { reviewerKeys: _dropped, ...older } = await savedRoom();
+      const resumed = await open(scriptedAgent(), { ...older, reviewerSecret: legacySecret });
+      await resumed.start();
+      const { token } = resumed.reviewerInvite(false);
+      expect(segmentOf(token)).toBe(legacySecret);
+      expect(await joinsAsReviewer(resumed, token, "Grace")).toBe(true);
+      const rotated = resumed.reviewerInvite(true).token;
+      expect(reviewerSeed(segmentOf(rotated))).toBeDefined();
+      expect(await joinsAsReviewer(resumed, token, "Rita")).toBe(false);
+      await resumed.pause();
+      const saved = await savedRoom();
+      expect(saved.reviewerSecret).toBeUndefined();
+      expect(saved.reviewerKeys).toHaveLength(1);
+    });
+  });
+
+  it("(f) stops as hostRoom's shutdown() did", () => {
+    // pausing, restored, running, relay connected → keep (save, leave open), forget (delete the saved state)
+    const table: Array<[boolean, boolean, boolean, boolean, boolean, boolean]> = [
+      [false, false, false, false, false, true], [false, false, false, true, false, true], [false, false, true, false, false, true], [false, false, true, true, false, true],
+      [false, true, false, false, false, false], [false, true, false, true, false, true], [false, true, true, false, false, true], [false, true, true, true, false, true],
+      [true, false, false, false, false, true], [true, false, false, true, false, true], [true, false, true, false, true, false], [true, false, true, true, true, false],
+      [true, true, false, false, true, false], [true, true, false, true, true, false], [true, true, true, false, true, false], [true, true, true, true, true, false],
+    ];
+    for (const [pausing, restored, running, connected, keep, forget] of table) expect(stopPlan(pausing, restored, running, connected)).toEqual({ keep, forget });
+  });
+});

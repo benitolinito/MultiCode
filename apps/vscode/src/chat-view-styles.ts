@@ -128,6 +128,7 @@ export const chatViewStyles = `
     .item.system { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 11.5px; }
     .item.system::before, .item.system::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }
     .item.system span { max-width: 80%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+    .item.system.warning, .activity.warning .activity-label { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
     .item.error { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--vscode-errorForeground) 9%, var(--bg))); border: 1px solid var(--vscode-inputValidation-errorBorder, color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent)); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
     .item.error svg.i { margin-top: 1px; }
     .item.error .error-text { color: var(--fg); }
@@ -267,7 +268,7 @@ export const chatViewStyles = `
     .decision-title { min-width: 0; flex: 1; font-size: 13px; font-weight: 600; line-height: 1.35; }
     .decision-state { flex: none; color: var(--muted); font-size: 11.5px; }
     .decision-state.approved, .decision-state.answered { color: var(--vscode-testing-iconPassed, var(--muted)); }
-    .decision-state.declined, .decision-state.cancelled { color: var(--muted); }
+    .decision-state.declined, .decision-state.cancelled, .decision-state.expired { color: var(--muted); }
     .decision.settled { background: transparent; }
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }
@@ -275,6 +276,13 @@ export const chatViewStyles = `
     .decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
     .decision .markdown { max-height: 320px; overflow: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+    .decision-files { display: grid; gap: 8px; min-width: 0; }
+    .decision-file { display: grid; gap: 4px; min-width: 0; }
+    .decision-file-content { max-height: 320px; white-space: pre; overflow-wrap: normal; }
+    .decision-diff { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--vscode-editor-background); }
+    .decision-show-all { justify-self: start; }
+    .decision-truncated { color: var(--vscode-editorWarning-foreground, var(--muted)); line-height: 1.45; overflow-wrap: anywhere; }
+    .decision-actions button.confirming { background: var(--vscode-inputValidation-warningBackground, var(--vscode-button-background)); outline: 1px solid var(--vscode-editorWarning-foreground, var(--focus)); }
     .decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 11px; }
     .decision-actions .spacer { flex: 1; }
     .decision-waiting { padding: 0 12px 11px; color: var(--muted); font-size: 12px; }

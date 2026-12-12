@@ -6,8 +6,20 @@ It behaves exactly like the Node relay in `packages/relay`: both run the shared 
 
 ```bash
 npm run relay:dev      # from the repository root: run locally on ws://127.0.0.1:8787
-npm run relay:deploy   # deploy; run `npx wrangler login` once first
+npm run relay:deploy   # guarded deploy (scripts/deploy-relay.mjs); run `npx wrangler login` once first
+npm run relay:deploy -- --dry-run   # every check and a wrangler dry run; nothing is uploaded
 ```
+
+`relay:deploy` (also `npm run deploy` here) runs `scripts/deploy-relay.mjs`, which stops with a reason, and the flag that overrides it, when:
+
+- the relay's inputs (`apps/relay-worker`, `packages/protocol`, `package.json`, `package-lock.json`) have uncommitted or untracked changes. Other changes only warn.
+- HEAD is not on `main`'s upstream, read from git. If `git fetch` fails (offline) it warns and uses the local ref. `--allow-unmerged` deploys anyway.
+- `packages/protocol` and `packages/relay` do not build, or the relay tests (`apps/relay-worker`, `packages/relay`) fail. `--skip-tests` skips the tests.
+- the live relay's `/health` lists a pipe protocol this build no longer accepts, which would lock out clients on it (see RELEASING.md). `--allow-protocol-change` deploys anyway. If `/health` cannot be read, this check only warns.
+
+It also warns when HEAD is older than the live `build` (a rollback; `npx wrangler rollback` is faster in an emergency). The live relay is `--relay-url <wss|https URL>`, else `MULTICODE_RELAY_URL`, else the public relay, and the output names the URL it compared against. Self-hosters should pass their own relay's URL.
+
+A deploy records the commit as the Worker version's message (`<sha> pipe v<N>`) and tag, and as `RELAY_BUILD`, which `/health` reports: `{ "ok": true, "protocol": 3, "build": "<sha>" }`. A raw `npx wrangler deploy` is the deliberate, unguarded escape hatch; it leaves `build` off `/health`, which shows that the live relay was deployed that way.
 
 How it maps onto Cloudflare:
 

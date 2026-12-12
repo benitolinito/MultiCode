@@ -1,0 +1,30 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "MultiCode: bundle extension (dev)",
+      "detail": "tsc -b, then the extension, webview and CLI bundles with linked sourcemaps",
+      "type": "shell",
+      "command": "npm run bundle:dev -w multicode-vscode",
+      "problemMatcher": "$tsc",
+      "group": "build"
+    },
+    {
+      "label": "MultiCode: build",
+      "detail": "tsc -b: every package's dist/",
+      "type": "shell",
+      "command": "npx tsc -b",
+      "problemMatcher": "$tsc",
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "MultiCode: tsc watch",
+      "detail": "tsc -b -w: rebuild dist/ on save, so packages see each other's edits",
+      "type": "shell",
+      "command": "npx tsc -b -w",
+      "isBackground": true,
+      "problemMatcher": "$tsc-watch",
+      "group": "build"
+    }
+  ]
+}

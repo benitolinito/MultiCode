@@ -1,10 +1,6 @@
-import { stripVTControlCharacters } from "node:util";
 import chalk from "chalk";
 import MarkdownIt from "markdown-it";
-
-function safe(value: string): string {
-  return stripVTControlCharacters(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
-}
+import { sanitizeTerminalText as safe } from "./terminal-text.js";
 
 /** Render untrusted chat Markdown as readable, ANSI-styled terminal text. */
 export function renderTerminalMarkdown(source: string): string {

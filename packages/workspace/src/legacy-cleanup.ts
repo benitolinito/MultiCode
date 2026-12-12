@@ -1,6 +1,6 @@
 import { readFile, realpath, rm } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
+import { sessionsRoot } from "@multicode/session-core";
 import { releaseDirectCheckoutLease } from "./direct-host.js";
 import { git, inspectRepository, sanitizeRoomId } from "./git.js";
 import { type DirectCheckoutLease, type DirectParticipantWorkspaceState, type ParticipantWorkspaceState } from "./types.js";
@@ -22,8 +22,7 @@ export async function cleanupParticipantWorkspace(options: {
   force?: boolean;
 }): Promise<string> {
   const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const roomDirectory = path.join(dataDirectory, "rooms", roomId);
+  const roomDirectory = path.join(options.dataDirectory ?? sessionsRoot(), "rooms", roomId);
   const markerPath = path.join(roomDirectory, ".multicode-room.json");
   let marker: Record<string, unknown>;
   try {

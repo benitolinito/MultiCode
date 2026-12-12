@@ -1,0 +1,2 @@
+# Vendored Codex app-server types; regenerate with npm run codex:types -w @multicode/agent-adapters
+packages/agent-adapters/src/generated/** linguist-generated=true

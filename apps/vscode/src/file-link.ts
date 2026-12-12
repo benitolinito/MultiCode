@@ -30,7 +30,8 @@ export function parseWorkspaceFileReference(href: string): WorkspaceFileReferenc
       return undefined;
     }
   } else {
-    if (scheme && !windowsDrive) return undefined;
+    // `README.md:12` looks like a scheme but is a file at the root with a line (and column) suffix.
+    if (scheme && !windowsDrive && !/^[^/\\:]+:\d+(?::\d+)?(?:[?#].*)?$/.test(input)) return undefined;
     const hashIndex = file.indexOf("#");
     if (hashIndex >= 0) {
       fragment = file.slice(hashIndex + 1);

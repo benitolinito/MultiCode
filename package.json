@@ -1,6 +1,5 @@
 {
   "name": "multicode",
-  "version": "0.4.0",
   "private": true,
   "description": "A CLI-first collaboration layer for local coding agents.",
   "type": "module",
@@ -16,15 +15,22 @@
     "relay:serve": "node packages/cli/dist/index.js relay serve",
     "setup:cli": "npm install && npm run build && npm link --workspace @multicode/cli",
     "test": "npm run build && vitest run",
-    "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false && tsc -p apps/vscode/src/webview --pretty false",
-    "relay:deploy": "tsc -b packages/protocol && npm run deploy -w multicode-relay-worker",
-    "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker"
+    "typecheck": "tsc -b --pretty false && tsc -p apps/relay-worker --pretty false && tsc -p apps/vscode/src/webview --pretty false && tsc -p apps/vscode/src/webview/tsconfig.test.json --pretty false",
+    "lint": "tsc -b && oxlint --type-aware --deny-warnings packages apps",
+    "relay:deploy": "node scripts/deploy-relay.mjs",
+    "relay:dev": "tsc -b packages/protocol && npm run dev -w multicode-relay-worker",
+    "compat:capture": "node packages/e2e/dist/compat/capture-room-state.js",
+    "compat:cross": "node scripts/compat-cross.mjs",
+    "release:prepare": "node scripts/prepare-release.mjs"
   },
   "engines": {
     "node": ">=22.5"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
+    "happy-dom": "^21.0.4",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   }

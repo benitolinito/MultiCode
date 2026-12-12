@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isSensitiveWorkspacePath } from "./index.js";
+import { isSensitiveWorkspacePath as policyIsSensitiveWorkspacePath } from "./policy.js";
 
 describe("workspace sensitive-file policy", () => {
   it.each([
@@ -25,5 +26,9 @@ describe("workspace sensitive-file policy", () => {
     "certificates/client.pfx",
   ])("blocks credential-like path %s", (file) => {
     expect(isSensitiveWorkspacePath(file)).toBe(true);
+  });
+
+  it("is the same function on the ./policy subpath", () => {
+    expect(policyIsSensitiveWorkspacePath).toBe(isSensitiveWorkspacePath);
   });
 });

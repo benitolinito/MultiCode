@@ -4,11 +4,64 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
-- **Reloading the window no longer ends your room.** Reloading VS Code, quitting it, or an extension update pauses a room you're hosting instead of ending it: the relay keeps it open for 10 minutes, and the next window picks it up (by itself right after a reload, or with **Resume Room** later on), with the same invite, conversation, roles, and queue. Participants reconnect on their own. A turn that was running is marked interrupted; the agent continues the same conversation. **Stop** still ends the room at once. The same works from the terminal: closing it, `systemctl restart` or a crash pauses the room, and `multicode host --resume` carries it on.
-- **Reviewer invites.** **MultiCode: Copy Reviewer Invite** (also offered after **Copy invite**) copies an invite whose holder can also approve commands and undo turns, so a host on a server no longer has to grant reviewers from a shell. Reviewers get a channel of their own and each approval names exactly the request it answers, so another invitee can't approve in their name or show them a doctored request. `multicode reviewer-invite --new` replaces it.
+### Before you update
+
+- **Update everyone in the room.** MultiCode 0.4.17 and older can no longer join rooms hosted with this version; they are told to update. Reviewers on 0.4.18 can still join, watch and prompt, but must update to approve or answer, and the host is warned when it gives one of them the reviewer role. When a room turns you away because your MultiCode is too old, VS Code offers **Update MultiCode**.
+- **Rollout order.** The public relay is updated first, then this version is published; both old and new relays work with old and new hosts and participants. If you run your own relay, update it before or together with your hosts and participants (see `RELEASING.md`). Hosts and CLIs installed from a git clone get these changes when their owner pulls. Rooms paused by an older version still resume.
+- **Executable paths come from User settings only.** `multicode.executable`, `multicode.codexExecutable` and `multicode.claudeExecutable` are now machine settings, so a shared folder's `.vscode/settings.json` can't make MultiCode run a program it ships. If you set one in workspace settings, MultiCode tells you once; move it to your User settings.
+- **Hosting needs a trusted folder.** MultiCode now works in Restricted Mode: joining and watching a room work without trusting the folder, and the workspace's values for settings such as `multicode.relayUrl` and the approval modes are ignored there. **Host** and **Resume Room** ask you to trust the folder first, because hosting runs an agent with the folder's code. If a host's checkpoint changes files such as `.vscode/`, `.devcontainer/`, `.envrc` or CI workflows in a mirror you trusted, you get one warning with **Review Changes**.
+
+### Rooms
+
+- **Reloading the window no longer ends your room.** Reloading VS Code, quitting it, or an extension update pauses a room you're hosting instead of ending it: the relay keeps it open for 10 minutes, and the next window picks it up (by itself right after a reload, or with **Resume Room** later on), with the same invite, conversation, roles, and queue. Participants reconnect on their own. A turn that was running is marked interrupted; the agent continues the same conversation. **Stop** still ends the room at once. The same works from the terminal: closing it, `systemctl restart` or a crash pauses the room, and `multicode host --resume` carries it on. A room saved by a newer MultiCode, or one that can't be read, says so instead of failing.
+- **Reviewer invites.** **MultiCode: Copy Reviewer Invite** (also offered after **Copy invite**) copies an invite whose holder can also approve commands and undo turns, so a host on a server no longer has to grant reviewers from a shell. Reviewers get a channel of their own and each approval names exactly the request it answers, so another invitee can't approve in their name or show them a doctored request. The host keeps only the invite's public keys, so a copy of its saved room can't make anyone a reviewer. These invites need MultiCode newer than 0.4.18 on the reviewer's side; an older one joins as an ordinary participant. `multicode host --legacy-reviewer-invite` makes the older kind, existing invites keep working, and `multicode reviewer-invite --new` replaces them all.
+- **The host's own window talks to the room directly.** When you host from VS Code, your window connects to the room on your machine instead of through the relay, so you keep seeing the agent's work while the relay is unreachable, and the status bar says when participants can't reach the room. With an older MultiCode CLI it uses the relay as before.
+- **Clearer disconnects.** Being rate-limited by the relay, or sending it a message that is too large, now reconnects instead of leaving the room. Routine reconnects (such as catching up after the host's connection dropped) no longer flash "reconnecting" or show an error, and a participant asked to reconnect by the host no longer leaves the room instead.
+- When a second host resumes the same room, the first one stops, instead of the two taking the room from each other in turn, and leaves the saved room to the new host.
+- Large repositories can be hosted: the host prepares the shared copy of the workspace only when a participant needs it, so a room no longer waits for it to start, and a repository too large to share (over 32 MiB) can still be hosted; a participant who needs its shared copy is told it is too large. Participants download only what changed since their last checkpoint, at a pace the relay accepts, and retry once if a download stalls.
+- Checkpoints are faster in large repositories, and the host notices changes more reliably when file watching fails.
 - An idle room no longer sends everyone an update every two seconds.
+- A message too large to send is dropped with a notice to the host, instead of breaking the room.
+
+### Approvals
+
+- **Allow for this session.** For a plain shell command, the host or a reviewer can pick **Allow for session** (`accept-session` in the terminal) to let that exact command, in the same directory, run again without asking. It is never a prefix or pattern, it is never offered for file changes, plans, protected or credential-like paths, or commands that run the repository's code (package scripts, `make`, test runners, build tools, interpreters, workspace scripts), and the whole room is told about each grant. Grants are never saved and end when the mode changes, the agent restarts, or the host runs `/revoke-grants`; `multicode status` lists them.
+- **Long approvals say they are cut.** When a command or change is too long to send in full, the approval is labelled with roughly how much is hidden, and allowing it takes a second confirmation (a second click, a second Enter, or `--partial`).
+- **See what you approve.** File-change approvals show the proposed files, as diffs or collapsed content, including notebook cells, and the room shows who allowed, denied or answered each request.
+- Approvals and questions the agent withdraws, or that are still open when a turn ends or the agent exits, show as **Expired** with the reason, instead of waiting forever.
+- **What the agent may do.** When a room starts, the host shows what its agent runs without approval, what asks the room first and what is refused. VS Code shows it in the People panel, with any warnings (such as a weaker Codex sandbox) next to the agent's name.
+
+### Codex
+
+- **New Codex modes.** Codex rooms get their own default mode, **Sandboxed**, which keeps what Codex rooms have always done (edits and commands inside Codex's sandbox run without approval; anything outside it asks the room) and is labelled as such. **Ask before changes**, **Auto-edit** and **Plan only** now work for Codex too, and none is looser than the room's policy. Set the default with `multicode.codexMode`; **MultiCode: Select Agent Approval Mode** (formerly Select Claude Approval Mode) and `--agent-mode` work for both agents. Codex rooms paused by an older version resume in Sandboxed.
+- **Codex plans need approval.** In Plan only, Codex's finished plan waits for approval like Claude's; approving it leaves plan mode and carries out the plan in the same turn.
+- **Codex questions reach the room.** When Codex asks the user a question, the room gets it like a Claude question. Questions asking for a secret are declined without asking.
+- Codex file changes, MCP and other tool calls, web searches and image views appear as steps in the conversation.
+- Codex runs under a MultiCode permission profile that keeps its sandboxed commands away from MultiCode's room data and your credentials. With a Codex too old for it, the room shows a warning, and `multicode doctor` checks it.
+
+### Agents
+
+- **Agent status in the working line.** Retries, usage limits, rerouted models and similar notices from Claude and Codex appear in the working line, with a countdown when the agent is waiting; lasting ones stay in the conversation. Compaction shows as a step.
+- **Agent errors stay on the host.** The agent's own diagnostic output is no longer sent to everyone in the room. It goes, with secrets removed, to `~/.multicode/logs/agent.log` on the host.
+- **Claude asks before touching protected files.** In every mode, including Auto-edit, Claude asks before editing `.git`, `.vscode`, `.idea`, `.claude`, `.husky`, `.devcontainer`, `.envrc`, `.mcp.json`, CI workflows and similar files, and before reading credential-like files or `.git/config`. Shell commands that mention those paths ask, and commands that touch MultiCode's own data are refused.
+- **Optional Claude sandbox.** Turn on `multicode.claudeSandbox` (or `--claude-sandbox`) to run Claude's shell commands in Claude Code's sandbox, which can't read MultiCode's room data or your credentials. Off by default; where the sandbox is unavailable, the room is told.
+- `multicode doctor` reports a Claude or Codex older or newer than MultiCode was tested with, and the host warns once about an older one.
+
+### Workspace and git
+
+- Sensitive files that aren't committed (such as `.env.local` or `server.key`) no longer leave the host in checkpoints, previews, pull requests or `@` mentions, and a mention can't follow a link out of the workspace.
+- MultiCode's own git commands no longer run your repository's git hooks, fsmonitor or diff drivers; pull requests it pushes skip your local hooks (CI still runs). If the repository's git config changes during a room, MultiCode pauses its git work until it is reverted or the room restarts. `multicode doctor` warns when your git is too old for these protections.
+
+### Terminal and CLI
+
+- `multicode --version` and `multicode doctor` now report the real MultiCode version (the same as the extension).
 - `multicode status`, `prompt`, `undo` and the other host-machine commands find a relay room from its checkout again, without `--session`.
-- A participant asked to reconnect by the host (to catch up after the host's connection dropped) no longer leaves the room instead.
+- Reviewers can undo turns from the terminal UI with `/undo`, and commands your role doesn't allow are refused right away with the reason. `/grant` with a name that matches more than one person asks you to be specific.
+- The terminal UI no longer shows "working" after the agent has exited.
+
+### Self-hosted relays
+
+- `MULTICODE_TRUST_PROXY` (or `--trust-proxy`) tells the Node relay how to find a client's address behind your proxy, so clients can't fake it to get around the per-address limit. IPv6 clients are limited per /64 network.
 
 ## 0.4.18
 

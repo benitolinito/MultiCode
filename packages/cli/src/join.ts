@@ -1,12 +1,44 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { parseApprovalRequestId, parseInvite, type RoomClientMessage } from "@multicode/protocol";
+import { canRun, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
+
+export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
+
+/**
+ * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|accept-session|decline|cancel
+ * [--partial]` always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
+ * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names. Once the room has
+ * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
+ */
+export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
+  const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
+  let match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
+  if (match) {
+    const session = match[2] === "accept-session", decision = session ? "accept" : match[2] as ApprovalDecision;
+    return refused("approve") ?? { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision, ...(match[3] && decision === "accept" ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) };
+  }
+  if (text === "/stop" || text === "/interrupt") return refused("stop") ?? { type: "agent.interrupt.request" };
+  if ((match = /^\/undo(?:\s+(\S+))?$/.exec(text))) {
+    const turnId = match[1] ?? undoableTurnId(view);
+    return refused("undo") ?? (turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" });
+  }
+  if (!text.startsWith("/answer ")) return refused("prompt") ?? { prompt: text };
+  const denied = refused("answer");
+  if (denied) return denied;
+  try {
+    const answer = structuredAnswerCommand(text);
+    return answer ? { type: "input.resolve", ...answer } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
 export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
@@ -19,6 +51,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
   let connectedOnce = false;
   let warnedUnavailable = false;
   let input: Interface | undefined;
+  let view = createRoomView();
   let finish: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
 
@@ -30,10 +63,15 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
       protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
     },
+    clientVersion: productVersion,
     onMessage: (message) => {
-      if (message.type === "room.welcome" && message.agentConfig) setActiveAgentDisplayName(message.agentConfig.displayName);
-      if (message.type === "agent.config") setActiveAgentDisplayName(message.config.displayName);
+      view = reduceRoom(view, message, Date.now()).view;
+      if (view.agentConfig) setActiveAgentDisplayName(view.agentConfig.displayName);
       printRoomMessage(message);
+      // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
+      if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
+        console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${String(message.event.requestId)} accept --partial`));
+      }
       if (message.type === "room.welcome" && !joined) {
         joined = true;
         emitSessionStatus({ kind: "joined", roomCode: invite.code });
@@ -56,33 +94,25 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       else if (notice.kind === "host-back") console.error(err.success("The host is back."));
       else console.error(err.error(notice.message));
     },
-    onFatal: (message) => {
+    onFatal: (message, info) => {
       printRoomMessage({ type: "room.error", message, fatal: true });
+      if (info?.outdated) console.error(err.warning(outdatedHint));
       finish();
     },
     onError: (error) => console.error(err.error(error.message)),
   });
 
   const send = (message: RoomClientMessage): void => {
-    if (!room.send(message)) console.error(err.warning("Not connected; that was not sent."));
+    // An admitted client refuses only an oversized message, and its notice already said so.
+    if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };
 
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
     input = promptInput((text) => {
-      const approval = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text);
-      if (approval) { send({ type: "approval.resolve", requestId: parseApprovalRequestId(approval[1] as string), decision: approval[2] as "accept" | "decline" | "cancel" }); return; }
-      if (text === "/stop" || text === "/interrupt") { send({ type: "agent.interrupt.request" }); return; }
-      if (text.startsWith("/answer ")) {
-        try {
-          const answer = structuredAnswerCommand(text);
-          if (answer) send({ type: "input.resolve", requestId: answer.requestId, answers: answer.answers });
-        } catch (error) {
-          console.error(err.error(error instanceof Error ? error.message : String(error)));
-        }
-        return;
-      }
-      send({ type: "prompt.submit", promptId: randomUUID(), text });
+      const command = participantCommand(text, view);
+      if ("error" in command) console.error(err.error(command.error));
+      else send("prompt" in command ? { type: "prompt.submit", promptId: randomUUID(), text: command.prompt } : command);
     });
   };
 

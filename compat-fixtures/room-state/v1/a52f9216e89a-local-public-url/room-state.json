@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "roomId": "{{ROOM_ID}}",
+  "code": "{{CODE}}",
+  "secret": "{{SECRET}}",
+  "reviewerSecret": "{{REVIEWER_SECRET}}",
+  "transport": {
+    "kind": "local",
+    "listen": "127.0.0.1",
+    "port": "{{PORT}}",
+    "publicUrl": "wss://tunnel.fixtures.invalid"
+  },
+  "workspace": "{{WORKSPACE}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "agent": {
+    "provider": "codex",
+    "threadId": "thr-86072-1",
+    "model": "fake-model",
+    "effort": "medium"
+  },
+  "hostName": "Hana",
+  "pid": "{{PID}}",
+  "checkpoint": {
+    "sequence": 1,
+    "parent": "{{COMMIT_1}}"
+  },
+  "room": {
+    "epoch": "8q6w_pkcJRpnnEcA",
+    "transcript": {
+      "seq": 1,
+      "droppedThrough": 0,
+      "entries": [
+        {
+          "seq": 1,
+          "at": 1796964824123,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.started",
+              "threadId": "thr-86072-1"
+            },
+            "seq": 1
+          }
+        }
+      ]
+    },
+    "returning": [
+      [
+        "b6XfR_Sfd51ly7enG5q0j37mkBuUFIspJiexuAfq1JY",
+        {
+          "id": "57690853-ebaf-4b6b-bed9-5361672ef984",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ]
+        }
+      ]
+    ],
+    "queue": [],
+    "usage": [],
+    "promptRecords": [],
+    "promptLimit": null
+  },
+  "turns": {
+    "turns": [],
+    "completed": [],
+    "active": []
+  },
+  "writer": {
+    "version": "0.2.0"
+  }
+}

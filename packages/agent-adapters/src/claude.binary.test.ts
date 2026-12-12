@@ -1,0 +1,282 @@
+/**
+ * Runs the real Claude Code binary through ClaudeAgentAdapter against the
+ * fake Messages API. Opt-in: set MULTICODE_BINARY_TESTS=1. Skipped when the
+ * binary cannot be run. MULTICODE_TEST_CLAUDE picks the binary for the main
+ * suite; the floor/latest suite uses the SDK-bundled binary and `claude` on PATH.
+ */
+import { randomUUID } from "node:crypto";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { query as sdkQuery, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, describe, expect, it } from "vitest";
+import { type BinaryInfo, binaryTestsEnabled, claudeAdapterAgainst, claudeBinary, claudeFloorBinary, claudeLatestBinary, type Cleanup, createTempWorkspace } from "./test-support/binary-agents.js";
+import { type AnthropicScriptEntry, type FakeModelServer, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
+
+const timeout = 120_000;
+const cleanups: Cleanup[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function fakeServer(options: Parameters<typeof startFakeModelServer>[0]): Promise<FakeModelServer> {
+  const server = await startFakeModelServer(options);
+  cleanups.push(() => server.close());
+  return server;
+}
+
+/** One prompt, one scripted reply: the adapter starts, shows the reply and completes the turn. */
+async function plainReply(binary: BinaryInfo): Promise<void> {
+  const reply = `Hello from fake Claude (${binary.version ?? "unknown"})`;
+  const server = await fakeServer({ anthropic: [{ content: [{ type: "text", text: reply }] }] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+
+  try {
+    const { threadId } = await agent.adapter.start({ cwd: workspace.cwd });
+    await agent.events.waitFor("agent.started");
+    const prompt = `Please reply to marker ${threadId}`;
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: prompt });
+
+    const message = await agent.events.waitFor("agent.message.completed", (event) => event.turnId === turnId);
+    expect(message.text).toBe(reply);
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    expect(completed.threadId).toBe(threadId);
+    expect(completed.status, failure()).toBe("completed");
+
+    const main = server.anthropic.mainRequests();
+    expect(main.length, failure()).toBeGreaterThanOrEqual(1);
+    expect(requestMentions(main[0]!, prompt), failure()).toBe(true);
+    expect(agent.events.all.filter((event) => event.type === "agent.error"), failure()).toEqual([]);
+    expect(server.unhandled, failure()).toEqual([]);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${failure()}`);
+  }
+}
+
+/*
+ * In-loop steering (claude-steering-priority). The spike drives the SDK
+ * directly so it can see Claude Code's raw frames; the adapter checks then run
+ * ClaudeAgentAdapter with steering 'inject'. Findings on 2.1.239 (the floor,
+ * claudeInjectSteeringSince) and 2.1.345:
+ *  1-3. A steer queued with priority 'next' during a tool call reaches the
+ *       next main-loop request, the tool result is kept, and there is one result.
+ *  4.   Fold signal: command_lifecycle 'queued' acknowledges it at once;
+ *       'started' before the run's result means it was folded. The replayed
+ *       user frame comes only when it is dequeued, so it is no receipt.
+ *  5.   A steer sent while the final text is generated is not folded: it
+ *       starts after the result and runs as a turn of its own.
+ *  6.   interrupt() lists it under still_queued and it still runs afterwards.
+ *       The SDK's runtime-only cancelAsyncMessage can lose that race on the floor.
+ */
+const steerText = "STEER-TEXT also say hi";
+type Frame = Record<string, unknown>;
+type SteerScenario = "mid-tool" | "final-text" | "interrupt";
+
+const steerScripts: Record<SteerScenario, AnthropicScriptEntry[]> = {
+  "mid-tool": [
+    { content: [{ type: "tool_use", name: "Bash", input: { command: "sleep 2 && echo done", description: "Wait, then print done" } }] },
+    { content: [{ type: "text", text: "after tool" }] },
+    { content: [{ type: "text", text: "spare reply" }] },
+  ],
+  "final-text": [
+    // The steer arrives while this reply is still being generated.
+    { content: [{ type: "text", text: "first reply" }], before: () => new Promise((resolve) => setTimeout(resolve, 2_500)) },
+    { content: [{ type: "text", text: "second reply" }] },
+    { content: [{ type: "text", text: "spare reply" }] },
+  ],
+  interrupt: [
+    { content: [{ type: "tool_use", name: "Bash", input: { command: "sleep 2 && echo done", description: "Wait, then print done" } }] },
+    { content: [{ type: "text", text: "ZOMBIE reply" }] },
+    { content: [{ type: "text", text: "spare reply" }] },
+  ],
+};
+
+/** The SDK's prompt stream, fed by hand. */
+class PromptStream implements AsyncIterable<SDKUserMessage> {
+  private readonly values: SDKUserMessage[] = [];
+  private readonly waiters: Array<(result: IteratorResult<SDKUserMessage>) => void> = [];
+  private closed = false;
+  push(value: SDKUserMessage): void { const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.values.push(value); }
+  close(): void { this.closed = true; for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true }); }
+  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    return { next: async () => {
+      const value = this.values.shift();
+      if (value) return { value, done: false };
+      if (this.closed) return { value: undefined, done: true };
+      return new Promise<IteratorResult<SDKUserMessage>>((resolve) => this.waiters.push(resolve));
+    } };
+  }
+}
+
+interface SpikeRun { frames: Frame[]; steerId: string; receipt: unknown; server: FakeModelServer; }
+
+/** Runs one steering scenario straight through the SDK and returns every frame Claude Code sent. */
+async function steerSpike(binary: BinaryInfo, scenario: SteerScenario): Promise<SpikeRun> {
+  const server = await fakeServer({ anthropic: steerScripts[scenario] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-spike-")));
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const input = new PromptStream();
+  const sessionId = randomUUID();
+  const steerId = randomUUID();
+  const message = (text: string, uuid: string, priority?: "next"): SDKUserMessage => ({
+    type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: sessionId,
+    uuid: uuid as SDKUserMessage["uuid"] & string, origin: { kind: "human" }, ...(priority ? { priority } : {}),
+  });
+  const query = sdkQuery({ prompt: input, options: {
+    cwd: workspace.cwd, pathToClaudeCodeExecutable: binary.executable, sessionId, settingSources: [],
+    extraArgs: { "replay-user-messages": null },
+    canUseTool: async (_tool, toolInput) => ({ behavior: "allow", updatedInput: toolInput }),
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: process.env.TMPDIR ?? os.tmpdir(), LANG: "C.UTF-8",
+      ANTHROPIC_BASE_URL: server.url, ANTHROPIC_API_KEY: "sk-ant-fake", CLAUDE_CONFIG_DIR: home,
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1",
+    },
+  } });
+  const run: SpikeRun = { frames: [], steerId, receipt: undefined, server };
+  let steered = false;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  const steer = async () => {
+    steered = true;
+    input.push(message(steerText, steerId, "next"));
+    if (scenario !== "interrupt") return;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    run.receipt = await query.interrupt();
+  };
+  input.push(message("Run the slow command", randomUUID()));
+  try {
+    for await (const frame of query) {
+      const raw = frame as unknown as Frame;
+      run.frames.push(raw);
+      if (!steered && scenario !== "final-text" && raw.type === "assistant") void steer();
+      if (!steered && scenario === "final-text" && raw.type === "system" && raw.subtype === "init") { steered = true; setTimeout(() => { steered = false; void steer(); }, 1_000); }
+      if (raw.type === "result") {
+        // Anything still to come follows within moments; then end the session.
+        clearTimeout(quiet);
+        quiet = setTimeout(() => { input.close(); query.close(); }, 2_000);
+      }
+    }
+  } finally {
+    clearTimeout(quiet);
+    input.close();
+    query.close();
+  }
+  return run;
+}
+
+function frameIndex(frames: Frame[], predicate: (frame: Frame) => boolean): number { return frames.findIndex(predicate); }
+const lifecycle = (state: string, uuid: string) => (frame: Frame) => frame.type === "command_lifecycle" && frame.command_uuid === uuid && frame.state === state;
+const isResult = (frame: Frame) => frame.type === "result";
+
+async function spikeFoldsMidTool(binary: BinaryInfo): Promise<void> {
+  const { frames, steerId, server } = await steerSpike(binary, "mid-tool");
+  const traffic = `\ntraffic:\n${server.describeTraffic()}`;
+  const main = server.anthropic.mainRequests();
+  // 1. The next main-loop request carries the steer.
+  expect(main.length, traffic).toBe(2);
+  expect(requestMentions(main[0]!, steerText)).toBe(false);
+  expect(requestMentions(main[1]!, steerText), traffic).toBe(true);
+  // 2. One result.
+  expect(frames.filter(isResult)).toHaveLength(1);
+  // 3. The tool result is kept.
+  expect(frames.some((frame) => frame.type === "user" && JSON.stringify(frame.message).includes('"done"'))).toBe(true);
+  // 4. The fold signal: queued at once, started before the result; the replay comes with the start.
+  const result = frameIndex(frames, isResult);
+  const toolResult = frameIndex(frames, (frame) => frame.type === "user" && JSON.stringify(frame.message).includes("tool_result"));
+  expect(frameIndex(frames, lifecycle("queued", steerId))).toBeGreaterThanOrEqual(0);
+  expect(frameIndex(frames, lifecycle("queued", steerId))).toBeLessThan(toolResult);
+  expect(frameIndex(frames, lifecycle("started", steerId))).toBeGreaterThan(toolResult);
+  expect(frameIndex(frames, lifecycle("started", steerId))).toBeLessThan(result);
+  const replay = frameIndex(frames, (frame) => frame.type === "user" && frame.isReplay === true && frame.uuid === steerId);
+  expect(replay).toBeGreaterThan(toolResult);
+  expect(replay).toBeLessThan(result);
+  expect(server.unhandled, traffic).toEqual([]);
+}
+
+async function spikeRunsAfterFinalText(binary: BinaryInfo): Promise<void> {
+  const { frames, steerId, server } = await steerSpike(binary, "final-text");
+  // 5. Not folded: the steer starts after the first result and gets its own.
+  const results = frames.flatMap((frame, index) => isResult(frame) ? [index] : []);
+  expect(results).toHaveLength(2);
+  const started = frameIndex(frames, lifecycle("started", steerId));
+  expect(started).toBeGreaterThan(results[0]!);
+  expect(started).toBeLessThan(results[1]!);
+  expect(requestMentions(server.anthropic.mainRequests()[1]!, steerText)).toBe(true);
+}
+
+async function spikeInterruptReceipt(binary: BinaryInfo): Promise<void> {
+  const { receipt, steerId } = await steerSpike(binary, "interrupt");
+  // 6. The receipt lists the queued steer: it will still run unless cancelled.
+  expect(receipt).toEqual({ still_queued: [steerId] });
+}
+
+/** The adapter in inject mode: one prompt, a steer during the slow tool, one completion. */
+async function adapterInjects(binary: BinaryInfo, scenario: SteerScenario): Promise<void> {
+  const server = await fakeServer({ anthropic: steerScripts[scenario] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, steering: "inject" });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    // Claude Code may ask about the command; the room would approve it.
+    void agent.events.waitFor("approval.requested", undefined, 20_000).then((event) => agent.adapter.resolveApproval(event.requestId, "accept")).catch(() => undefined);
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Run the slow command" });
+    if (scenario === "final-text") await new Promise((resolve) => setTimeout(resolve, 1_000));
+    else await agent.events.waitFor("command.started", (event) => event.turnId === turnId);
+    await expect(agent.adapter.steer({ promptId: randomUUID(), text: steerText })).resolves.toEqual({ turnId });
+    if (scenario === "interrupt") {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await agent.adapter.interrupt();
+    }
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    expect(completed.status, failure()).toBe(scenario === "interrupt" ? "interrupted" : "completed");
+    // Anything else would follow at once; there is still one completion.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect(agent.events.all.filter((event) => event.type === "turn.completed"), failure()).toHaveLength(1);
+    const messages = agent.events.all.flatMap((event) => event.type === "agent.message.completed" ? [event.text] : []);
+    if (scenario === "mid-tool") {
+      expect(agent.events.all.find((event) => event.type === "command.exited"), failure()).toMatchObject({ exitCode: 0, output: "done" });
+      expect(messages).toEqual(["after tool"]);
+    }
+    if (scenario === "final-text") expect(messages, failure()).toEqual(["first reply", "second reply"]);
+    if (scenario === "interrupt") expect(messages, failure()).not.toContain("ZOMBIE reply");
+    else expect(requestMentions(server.anthropic.mainRequests()[1]!, steerText), failure()).toBe(true);
+    expect(agent.events.all.filter((event) => event.type === "agent.error"), failure()).toEqual([]);
+    expect(agent.diagnostics.filter((entry) => entry.level === "notice"), failure()).toEqual([]);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${failure()}`);
+  }
+}
+
+const claude = binaryTestsEnabled() ? claudeBinary() : undefined;
+
+describe.skipIf(!claude?.available)(`Claude Code binary (${claude?.executable ?? "skipped"})`, () => {
+  it("answers a plain prompt from the fake Messages API", () => plainReply(claude!), timeout);
+});
+
+const floor = binaryTestsEnabled() ? claudeFloorBinary() : undefined;
+const latest = binaryTestsEnabled() ? claudeLatestBinary() : undefined;
+
+function steeringChecks(binary: () => BinaryInfo): void {
+  it("spike: folds a steer sent during a tool call into the running turn", () => spikeFoldsMidTool(binary()), timeout);
+  it("spike: runs a steer sent during the final text as a turn of its own", () => spikeRunsAfterFinalText(binary()), timeout);
+  it("spike: lists a queued steer in the interrupt receipt", () => spikeInterruptReceipt(binary()), timeout);
+  it("inject: folds a steer into the turn with one completion", () => adapterInjects(binary(), "mid-tool"), timeout);
+  it("inject: continues the turn when the steer runs after the result", () => adapterInjects(binary(), "final-text"), timeout);
+  it("inject: an interrupt keeps the queued steer from running", () => adapterInjects(binary(), "interrupt"), timeout);
+}
+
+describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?? "skipped"})`, () => {
+  it("answers a plain prompt", () => plainReply(floor!), timeout);
+  steeringChecks(() => floor!);
+});
+
+describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.version ?? "skipped"})`, () => {
+  it("answers a plain prompt", () => plainReply(latest!), timeout);
+  steeringChecks(() => latest!);
+});

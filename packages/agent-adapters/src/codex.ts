@@ -1,22 +1,98 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import type {
   AgentAdapter,
   AgentEvent,
   AgentConfig,
+  AgentInputAnswers,
   AgentModel,
+  AgentPermissionMode,
   AgentPrompt,
+  AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
+  ApprovalRequest,
+  ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { planItemStatus } from "@multicode/protocol";
+import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
+import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
+import { compactPreview, mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+// The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
+// these imports must stay `import type` so no bundle ever includes them.
+import type {
+  CommandExecutionRequestApprovalResponse,
+  FileChangeRequestApprovalResponse,
+  InitializeParams,
+  PermissionsRequestApprovalResponse,
+  ServerNotification,
+  ServerRequest,
+  ThreadCompactStartParams,
+  ThreadResumeParams,
+  ThreadStartParams,
+  TurnInterruptParams,
+  TurnStartParams,
+  TurnSteerParams,
+} from "./generated/codex/index.js";
+import type { InitializeCapabilities } from "./generated/codex/InitializeCapabilities.js";
+import type { ReasoningEffort } from "./generated/codex/ReasoningEffort.js";
+import type { GrantedPermissionProfile } from "./generated/codex/v2/GrantedPermissionProfile.js";
+import type { DynamicToolCallOutputContentItem } from "./generated/codex/v2/DynamicToolCallOutputContentItem.js";
+import type { FileUpdateChange } from "./generated/codex/v2/FileUpdateChange.js";
+import type { McpToolCallError } from "./generated/codex/v2/McpToolCallError.js";
+import type { McpToolCallResult } from "./generated/codex/v2/McpToolCallResult.js";
+import type { PatchChangeKind } from "./generated/codex/v2/PatchChangeKind.js";
+import type { SandboxPolicy } from "./generated/codex/v2/SandboxPolicy.js";
+import type { ThreadItem } from "./generated/codex/v2/ThreadItem.js";
+import type { ThreadTokenUsage } from "./generated/codex/v2/ThreadTokenUsage.js";
+import type { ToolRequestUserInputParams } from "./generated/codex/v2/ToolRequestUserInputParams.js";
+import type { ToolRequestUserInputQuestion } from "./generated/codex/v2/ToolRequestUserInputQuestion.js";
+import type { ToolRequestUserInputResponse } from "./generated/codex/v2/ToolRequestUserInputResponse.js";
+import type { TokenUsageBreakdown } from "./generated/codex/v2/TokenUsageBreakdown.js";
+import type { Turn } from "./generated/codex/v2/Turn.js";
+import type { TurnPlanStep } from "./generated/codex/v2/TurnPlanStep.js";
+import type { UserInput } from "./generated/codex/v2/UserInput.js";
+import type { WebSearchAction } from "./generated/codex/v2/WebSearchAction.js";
 
 type JsonObject = Record<string, unknown>;
 
-interface JsonRpcMessage extends JsonObject {
+/**
+ * A Codex payload as it may arrive: the schema's keys, so a renamed key fails
+ * to compile, but every value unknown, so reads still go through string() and
+ * object(). Older binaries in the supported range send older shapes.
+ */
+type Loose<T> = { [K in keyof T]?: unknown };
+
+function loose<T>(value: unknown): Loose<T> | undefined {
+  return object(value) as Loose<T> | undefined;
+}
+
+/** The params Codex sends with notification `M`. */
+type NotificationParams<M extends ServerNotification["method"]> = Extract<ServerNotification, { method: M }>["params"];
+
+/** One kind of item in item/started and item/completed. */
+type ItemOf<T extends ThreadItem["type"]> = Extract<ThreadItem, { type: T }>;
+
+/**
+ * Fields ts-rs marks required that Codex fills in when absent (`default` in
+ * `codex app-server generate-json-schema`). MultiCode has always omitted them.
+ */
+type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+/** `text_elements` defaults to []. */
+type CodexTextInput = Defaulted<Extract<UserInput, { type: "text" }>, "text_elements">;
+/** `requestAttestation` defaults to false. */
+type CodexInitializeParams = Omit<InitializeParams, "capabilities"> & { capabilities: Defaulted<InitializeCapabilities, "requestAttestation"> | null };
+type CodexTurnStartParams = Omit<TurnStartParams, "input"> & { input: CodexTextInput[] };
+type CodexTurnSteerParams = Omit<TurnSteerParams, "input"> & { input: CodexTextInput[] };
+/** `scope` defaults to "turn". */
+type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChangeRequestApprovalResponse | Defaulted<PermissionsRequestApprovalResponse, "scope">;
+
+export interface JsonRpcMessage extends JsonObject {
   id?: string | number;
   method?: string;
   params?: JsonObject;
@@ -27,6 +103,18 @@ interface JsonRpcMessage extends JsonObject {
 interface PendingRequest {
   resolve: (result: JsonObject) => void;
   reject: (error: Error) => void;
+}
+
+interface PendingApproval {
+  kind: string;
+  params: JsonObject;
+}
+
+/** A Codex question the room has yet to answer, under the request id Codex is waiting on. */
+interface PendingInput {
+  rpcId: string | number;
+  turnId: string | undefined;
+  questions: AgentQuestion[];
 }
 
 class AsyncEventQueue<T> implements AsyncIterable<T> {
@@ -73,22 +161,24 @@ function string(value: unknown): string | undefined {
  * history is not charged to whoever prompted first.
  */
 export function codexTokenUsage(params: Record<string, unknown> | undefined, totals: Map<string, number>): Extract<AgentEvent, { type: "turn.usage" }> | undefined {
-  const threadId = string(params?.threadId);
-  const usage = object(params?.tokenUsage);
-  const total = numberOrNull(object(usage?.total)?.totalTokens);
-  const last = numberOrNull(object(usage?.last)?.totalTokens) ?? 0;
+  const p = params as Loose<NotificationParams<"thread/tokenUsage/updated">> | undefined;
+  const threadId = string(p?.threadId);
+  const usage = loose<ThreadTokenUsage>(p?.tokenUsage);
+  const total = numberOrNull(loose<TokenUsageBreakdown>(usage?.total)?.totalTokens);
+  const last = numberOrNull(loose<TokenUsageBreakdown>(usage?.last)?.totalTokens) ?? 0;
   if (!threadId || total === null) return undefined;
   const previous = totals.get(threadId) ?? total - last;
   totals.set(threadId, total);
   const tokens = Math.max(0, total - previous);
-  return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(params?.turnId) ?? "", tokens } : undefined;
+  return tokens > 0 ? { type: "turn.usage", threadId, turnId: string(p?.turnId) ?? "", tokens } : undefined;
 }
 
 /** `tokenUsage.last` is the latest model call, so its total is what the context holds now. */
 export function codexContextUsage(params: Record<string, unknown> | undefined): Extract<AgentEvent, { type: "context.usage" }> | undefined {
-  const threadId = string(params?.threadId);
-  const usage = object(params?.tokenUsage);
-  const usedTokens = numberOrNull(object(usage?.last)?.totalTokens);
+  const p = params as Loose<NotificationParams<"thread/tokenUsage/updated">> | undefined;
+  const threadId = string(p?.threadId);
+  const usage = loose<ThreadTokenUsage>(p?.tokenUsage);
+  const usedTokens = numberOrNull(loose<TokenUsageBreakdown>(usage?.last)?.totalTokens);
   const windowTokens = numberOrNull(usage?.modelContextWindow);
   if (!threadId || usedTokens === null || !windowTokens || windowTokens <= 0) return undefined;
   return { type: "context.usage", threadId, usedTokens, windowTokens };
@@ -128,8 +218,9 @@ export function codexModels(result: JsonObject): AgentModel[] {
   });
 }
 
-async function cachedCodexModels(): Promise<AgentModel[]> {
-  const codexDirectory = process.env.CODEX_HOME?.trim() || path.join(homedir(), ".codex");
+/** The model catalog Codex cached, read from the adapter's own environment so tests never see the developer's. */
+async function cachedCodexModels(environment: NodeJS.ProcessEnv | undefined): Promise<AgentModel[]> {
+  const codexDirectory = environment?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || path.join(environment?.HOME ?? homedir(), ".codex");
   try {
     const cache = object(JSON.parse(await readFile(path.join(codexDirectory, "models_cache.json"), "utf8")));
     return cache ? codexModels(cache) : [];
@@ -138,201 +229,1135 @@ async function cachedCodexModels(): Promise<AgentModel[]> {
   }
 }
 
-export function normalizeCodexMessage(message: JsonRpcMessage): AgentEvent | undefined {
-  const params = object(message.params);
+/**
+ * How the adapter answers each server request Codex can send. Exhaustive, so
+ * a method added by a regeneration fails to compile until it has a route: an
+ * unanswered request blocks Codex's turn.
+ * - approval: routed to the room as approval.requested.
+ * - input: routed to the room as input.requested; secret questions are declined.
+ * - decline: answered with a refusal Codex accepts.
+ * - unsupported: answered with -32601 and broadcast as agent.error.
+ */
+export const serverRequestRoute = {
+  "item/commandExecution/requestApproval": "approval",
+  "item/fileChange/requestApproval": "approval",
+  "item/permissions/requestApproval": "approval",
+  "mcpServer/elicitation/request": "decline",
+  "item/tool/requestUserInput": "input",
+  "item/tool/call": "unsupported",
+  "account/chatgptAuthTokens/refresh": "unsupported",
+  "attestation/generate": "unsupported",
+  "currentTime/read": "unsupported",
+  // Deprecated v1 approvals; Codex sends the v2 item/*/requestApproval forms to v2 clients.
+  "applyPatchApproval": "unsupported",
+  "execCommandApproval": "unsupported",
+} as const satisfies Record<ServerRequest["method"], "approval" | "input" | "decline" | "unsupported">;
 
-  if (message.method === "item/reasoning/summaryTextDelta" && params) {
+export type ServerRequestRoute = (typeof serverRequestRoute)[keyof typeof serverRequestRoute];
+
+/** The route for a server request, including methods newer than the vendored schema. */
+export function serverRequestRouteFor(method: string): ServerRequestRoute {
+  if (Object.hasOwn(serverRequestRoute, method)) return serverRequestRoute[method as keyof typeof serverRequestRoute];
+  // A newer Codex's approval is still recognised by name and goes to the room; anything else is refused.
+  return method.endsWith("/requestApproval") ? "approval" : "unsupported";
+}
+
+/**
+ * The notifications the adapter acts on (normalizeCodexMessage and handleLine).
+ * Not exhaustive: Codex adds notifications often and ignoring one is safe.
+ * The check catches a renamed or misspelled method.
+ */
+export const handledNotifications = [
+  "item/reasoning/summaryTextDelta",
+  "item/agentMessage/delta",
+  "item/plan/delta",
+  "item/fileChange/patchUpdated",
+  "item/mcpToolCall/progress",
+  "turn/started",
+  "turn/completed",
+  "turn/plan/updated",
+  "item/commandExecution/outputDelta",
+  "item/started",
+  "item/completed",
+  "thread/tokenUsage/updated",
+  "serverRequest/resolved",
+  "error",
+  "warning",
+  "guardianWarning",
+  "model/rerouted",
+  "configWarning",
+  "deprecationNotice",
+] as const satisfies readonly ServerNotification["method"][];
+
+/** One file in a Codex patch. */
+export interface CodexFileChange {
+  path: string;
+  kind: "add" | "delete" | "update";
+  movePath?: string;
+  /** The change itself, for the approval; steps never carry it. */
+  diff?: string;
+}
+
+/**
+ * What normalizeCodexMessage remembers between messages: each patch's files,
+ * for its steps and for the approval Codex asks for it, which names no file.
+ */
+export interface CodexNormalizationState {
+  /** Each file-change item's latest files, least recently updated first. */
+  fileChanges: Map<string, CodexFileChange[]>;
+  /** The step ids each file-change item has started. */
+  startedFileSteps: Map<string, Set<string>>;
+  /** The workspace, so steps show workspace-relative paths. */
+  cwd?: string;
+  /** The kind of the transient status on the room's working line, cleared when Codex next makes progress. */
+  statusShown?: string | undefined;
+  /** Turns whose failure an `error` notification already reported, so turn/completed does not report it again. */
+  erroredTurns?: Set<string>;
+}
+
+export function createCodexNormalizationState(cwd?: string): CodexNormalizationState {
+  return { fileChanges: new Map(), startedFileSteps: new Map(), ...(cwd ? { cwd } : {}) };
+}
+
+/** File-change items remembered at once (they carry diffs); older ones are forgotten first, and all at turn/completed. */
+const rememberedFileChanges = 64;
+/** Above this many files a patch shows as one step, so it cannot flood the timeline. */
+const maxFileSteps = 10;
+const fileStepNames = { add: "Write file", delete: "Delete file", update: "Edit file" } as const;
+
+/** A patch's files from FileUpdateChange[]; `kind` is `{type, move_path}`. */
+function parseChanges(raw: unknown): CodexFileChange[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((entry) => {
+    const change = loose<FileUpdateChange>(entry);
+    const filePath = string(change?.path);
+    if (!filePath) return [];
+    const kind = object(change?.kind) as Loose<Extract<PatchChangeKind, { type: "update" }>> | undefined;
+    const type = string(kind?.type) ?? string(change?.kind);
+    const movePath = string(kind?.move_path), diff = string(change?.diff);
+    return [{ path: filePath, kind: type === "add" || type === "delete" ? type : "update", ...(movePath ? { movePath } : {}), ...(diff !== undefined ? { diff } : {}) }];
+  });
+}
+
+/** A path as the room sees it: relative to the workspace when it is inside it. */
+function shownPath(filePath: string, cwd: string | undefined): string {
+  if (!cwd || !path.isAbsolute(filePath)) return filePath;
+  const relative = path.relative(cwd, filePath);
+  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
+}
+
+function fileChangeSummary(change: CodexFileChange, cwd: string | undefined): string {
+  const move = change.movePath ? ` → ${shownPath(change.movePath, cwd)}` : "";
+  return `${fileStepNames[change.kind]}: ${shownPath(change.path, cwd)}${move}`;
+}
+
+interface FileStep { itemId: string; displayName: string; summary: string; preview: JsonObject }
+
+/** A patch's steps: one per file, or a single `${id}:all` step above maxFileSteps files. Previews carry no diff; the turn diff has the content. */
+function fileSteps(id: string, changes: CodexFileChange[], cwd: string | undefined): FileStep[] {
+  if (changes.length > maxFileSteps) {
+    const names = changes.slice(0, 3).map((change) => shownPath(change.path, cwd)).join(", ");
+    return [{ itemId: `${id}:all`, displayName: "Edit files", summary: `Edit ${changes.length} files: ${names}…`, preview: { files: changes.length } }];
+  }
+  return changes.map((change, index) => ({
+    itemId: `${id}:${index}`,
+    displayName: fileStepNames[change.kind],
+    summary: fileChangeSummary(change, cwd),
+    preview: { path: change.path, kind: change.kind, ...(change.movePath ? { movePath: change.movePath } : {}) },
+  }));
+}
+
+function recordFileChanges(state: CodexNormalizationState, id: string, changes: CodexFileChange[]): void {
+  state.fileChanges.delete(id);
+  state.fileChanges.set(id, changes);
+  for (const oldest of state.fileChanges.keys()) {
+    if (state.fileChanges.size <= rememberedFileChanges) break;
+    state.fileChanges.delete(oldest);
+    state.startedFileSteps.delete(oldest);
+  }
+}
+
+/** tool.started for each of the patch's steps not started yet. */
+function startFileSteps(state: CodexNormalizationState, base: { threadId: string; turnId: string }, id: string): AgentEvent[] {
+  const started = state.startedFileSteps.get(id) ?? new Set<string>();
+  state.startedFileSteps.set(id, started);
+  return fileSteps(id, state.fileChanges.get(id) ?? [], state.cwd).flatMap((step): AgentEvent[] => {
+    if (started.has(step.itemId)) return [];
+    started.add(step.itemId);
+    return [{ type: "tool.started", ...base, itemId: step.itemId, toolName: "apply_patch", displayName: step.displayName, summary: step.summary, preview: step.preview }];
+  });
+}
+
+/** Missing starts, then tool.completed for every step the patch started. */
+function completeFileSteps(state: CodexNormalizationState, base: { threadId: string; turnId: string }, id: string, status: string | undefined): AgentEvent[] {
+  const events = startFileSteps(state, base, id);
+  const names = new Map(fileSteps(id, state.fileChanges.get(id) ?? [], state.cwd).map((step) => [step.itemId, step.displayName]));
+  const outcome = status === "failed" || status === "declined" ? "failed" : "completed";
+  for (const stepId of state.startedFileSteps.get(id) ?? []) {
+    events.push({
+      type: "tool.completed",
+      ...base,
+      itemId: stepId,
+      toolName: "apply_patch",
+      displayName: names.get(stepId) ?? (stepId.endsWith(":all") ? "Edit files" : "Edit file"),
+      status: outcome,
+      ...(status === "declined" ? { output: "Declined" } : {}),
+    });
+  }
+  return events;
+}
+
+/** What a file-change approval adds to Codex's params, which name no file, so the room sees what it approves. */
+function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | undefined): JsonObject {
+  const summaries = changes.map((change) => fileChangeSummary(change, cwd));
+  return {
+    title: "Allow Codex to change files?",
+    summary: summaries.slice(0, 5).join("; ") + (summaries.length > 5 ? "; …" : ""),
+    paths: changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]),
+  };
+}
+
+/** One line per extra permission a permissions request asks for. */
+function permissionLines(permissions: JsonObject | undefined): string[] {
+  const lines: string[] = [];
+  if (object(permissions?.network)?.enabled === true) lines.push("Network access");
+  const fileSystem = object(permissions?.fileSystem);
+  for (const access of ["read", "write"] as const) {
+    for (const entry of Array.isArray(fileSystem?.[access]) ? fileSystem[access] : []) if (string(entry)) lines.push(`${access === "read" ? "Read" : "Write"}: ${string(entry)}`);
+  }
+  for (const raw of Array.isArray(fileSystem?.entries) ? fileSystem.entries : []) {
+    const entry = object(raw), where = object(entry?.path);
+    const target = string(where?.path) ?? string(where?.pattern) ?? string(object(where?.value)?.kind) ?? JSON.stringify(where?.value ?? where ?? null);
+    lines.push(`${string(entry?.access) ?? "access"}: ${target}`);
+  }
+  return lines;
+}
+
+/**
+ * The typed request a Codex approval shows the room (see ApprovalRequest), from its params and the patch cache. Pure;
+ * undefined for an approval method this version does not know, which clients show from `details`.
+ */
+export function codexApprovalRequest(method: string, params: JsonObject, fileChanges: Map<string, CodexFileChange[]>, cwd?: string): ApprovalRequest | undefined {
+  const reason = string(params.reason)?.trim() || undefined, at = string(params.cwd);
+  if (method === "item/commandExecution/requestApproval" satisfies ServerRequest["method"]) {
+    const network = object(params.networkApprovalContext);
+    const command = Array.isArray(params.command) ? shellCommand(params.command) : string(params.command);
+    const title = params.kind === "writeStdin" ? "Send input to a running command" : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
+    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}) };
+  }
+  if (method === "item/fileChange/requestApproval" satisfies ServerRequest["method"]) {
+    const changes = fileChanges.get(string(params.itemId) ?? "");
+    const grantRoot = string(params.grantRoot);
+    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined].filter(Boolean).join("\n");
     return {
-      type: "agent.reasoning.delta",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
+      kind: "file-change", title: changes?.length ? "Allow Codex to change files?" : "Codex wants to change files",
+      files: (changes ?? []).map((change) => ({ path: shownPath(change.path, cwd), change: "patch", operation: change.kind, diff: change.diff ?? "", ...(change.movePath ? { movePath: shownPath(change.movePath, cwd) } : {}) })),
+      ...(why ? { reason: why } : {}),
     };
   }
-
-  if (message.method === "item/agentMessage/delta" && params) {
-    return {
-      type: "agent.message.delta",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
-    };
+  if (method === "item/permissions/requestApproval" satisfies ServerRequest["method"]) {
+    return { kind: "permissions", title: "Allow Codex more access?", permissions: permissionLines(object(params.permissions)), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}) };
   }
-
-  if (message.method === "turn/started" && params) {
-    const turn = object(params.turn);
-    return {
-      type: "turn.started",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(turn?.id) ?? "",
-    };
-  }
-
-  if (message.method === "turn/completed" && params) {
-    const turn = object(params.turn);
-    const status = string(turn?.status);
-    return {
-      type: "turn.completed",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(turn?.id) ?? "",
-      ...(status ? { status } : {}),
-    };
-  }
-
-  if (message.method === "turn/plan/updated" && params) {
-    const steps = Array.isArray(params.plan) ? params.plan : [];
-    const items = steps.flatMap((raw) => {
-      const step = object(raw);
-      const label = string(step?.step)?.trim();
-      return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
-    }).slice(0, 50);
-    const explanation = string(params.explanation)?.trim();
-    return {
-      type: "plan.updated",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      items,
-      ...(explanation ? { explanation } : {}),
-    };
-  }
-
-  if (message.method === "item/commandExecution/outputDelta" && params) {
-    return {
-      type: "command.output",
-      threadId: string(params.threadId) ?? "",
-      turnId: string(params.turnId) ?? "",
-      itemId: string(params.itemId) ?? "",
-      text: string(params.delta) ?? "",
-    };
-  }
-
-  if ((message.method === "item/started" || message.method === "item/completed") && params) {
-    const item = object(params.item);
-    if (item?.type === "agentMessage") {
-      if (message.method === "item/completed") {
-        return {
-          type: "agent.message.completed",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
-          text: string(item.text) ?? "",
-        };
-      }
-      return undefined;
-    }
-
-    if (item?.type === "reasoning") {
-      if (message.method === "item/completed") {
-        const summary = Array.isArray(item.summary)
-          ? item.summary.filter((part): part is string => typeof part === "string").join("\n")
-          : "";
-        return {
-          type: "agent.reasoning.completed",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
-          text: summary,
-        };
-      }
-      return undefined;
-    }
-
-    if (item?.type === "contextCompaction") {
-      const base = { threadId: string(params.threadId) ?? "", turnId: string(params.turnId) ?? "", itemId: string(item.id) ?? "", toolName: "compact", displayName: "Compact" };
-      return message.method === "item/started"
-        ? { type: "tool.started", ...base, summary: "Summarizing the conversation to free context" }
-        : { type: "tool.completed", ...base, status: "completed" };
-    }
-
-    if (item?.type === "commandExecution") {
-      if (message.method === "item/started") {
-        const cwd = string(item.cwd);
-        return {
-          type: "command.started",
-          threadId: string(params.threadId) ?? "",
-          turnId: string(params.turnId) ?? "",
-          itemId: string(item.id) ?? "",
-          command: string(item.command) ?? "",
-          ...(cwd ? { cwd } : {}),
-        };
-      }
-      const output = string(item.aggregatedOutput);
-      return {
-        type: "command.exited",
-        threadId: string(params.threadId) ?? "",
-        turnId: string(params.turnId) ?? "",
-        itemId: string(item.id) ?? "",
-        exitCode: numberOrNull(item.exitCode),
-        ...(output ? { output } : {}),
-      };
-    }
-  }
-
-  if (message.method?.endsWith("/requestApproval") && message.id !== undefined && params) {
-    return {
-      type: "approval.requested",
-      requestId: message.id,
-      approvalKind: message.method,
-      details: params,
-    };
-  }
-
   return undefined;
 }
 
+function durationField(value: unknown): { durationMs?: number } {
+  return typeof value === "number" ? { durationMs: value } : {};
+}
+
+/** The text parts of a tool result, capped. */
+function textParts(parts: unknown, type: string): string {
+  const texts = (Array.isArray(parts) ? parts : []).flatMap((part) => {
+    const entry = object(part);
+    return entry?.type === type && typeof entry.text === "string" ? [entry.text] : [];
+  });
+  return safePreview(texts.join("\n"));
+}
+
+/** A tool step's started and completed events: MCP and dynamic tool calls share them. */
+function callEvents(
+  started: boolean,
+  step: { threadId: string; turnId: string; itemId: string; toolName: string; displayName: string },
+  input: unknown,
+  completion: { failed: boolean; output: string; durationMs?: number },
+): AgentEvent[] {
+  if (started) {
+    const args = compactPreview(input);
+    return [{ type: "tool.started", ...step, summary: args ? `${step.displayName}: ${args}` : step.displayName, ...(input !== undefined ? { preview: input } : {}) }];
+  }
+  return [{
+    type: "tool.completed",
+    ...step,
+    status: completion.failed ? "failed" : "completed",
+    ...(completion.durationMs !== undefined ? { durationMs: completion.durationMs } : {}),
+    ...(completion.output ? { output: completion.output } : {}),
+  }];
+}
+
+/**
+ * Codex messages as room events. Plural because one patch is several steps,
+ * and stateful because a patch's files arrive before the approval for it.
+ *
+ * Not shown, on purpose: subAgentActivity, collabAgentToolCall, hookPrompt,
+ * functionCallOutput, enteredReviewMode/exitedReviewMode, sleep,
+ * imageGeneration and userMessage items (the room already has the prompt),
+ * and the deprecated v1 applyPatchApproval and execCommandApproval requests
+ * (serverRequestRoute answers those). Unknown items produce nothing.
+ */
+export function normalizeCodexMessage(message: JsonRpcMessage, state: CodexNormalizationState = createCodexNormalizationState()): AgentEvent[] {
+  const events = normalizeCodexEvent(message, state);
+  const progress = message.method === "item/started" || message.method === "item/agentMessage/delta" || message.method === "item/reasoning/summaryTextDelta";
+  if (!progress || !state.statusShown) return events;
+  // Codex is moving again: the retry on the working line is over.
+  const p = object(message.params);
+  const clear = agentStatus(string(p?.threadId) ?? "", state.statusShown, "", { turnId: string(p?.turnId), transient: true });
+  state.statusShown = undefined;
+  return [clear, ...events];
+}
+
+/** Codex's errors, warnings and reroutes, as statuses (or, for a final error, agent.error). */
+function codexStatus(method: string, params: JsonObject, state: CodexNormalizationState): AgentEvent[] {
+  const threadId = string(params.threadId) ?? "";
+  if (method === "error") {
+    const p = params as Loose<NotificationParams<"error">>;
+    const turnId = string(p.turnId);
+    const message = string(object(p.error)?.message) ?? "Codex reported an error";
+    if (p.willRetry === true) {
+      state.statusShown = "retrying";
+      return [agentStatus(threadId, "retrying", `Codex error: ${message.slice(0, 300)}`, { turnId, transient: true })];
+    }
+    if (turnId) (state.erroredTurns ??= new Set()).add(turnId);
+    return [{ type: "agent.error", message }];
+  }
+  if (method === "warning" || method === "guardianWarning") {
+    const message = string(params.message);
+    return message ? [agentStatus(threadId, "warning", message, { tone: "warning" })] : [];
+  }
+  if (method === "model/rerouted") {
+    // Per turn: the thread's configured model is unchanged, so the room's config is too.
+    const p = params as Loose<NotificationParams<"model/rerouted">>;
+    const from = string(p.fromModel) ?? "the selected model";
+    const to = string(p.toModel) ?? "another model";
+    return [agentStatus(threadId, "model-rerouted", `Codex switched from ${from} to ${to}`, { turnId: string(p.turnId) })];
+  }
+  return [];
+}
+
+const codexStatusMethods = new Set<string>(["error", "warning", "guardianWarning", "model/rerouted"] satisfies (typeof handledNotifications)[number][]);
+
+function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationState): AgentEvent[] {
+  const params = object(message.params);
+  if (message.method && codexStatusMethods.has(message.method) && message.id === undefined && params) return codexStatus(message.method, params, state);
+
+  if ((message.method === "item/reasoning/summaryTextDelta" || message.method === "item/agentMessage/delta" || message.method === "item/plan/delta") && params) {
+    const p = params as Loose<NotificationParams<"item/reasoning/summaryTextDelta"> & NotificationParams<"item/agentMessage/delta"> & NotificationParams<"item/plan/delta">>;
+    return [{
+      type: message.method === "item/reasoning/summaryTextDelta" ? "agent.reasoning.delta" : "agent.message.delta",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      itemId: string(p.itemId) ?? "",
+      text: string(p.delta) ?? "",
+    }];
+  }
+
+  if (message.method === "turn/started" && params) {
+    const p = params as Loose<NotificationParams<"turn/started">>;
+    const turn = loose<Turn>(p.turn);
+    return [{
+      type: "turn.started",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(turn?.id) ?? "",
+    }];
+  }
+
+  if (message.method === "turn/completed" && params) {
+    const p = params as Loose<NotificationParams<"turn/completed">>;
+    const turn = loose<Turn>(p.turn);
+    const status = string(turn?.status);
+    const turnId = string(turn?.id) ?? "";
+    const reported = state.erroredTurns?.delete(turnId) === true;
+    const failure = status === "failed" && !reported ? string(object(turn?.error)?.message) : undefined;
+    if (state.statusShown) state.statusShown = undefined;
+    // Every patch of the turn has completed; its diffs are no longer needed.
+    state.fileChanges.clear(); state.startedFileSteps.clear();
+    return [
+      ...(failure ? [{ type: "agent.error" as const, message: failure }] : []),
+      { type: "turn.completed", threadId: string(p.threadId) ?? "", turnId, ...(status ? { status } : {}) },
+    ];
+  }
+
+  if (message.method === "turn/plan/updated" && params) {
+    const p = params as Loose<NotificationParams<"turn/plan/updated">>;
+    const steps = Array.isArray(p.plan) ? p.plan : [];
+    const items = steps.flatMap((raw) => {
+      const step = loose<TurnPlanStep>(raw);
+      const label = string(step?.step)?.trim();
+      return label ? [{ text: label, status: planItemStatus(step?.status) }] : [];
+    }).slice(0, 50);
+    const explanation = string(p.explanation)?.trim();
+    return [{
+      type: "plan.updated",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      items,
+      ...(explanation ? { explanation } : {}),
+    }];
+  }
+
+  if (message.method === "item/commandExecution/outputDelta" && params) {
+    const p = params as Loose<NotificationParams<"item/commandExecution/outputDelta">>;
+    return [{
+      type: "command.output",
+      threadId: string(p.threadId) ?? "",
+      turnId: string(p.turnId) ?? "",
+      itemId: string(p.itemId) ?? "",
+      text: string(p.delta) ?? "",
+    }];
+  }
+
+  if (message.method === "item/mcpToolCall/progress" && params) {
+    const p = params as Loose<NotificationParams<"item/mcpToolCall/progress">>;
+    const text = string(p.message);
+    return text ? [{ type: "tool.output", threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "", itemId: string(p.itemId) ?? "", text: `${text}\n` }] : [];
+  }
+
+  if (message.method === "item/fileChange/patchUpdated" && params) {
+    // The patch as Codex now has it: it can name files item/started did not.
+    const p = params as Loose<NotificationParams<"item/fileChange/patchUpdated">>;
+    const id = string(p.itemId);
+    if (!id) return [];
+    recordFileChanges(state, id, parseChanges(p.changes));
+    return startFileSteps(state, { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" }, id);
+  }
+
+  if ((message.method === "item/started" || message.method === "item/completed") && params) {
+    // item/started and item/completed carry the same keys apart from their timestamps.
+    const p = params as Loose<NotificationParams<"item/started"> & NotificationParams<"item/completed">>;
+    const base = { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" };
+    const started = message.method === "item/started";
+    const kind = loose<ThreadItem>(p.item)?.type;
+    const id = string(loose<ThreadItem>(p.item)?.id) ?? "";
+
+    if (kind === "agentMessage" || kind === "plan") {
+      if (started) return [];
+      const item = loose<ItemOf<"agentMessage"> | ItemOf<"plan">>(p.item);
+      return [{ type: "agent.message.completed", ...base, itemId: id, text: string(item?.text) ?? "" }];
+    }
+
+    if (kind === "reasoning") {
+      if (started) return [];
+      const item = loose<ItemOf<"reasoning">>(p.item);
+      const summary = Array.isArray(item?.summary)
+        ? item.summary.filter((part): part is string => typeof part === "string").join("\n")
+        : "";
+      return [{ type: "agent.reasoning.completed", ...base, itemId: id, text: summary }];
+    }
+
+    if (kind === "contextCompaction") {
+      const step = { ...base, itemId: id, toolName: "compact", displayName: "Compact" };
+      return [started
+        ? { type: "tool.started", ...step, summary: "Summarizing the conversation to free context" }
+        : { type: "tool.completed", ...step, status: "completed" }];
+    }
+
+    if (kind === "commandExecution") {
+      const item = loose<ItemOf<"commandExecution">>(p.item);
+      if (started) {
+        const cwd = string(item?.cwd);
+        return [{ type: "command.started", ...base, itemId: id, command: string(item?.command) ?? "", ...(cwd ? { cwd } : {}) }];
+      }
+      const output = string(item?.aggregatedOutput);
+      return [{ type: "command.exited", ...base, itemId: id, exitCode: numberOrNull(item?.exitCode), ...(output ? { output } : {}) }];
+    }
+
+    if (kind === "fileChange") {
+      if (!id) return [];
+      const item = loose<ItemOf<"fileChange">>(p.item);
+      const changes = parseChanges(item?.changes);
+      // A completed item lists the patch as applied; an empty list keeps what was seen before.
+      if (started || changes.length || !state.fileChanges.has(id)) recordFileChanges(state, id, changes);
+      return started ? startFileSteps(state, base, id) : completeFileSteps(state, base, id, string(item?.status));
+    }
+
+    if (kind === "mcpToolCall") {
+      const item = loose<ItemOf<"mcpToolCall">>(p.item);
+      const server = string(item?.server) ?? "mcp";
+      const tool = string(item?.tool) ?? "tool";
+      const error = string(loose<McpToolCallError>(item?.error)?.message);
+      return callEvents(started, { ...base, itemId: id, toolName: `mcp__${server}__${tool}`, displayName: mcpDisplayName(server, tool) }, item?.arguments, {
+        failed: item?.status === "failed" || object(item?.error) !== undefined,
+        output: textParts(loose<McpToolCallResult>(item?.result)?.content, "text") || (error ? safePreview(error) : ""),
+        ...durationField(item?.durationMs),
+      });
+    }
+
+    if (kind === "dynamicToolCall") {
+      const item = loose<ItemOf<"dynamicToolCall">>(p.item);
+      const namespace = string(item?.namespace);
+      const tool = string(item?.tool) ?? "tool";
+      return callEvents(started, { ...base, itemId: id, toolName: namespace ? `${namespace}__${tool}` : tool, displayName: mcpDisplayName(namespace ?? "tool", tool) }, item?.arguments, {
+        failed: item?.status === "failed" || item?.success === false,
+        output: textParts(item?.contentItems, "inputText" satisfies DynamicToolCallOutputContentItem["type"]),
+        ...durationField(item?.durationMs),
+      });
+    }
+
+    if (kind === "webSearch") {
+      const item = loose<ItemOf<"webSearch">>(p.item);
+      const action = object(item?.action) as Loose<Omit<Extract<WebSearchAction, { type: "search" }>, "type"> & Omit<Extract<WebSearchAction, { type: "findInPage" }>, "type">> | undefined;
+      const queries = Array.isArray(action?.queries) ? action.queries : [];
+      const target = [item?.query, action?.query, queries.find((query) => string(query)?.trim()), action?.url, action?.pattern]
+        .map((value) => string(value)?.trim()).find(Boolean) ?? "";
+      const step = { ...base, itemId: id, toolName: "web_search", displayName: "Web search" };
+      // Codex often fills in the query only on completion, so the step's output names it.
+      return [started
+        ? { type: "tool.started", ...step, summary: target ? `Web search: ${target}` : "Web search" }
+        : { type: "tool.completed", ...step, status: "completed", ...(target ? { output: target } : {}) }];
+    }
+
+    if (kind === "imageView") {
+      const item = loose<ItemOf<"imageView">>(p.item);
+      const imagePath = string(item?.path) ?? "";
+      const step = { ...base, itemId: id, toolName: "view_image", displayName: "View image" };
+      return [started
+        ? { type: "tool.started", ...step, summary: imagePath ? `View image: ${shownPath(imagePath, state.cwd)}` : "View image", ...(imagePath ? { preview: { path: imagePath } } : {}) }
+        : { type: "tool.completed", ...step, status: "completed" }];
+    }
+    return [];
+  }
+
+  const request = message.method;
+  if (request && message.id !== undefined && params && serverRequestRouteFor(request) === "approval") {
+    // Codex names no file in a file-change approval; the files come from the item it belongs to.
+    // The raw params stay for older parsers. An unknown item adds nothing.
+    const changes = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"] ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    const typed = codexApprovalRequest(request, params, state.fileChanges, state.cwd);
+    return [{
+      type: "approval.requested",
+      requestId: message.id,
+      approvalKind: request,
+      details: changes?.length ? { ...params, ...fileChangeApprovalDetails(changes, state.cwd) } : params,
+      ...(typed ? { request: typed } : {}),
+    }];
+  }
+
+  return [];
+}
+
+/** The modes Codex takes, its default first. */
+export const codexPermissionModes: readonly AgentPermissionMode[] = ["sandboxed", "ask", "auto-edit", "plan"];
+
+/**
+ * Codex's default mode: the policy Codex rooms have always had, so rooms
+ * saved before Codex had modes behave as they did. The CLI's defaultAgentMode
+ * and the extension's multicode.codexMode default are kept equal to it by tests.
+ */
+export const defaultCodexPermissionMode: AgentPermissionMode = "sandboxed";
+
+/**
+ * Prompts come from every room participant, not only the host, so the thread
+ * never inherits the host's own approval or sandbox settings. `sandboxed`
+ * keeps `on-request`: Codex works in the workspace sandbox without asking and
+ * asks the room before stepping outside it. The other modes use `untrusted`,
+ * where only Codex's known-safe read-only commands (ls, cat, git status…) run
+ * without asking; the adapter then accepts or declines per mode.
+ */
+function codexApprovalPolicy(mode: AgentPermissionMode): "on-request" | "untrusted" {
+  return mode === "sandboxed" ? "on-request" : "untrusted";
+}
+
+/** The workspace sandbox an older Codex leaves out of its thread response. */
+const defaultWorkspaceSandbox: SandboxPolicy = { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+const readOnlySandbox: SandboxPolicy = { type: "readOnly", networkAccess: false };
+
+/** What the turn policy for a mode depends on besides the mode. */
+export interface CodexPolicyContext {
+  /** Threads run under MultiCode's permission profile, which replaces the sandbox setting. */
+  profileActive: boolean;
+  /** The workspace sandbox the thread reported (without the profile). */
+  workspaceSandbox: SandboxPolicy;
+  /** Codex lists a `plan` collaboration mode (collaborationMode/list). */
+  supportsPlanMode: boolean;
+  /** The model and effort a collaboration mode must name; without a model none is sent. */
+  model?: string | undefined;
+  effort?: string | undefined;
+}
+
+/** The policy Codex holds for a thread, as the adapter tracks it; `key` compares policies. */
+interface CodexAdapterPolicyState { key: string; approval: "on-request" | "untrusted"; collaboration: string | undefined }
+
+export type CodexTurnPolicy = Pick<TurnStartParams, "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions" | "collaborationMode">;
+
+/**
+ * The turn/start policy for a mode; Codex keeps each field for later turns.
+ * Plan runs read-only, except under the profile, whose kernel read denies
+ * matter more; either way the adapter declines every change and command
+ * that asks. `developer_instructions: null` asks Codex for its built-in
+ * instructions.
+ */
+export function codexTurnPolicy(mode: AgentPermissionMode, context: CodexPolicyContext): CodexTurnPolicy {
+  const plan = mode === "plan";
+  return {
+    approvalPolicy: codexApprovalPolicy(mode),
+    approvalsReviewer: "user",
+    ...(context.profileActive ? { permissions: codexRoomProfileId } : { sandboxPolicy: plan ? readOnlySandbox : context.workspaceSandbox }),
+    ...(context.supportsPlanMode && context.model
+      ? { collaborationMode: { mode: plan ? "plan" : "default", settings: { model: context.model, reasoning_effort: context.effort ?? null, developer_instructions: null } } }
+      : {}),
+  };
+}
+
+/**
+ * Why a thread's effective policy can't carry the room's mode, from Codex's
+ * thread/start or thread/resume response; undefined when it can. A thread
+ * under MultiCode's profile reports the profile's legacy translation as its
+ * sandbox, so only the approval policy is checked there.
+ */
+export function refusedThreadPolicy(result: Record<string, unknown>, requested: "on-request" | "untrusted", profileApplied: boolean): string | undefined {
+  const sandbox = string(object(result.sandbox)?.type);
+  if (!profileApplied && (sandbox === "dangerFullAccess" || sandbox === "externalSandbox")) {
+    return `Codex's own configuration runs this conversation with sandbox ${sandbox}, so anyone who can prompt the room could run any command on this computer. Remove the sandbox_mode setting (or the managed requirement) that sets it from Codex's config, then start the room again`;
+  }
+  const approval = result.approvalPolicy;
+  if (approval !== undefined && approval !== null && approval !== requested) {
+    return `Codex's own configuration (config.toml or a managed requirements file) sets approval policy ${JSON.stringify(approval)} instead of "${requested}", so MultiCode can't keep the room's approval mode. Remove that approval_policy override, then start the room again`;
+  }
+  return undefined;
+}
+
+/** collaborationMode/list, which the vendored schema leaves out (EXPERIMENTAL). */
+interface CollaborationModeListParams { cursor?: string | null }
+
+/** What the room is told when plan mode turns a change away. */
+const planDeclinedNotice = "Plan mode is read-only; Codex was not allowed to change files or run commands";
+
+/** The pending-approval kind of a plan the room approves before Codex implements it; Codex itself is never asked. */
+const codexPlanKind = "codex.plan";
+
+/** What Codex is told once the room approves its plan. */
+const implementPlanText = "Implement the plan.";
+
+type TurnCompleted = Extract<AgentEvent, { type: "turn.completed" }>;
+
+/** A room turn held open for a plan approval: the request, and the turn.completed the room turn ends with. */
+interface HeldTurn { requestId: string; completion: TurnCompleted }
+
+/** A held turn's continuation until Codex answers its turn/start: `interrupt` once a stop came meanwhile, `released` once the room turn ended. */
+interface Continuation { held: HeldTurn; interrupt?: boolean; released?: boolean }
+
+/**
+ * The approval for a plan Codex finished in plan mode. The same details as
+ * Claude's ExitPlanMode, which every client already shows as a plan approval.
+ */
+function codexPlanApproval(requestId: string, plan: string): Extract<AgentEvent, { type: "approval.requested" }> {
+  return {
+    type: "approval.requested",
+    requestId,
+    approvalKind: codexPlanKind,
+    details: { toolName: "ExitPlanMode", displayName: "Plan approval", title: "Approve this plan?", input: { plan }, summary: "Plan approval" },
+    request: { kind: "plan", title: "Approve this plan?", toolName: "ExitPlanMode", plan, options: planApprovalOptions() },
+  };
+}
+
+/**
+ * `permissionProfile/list` and `command/exec`, which the vendored schema
+ * leaves out because no vendored server type refers to them. Keys as in
+ * codex-cli 0.157's PermissionProfileListParams and CommandExecParams.
+ */
+interface PermissionProfileListParams { cwd?: string | null; cursor?: string | null; limit?: number | null }
+interface CommandExecParams { command: string[]; cwd?: string | null; timeoutMs?: number | null; permissionProfile?: string | null }
+
+/** What a Codex that rejects a `-c` override prints before exiting. */
+const configErrorPattern = /invalid type|unknown (field|variant)|missing field|invalid value|error loading config|failed to (load|parse) config|`permissions`|default_permissions|permission profile/i;
+
+/** A Codex that exited before answering initialize; start() may retry it without the profile. */
+class CodexEarlyExit extends Error {}
+
+/** Why Codex runs without the full MultiCode profile. */
+export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "thread-mismatch" | "self-test";
+
+/**
+ * How much of MultiCode's policy Codex enforces in this process. Host-local:
+ * the room sees only `enforcement`, through the policy statement.
+ */
+export interface CodexSandboxStatus {
+  /** `full` once the MultiCode profile is active on the thread and passed its self-test. */
+  enforcement: "full" | "partial";
+  cause?: CodexSandboxCause;
+  /** Why enforcement is partial. */
+  reason?: string;
+  /** Gaps that do not make enforcement partial, such as a workspace scan that stopped early. */
+  warnings: string[];
+}
+
+const sandboxReasons: Record<CodexSandboxCause, string> = {
+  "not-configured": "MultiCode's permission profile is not configured for this Codex adapter",
+  unsupported: "This Codex has no permission profiles, so its commands can read MultiCode's room secrets and the host's credentials. Update Codex to restore the read sandbox",
+  rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Update Codex to restore the read sandbox",
+  "thread-mismatch": "Codex did not apply MultiCode's permission profile to the conversation and runs with its older sandbox, so its commands can read MultiCode's room secrets",
+  "self-test": "Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system",
+};
+
+const scanTruncatedWarning = "The workspace has too many files to check them all, so some credential-like files may not be protected from Codex's commands";
+
+/**
+ * Codex's questions as the room asks them: at most 10, each with a short
+ * header and at most 20 options. Questions without an id or text are dropped.
+ */
+function codexQuestions(raw: Array<Loose<ToolRequestUserInputQuestion>>): AgentQuestion[] {
+  const questions: AgentQuestion[] = [];
+  for (const question of raw) {
+    const id = string(question.id);
+    const text = string(question.question)?.trim();
+    if (!id || !text) continue;
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((value) => {
+      const option = object(value);
+      const label = string(option?.label);
+      return label ? [{ label, description: string(option?.description) ?? "" }] : [];
+    }).slice(0, 20);
+    questions.push({
+      id,
+      header: (string(question.header) ?? "").slice(0, 12) || `Question ${questions.length + 1}`,
+      question: text,
+      options,
+      multiSelect: false,
+      allowFreeform: question.isOther === true || !options.length,
+    });
+    if (questions.length === 10) break;
+  }
+  return questions;
+}
+
+/**
+ * Replies to server requests MultiCode does not route to the room, so Codex
+ * is never left waiting on an answer that will not come.
+ */
+function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" | "error"> {
+  // mcpServer/elicitation/request is the only "decline" route.
+  if (serverRequestRouteFor(method) === "decline") return { result: { action: "decline" } };
+  return { error: { code: -32601, message: `MultiCode does not support ${method}` } };
+}
+
+/** The paths a Codex file-system permission overlay asks for, with the access each needs. */
+function requestedPaths(fileSystem: JsonObject | undefined): Array<{ path: string; operation: "read" | "write" }> {
+  if (!fileSystem) return [];
+  const paths: Array<{ path: string; operation: "read" | "write" }> = [];
+  for (const operation of ["read", "write"] as const) {
+    const list = fileSystem[operation];
+    if (Array.isArray(list)) for (const entry of list) if (typeof entry === "string") paths.push({ path: entry, operation });
+  }
+  for (const raw of Array.isArray(fileSystem.entries) ? fileSystem.entries : []) {
+    const entry = object(raw);
+    const access = string(entry?.access);
+    if (access !== "read" && access !== "write") continue;
+    const target = object(entry?.path);
+    const kind = string(target?.type);
+    if (kind === "path" && string(target?.path)) paths.push({ path: string(target?.path) as string, operation: access });
+    else if (kind === "glob_pattern") {
+      // The pattern's literal prefix: everything a glob can match lies under it.
+      const pattern = string(target?.pattern) ?? "";
+      const wildcard = pattern.search(/[*?[{]/);
+      const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
+      paths.push({ path: /[\\/]$/.test(literal) ? literal : path.dirname(literal), operation: access });
+    } else if (kind === "special") {
+      const special = object(target?.value);
+      const which = string(special?.kind);
+      if (which === "root") paths.push({ path: path.parse(process.cwd()).root, operation: access });
+      else if (which === "unknown" && string(special?.path)) paths.push({ path: string(special?.path) as string, operation: access });
+    }
+  }
+  return paths;
+}
+
+/** The response Codex expects for an approval request of each kind. */
+function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
+  if (approval.kind === "item/permissions/requestApproval") {
+    // Accepting grants what was asked for this turn; anything else grants nothing.
+    // The grant echoes Codex's own request back, so it has the profile's shape.
+    const requested = decision === "accept" ? object(approval.params.permissions) as GrantedPermissionProfile | undefined : undefined;
+    return requested ? { permissions: requested, scope: "turn" } : { permissions: {} };
+  }
+  // Never acceptForSession, whatever availableDecisions offers: a session grant is MultiCode's own (the host's
+  // session-grants.ts answers repeats with a plain accept), so Codex holds no grant the room can't list or revoke.
+  return { decision };
+}
+
+/**
+ * The running app-server, as the adapter uses it. A small callback object
+ * rather than a ChildProcess, so tests can fake it and @types/node changes to
+ * ChildProcess events cannot break production code.
+ */
+export interface CodexProcess {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+  kill(signal?: NodeJS.Signals): void;
+  onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  onError(listener: (error: Error) => void): void;
+}
+
+export type CodexSpawn = (command: string, args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => CodexProcess;
+
+export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
+  const child = spawn(command, [...args], {
+    cwd: options.cwd,
+    ...(options.env ? { env: options.env } : {}),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    kill: (signal) => { child.kill(signal); },
+    onExit: (listener) => { child.on("exit", listener); },
+    onError: (listener) => { child.on("error", listener); },
+  };
+};
+
+export interface CodexAppServerAdapterOptions {
+  /** The Codex CLI to run; `codex` on PATH by default. */
+  executable?: string;
+  environment?: NodeJS.ProcessEnv;
+  /** A previous room's thread to continue instead of starting a new one. */
+  resumeThreadId?: string;
+  /** Starts the app-server. Tests and replays substitute a scripted process. */
+  spawnProcess?: CodexSpawn;
+  /** Reported to Codex as clientInfo.version. */
+  clientVersion?: string;
+  /**
+   * The host-local log for Codex's stderr, non-JSON output and exit notices.
+   * None of it is ever sent to the room. Without one, notices go to stderr.
+   */
+  onDiagnostic?: AgentDiagnosticSink;
+  /**
+   * Host paths and repository facts for the agent policy. With it, Codex runs
+   * under MultiCode's permission profile (kernel-enforced read denies and
+   * read-only protected paths) when the binary supports one, and approval
+   * requests are screened against the policy before the room sees them.
+   */
+  policy?: AgentPolicyOptions;
+  /** Credential-like workspace files to deny, when the caller has scanned already; otherwise start() scans. */
+  sensitiveFiles?: string[];
+  /** Nested protected paths (a submodule's `.git`, `pkg/.vscode`), when the caller has scanned already. */
+  nestedProtected?: string[];
+  /** Checks after start that the profile really denies reads and protects `.git`. On by default except on Windows. */
+  sandboxSelfTest?: boolean;
+  /** The starting approval mode; `sandboxed` (defaultCodexPermissionMode) by default. */
+  permissionMode?: AgentPermissionMode;
+  /**
+   * How long the profile probe and each self-test command may take before
+   * start() gives up on them and runs with partial enforcement, so a Codex
+   * that never answers cannot hang the room. 20 s by default.
+   */
+  sandboxProbeTimeoutMs?: number;
+}
+
+const defaultSandboxProbeTimeoutMs = 20_000;
+
+/** Lines of Codex output kept for start failures and exit notices. */
+const diagnosticTailLength = 50;
+/** How long an exit waits for stderr to drain; a grandchild can hold the pipe open forever. */
+const stderrDrainMs = 200;
+
 export class CodexAppServerAdapter implements AgentAdapter {
-  private process: ChildProcessWithoutNullStreams | undefined;
+  readonly provider = "codex" as const;
+  private process: CodexProcess | undefined;
+  /** Processes replaced by a retry: their exit and output no longer concern the room. */
+  private readonly superseded = new WeakSet<CodexProcess>();
+  /** The process whose exit before initialize answers start() retries without the profile. */
+  private retryable: CodexProcess | undefined;
+  private policy: AgentPolicy | undefined;
+  private cwd: string | undefined;
+  /** Whether threads open under MultiCode's permission profile. */
+  private profileActive = false;
+  private sandbox: CodexSandboxStatus = { enforcement: "partial", cause: "not-configured", reason: sandboxReasons["not-configured"], warnings: [] };
+  /** Recent redacted Codex output, newest last. */
+  private readonly outputTail: string[] = [];
+  private stopping = false;
   private readonly eventQueue = new AsyncEventQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
-  private readonly pendingApprovals = new Set<string | number>();
+  private readonly pendingApprovals = new Map<string | number, PendingApproval>();
+  private readonly pendingInputs = new Map<string, PendingInput>();
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** The last turn Codex reported finished; its turn/completed can arrive before turn/start's reply is handled. */
+  private lastCompletedTurnId: string | undefined;
   /** Waits for the turn Codex opens itself, such as a compaction. */
   private turnStartWaiter: ((turnId: string) => void) | undefined;
   /** Each thread's running token total, so usage events carry only what is new. */
   private readonly tokenTotals = new Map<string, number>();
+  /** Each patch's files, for its steps and its approval. */
+  private readonly normalization = createCodexNormalizationState();
+  private permissionMode: AgentPermissionMode;
+  /** The thread's workspace sandbox, sent back when a mode leaves plan without the profile. */
+  private workspaceSandbox: SandboxPolicy = defaultWorkspaceSandbox;
+  /** The model Codex chose for the thread, for collaboration modes when the room named none. */
+  private threadModel: string | undefined;
+  /** Whether Codex lists a plan collaboration mode; asked once, the first time plan needs it. */
+  private supportsPlanMode: boolean | undefined;
+  /**
+   * The policy Codex holds now (it keeps each turn's for the next): the
+   * running turn's, since only turn/start changes it. `key` compares policies.
+   */
+  private applied: CodexAdapterPolicyState = { key: "", approval: "on-request", collaboration: undefined };
+  /** Auto-edit patch approvals being checked, by request id, with their turn; one withdrawn meanwhile is dropped. */
+  private readonly screening = new Map<string | number, string | undefined>();
+  /** The turn plan mode last told the room about, so it says so once per turn. */
+  private planNoticeTurn: string | undefined;
+  /** The plan the running plan-mode Codex turn has written, from its plan item. */
+  private latestPlan: { turnId: string; text: string } | undefined;
+  /**
+   * A room turn whose plan awaits the room's approval: Codex's turn ended,
+   * but the room's turn goes on, as with Claude's ExitPlanMode, so no other
+   * prompt starts in between. `completion` is the turn.completed it ends with.
+   */
+  private held: HeldTurn | undefined;
+  private continuing: Continuation | undefined;
+  /** Codex turns that continue a held room turn, to that room turn's id, which their events carry. */
+  private readonly turnAlias = new Map<string, string>();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
     models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
   };
 
-  /** `resumeThreadId`: a previous room's thread to continue instead of starting a new one. */
-  constructor(private readonly executable = "codex", private readonly environment?: NodeJS.ProcessEnv, private readonly resumeThreadId?: string) {}
+  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {
+    this.permissionMode = parseAgentPermissionMode(options.permissionMode ?? defaultCodexPermissionMode);
+  }
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
+    try {
+      await this.connect(options.cwd, await this.prepareProfile(options.cwd));
+      return await this.openThread(options);
+    } catch (error) {
+      // Start errors are printed on the host only, so they may carry what Codex said before failing.
+      const message = error instanceof Error ? error.message : String(error);
+      const tail = this.stderrTail(10);
+      throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
+    }
+  }
 
-    this.process = spawn(this.executable, ["app-server", "--stdio"], {
-      cwd: options.cwd,
-      ...(this.environment ? { env: this.environment } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
+  /**
+   * Runs Codex just far enough to learn whether MultiCode's permission
+   * profile works with it (no thread is started), for `multicode doctor`.
+   */
+  static async checkSandbox(options: CodexAppServerAdapterOptions & { policy: AgentPolicyOptions }, cwd: string, timeoutMs = 60_000): Promise<CodexSandboxStatus> {
+    const adapter = new CodexAppServerAdapter(options);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const connected = (async () => { await adapter.connect(cwd, await adapter.prepareProfile(cwd)); })();
+      // A Codex that never answers initialize must not hang `multicode doctor`.
+      await Promise.race([
+        connected,
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
+      ]);
+      return adapter.sandboxStatus();
+    } finally {
+      clearTimeout(timer);
+      await adapter.stop();
+    }
+  }
+
+  /** How much of MultiCode's policy this Codex process enforces. Host-local apart from `enforcement`. */
+  sandboxStatus(): CodexSandboxStatus {
+    return { ...this.sandbox, warnings: [...this.sandbox.warnings] };
+  }
+
+  /** The profile for this workspace, or undefined when the adapter has no policy (tests and replays). */
+  private async prepareProfile(cwd: string): Promise<CodexRoomProfile | undefined> {
+    this.cwd = cwd;
+    this.normalization.cwd = cwd;
+    if (!this.options.policy) return undefined;
+    const policy = await AgentPolicy.create({ ...this.options.policy, workspace: cwd });
+    this.policy = policy;
+    let { sensitiveFiles, nestedProtected } = this.options;
+    if (!sensitiveFiles || !nestedProtected) {
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace).catch(() => ({ sensitiveFiles: [], nestedProtected: [], truncated: true }));
+      sensitiveFiles ??= scan.sensitiveFiles;
+      nestedProtected ??= scan.nestedProtected;
+      if (scan.truncated) {
+        this.sandbox.warnings.push(scanTruncatedWarning);
+        this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
+      }
+    }
+    // Codex keeps its own login under CODEX_HOME when that is set.
+    const codexHome = this.options.environment?.CODEX_HOME?.trim();
+    return codexRoomProfile({
+      policy,
+      ...(codexHome && path.isAbsolute(codexHome) ? { denied: [path.join(codexHome, "auth.json")] } : {}),
+      sensitiveFiles,
+      nestedProtected,
     });
+  }
 
-    this.process.on("error", (error) => this.fail(error));
-    this.process.on("exit", (exitCode, signal) => {
-      this.eventQueue.push({ type: "agent.exited", exitCode, signal });
-      this.fail(new Error(`Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`));
-      this.eventQueue.close();
+  /**
+   * Starts the app-server and initializes it. With a profile, its flags go on
+   * the command line; a Codex that exits before answering, or rejects the
+   * config, is started once more without them and runs with the legacy
+   * sandbox. Then the profile is probed and self-tested.
+   */
+  private async connect(cwd: string, profile: CodexRoomProfile | undefined): Promise<void> {
+    if (!profile) {
+      this.launch(cwd, []);
+      await this.initialize();
+      return;
+    }
+    const first = this.launch(cwd, profile.flags);
+    this.retryable = first;
+    try {
+      await this.initialize();
+      this.retryable = undefined;
+    } catch (error) {
+      this.retryable = undefined;
+      const rejected = error instanceof CodexEarlyExit || configErrorPattern.test(this.stderrTail(10).join("\n"));
+      if (!rejected) throw error;
+      this.superseded.add(first);
+      first.kill("SIGTERM");
+      // What it printed is already in the host's log; the retry's own output is what a failure should show.
+      this.outputTail.length = 0;
+      this.degrade("rejected");
+      this.launch(cwd, []);
+      await this.initialize();
+      return;
+    }
+    if (!await this.profileListed(cwd)) {
+      this.degrade("unsupported");
+      return;
+    }
+    this.profileActive = true;
+    this.sandbox = { enforcement: "full", warnings: this.sandbox.warnings };
+    await this.selfTest(cwd);
+  }
+
+  private launch(cwd: string, flags: readonly string[]): CodexProcess {
+    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...flags, "--stdio"], {
+      cwd,
+      ...(this.options.environment ? { env: this.options.environment } : {}),
     });
-    this.process.stderr.on("data", (chunk: Buffer) => {
-      const message = chunk.toString("utf8").trim();
-      if (message) this.eventQueue.push({ type: "agent.error", message });
+    this.process = child;
+    const current = () => !this.superseded.has(child);
+
+    child.onError((error) => { if (current()) this.fail(error); });
+    // A write that races Codex exiting fails with EPIPE on stdin; unhandled, it would take the host down.
+    child.stdin.on("error", (error) => {
+      if (!current()) return;
+      this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
+      this.fail(error);
     });
+    // Codex's stderr is for the host alone: it can hold paths, config and
+    // credentials, and real failures already reach the room through JSON-RPC
+    // errors, turn/completed and agent.exited.
+    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    stderrLines.on("line", (line) => this.recordOutput(line));
+    const stderrClosed = new Promise<void>((resolve) => stderrLines.once("close", () => resolve()));
+    child.onExit((exitCode, signal) => { void this.handleExit(child, exitCode, signal, stderrClosed); });
 
-    const lines = createInterface({ input: this.process.stdout });
-    lines.on("line", (line) => this.handleLine(line));
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on("line", (line) => { if (current()) this.handleLine(line); });
+    return child;
+  }
 
+  private async initialize(): Promise<void> {
     await this.request("initialize", {
-      clientInfo: { name: "multicode", title: "MultiCode", version: "0.1.0" },
+      clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? productVersion },
       capabilities: { experimentalApi: true },
-    });
+    } satisfies CodexInitializeParams);
     this.notify("initialized", {});
+  }
 
+  /** Whether this Codex lists MultiCode's profile as selectable. Method-not-found means an older Codex. */
+  private async profileListed(cwd: string): Promise<boolean> {
+    try {
+      const result = await this.probe("permissionProfile/list", { cwd } satisfies PermissionProfileListParams);
+      return (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.id === codexRoomProfileId && object(entry)?.allowed === true);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Checks in a real sandboxed command that the profile works on this system:
+   * a canary in MultiCode's data directory must be unreadable, and `.git` must
+   * refuse a new file. The canary and any probe file are always removed.
+   */
+  private async selfTest(cwd: string): Promise<void> {
+    if (this.options.sandboxSelfTest === false || (this.options.sandboxSelfTest === undefined && process.platform === "win32")) return;
+    const failures: string[] = [];
+    const dataDirectory = this.options.policy?.dataDirectory ?? path.join(this.options.policy?.home ?? homedir(), ".multicode");
+    // A name of its own, so a second host self-testing at the same time cannot delete it mid-check and pass a broken sandbox.
+    const canary = path.join(dataDirectory, `sandbox-canary-${randomBytes(6).toString("hex")}`);
+    const secret = randomBytes(16).toString("hex");
+    try {
+      await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+      await writeFile(canary, secret, { mode: 0o600, flag: "wx" });
+      const read = await this.exec(["cat", canary], cwd);
+      if (read.exitCode === 0 || read.output.includes(secret)) failures.push("a sandboxed command read MultiCode's data directory");
+    } catch (error) {
+      failures.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      await rm(canary, { force: true }).catch(() => undefined);
+    }
+    const gitDirectory = await this.gitDirectoryToProbe();
+    if (gitDirectory) {
+      const probe = path.join(gitDirectory, `multicode-sandbox-probe-${randomBytes(6).toString("hex")}`);
+      try {
+        const write = await this.exec(["sh", "-c", "echo x > \"$1\"", "sh", probe], cwd);
+        const written = await stat(probe).then(() => true, () => false);
+        if (write.exitCode === 0 || written) failures.push("a sandboxed command wrote to .git");
+      } catch (error) {
+        failures.push(`the write check could not run: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        await rm(probe, { force: true }).catch(() => undefined);
+      }
+    }
+    if (failures.length) this.degrade("self-test", failures.join("; "));
+  }
+
+  private async gitDirectoryToProbe(): Promise<string | undefined> {
+    for (const directory of this.policy?.gitDirectoryPaths() ?? []) {
+      if (await stat(directory).then((entry) => entry.isDirectory(), () => false)) return directory;
+    }
+    return undefined;
+  }
+
+  private async exec(command: string[], cwd: string): Promise<{ exitCode: number | null; output: string }> {
+    const result = await this.probe("command/exec", { command, cwd, timeoutMs: 10_000, permissionProfile: codexRoomProfileId } satisfies CommandExecParams);
+    return { exitCode: numberOrNull(result.exitCode), output: `${string(result.stdout) ?? ""}${string(result.stderr) ?? ""}` };
+  }
+
+  /** A request for the profile probe or self-test, given up on after sandboxProbeTimeoutMs so a stuck Codex cannot hang start. */
+  private async probe(method: string, params: JsonObject): Promise<JsonObject> {
+    const timeoutMs = this.options.sandboxProbeTimeoutMs ?? defaultSandboxProbeTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.request(method, params),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Marks enforcement partial and tells the host. */
+  private degrade(cause: CodexSandboxCause, detail?: string): void {
+    this.profileActive = false;
+    const reason = detail ? `${sandboxReasons[cause]} (${detail})` : sandboxReasons[cause];
+    this.sandbox = { enforcement: "partial", cause, reason, warnings: this.sandbox.warnings };
+    this.diagnose({ level: "notice", text: `Sandbox partial: ${reason}.` });
+  }
+
+  /**
+   * The last `count` lines Codex wrote to stderr or printed outside the
+   * protocol, redacted. Host-local: never send these to the room.
+   */
+  stderrTail(count = 10): string[] {
+    return this.outputTail.slice(-count);
+  }
+
+  private async openThread(options: AgentStartOptions): Promise<{ threadId: string }> {
     let models: AgentModel[] = [];
     try {
       models = codexModels(await this.request("model/list", {}));
@@ -340,29 +1365,64 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // Older app-server versions do not expose the model catalog. The
       // configured model remains usable even when picker metadata is absent.
     }
-    if (!models.length) models = await cachedCodexModels();
+    if (!models.length) models = await cachedCodexModels(this.options.environment);
 
-    let result: JsonObject | undefined;
-    if (this.resumeThreadId) {
-      // The conversation's turns stay in Codex; the room only needs the thread back.
-      result = await this.request("thread/resume", {
-        threadId: this.resumeThreadId,
-        cwd: options.cwd,
-        ...(options.model ? { model: options.model } : {}),
-        excludeTurns: true,
-      }).catch((error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
-        return undefined;
-      });
-    }
-    result ??= await this.request("thread/start", {
+    // A thread started or resumed under the profile must report it; a Codex
+    // that ignored `permissions` gets the thread again with the legacy policy.
+    const applied = (result: JsonObject) => string(object(result.activePermissionProfile)?.id) === codexRoomProfileId;
+    const mode = this.permissionMode;
+    // Checked here because keys added through a spread escape the excess-property check at the call sites.
+    const threadPolicy = () => ({
+      approvalPolicy: codexApprovalPolicy(mode),
+      approvalsReviewer: "user",
+      ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
+    }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
+    const resume = (threadId: string) => this.request("thread/resume", {
+      threadId,
       cwd: options.cwd,
+      ...threadPolicy(),
+      ...(options.model ? { model: options.model } : {}),
+      excludeTurns: true,
+    } satisfies ThreadResumeParams);
+    const startThread = () => this.request("thread/start", {
+      cwd: options.cwd,
+      ...threadPolicy(),
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
-    });
+    } satisfies ThreadStartParams);
+
+    let result: JsonObject | undefined;
+    const resumeThreadId = this.options.resumeThreadId;
+    if (resumeThreadId) {
+      // The conversation's turns stay in Codex; the room only needs the thread back.
+      // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
+      const couldNotContinue = (error: unknown) => {
+        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
+        return undefined;
+      };
+      result = await resume(resumeThreadId).catch(couldNotContinue);
+      if (result && this.profileActive && !applied(result)) {
+        this.degrade("thread-mismatch");
+        result = await resume(resumeThreadId).catch(couldNotContinue);
+      }
+    }
+    if (!result) {
+      result = await startThread();
+      if (this.profileActive && !applied(result)) {
+        this.degrade("thread-mismatch");
+        result = await startThread();
+      }
+    }
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
+    // Fail closed: a room whose mode Codex would not keep must not open.
+    const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
+    if (refused) throw new Error(refused);
+    const sandbox = object(result.sandbox);
+    if (sandbox?.type === "workspaceWrite") this.workspaceSandbox = sandbox as SandboxPolicy;
+    this.threadModel = string(result.model) ?? string(thread?.model);
+    this.applied = { ...this.policyState(mode), collaboration: string(object(result.collaborationMode)?.mode) };
 
     this.threadId = threadId;
     // Codex reports the thread's model and effort beside the thread; older versions put them on it.
@@ -375,7 +1435,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: false, compaction: true },
+      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
@@ -384,6 +1444,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   configuration(): AgentConfig {
     return {
       ...this.config,
+      permissionMode: this.permissionMode,
+      permissionModes: [...codexPermissionModes],
+      // Settled by start(): the profile probe and self-test run before the thread opens.
+      // Without a policy nothing screens approvals, so there is no statement to make.
+      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings) } : {}),
       models: this.config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
@@ -393,22 +1458,72 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.threadId) throw new Error("Codex adapter is not started");
-    if (this.activeTurnId) throw new Error("A Codex turn is already active; queue or interrupt it first");
+    if (this.activeTurnId || this.held || this.continuing) throw new Error("A Codex turn is already active; queue or interrupt it first");
     if (prompt.text.trim() === "/compact") return this.compact(this.threadId);
 
+    const mode = this.permissionMode;
+    const { policy, state } = await this.turnPolicy(mode, prompt);
     const result = await this.request("turn/start", {
       threadId: this.threadId,
       clientUserMessageId: prompt.promptId,
       input: [{ type: "text", text: prompt.text }],
       summary: "auto",
       ...(prompt.model ? { model: prompt.model } : {}),
-      ...(prompt.effort ? { effort: prompt.effort } : {}),
-    });
+      // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
+      ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
+      ...policy,
+    } satisfies CodexTurnStartParams);
+    this.applied = state;
     const turn = object(result.turn);
     const turnId = string(turn?.id);
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
-    this.activeTurnId = turnId;
+    if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
     return { turnId };
+  }
+
+  /**
+   * Changes the approval mode. The adapter's own checks (auto-edit's accepts,
+   * plan's declines) apply at once, even mid-turn; Codex's approval policy,
+   * sandbox and collaboration mode change from the next turn/start.
+   */
+  async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
+    const next = parseAgentPermissionMode(mode);
+    this.permissionMode = next;
+    // A turn under `on-request` still edits and runs sandboxed commands without asking; say so rather than imply otherwise.
+    if (this.activeTurnId && this.applied.approval === "on-request" && next !== "sandboxed") {
+      this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
+    }
+    // Plan allows nothing, so what the room was asked before the switch is declined, not left to approve.
+    if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) if (approval.kind !== codexPlanKind) this.declineForPlan(requestId, approval);
+  }
+
+  /** The policy Codex holds after a turn starts in `mode`, without its collaboration mode. */
+  private policyState(mode: AgentPermissionMode): Omit<CodexAdapterPolicyState, "collaboration"> {
+    const policy = codexTurnPolicy(mode, { profileActive: this.profileActive, workspaceSandbox: this.workspaceSandbox, supportsPlanMode: false });
+    return { key: JSON.stringify(policy), approval: codexApprovalPolicy(mode) };
+  }
+
+  /**
+   * The policy fields a turn/start needs for `mode`: only what differs from
+   * what Codex holds, so a room that keeps its mode sends what it always did.
+   * The collaboration mode goes only into and out of plan, asking Codex once
+   * whether it has one.
+   */
+  private async turnPolicy(mode: AgentPermissionMode, prompt: AgentPrompt): Promise<{ policy: CodexTurnPolicy; state: CodexAdapterPolicyState }> {
+    const collaborate = mode === "plan" || this.applied.collaboration === "plan";
+    if (collaborate && this.supportsPlanMode === undefined) {
+      this.supportsPlanMode = await this.probe("collaborationMode/list", {} satisfies CollaborationModeListParams)
+        .then((result) => (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.mode === "plan"), () => false);
+    }
+    const { collaborationMode, ...policy } = codexTurnPolicy(mode, {
+      profileActive: this.profileActive,
+      workspaceSandbox: this.workspaceSandbox,
+      supportsPlanMode: collaborate && this.supportsPlanMode === true,
+      model: prompt.model ?? this.config.model ?? this.threadModel,
+      effort: prompt.effort ?? this.config.effort,
+    });
+    const state = { ...this.policyState(mode), collaboration: collaborationMode?.mode ?? this.applied.collaboration };
+    return { policy: { ...(state.key === this.applied.key ? {} : policy), ...(collaborationMode ? { collaborationMode } : {}) }, state };
   }
 
   /** Codex compacts in a turn of its own, which then runs through the room like any other. */
@@ -421,7 +1536,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Rejects only through the await below; never let it go unhandled if the request fails first.
     started.catch(() => undefined);
     try {
-      await this.request("thread/compact/start", { threadId });
+      await this.request("thread/compact/start", { threadId } satisfies ThreadCompactStartParams);
       // handleLine has already marked the turn active, and cleared it again if it has finished.
       return { turnId: await started };
     } finally {
@@ -431,36 +1546,146 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
+    const held = this.held;
+    if (held) {
+      // The plan is not approved: the steer is the room's answer, and Codex goes on in the same room turn, still planning.
+      this.settlePlan(held, "decline");
+      await this.continueHeld(held, prompt);
+      return { turnId: held.completion.turnId };
+    }
     if (!this.threadId || !this.activeTurnId) throw new Error("There is no active Codex turn to steer");
     const expectedTurnId = this.activeTurnId;
     const result = await this.request("turn/steer", {
       threadId: this.threadId,
       expectedTurnId,
       input: [{ type: "text", text: prompt.text }],
-    });
+    } satisfies CodexTurnSteerParams);
     const turnId = string(result.turnId);
     if (!turnId) throw new Error("Codex turn/steer returned no turn ID");
     return { turnId };
   }
 
   async interrupt(): Promise<void> {
+    if (this.held) {
+      this.settlePlan(this.held, "cancel");
+      this.releaseHeld("interrupted");
+      return;
+    }
+    // Codex has not named the continuing turn yet; continueHeld stops it once it does.
+    if (this.continuing && !this.activeTurnId) { this.continuing.interrupt = true; return; }
     if (!this.threadId || !this.activeTurnId) return;
     await this.request("turn/interrupt", {
       threadId: this.threadId,
       turnId: this.activeTurnId,
-    });
+    } satisfies TurnInterruptParams);
     this.activeTurnId = undefined;
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
-    if (!this.pendingApprovals.has(requestId)) throw new Error(`Approval request ${requestId} is no longer pending`);
-    this.write({ id: requestId, result: { decision } });
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
+    const approval = this.pendingApprovals.get(requestId);
+    if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+    if (approval.kind === codexPlanKind) { await this.resolvePlan(requestId, decision, options); return; }
+    this.write({ id: requestId, result: approvalResponse(approval, decision) });
+    // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
-    this.eventQueue.push({ type: "approval.resolved", requestId, decision });
+    this.eventQueue.push({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
-  async resolveInput(): Promise<void> {
-    throw new Error("Codex does not support structured input requests");
+  /**
+   * The room's answer to a held plan. Accept leaves plan mode for ask, as
+   * Claude's ExitPlanMode does, and has Codex implement the plan in the same
+   * room turn; decline ends the turn still in plan mode; cancel ends it as
+   * interrupted.
+   */
+  private async resolvePlan(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
+    const held = this.held;
+    // Claimed before any await, so of two answers only the first acts.
+    this.pendingApprovals.delete(requestId);
+    if (held?.requestId !== requestId) return;
+    if (decision !== "accept") {
+      this.settlePlan(held, decision, options);
+      this.releaseHeld(decision === "cancel" ? "interrupted" : "completed");
+      return;
+    }
+    // Continuing from here, so a stop before Codex starts the implementation turn stops it once it does.
+    this.held = undefined;
+    this.continuing = { held };
+    // As with Claude's ExitPlanMode, only plan gives way to ask; a mode the host chose meanwhile stays.
+    // Set before approval.resolved, which is when the host republishes the agent's config.
+    if (this.permissionMode === "plan") await this.setPermissionMode("ask");
+    this.settlePlan(held, decision, options);
+    await this.continueHeld(held, { promptId: `${held.requestId}:implement`, text: implementPlanText });
+  }
+
+  /** Takes the held plan's approval off the open requests and tells the room how it was answered. */
+  private settlePlan(held: HeldTurn, decision: ApprovalDecision, options?: ResolveDecisionOptions): void {
+    this.pendingApprovals.delete(held.requestId);
+    this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+  }
+
+  /** Ends the held room turn (or one whose continuation Codex has yet to start) with `status`. */
+  private releaseHeld(status: string): void {
+    const continuation = this.continuing?.released ? undefined : this.continuing;
+    const held = this.held ?? continuation?.held;
+    if (!held) return;
+    this.held = undefined;
+    if (continuation?.held === held) continuation.released = true;
+    this.eventQueue.push({ ...held.completion, status });
+  }
+
+  /**
+   * Starts the Codex turn that continues a held room turn, under the current
+   * mode's policy. Its events carry the room turn's id, and its turn.started
+   * is not shown: for the room it is the same turn. A failed start ends the
+   * room turn as failed.
+   */
+  private async continueHeld(held: HeldTurn, prompt: AgentPrompt): Promise<void> {
+    const continuation: Continuation = this.continuing?.held === held ? this.continuing : { held };
+    this.held = undefined;
+    this.continuing = continuation;
+    try {
+      if (!this.threadId) throw new Error("Codex adapter is not started");
+      const { policy, state } = await this.turnPolicy(this.permissionMode, prompt);
+      const result = await this.request("turn/start", {
+        threadId: this.threadId,
+        clientUserMessageId: prompt.promptId,
+        input: [{ type: "text", text: prompt.text }],
+        summary: "auto",
+        ...policy,
+      } satisfies CodexTurnStartParams);
+      this.applied = state;
+      const turnId = string(object(result.turn)?.id);
+      if (!turnId) throw new Error("Codex turn/start returned no turn ID");
+      if (turnId !== this.lastCompletedTurnId) {
+        this.alias(turnId, held.completion.turnId);
+        this.activeTurnId = turnId;
+      }
+      if (this.continuing === continuation) this.continuing = undefined;
+    } catch (error) {
+      if (this.continuing === continuation) this.continuing = undefined;
+      if (continuation.released) return;
+      continuation.released = true;
+      this.eventQueue.push({ type: "agent.error", message: `Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}` });
+      this.eventQueue.push({ ...held.completion, status: "failed" });
+      return;
+    }
+    // Outside the try: the turn started, so Codex's own completion ends the room turn even if this stop fails.
+    if (continuation.interrupt) await this.interrupt();
+  }
+
+  async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
+    const pending = this.pendingInputs.get(requestId);
+    if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
+    const reply: ToolRequestUserInputResponse["answers"] = {};
+    for (const question of answers ? pending.questions : []) {
+      const answer = answers?.[question.id];
+      const list = answer === undefined ? [] : Array.isArray(answer) ? answer : [answer];
+      if (list.length) reply[question.id] = { answers: list };
+    }
+    this.write({ id: pending.rpcId, result: { answers: reply } satisfies ToolRequestUserInputResponse });
+    this.pendingInputs.delete(requestId);
+    const actor = options?.actorName ? { actorName: options.actorName } : {};
+    this.eventQueue.push(answers ? { type: "input.answered", requestId, answers, ...actor } : { type: "input.cancelled", requestId, reason: "Skipped", ...actor });
   }
 
   events(): AsyncIterable<AgentEvent> {
@@ -469,8 +1694,49 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     if (!this.process) return;
+    this.stopping = true;
     this.process.kill("SIGTERM");
     this.process = undefined;
+  }
+
+  private async handleExit(child: CodexProcess, exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
+    if (this.superseded.has(child)) return;
+    // 'exit' can fire before stdio drains. Wait briefly so the last lines Codex wrote are in the tail.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
+    clearTimeout(timer);
+    if (this.superseded.has(child)) return;
+    const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
+    if (this.retryable === child) {
+      // Before initialize answered, with the profile's flags: start() runs Codex again without them.
+      this.superseded.add(child);
+      this.fail(new CodexEarlyExit(exited));
+      return;
+    }
+    if (!this.stopping && this.threadId && (exitCode !== 0 || signal !== null)) {
+      // The room learns that Codex died, never what it printed; the host's log has the details.
+      this.eventQueue.push({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
+      const tail = this.stderrTail(10);
+      this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
+    }
+    this.withdrawApprovals("Codex exited");
+    this.releaseHeld("process-exited");
+    this.eventQueue.push({ type: "agent.exited", exitCode, signal });
+    this.fail(new Error(exited));
+    this.eventQueue.close();
+  }
+
+  /** Keeps one line of Codex output for the host: ANSI stripped, redacted, capped, and never sent to the room. */
+  private recordOutput(raw: string): void {
+    const line = capDiagnosticLine(redactSecrets(stripAnsi(raw), this.options.environment ?? process.env).trimEnd());
+    if (!line.trim()) return;
+    this.outputTail.push(line);
+    if (this.outputTail.length > diagnosticTailLength) this.outputTail.shift();
+    this.diagnose({ level: "log", text: line });
+  }
+
+  private diagnose(entry: AgentDiagnostic): void {
+    deliverDiagnostic(this.options.onDiagnostic ?? terminalDiagnostics("codex"), entry);
   }
 
   private async request(method: string, params: JsonObject): Promise<JsonObject> {
@@ -496,7 +1762,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       message = JSON.parse(line) as JsonRpcMessage;
     } catch {
-      this.eventQueue.push({ type: "agent.error", message: `Invalid JSON from Codex: ${line}` });
+      // Not protocol: Codex or something it ran printed to stdout. The host log gets it, the room does not.
+      if (!line.trim()) return;
+      this.diagnose({ level: "notice", text: `Invalid JSON from Codex (${Buffer.byteLength(line)} bytes)` });
+      this.recordOutput(line);
       return;
     }
 
@@ -509,7 +1778,35 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
 
-    if (message.method === "turn/completed") this.activeTurnId = undefined;
+    if (message.method === "serverRequest/resolved") {
+      // Codex no longer needs an answer. When the id is gone, resolveApproval already settled it.
+      const requestId = object(message.params)?.requestId;
+      if (typeof requestId === "string" || typeof requestId === "number") this.screening.delete(requestId);
+      if ((typeof requestId === "string" || typeof requestId === "number") && this.pendingApprovals.has(requestId)) {
+        this.withdrawApprovals("Codex withdrew the request", (id) => id === requestId);
+      }
+      this.withdrawInputs("Codex continued without an answer", (input) => input.rpcId === requestId);
+      return;
+    }
+    if (message.method === "turn/completed") {
+      this.activeTurnId = undefined;
+      // Backstop for Codex builds that do not send serverRequest/resolved.
+      const completedTurnId = string(object(object(message.params)?.turn)?.id);
+      this.lastCompletedTurnId = completedTurnId;
+      for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
+      this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
+      this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
+    }
+    if (message.method === "turn/started" && this.continuing) {
+      // The continuation, before turn/start's reply names it: its events belong to the held room turn.
+      const turnId = string(object(object(message.params)?.turn)?.id);
+      if (turnId) this.alias(turnId, this.continuing.held.completion.turnId);
+    }
+    if (message.method === "item/completed") {
+      const p = object(message.params);
+      const item = loose<ItemOf<"plan">>(p?.item);
+      if (item?.type === "plan") this.latestPlan = { turnId: string(p?.turnId) ?? "", text: string(item.text) ?? "" };
+    }
     if (message.method === "turn/started" && this.turnStartWaiter) {
       const turnId = string(object(object(message.params)?.turn)?.id);
       if (turnId) {
@@ -520,21 +1817,233 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
-      if (usage) this.eventQueue.push(usage);
+      if (usage) this.eventQueue.push(this.aliased(usage));
       const context = codexContextUsage(object(message.params));
       if (context) this.eventQueue.push(context);
       return;
     }
-    const event = normalizeCodexMessage(message);
-    if (event) {
-      if (event.type === "approval.requested") this.pendingApprovals.add(event.requestId);
-      this.eventQueue.push(event);
+    if (message.method === "configWarning" || message.method === "deprecationNotice") {
+      // Host-only: these name the host's config files and setup, so they go to its log, never the room.
+      const p = object(message.params);
+      const details = string(p?.details);
+      const notice = `Codex ${message.method === "configWarning" ? "config warning" : "deprecation notice"}: ${string(p?.summary) ?? ""}${details ? ` (${details})` : ""}`;
+      this.diagnose({ level: "notice", text: redactSecrets(notice, this.options.environment ?? process.env) });
+      return;
     }
+    if (message.id !== undefined && message.method && serverRequestRouteFor(message.method) === "input") {
+      this.requestInput(message.id, loose<ToolRequestUserInputParams>(message.params));
+      return;
+    }
+    const events = normalizeCodexMessage(message, this.normalization);
+    if (message.id !== undefined && message.method) {
+      let approval = events.find((event) => event.type === "approval.requested");
+      if (!approval) {
+        // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
+        // Codex blocks its turn until it gets a reply.
+        try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
+        this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.`, { tone: "warning" }));
+        return;
+      }
+      const verdict = this.policy ? this.screenApproval(approval.approvalKind, approval.details) : undefined;
+      if (verdict?.decision === "deny") {
+        // Never reaches the room: no one may grant this.
+        try { this.write({ id: approval.requestId, result: approvalResponse({ kind: approval.approvalKind, params: approval.details }, "decline") }); } catch { return; }
+        this.eventQueue.push({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
+        return;
+      }
+      if (verdict?.decision === "ask") approval = { ...approval, details: { ...approval.details, policy: verdict } };
+      this.routeApproval(approval);
+      return;
+    }
+    for (const codexEvent of events) {
+      const event = this.aliased(codexEvent);
+      // A continuation's start is not news to the room: its turn never ended.
+      if (event.type === "turn.started" && event !== codexEvent) continue;
+      if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
+      // Codex's own error and warning text can quote the host's environment.
+      const environment = this.options.environment ?? process.env;
+      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
+      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
+      else this.eventQueue.push(event);
+    }
+  }
+
+  /** Maps a Codex turn that continues a held room turn onto it; the oldest are forgotten past 64. */
+  private alias(codexTurnId: string, roomTurnId: string): void {
+    this.turnAlias.set(codexTurnId, roomTurnId);
+    for (const oldest of this.turnAlias.keys()) {
+      if (this.turnAlias.size <= 64) break;
+      this.turnAlias.delete(oldest);
+    }
+  }
+
+  /** The event with the room turn's id when its Codex turn continues one. Kept after the turn ends, for late usage reports. */
+  private aliased<E extends AgentEvent>(event: E): E {
+    const turnId = (event as { turnId?: unknown }).turnId;
+    const roomTurnId = typeof turnId === "string" ? this.turnAlias.get(turnId) : undefined;
+    return roomTurnId ? { ...event, turnId: roomTurnId } : event;
+  }
+
+  /**
+   * Holds a plan-mode turn that ended with a plan for the room's approval
+   * instead of ending the room's turn; see `held`. Only in plan mode, on a
+   * Codex with a plan collaboration mode (the only one that writes plan
+   * items), and only for a turn that completed.
+   */
+  private holdForPlan(codexTurnId: string, completion: TurnCompleted): boolean {
+    const plan = this.latestPlan?.turnId === codexTurnId ? this.latestPlan.text.trim() : "";
+    this.latestPlan = undefined;
+    if (!plan || completion.status !== "completed" || this.permissionMode !== "plan" || this.supportsPlanMode !== true) return false;
+    // The first plan of a room turn is named after it; a later one (after a steer) after its own Codex turn.
+    const requestId = `codex-plan:${codexTurnId}`;
+    const approval = codexPlanApproval(requestId, plan);
+    this.held = { requestId, completion };
+    this.pendingApprovals.set(requestId, { kind: codexPlanKind, params: approval.details });
+    this.eventQueue.push(approval);
+    return true;
+  }
+
+  /**
+   * Applies the mode to an approval the policy let through, then puts what is
+   * left to the room. Plan declines every approval (patches, permission
+   * requests, commands, and kinds a newer Codex adds) with a notice: under
+   * `untrusted` Codex runs a command the room approves outside its sandbox
+   * (codex.binary.test.ts), so no approval could keep plan read-only.
+   * Auto-edit accepts a patch itself when its every file, after links, is
+   * an unprotected file in the workspace;
+   * `checked` once that check said no. Ask and sandboxed ask the room.
+   */
+  private routeApproval(approval: Extract<AgentEvent, { type: "approval.requested" }>, checked = false): void {
+    const kind = approval.approvalKind;
+    if (this.permissionMode === "plan") { this.declineForPlan(approval.requestId, { kind, params: approval.details }); return; }
+    if (this.permissionMode === "auto-edit" && kind === "item/fileChange/requestApproval" && !checked && !approval.details.policy) {
+      const requestId = approval.requestId;
+      this.screening.set(requestId, string(approval.details.turnId));
+      void this.inWorkspacePatch(approval.details).then((accepted) => {
+        // Withdrawn, or its turn ended, while the files were checked.
+        if (!this.screening.delete(requestId)) return;
+        if (!accepted || this.permissionMode !== "auto-edit") { this.routeApproval(approval, true); return; }
+        try { this.write({ id: requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { /* Codex is gone; its exit tells the room. */ }
+      });
+      return;
+    }
+    this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
+    this.eventQueue.push(approval);
+  }
+
+  /**
+   * Whether auto-edit may accept this patch without the room: Codex named it
+   * (so its files are known, latest after patchUpdated), it asks for no
+   * write root, and the policy allows writing every path and move target
+   * (inside the workspace once links are resolved, and not protected).
+   */
+  private async inWorkspacePatch(params: JsonObject): Promise<boolean> {
+    const policy = this.policy;
+    const changes = this.normalization.fileChanges.get(string(params.itemId) ?? "");
+    if (!policy || !changes?.length || string(params.grantRoot)) return false;
+    const paths = changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]);
+    const verdicts = await Promise.all(paths.map((file) => policy.evaluate({ path: file, operation: "write" }).catch(() => undefined)));
+    return verdicts.every((verdict) => verdict?.decision === "allow");
+  }
+
+  /** Declines what plan mode does not allow (resolving it if the room was asked), telling the room once per turn. */
+  private declineForPlan(requestId: string | number, approval: PendingApproval): void {
+    try { this.write({ id: requestId, result: approvalResponse(approval, "decline") }); } catch { return; }
+    if (this.pendingApprovals.delete(requestId)) this.eventQueue.push({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
+    const turnId = string(approval.params.turnId) ?? this.activeTurnId;
+    if (this.planNoticeTurn !== undefined && this.planNoticeTurn === (turnId ?? "")) return;
+    this.planNoticeTurn = turnId ?? "";
+    this.eventQueue.push(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" }));
+  }
+
+  /**
+   * Puts Codex's questions to the room. A request with a secret question is
+   * declined whole, without asking: answers are broadcast and saved with the
+   * room, and a partial answer could mislead Codex.
+   */
+  private requestInput(rpcId: string | number, params: Loose<ToolRequestUserInputParams> | undefined): void {
+    const threadId = string(params?.threadId) ?? this.threadId ?? "";
+    const turnId = string(params?.turnId);
+    const raw = (Array.isArray(params?.questions) ? params.questions : []).flatMap((value) => {
+      const question = loose<ToolRequestUserInputQuestion>(value);
+      return question ? [question] : [];
+    });
+    const decline = (text: string) => {
+      try { this.write({ id: rpcId, result: { answers: {} } satisfies ToolRequestUserInputResponse }); } catch { return; }
+      this.eventQueue.push(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
+    };
+    const secret = raw.find((question) => question.isSecret === true);
+    if (secret) {
+      const label = string(secret.header)?.trim() || string(secret.question)?.trim().slice(0, 60) || "a secret";
+      decline(`Codex asked for a secret (“${label}”). MultiCode doesn't collect secrets in a shared room, so the question was skipped.`);
+      return;
+    }
+    const questions = codexQuestions(raw);
+    if (!questions.length) {
+      decline("Codex asked the room a question with no text, so it was skipped.");
+      return;
+    }
+    const requestId = `codex:${String(rpcId)}`.slice(0, 128);
+    this.pendingInputs.set(requestId, { rpcId, turnId, questions });
+    this.eventQueue.push({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
+  }
+
+  /**
+   * The policy's verdict on an approval request, from the paths and command
+   * it names: `deny` for MultiCode's data and credential stores, `ask` (sent
+   * with the request as `details.policy`) for protected paths. Lexical and
+   * best effort; the profile is what the kernel enforces.
+   */
+  private screenApproval(kind: string, params: JsonObject): PolicyVerdict | undefined {
+    const policy = this.policy;
+    if (!policy) return undefined;
+    const cwd = string(params.cwd) ?? this.cwd ?? policy.workspace;
+    const verdicts: PolicyVerdict[] = [];
+    const screen = (fileSystem: unknown) => {
+      for (const entry of requestedPaths(object(fileSystem))) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
+    };
+    if (kind === "item/permissions/requestApproval") screen(object(params.permissions)?.fileSystem);
+    if (kind === "item/commandExecution/requestApproval") {
+      const command = string(params.command);
+      if (command) verdicts.push(policy.evaluateCommand(command));
+      screen(object(params.additionalPermissions)?.fileSystem);
+    }
+    if (kind === "item/fileChange/requestApproval") {
+      const root = string(params.grantRoot);
+      if (root) verdicts.push(policy.screenPath(root, "write", cwd));
+      // The patch's files, which the normalizer adds from the item.
+      for (const entry of Array.isArray(params.paths) ? params.paths : []) if (typeof entry === "string") verdicts.push(policy.screenPath(entry, "write", cwd));
+    }
+    return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
   }
 
   private fail(error: Error): void {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    this.pendingApprovals.clear();
+    this.screening.clear();
+    this.withdrawApprovals(error.message);
+    this.withdrawInputs(error.message);
+    this.releaseHeld("process-exited");
+  }
+
+  /** Drops the open questions that match, telling the room each was withdrawn. No reply goes to Codex. */
+  private withdrawInputs(reason: string, match: (input: PendingInput) => boolean = () => true): void {
+    for (const [requestId, input] of this.pendingInputs) {
+      if (!match(input)) continue;
+      this.pendingInputs.delete(requestId);
+      this.eventQueue.push({ type: "input.cancelled", requestId, reason, withdrawn: true });
+    }
+  }
+
+  /**
+   * Drops the open approvals that match, telling the room each was withdrawn.
+   * No reply goes to Codex: it abandoned the request, or is gone.
+   */
+  private withdrawApprovals(reason: string, match: (id: string | number, approval: PendingApproval) => boolean = () => true): void {
+    for (const [requestId, approval] of this.pendingApprovals) {
+      if (!match(requestId, approval)) continue;
+      this.pendingApprovals.delete(requestId);
+      this.eventQueue.push({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason });
+    }
   }
 }

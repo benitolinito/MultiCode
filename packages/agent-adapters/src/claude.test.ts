@@ -1,44 +1,29 @@
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CanUseTool, HookCallbackMatcher, ModelInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
-import type { AgentEvent } from "@multicode/protocol";
+import type { HookCallbackMatcher, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
+  claudeApprovalRequest,
+  claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
+  type ClaudePermissionMode,
+  claudeSandboxUnavailableReason,
+  claudeToolAccesses,
   createClaudeNormalizationState,
+  grepGlobMayMatchSensitive,
+  grepWithoutSensitiveFiles,
   normalizeClaudeMessage,
-  type ClaudeQueryFactory,
 } from "./claude.js";
+import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
-
-class FixtureStream<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
-  private closed = false;
-
-  push(value: T): void { const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.values.push(value); }
-  close(): void { this.closed = true; for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true }); }
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return { next: async () => this.values.length ? { value: this.values.shift() as T, done: false } : this.closed ? { value: undefined, done: true } : new Promise((resolve) => this.waiters.push(resolve)) };
-  }
-}
-
-class FakeQuery extends FixtureStream<unknown> {
-  readonly models: ModelInfo[] = [{ value: "claude-test", displayName: "Claude Test", description: "Fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsAdaptiveThinking: false, supportsFastMode: false }];
-  readonly modelChanges: string[] = [];
-  readonly flagChanges: unknown[] = [];
-  readonly permissionModes: string[] = [];
-  interrupts = 0;
-  setPermissionMode = async (mode: string) => { this.permissionModes.push(mode); };
-  supportedModels = async () => this.models;
-  setModel = async (model: string) => { this.modelChanges.push(model); };
-  applyFlagSettings = async (settings: unknown) => { this.flagChanges.push(settings); };
-  interrupt = async () => { this.interrupts += 1; };
-}
+import { agentPolicySummary, claudeSandboxUnavailableWarning } from "./policy.js";
+import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
+import { agentVersionContracts, compareVersions } from "./versions.js";
 
 describe("normalizeClaudeMessage", () => {
   it("turns TodoWrite into a checklist instead of a tool step", () => {
@@ -114,6 +99,13 @@ describe("normalizeClaudeMessage", () => {
     ] } }, state)).toMatchObject([{ type: "tool.started", itemId: "grep-1", summary: "Subagent · Search files: TODO" }]);
   });
 
+  it("names MCP tools as Codex's MCP steps are", () => {
+    const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
+    expect(normalizeClaudeMessage({ type: "assistant", message: { id: "m", content: [
+      { type: "tool_use", id: "mcp-1", name: "mcp__github__search_issues", input: { query: "bug" } },
+    ] } }, state)).toMatchObject([{ type: "tool.started", itemId: "mcp-1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", summary: "github · search_issues: bug" }]);
+  });
+
   it("reports each turn's tokens and its share of the session's running cost", () => {
     const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1";
     const usage = (output: number) => ({ input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 100, cache_read_input_tokens: 1_000 });
@@ -137,33 +129,123 @@ describe("normalizeClaudeMessage", () => {
   });
 });
 
+describe("normalizeClaudeMessage status and compaction", () => {
+  const fresh = () => { const state = createClaudeNormalizationState(); state.threadId = "session-1"; state.turnId = "turn-1"; return state; };
+
+  it("shows an API retry on the working line and clears it on the next stream event", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, retry_delay_ms: 4_000, error_status: 529, error: "overloaded" }, state, 1_000)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "retrying", text: "Claude API 529 error (attempt 2 of 10)", transient: true, until: 5_000 },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: null }, state, 1_000)[0]).toMatchObject({ text: "Claude API connection error (attempt 1 of 10)" });
+    const next = normalizeClaudeMessage({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } } }, state);
+    expect(next[0]).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "retrying", text: "", transient: true });
+    expect(next[1]).toMatchObject({ type: "agent.message.delta" });
+    expect(normalizeClaudeMessage({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "!" } } }, state)).toHaveLength(1);
+  });
+
+  it("reports a usage limit and warns once per window, never with utilization", () => {
+    const state = fresh();
+    const [limited] = normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000, rateLimitType: "five_hour", utilization: 1 } }, state);
+    expect(limited).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning", until: 1_900_000_000_000 });
+    expect(normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }, state)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "rate-limited", text: "", transient: true },
+    ]);
+    const warning = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.91, overageStatus: "allowed" } };
+    const [warned] = normalizeClaudeMessage(warning, state);
+    expect(warned).toEqual({ type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "warning", text: "The host's Claude plan is close to its usage limit", tone: "warning" });
+    expect(JSON.stringify(warned)).not.toMatch(/0\.91|91|overage|seven/);
+    expect(normalizeClaudeMessage(warning, state)).toEqual([]);
+    expect(normalizeClaudeMessage({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }, state)).toEqual([]);
+  });
+
+  it("announces a session refusal fallback and ignores a local one", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "model_refusal_fallback", scope: "session", original_model: "claude-a", fallback_model: "claude-b" }, state)).toEqual([
+      { type: "agent.status", threadId: "session-1", turnId: "turn-1", kind: "model-rerouted", text: "Switched from claude-a to claude-b after the model declined" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "model_refusal_fallback", scope: "local", original_model: "claude-a", fallback_model: "claude-b" }, state)).toEqual([]);
+  });
+
+  it("shows compaction as a Compact step from status to boundary", () => {
+    const state = fresh();
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "u1" }, state, 1_000)).toEqual([
+      { type: "tool.started", threadId: "session-1", turnId: "turn-1", itemId: "compact:u1", toolName: "compact", displayName: "Compact", summary: "Summarizing the conversation to free context" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "u2", compact_metadata: { trigger: "auto", pre_tokens: 150_000, post_tokens: 12_000 } }, state, 4_000)).toEqual([
+      { type: "tool.completed", threadId: "session-1", turnId: "turn-1", itemId: "compact:u1", toolName: "compact", displayName: "Compact", status: "completed", durationMs: 3_000, output: "Auto-compacted · 150k → 12k tokens" },
+    ]);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "success" }, state)).toEqual([]);
+  });
+
+  it("emits both halves for a boundary with no compacting status, and fails a failed compaction", () => {
+    const state = fresh();
+    const pair = normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "b", compact_metadata: { trigger: "manual", pre_tokens: 90_000 } }, state, 1_000);
+    expect(pair.map((event) => event.type)).toEqual(["tool.started", "tool.completed"]);
+    expect(pair[1]).toMatchObject({ itemId: "compact:b", status: "completed", output: expect.stringMatching(/^Compacted · .+ tokens$/) });
+    normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "c" }, state);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "failed", compact_error: "Not enough messages" }, state)).toEqual([
+      expect.objectContaining({ type: "tool.completed", itemId: "compact:c", status: "failed", output: "Not enough messages" }),
+    ]);
+    // A status that finished the step first keeps its boundary from adding another.
+    normalizeClaudeMessage({ type: "system", subtype: "status", status: "compacting", uuid: "d" }, state);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "status", status: null, compact_result: "success" }, state)).toHaveLength(1);
+    expect(normalizeClaudeMessage({ type: "system", subtype: "compact_boundary", uuid: "e", compact_metadata: { trigger: "auto", pre_tokens: 1 } }, state)).toEqual([]);
+  });
+});
+
 describe("ClaudeAgentAdapter", () => {
   it("starts with a fake SDK transport, discovers models, and scrubs subprocess credentials", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
-    let promptStream: AsyncIterable<SDKUserMessage> | undefined;
-    const factory: ClaudeQueryFactory = ({ prompt, options }) => { promptStream = prompt; sdkOptions = options; return query as unknown as Query; };
-    const adapter = new ClaudeAgentAdapter({ queryFactory: factory, environment: { ANTHROPIC_API_KEY: "sk-ant-secret" } });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { ANTHROPIC_API_KEY: "sk-ant-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-adapter-"));
 
     await expect(adapter.start({ cwd })).resolves.toEqual({ threadId: expect.any(String) });
     expect(adapter.configuration()).toMatchObject({ provider: "claude", displayName: "Claude", model: "claude-test", capabilities: { steering: true, effortSelection: true } });
-    expect((sdkOptions?.env as NodeJS.ProcessEnv).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
-    expect((sdkOptions?.env as NodeJS.ProcessEnv).CLAUDE_AGENT_SDK_CLIENT_APP).toBe("multicode");
+    expect(fake.options().env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(fake.options().env?.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("multicode");
 
     const first = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000001", text: "Hello" });
     await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000002", text: "Again" })).rejects.toThrow(/already active/);
-    const prompt = await promptStream?.[Symbol.asyncIterator]().next();
-    expect(prompt?.value.message).toMatchObject({ role: "user", content: "Hello" });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value?.message).toMatchObject({ role: "user", content: "Hello" });
+    // Room prompts are human-typed; see humanOrigin in claude.ts.
+    expect(prompt.value?.origin).toEqual({ kind: "human" });
     expect(first.turnId).toEqual(expect.any(String));
-    query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    await adapter.stop();
+  });
+
+  it("stamps /compact as human-typed too", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-compact-")) });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000009", text: "/compact" });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value).toMatchObject({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, origin: { kind: "human" }, uuid: "00000000-0000-4000-8000-000000000009" });
+    await adapter.stop();
+  });
+
+  it("follows a session refusal fallback in its config and measures the context after a compaction", async () => {
+    const query = new FakeQuery();
+    query.getContextUsage = async () => ({ totalTokens: 12_000, maxTokens: 200_000, rawMaxTokens: 160_000 });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-fallback-")) });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000011", text: "Hi" });
+    query.push({ type: "system", subtype: "model_refusal_fallback", scope: "session", original_model: "claude-a", fallback_model: "claude-b", session_id: "s" });
+    query.push({ type: "system", subtype: "compact_boundary", uuid: "b", compact_metadata: { trigger: "auto", pre_tokens: 150_000 }, session_id: "s" });
+    const seen: AgentEvent[] = [];
+    while (!seen.some((event) => event.type === "context.usage")) seen.push((await events.next()).value as AgentEvent);
+    expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "agent.status", "tool.started", "tool.completed", "context.usage"]);
+    expect(adapter.configuration().model).toBe("claude-b");
     await adapter.stop();
   });
 
   it("reports how full the context is after each turn, as /context measures it", async () => {
-    const query = new FakeQuery() as FakeQuery & { getContextUsage: () => Promise<unknown> };
-    query.getContextUsage = async () => ({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000, percentage: 53, categories: [] });
-    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query as unknown as Query });
+    const query = new FakeQuery();
+    query.getContextUsage = async () => ({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000 });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
     await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-context-")) });
     const events = adapter.events()[Symbol.asyncIterator]();
     const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000003", text: "Hi" });
@@ -177,92 +259,94 @@ describe("ClaudeAgentAdapter", () => {
   });
 
   it("isolates repository settings, guards paths with a hook, and uses its thread ID as the Claude session", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { sdkOptions = options; return query as unknown as Query; }), permissionMode: "auto-edit" });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit" });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-settings-"));
     await writeFile(path.join(cwd, "CLAUDE.md"), "Use tabs.");
     const { threadId } = await adapter.start({ cwd });
+    const sdkOptions = fake.options();
     expect(sdkOptions).toMatchObject({ settingSources: [], permissionMode: "acceptEdits", persistSession: true, sessionId: threadId, systemPrompt: { type: "preset", preset: "claude_code" } });
-    expect((sdkOptions?.systemPrompt as { append?: string }).append).toContain("Use tabs.");
+    expect((sdkOptions.systemPrompt as { append?: string }).append).toContain("Use tabs.");
 
-    const guard = (sdkOptions?.hooks as { PreToolUse: HookCallbackMatcher[] }).PreToolUse[0]?.hooks[0];
+    const guard = (sdkOptions.hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
     const signal = new AbortController().signal;
     const base = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "../outside.txt" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     await expect(guard?.({ ...base, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, "tool-1", { signal })).resolves.toEqual({});
 
+    // The published policy statement follows the mode.
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "auto-edit"));
     await adapter.setPermissionMode("plan");
-    expect(query.permissionModes).toEqual(["plan"]);
-    expect(adapter.currentPermissionMode()).toBe("plan");
+    expect(fake.query.permissionModes).toEqual(["plan"]);
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "plan"));
+    await expect(adapter.setPermissionMode("sandboxed")).rejects.toThrow("Claude has no sandboxed mode");
     expect(adapter.configuration().permissionMode).toBe("plan");
 
-    const canUseTool = sdkOptions?.canUseTool as CanUseTool;
+    const canUseTool = sdkOptions.canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
-    const planApproval = canUseTool("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
+    const planApproval = canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "plan-request", details: { displayName: "Plan approval" } } });
     await adapter.resolveApproval("plan-request", "accept");
     await expect(planApproval).resolves.toMatchObject({ behavior: "allow" });
-    expect(query.permissionModes).toEqual(["plan", "default"]);
-    expect(adapter.currentPermissionMode()).toBe("ask");
+    expect(fake.query.permissionModes).toEqual(["plan", "default"]);
+    expect(adapter.configuration().permissionMode).toBe("ask");
     await adapter.stop();
   });
 
   it("resumes a previous Claude session and opts into project settings only when asked", async () => {
-    const query = new FakeQuery();
-    let sdkOptions: Record<string, unknown> | undefined;
+    const fake = fakeQueryFactory();
     const resumeSessionId = "00000000-0000-4000-8000-0000000000aa";
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { sdkOptions = options; return query as unknown as Query; }), resumeSessionId, loadProjectSettings: true });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, resumeSessionId, loadProjectSettings: true });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-resume-"));
     await expect(adapter.start({ cwd })).resolves.toEqual({ threadId: resumeSessionId });
-    expect(sdkOptions).toMatchObject({ resume: resumeSessionId, settingSources: ["project"] });
-    expect(sdkOptions?.sessionId).toBeUndefined();
+    expect(fake.options()).toMatchObject({ resume: resumeSessionId, settingSources: ["project"] });
+    expect(fake.options().sessionId).toBeUndefined();
     await adapter.stop();
     expect(() => new ClaudeAgentAdapter({ resumeSessionId: "../../etc" })).toThrow(/UUID/);
     expect(claudePermissionMode(undefined)).toBe("ask");
-    expect(() => claudePermissionMode("bypass")).toThrow(/Unsupported/);
+    expect(claudePermissionMode("auto-edit")).toBe("auto-edit");
+    expect(() => claudePermissionMode("bypass")).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(() => claudePermissionMode("sandboxed")).toThrow("Claude has no sandboxed mode");
+    expect(adapter.provider).toBe("claude");
   });
 
   it("steers by interrupting the run and continuing the same turn", async () => {
-    const query = new FakeQuery();
-    let promptStream: AsyncIterable<SDKUserMessage> | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ prompt }) => { promptStream = prompt; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-steer-"));
     await adapter.start({ cwd });
-    const prompts = promptStream?.[Symbol.asyncIterator]();
+    const prompts = fake.prompts();
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
     await expect(adapter.steer({ promptId: "none", text: "nothing active" })).rejects.toThrow(/no active Claude turn/);
 
     const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000005", text: "Build it" });
     await events.next();
-    await prompts?.next();
+    await prompts.next();
     await expect(adapter.steer({ promptId: "steer-1", text: "Use SQLite instead" })).resolves.toEqual({ turnId });
     await adapter.steer({ promptId: "steer-2", text: "and add tests" });
-    expect(query.interrupts).toBe(1);
+    expect(fake.query.interrupts).toBe(1);
 
-    query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
-    const continued = await prompts?.next();
-    expect(continued?.value.message).toMatchObject({ role: "user", content: "Use SQLite instead\n\nand add tests" });
-    query.push({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "Switched." }] } });
-    query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+    fake.query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
+    const continued = await prompts.next();
+    expect(continued.value?.message).toMatchObject({ role: "user", content: "Use SQLite instead\n\nand add tests" });
+    expect(continued.value?.origin).toEqual({ kind: "human" });
+    fake.query.push({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "Switched." }] } });
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.message.completed", turnId, text: "Switched." } });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "turn.completed", turnId, status: "completed" } });
     await adapter.stop();
   });
 
   it("does not restore credentials omitted from an explicitly supplied environment", async () => {
-    const query = new FakeQuery();
-    let sdkEnvironment: NodeJS.ProcessEnv | undefined;
+    const fake = fakeQueryFactory();
     const previous = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = "sk-ant-ambient-secret";
     try {
-      const adapter = new ClaudeAgentAdapter({
-        queryFactory: (({ options }) => { sdkEnvironment = options.env as NodeJS.ProcessEnv; return query as unknown as Query; }),
-        environment: { PATH: process.env.PATH },
-      });
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH } });
       const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-environment-"));
       await adapter.start({ cwd });
-      expect(sdkEnvironment?.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(fake.options().env?.ANTHROPIC_API_KEY).toBeUndefined();
       await adapter.stop();
     } finally {
       if (previous === undefined) delete process.env.ANTHROPIC_API_KEY;
@@ -270,20 +354,64 @@ describe("ClaudeAgentAdapter", () => {
     }
   });
 
+  it("refuses new prompts once the Claude process has exited on its own", async () => {
+    const query = new FakeQuery();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-exit-")) });
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000005", text: "Hi" });
+    query.end();
+    const seen: AgentEvent[] = [];
+    for await (const event of adapter.events()) seen.push(event);
+    expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "turn.completed", "agent.exited"]);
+    expect(seen[2]).toMatchObject({ turnId, status: "process-exited" });
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000006", text: "Again" })).rejects.toThrow(/not started/);
+    await expect(adapter.interrupt()).resolves.toBeUndefined();
+    await adapter.stop();
+  });
+
+  it("keeps Claude Code's stderr tail out of the room's exit error and sends it to the host log", async () => {
+    const query = new FakeQuery();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, onDiagnostic: (entry) => diagnostics.push(entry), environment: { ANTHROPIC_API_KEY: "sk-ant-exit-secret" } });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-stderr-")) });
+    query.fail(new Error("Claude Code process exited with code 1. stderr: /Users/x/secret key sk-ant-exit-secret"));
+    const seen: AgentEvent[] = [];
+    for await (const event of adapter.events()) seen.push(event);
+    expect(seen).toContainEqual({ type: "agent.error", message: "Claude Code process exited with code 1" });
+    expect(JSON.stringify(seen)).not.toContain("/Users/x/secret");
+    expect(diagnostics).toEqual([{ level: "notice", text: "Claude Code process exited with code 1. stderr: /Users/x/secret key [REDACTED]" }]);
+  });
+
+  it("logs Claude Code's stderr lines to the host, redacted", async () => {
+    const fake = fakeQueryFactory();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => diagnostics.push(entry), environment: { ANTHROPIC_API_KEY: "sk-ant-stderr-secret" } });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-stderr-log-")) });
+    const stderr = fake.options().stderr;
+    stderr?.("first line with sk-ant-stderr-secret\nsecond ");
+    stderr?.("half\n\n");
+    expect(diagnostics).toEqual([
+      { level: "log", text: "first line with [REDACTED]" },
+      { level: "log", text: "second half" },
+    ]);
+    await adapter.stop();
+  });
+
   it("closes the SDK transport and redacts initialization failures", async () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Unable to authenticate sk-ant-startup-secret"); };
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (() => query as unknown as Query), environment: { ANTHROPIC_API_KEY: "sk-ant-startup-secret" } });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, environment: { ANTHROPIC_API_KEY: "sk-ant-startup-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-start-error-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Unable to authenticate [REDACTED]");
+    expect(query.closed).toBe(true);
   });
 
   it("keeps concurrent approvals distinct and rejects stale resolutions", async () => {
-    const query = new FakeQuery();
-    let canUseTool: CanUseTool | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { canUseTool = options.canUseTool as CanUseTool; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-approvals-"));
     await adapter.start({ cwd });
+    const canUseTool = fake.options().canUseTool;
     const eventIterator = adapter.events()[Symbol.asyncIterator]();
     await eventIterator.next();
     const first = canUseTool?.("Write", { file_path: "one.txt" }, { signal: new AbortController().signal, toolUseID: "tool-1", requestId: "request-1" });
@@ -298,15 +426,208 @@ describe("ClaudeAgentAdapter", () => {
 
     const controller = new AbortController();
     const aborted = canUseTool?.("Write", { file_path: "three.txt" }, { signal: controller.signal, toolUseID: "tool-3", requestId: "request-3" });
-    await eventIterator.next(); controller.abort();
+    const later: AgentEvent[] = [];
+    for (let index = 0; index < 3; index += 1) later.push((await eventIterator.next()).value as AgentEvent);
+    controller.abort();
     await expect(aborted).resolves.toMatchObject({ behavior: "deny", message: "Permission request aborted" });
+    later.push((await eventIterator.next()).value as AgentEvent);
+    expect(later).toEqual([
+      { type: "approval.resolved", requestId: "request-2", decision: "decline" },
+      { type: "approval.resolved", requestId: "request-1", decision: "accept" },
+      expect.objectContaining({ type: "approval.requested", requestId: "request-3" }),
+      { type: "approval.resolved", requestId: "request-3", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" },
+    ]);
     await expect(adapter.resolveApproval("request-3", "accept")).rejects.toThrow(/no longer pending/);
     await adapter.stop();
   });
 
+  describe("typed approval requests and who decided", () => {
+    async function started(name: string) {
+      const fake = fakeQueryFactory();
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+      const cwd = await realpath(await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)));
+      await adapter.start({ cwd });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      const canUseTool = fake.options().canUseTool;
+      if (!canUseTool) throw new Error("canUseTool was not passed to the SDK");
+      const ask = (requestId: string, toolName: string, input: Record<string, unknown>, signal = new AbortController().signal) => canUseTool(toolName, input, { signal, toolUseID: `tool-${requestId}`, requestId });
+      const next = async () => (await events.next()).value as AgentEvent;
+      return { adapter, cwd, ask, next };
+    }
+
+    it("types each tool's request", () => {
+      const cwd = "/work";
+      const plain = { title: "T" };
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "npm test", description: "Run tests" }, { title: "T", description: "Run tests" }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "npm test", reason: "Run tests" });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
+      expect(claudeApprovalRequest(cwd, "Write", { file_path: "/work/src/a.ts", content: "x\n" }, plain, false).files).toEqual([{ path: "src/a.ts", change: "create", content: "x\n" }]);
+      expect(claudeApprovalRequest(cwd, "Write", { file_path: "/elsewhere/a.ts", content: "" }, plain, true).files).toEqual([{ path: "/elsewhere/a.ts", change: "overwrite", content: "" }]);
+      expect(claudeApprovalRequest(cwd, "Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b", replace_all: true }, plain, false)).toEqual({ kind: "file-change", title: "T", toolName: "Edit", files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] }] });
+      expect(claudeApprovalRequest(cwd, "MultiEdit", { file_path: "a.ts", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "" }, { bad: 1 }] }, plain, false).files).toEqual([{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "" }] }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", cell_id: "c1", new_source: "print(1)", edit_mode: "insert" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "insert", cellId: "c1", source: "print(1)" }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", cell_id: "c1", new_source: "", edit_mode: "delete" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "delete", cellId: "c1" }]);
+      expect(claudeApprovalRequest(cwd, "NotebookEdit", { notebook_path: "/work/n.ipynb", new_source: "x" }, plain, false).files).toEqual([{ path: "n.ipynb", change: "notebook-cell", editMode: "replace", source: "x" }]);
+      expect(claudeApprovalRequest(cwd, "ExitPlanMode", { plan: "1. Fix" }, plain, false)).toEqual({ kind: "plan", title: "T", toolName: "ExitPlanMode", plan: "1. Fix", options: [
+        { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
+      ] });
+      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch" });
+      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network" });
+      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query" });
+    });
+
+    it("sends a Write's content in the request, keeps it out of details, caps the summary, and keeps its digest through JSON", async () => {
+      const { adapter, cwd, ask, next } = await started("typed");
+      await writeFile(path.join(cwd, "old.txt"), "before");
+      void ask("w1", "Write", { file_path: path.join(cwd, "new.txt"), content: "hello\n" });
+      const created = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(created.request).toMatchObject({ kind: "file-change", files: [{ path: "new.txt", change: "create", content: "hello\n" }] });
+      expect(created.details.input).toEqual({ file_path: path.join(cwd, "new.txt") });
+      void ask("w2", "Write", { file_path: "old.txt", content: "after" });
+      expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toEqual([{ path: "old.txt", change: "overwrite", content: "after" }]);
+      void ask("e1", "Edit", { file_path: "old.txt", old_string: "before", new_string: "after" });
+      const edit = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(edit.details.input).toEqual({ file_path: "old.txt" });
+      const command = `echo ${"é".repeat(2_000)}`;
+      void ask("b1", "Bash", { command });
+      const bash = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(Buffer.byteLength(bash.details.summary as string, "utf8")).toBeLessThanOrEqual(1024);
+      expect(bash.details.summary).toMatch(/…$/);
+      expect(bash.details.input).toEqual({ command });
+      expect(bash.request).toMatchObject({ kind: "command", command });
+      for (const event of [created, edit, bash]) expect(decisionDigest(JSON.parse(JSON.stringify(event)))).toBe(decisionDigest(event));
+      await adapter.stop();
+    });
+
+    it("names who decided, only for the call that settles the request, and never on a withdrawal", async () => {
+      const { adapter, ask, next } = await started("actor");
+      void ask("r1", "Write", { file_path: "a.txt", content: "a" });
+      await next();
+      const results = await Promise.allSettled([adapter.resolveApproval("r1", "accept", { actorName: "Ana" }), adapter.resolveApproval("r1", "decline", { actorName: "Ben" })]);
+      expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect((results[1] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/no longer pending/) });
+      expect(await next()).toEqual({ type: "approval.resolved", requestId: "r1", decision: "accept", actorName: "Ana" });
+      const controller = new AbortController();
+      void ask("r2", "Write", { file_path: "b.txt", content: "b" }, controller.signal);
+      await next();
+      controller.abort();
+      expect(await next()).toEqual({ type: "approval.resolved", requestId: "r2", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" });
+      const questions = { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "" }], multiSelect: false }] };
+      void ask("q1", "AskUserQuestion", questions);
+      const asked = await next() as Extract<AgentEvent, { type: "input.requested" }>;
+      await adapter.resolveInput("q1", { [asked.questions[0]!.id]: "Simple" }, { actorName: "Ana" });
+      expect(await next()).toMatchObject({ type: "input.answered", requestId: "q1", actorName: "Ana" });
+      void ask("q2", "AskUserQuestion", questions);
+      await next();
+      await adapter.resolveInput("q2", null, { actorName: "Ben" });
+      expect(await next()).toEqual({ type: "input.cancelled", requestId: "q2", reason: "Cancelled by user", actorName: "Ben" });
+      await adapter.stop();
+    });
+  });
+
+  describe("withdrawing requests nobody answered", () => {
+    async function started(name: string, query = new FakeQuery()) {
+      const fake = fakeQueryFactory(query);
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)) });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      const canUseTool = fake.options().canUseTool;
+      if (!canUseTool) throw new Error("canUseTool was not passed to the SDK");
+      const ask = (requestId: string, signal = new AbortController().signal, toolName = "Write", input: Record<string, unknown> = { file_path: `${requestId}.txt` }) =>
+        canUseTool(toolName, input, { signal, toolUseID: `tool-${requestId}`, requestId });
+      return { fake, adapter, events, ask };
+    }
+
+    it("marks a steered-away approval withdrawn before any later event", async () => {
+      const { fake, adapter, events, ask } = await started("withdraw-steer");
+      await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000101", text: "Build" }); await events.next();
+      const pending = ask("steer-request");
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "steer-request" } });
+      await adapter.steer({ promptId: "steer", text: "Do it differently" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.resolved", requestId: "steer-request", decision: "cancel", withdrawn: true, reason: expect.stringMatching(/redirected/) } });
+      await expect(pending).resolves.toMatchObject({ behavior: "deny" });
+      await expect(adapter.resolveApproval("steer-request", "accept")).rejects.toThrow(/no longer pending/);
+      expect(fake.query.interrupts).toBe(1);
+      await adapter.stop();
+    });
+
+    it("reports one withdrawal when the SDK aborts the request during an interrupt", async () => {
+      const query = new FakeQuery();
+      const controller = new AbortController();
+      query.interrupt = async () => { query.interrupts += 1; controller.abort(); };
+      const { adapter, events, ask } = await started("withdraw-interrupt", query);
+      await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000102", text: "Build" }); await events.next();
+      void ask("interrupt-request", controller.signal);
+      await events.next();
+      await adapter.interrupt();
+      query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
+      const seen: AgentEvent[] = [];
+      while (!seen.some((event) => event.type === "turn.completed")) seen.push((await events.next()).value as AgentEvent);
+      expect(seen.filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "interrupt-request", decision: "cancel", withdrawn: true, reason: "Turn interrupted" }]);
+      expect(seen.at(-1)).toMatchObject({ type: "turn.completed", status: "interrupted" });
+      await adapter.stop();
+    });
+
+    it("reports Claude's own abort of an announced request, and stays silent for one aborted before it was asked", async () => {
+      const { adapter, events, ask } = await started("withdraw-abort");
+      const controller = new AbortController();
+      const announced = ask("abort-request", controller.signal);
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: "abort-request" } });
+      controller.abort();
+      await expect(announced).resolves.toMatchObject({ behavior: "deny" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.resolved", requestId: "abort-request", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" } });
+
+      await expect(ask("early-request", AbortSignal.abort())).resolves.toMatchObject({ behavior: "deny" });
+      await adapter.stop();
+      const rest: AgentEvent[] = [];
+      for (let next = await events.next(); !next.done; next = await events.next()) rest.push(next.value);
+      expect(rest.some((event) => "requestId" in event && event.requestId === "early-request")).toBe(false);
+    });
+
+    it("settles open requests before the turn and process end when Claude exits", async () => {
+      const query = new FakeQuery();
+      const { adapter, events, ask } = await started("withdraw-exit", query);
+      const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000103", text: "Build" });
+      void ask("exit-request");
+      const seen: AgentEvent[] = [];
+      seen.push((await events.next()).value as AgentEvent, (await events.next()).value as AgentEvent);
+      query.end();
+      for (let next = await events.next(); !next.done; next = await events.next()) seen.push(next.value);
+      expect(seen.map((event) => event.type)).toEqual(["turn.started", "approval.requested", "approval.resolved", "turn.completed", "agent.exited"]);
+      expect(seen[2]).toMatchObject({ requestId: "exit-request", withdrawn: true, reason: "Claude process exited" });
+      expect(seen[3]).toMatchObject({ turnId, status: "process-exited" });
+      await adapter.stop();
+    });
+
+    it("marks an aborted question withdrawn", async () => {
+      const { adapter, events, ask } = await started("withdraw-question");
+      const controller = new AbortController();
+      const response = ask("question-request", controller.signal, "AskUserQuestion", { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "Minimal" }], multiSelect: false }] });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "input.requested", requestId: "question-request" } });
+      controller.abort();
+      await expect(response).resolves.toMatchObject({ behavior: "deny" });
+      await expect(events.next()).resolves.toMatchObject({ value: { type: "input.cancelled", requestId: "question-request", withdrawn: true, reason: "Claude withdrew the question" } });
+      await expect(adapter.resolveInput("question-request", null)).rejects.toThrow(/no longer pending/);
+      await adapter.stop();
+    });
+
+    it("settles open requests on stop before the stream ends, and ignores aborts after it", async () => {
+      const { adapter, events, ask } = await started("withdraw-stop");
+      const controller = new AbortController();
+      void ask("stop-request", controller.signal);
+      await events.next();
+      await expect(adapter.stop()).resolves.toBeUndefined();
+      expect(() => controller.abort()).not.toThrow();
+      const rest: AgentEvent[] = [];
+      for (let next = await events.next(); !next.done; next = await events.next()) rest.push(next.value);
+      expect(rest).toEqual([{ type: "approval.resolved", requestId: "stop-request", decision: "cancel", withdrawn: true, reason: "Claude adapter stopped" }]);
+    });
+  });
+
   it("redacts credentials from failures and reports requested interruption without a spurious error", async () => {
     const query = new FakeQuery();
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (() => query as unknown as Query), environment: { ANTHROPIC_API_KEY: "sk-ant-super-secret" } });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, environment: { ANTHROPIC_API_KEY: "sk-ant-super-secret" } });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-errors-"));
     await adapter.start({ cwd });
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
@@ -327,19 +648,30 @@ describe("ClaudeAgentAdapter", () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Tokens auth-token-secret and oauth-token-secret must stay private"); };
     const adapter = new ClaudeAgentAdapter({
-      queryFactory: (() => query as unknown as Query),
+      queryFactory: () => query,
       environment: { ANTHROPIC_AUTH_TOKEN: "auth-token-secret", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-secret" },
     });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-token-redaction-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Tokens [REDACTED] and [REDACTED] must stay private");
   });
 
+  it("validates effort levels before passing them to the SDK", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-effort-")), effort: "low" });
+    expect(fake.options().effort).toBe("low");
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000a", text: "Hi", effort: "extreme" })).rejects.toThrow(/Unsupported Claude effort/);
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000b", text: "Hi", effort: "high" });
+    expect(fake.query.flagChanges).toEqual([{ effortLevel: "high" }]);
+    await adapter.stop();
+  });
+
   it("maps structured question answers back to AskUserQuestion", async () => {
-    const query = new FakeQuery();
-    let canUseTool: CanUseTool | undefined;
-    const adapter = new ClaudeAgentAdapter({ queryFactory: (({ options }) => { canUseTool = options.canUseTool as CanUseTool; return query as unknown as Query; }) });
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-input-"));
     await adapter.start({ cwd });
+    const canUseTool = fake.options().canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
     const response = canUseTool?.("AskUserQuestion", { questions: [{ header: "Style", question: "Which style?", options: [{ label: "Simple", description: "Minimal" }], multiSelect: false }] }, { signal: new AbortController().signal, toolUseID: "question-tool", requestId: "question-1" });
     const requested = await events.next();
@@ -347,6 +679,222 @@ describe("ClaudeAgentAdapter", () => {
     const questionId = requested.value && requested.value.type === "input.requested" ? requested.value.questions[0]?.id : undefined;
     await adapter.resolveInput("question-1", { [questionId as string]: "Simple" });
     await expect(response).resolves.toMatchObject({ behavior: "allow", updatedInput: { answers: { "Which style?": "Simple" } } });
+    await adapter.stop();
+  });
+});
+
+/** A Claude Code that returns interrupt receipts (interrupt_receipt_v1). */
+class ReceiptQuery extends FakeQuery {
+  /** The uuids the next receipt lists as still queued. */
+  stillQueued: string[] = [];
+  // FakeQuery types interrupt() as Promise<void>; the adapter reads the receipt as unknown.
+  override interrupt(): Promise<void> {
+    return super.interrupt().then(() => ({ still_queued: [...this.stillQueued] })) as Promise<unknown> as Promise<void>;
+  }
+}
+
+/** A ReceiptQuery whose SDK exposes cancelAsyncMessage. */
+class CancellingQuery extends ReceiptQuery {
+  readonly cancelled: string[] = [];
+  cancelResult = true;
+  async cancelAsyncMessage(uuid: string): Promise<boolean> { this.cancelled.push(uuid); return this.cancelResult; }
+}
+
+describe("Claude in-loop steering (inject mode)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const steerId = "00000000-0000-4000-8000-0000000005e1";
+  const capableInit = (overrides: Record<string, unknown> = {}) => ({ type: "system", subtype: "init", session_id: "s", claude_code_version: "2.1.345", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"], ...overrides });
+  const lifecycle = (state: string, uuid = steerId) => ({ type: "command_lifecycle", command_uuid: uuid, state, uuid: "00000000-0000-4000-8000-00000000ffff", session_id: "s" });
+  const result = (overrides: Record<string, unknown> = {}) => ({ type: "result", subtype: "success", is_error: false, session_id: "s", ...overrides });
+  const reply = (id: string, text: string) => ({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const flush = async () => { for (let index = 0; index < 5; index += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+  async function injecting(query: FakeQuery = new ReceiptQuery(), options: { steering?: "inject" | "interrupt"; init?: Record<string, unknown> } = { steering: "inject" }) {
+    const fake = fakeQueryFactory(query);
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => { diagnostics.push(entry); }, ...(options.steering ? { steering: options.steering } : {}) });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-inject-")) });
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) events.push(event); })();
+    const prompts = fake.prompts();
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000501", text: "Run the tests" });
+    await prompts.next();
+    query.push(options.init ?? capableInit());
+    await flush();
+    const completions = () => events.filter((event) => event.type === "turn.completed");
+    return { fake, query, adapter, events, prompts, turnId, diagnostics, completions };
+  }
+
+  it("records the Claude Code version and capabilities from system/init", () => {
+    const state = createClaudeNormalizationState();
+    normalizeClaudeMessage(capableInit(), state);
+    expect(state).toMatchObject({ claudeCodeVersion: "2.1.345", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"] });
+  });
+
+  it("gates on a version the contract supports", () => {
+    expect(compareVersions(claudeInjectSteeringSince, agentVersionContracts.claude.minimum)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("queues the steer with priority 'next', never interrupts, keeps approvals pending, and completes once when it folds", async () => {
+    const { fake, query, adapter, events, prompts, turnId, completions } = await injecting();
+    expect(fake.options().extraArgs).toEqual({ "replay-user-messages": null });
+    const canUseTool = fake.options().canUseTool!;
+    const approval = canUseTool("Write", { file_path: "notes.txt" }, { signal: new AbortController().signal, toolUseID: "tool-1", requestId: "approval-1" });
+    await vi.waitFor(() => expect(events.some((event) => event.type === "approval.requested")).toBe(true));
+
+    await expect(adapter.steer({ promptId: steerId, text: "Also lint" })).resolves.toEqual({ turnId });
+    const steer = await prompts.next();
+    expect(steer.value).toMatchObject({ type: "user", message: { role: "user", content: "Also lint" }, priority: "next", origin: { kind: "human" }, uuid: steerId, parent_tool_use_id: null });
+    expect(query.interrupts).toBe(0);
+    // Unlike interrupt-and-resend, the open approval is not withdrawn.
+    expect(events.filter((event) => event.type === "approval.resolved")).toEqual([]);
+    await adapter.resolveApproval("approval-1", "accept");
+    await expect(approval).resolves.toMatchObject({ behavior: "allow" });
+
+    query.push(lifecycle("queued"));
+    query.push(lifecycle("started"));
+    query.push({ type: "user", message: { role: "user", content: "Also lint" }, uuid: steerId, isReplay: true, session_id: "s", parent_tool_use_id: null });
+    query.push(reply("m1", "Tests pass; lint is clean."));
+    query.push(lifecycle("completed"));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([{ type: "turn.completed", threadId: expect.any(String), turnId, status: "completed" }]);
+    expect(events.find((event) => event.type === "agent.message.completed")).toMatchObject({ turnId, text: "Tests pass; lint is clean." });
+    await adapter.stop();
+  });
+
+  it("continues the turn across two results with one completion when the steer runs after the result", async () => {
+    const { query, adapter, events, turnId, completions } = await injecting();
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    query.push(reply("m1", "Tests pass."));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([]);
+    query.push(lifecycle("started"));
+    query.push(reply("m2", "Lint is clean."));
+    query.push(result());
+    query.push(lifecycle("completed"));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    expect(events.filter((event) => event.type === "agent.message.completed").map((event) => event.type === "agent.message.completed" && event.turnId)).toEqual([turnId, turnId]);
+    // The turn is over: a new prompt starts a new one.
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000502", text: "Next" })).resolves.toEqual({ turnId: expect.any(String) });
+    await adapter.stop();
+  });
+
+  it("releases a held completion after the safety timeout, and drops a steer that starts later", async () => {
+    const { query, adapter, events, turnId, diagnostics, completions } = await injecting();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    expect(diagnostics).toEqual([expect.objectContaining({ level: "notice", text: expect.stringMatching(/had not started/) })]);
+
+    query.push(lifecycle("started"));
+    query.push(reply("late", "Late run"));
+    query.push(result());
+    await flush();
+    expect(query.interrupts).toBe(1);
+    expect(completions()).toHaveLength(1);
+    expect(events.some((event) => event.type === "agent.message.completed" && event.text === "Late run")).toBe(false);
+    await adapter.stop();
+  });
+
+  it("interrupts a queued steer again when it starts without a cancel API, and reports one interrupted completion", async () => {
+    const query = new ReceiptQuery();
+    const { fake, adapter, events, turnId, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    await flush();
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    expect(query.interrupts).toBe(1);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([]);
+    // Claude Code starts the surviving steer at once; the adapter stops it again.
+    query.push(lifecycle("started"));
+    await flush();
+    expect(query.interrupts).toBe(2);
+    // The cancelled steer's run may not use tools before the interrupt lands.
+    const zombieTool = fake.options().canUseTool!("Write", { file_path: "zombie.txt" }, { signal: new AbortController().signal, toolUseID: "tool-z", requestId: "approval-z" });
+    await expect(zombieTool).resolves.toMatchObject({ behavior: "deny" });
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    query.push(reply("zombie", "Should not show"));
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "interrupted" })]);
+    expect(events.filter((event) => event.type === "agent.message.completed" || event.type === "agent.error")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("cancels a queued steer through the SDK's cancel API instead of interrupting twice", async () => {
+    const query = new CancellingQuery();
+    const { adapter, turnId, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.push(lifecycle("queued"));
+    await flush();
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    expect(query.cancelled).toEqual([steerId]);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "interrupted" })]);
+    expect(query.interrupts).toBe(1);
+    await adapter.stop();
+  });
+
+  it("falls back to the re-interrupt when the cancel loses the race with Claude Code's queue", async () => {
+    const query = new CancellingQuery();
+    query.cancelResult = false;
+    const { adapter, completions } = await injecting(query);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    query.stillQueued = [steerId];
+    await adapter.interrupt();
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    query.push(lifecycle("started"));
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    await flush();
+    expect(query.interrupts).toBe(2);
+    expect(completions()).toEqual([expect.objectContaining({ status: "interrupted" })]);
+    await adapter.stop();
+  });
+
+  it.each([
+    ["the default mode", { }],
+    ["a Claude Code without interrupt receipts", { steering: "inject" as const, init: capableInit({ capabilities: ["msg_lifecycle_v1"] }) }],
+    ["a Claude Code without the command lifecycle", { steering: "inject" as const, init: capableInit({ capabilities: ["interrupt_receipt_v1"] }) }],
+    ["a Claude Code older than the validated floor", { steering: "inject" as const, init: capableInit({ claude_code_version: "2.1.238" }) }],
+  ])("interrupts and resends for %s", async (_name, options) => {
+    const { query, adapter, prompts, turnId, completions } = await injecting(new ReceiptQuery(), options);
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    expect(query.interrupts).toBe(1);
+    query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
+    const resent = await prompts.next();
+    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" } });
+    expect(resent.value).not.toHaveProperty("priority");
+    query.push(result());
+    await flush();
+    expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+    await adapter.stop();
+  });
+
+  it("turns injection off when Claude Code does not acknowledge a steer", async () => {
+    const { query, adapter, prompts, diagnostics } = await injecting();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await adapter.steer({ promptId: steerId, text: "Also lint" });
+    await prompts.next();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(diagnostics).toEqual([expect.objectContaining({ level: "notice", text: expect.stringMatching(/did not acknowledge/) })]);
+    // Not resent: it is already queued. The next steer takes the interrupt path.
+    await adapter.steer({ promptId: "00000000-0000-4000-8000-0000000005e2", text: "And format" });
+    expect(query.interrupts).toBe(1);
     await adapter.stop();
   });
 });
@@ -362,6 +910,46 @@ describe("Claude adapter security and factory", () => {
     await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "escape/new.ts" })).rejects.toThrow(/escapes/);
   });
 
+  it("follows dangling symlinks to where a write would land", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "multicode-claude-root-"));
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-outside-"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+    await symlink(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"));
+    await symlink("hop.txt", path.join(root, "chain.txt"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "hop.txt"));
+    await symlink("loop", path.join(root, "loop"));
+    await symlink("not-yet.txt", path.join(root, "pending.txt"));
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling.txt" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling-dir/new.ts" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "chain.txt" })).rejects.toThrow(/escapes/);
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "loop" })).rejects.toThrow();
+    // A link to a file not yet created inside the workspace is still fine.
+    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "pending.txt" })).resolves.toBeUndefined();
+  });
+
+  it("refuses MultiCode's data and host-control paths through the policy passed by the factory", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "multicode-claude-policy-"));
+    const cwd = path.join(base, "workspace");
+    const dataDirectory = path.join(base, "data");
+    const storage = path.join(base, "storage");
+    await mkdir(cwd); await mkdir(path.join(dataDirectory, "sessions"), { recursive: true }); await mkdir(storage);
+    await symlink(dataDirectory, path.join(cwd, "data"));
+    await symlink(storage, path.join(cwd, "storage"));
+    const fake = fakeQueryFactory();
+    const adapter = createAgentAdapter({ provider: "claude", policy: { dataDirectory, hostControlPaths: [storage], home: base }, claude: { queryFactory: fake.factory } });
+    const { threadId } = await adapter.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "data/sessions/room-state.json" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/data directory/) } });
+    await expect(guard?.({ ...hook, tool_name: "Glob", tool_input: { path: "storage" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "~/data/x" } }, "tool-1", { signal })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "src/a.ts" } }, "tool-1", { signal })).resolves.toEqual({});
+    const denied = fake.options().canUseTool?.("Read", { file_path: "data/sessions/room-state.json" }, { signal, toolUseID: "read-1", requestId: "read-request" });
+    await expect(denied).resolves.toMatchObject({ behavior: "deny" });
+    await adapter.stop();
+  });
+
   it("converts SDK models and validates providers through the factory", () => {
     expect(claudeModels([{ value: "claude-test", displayName: "Claude Test", description: "Fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsAdaptiveThinking: false, supportsFastMode: false }])).toMatchObject([
       { model: "claude-test", isDefault: true, defaultReasoningEffort: "high" },
@@ -369,5 +957,249 @@ describe("Claude adapter security and factory", () => {
     expect(createAgentAdapter({ provider: "codex" }).configuration().provider).toBe("codex");
     expect(createAgentAdapter({ provider: "claude" }).configuration().provider).toBe("claude");
     expect(() => createAgentAdapter({ provider: "unknown" as "claude" })).toThrow(/Unsupported/);
+    expect(createAgentAdapter({ provider: "claude", permissionMode: "plan", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("plan");
+    expect(createAgentAdapter({ provider: "claude", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("auto-edit");
+    expect(createAgentAdapter({ provider: "codex", permissionMode: "ask" }).configuration().permissionMode).toBe("ask");
+    expect(() => createAgentAdapter({ provider: "claude", permissionMode: "sandboxed" })).toThrow("Claude has no sandboxed mode");
+  });
+});
+
+describe("Claude agent policy enforcement", () => {
+  type Expected = { decision: "deny" } | { decision: "ask"; rule: string } | { decision: "none" };
+  const cases: Array<{ tool: string; input: Record<string, unknown>; expected: Expected }> = [
+    { tool: "Write", input: { file_path: ".git/config", content: "x" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "Edit", input: { file_path: ".vscode/settings.json", old_string: "{", new_string: "{ }" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "NotebookEdit", input: { notebook_path: ".claude/notes.ipynb", new_source: "" }, expected: { decision: "ask", rule: "protected-write" } },
+    // A tool MultiCode does not know that takes a path counts as a write.
+    { tool: "mcp__files__save", input: { path: ".github/workflows/ci.yml" }, expected: { decision: "ask", rule: "protected-write" } },
+    { tool: "Read", input: { file_path: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Read", input: { file_path: ".git/config" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Read", input: { file_path: ".env.example" }, expected: { decision: "none" } },
+    { tool: "Read", input: { file_path: "src/a.ts" }, expected: { decision: "none" } },
+    { tool: "Read", input: { file_path: "../x" }, expected: { decision: "deny" } },
+    { tool: "Glob", input: { pattern: "**/.env" }, expected: { decision: "none" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", glob: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", path: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*.{ts,tsx}" }, expected: { decision: "none" } },
+    { tool: "Grep", input: { pattern: "key", path: "../" }, expected: { decision: "deny" } },
+    { tool: "Bash", input: { command: "cat ~/.multicode/sessions/x/token" }, expected: { decision: "deny" } },
+    { tool: "Bash", input: { command: "cp a .git/hooks/pre-push" }, expected: { decision: "ask", rule: "protected-command" } },
+    { tool: "Bash", input: { command: "cat .env" }, expected: { decision: "ask", rule: "protected-command" } },
+  ];
+
+  async function enforced(name: string, permissionMode: ClaudePermissionMode) {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), `multicode-claude-${name}-`)));
+    const cwd = path.join(base, "workspace");
+    await mkdir(path.join(cwd, ".git", "hooks"), { recursive: true });
+    await mkdir(path.join(cwd, ".vscode")); await mkdir(path.join(cwd, "src"));
+    await writeFile(path.join(cwd, ".env"), "TOKEN=secret\n"); await writeFile(path.join(cwd, ".env.example"), "TOKEN=\n");
+    await writeFile(path.join(cwd, "src", "a.ts"), "export {};\n");
+    const fake = fakeQueryFactory();
+    // `home` keeps ~/.multicode inside the test's own directory.
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode, policy: { home: base } });
+    const { threadId } = await adapter.start({ cwd });
+    const events = adapter.events()[Symbol.asyncIterator](); await events.next();
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const canUseTool = fake.options().canUseTool;
+    if (!guard || !canUseTool) throw new Error("the hook and canUseTool were not passed to the SDK");
+    const signal = new AbortController().signal;
+    const hook = (toolName: string, toolInput: Record<string, unknown>) =>
+      guard({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    let requests = 0;
+    const permission = (toolName: string, input: Record<string, unknown>, suggestions?: PermissionUpdate[]) => {
+      requests += 1;
+      return { requestId: `request-${requests}`, result: canUseTool(toolName, input, { signal, toolUseID: `tool-${requests}`, requestId: `request-${requests}`, ...(suggestions ? { suggestions } : {}) }) };
+    };
+    return { adapter, events, hook, permission };
+  }
+
+  for (const mode of ["ask", "auto-edit", "plan"] as const) {
+    it(`asks for protected writes, sensitive reads and risky commands, and refuses host paths, in ${mode} mode (hook and canUseTool)`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`enforce-${mode}`, mode);
+      for (const { tool, input, expected } of cases) {
+        const label = `${mode} ${tool} ${JSON.stringify(input)}`;
+        const fromHook = await hook(tool, input);
+        if (expected.decision === "deny") expect(fromHook, label).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: expect.stringContaining(tool) } });
+        else if (expected.decision === "ask") expect(fromHook, label).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.any(String) } });
+        else if (tool === "Grep") expect((fromHook as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, label).toBeUndefined();
+        else expect(fromHook, label).toEqual({});
+
+        const { requestId, result } = permission(tool, input);
+        if (expected.decision === "deny") {
+          await expect(result, label).resolves.toMatchObject({ behavior: "deny", message: expect.stringContaining(tool) });
+        } else if (expected.decision === "ask") {
+          const requested = (await events.next()).value as AgentEvent;
+          expect(requested, label).toMatchObject({ type: "approval.requested", requestId, details: { toolName: tool, suggestions: [], policy: { rule: expected.rule, why: expect.any(String), sessionGrantable: false } } });
+          const details = (requested as Extract<AgentEvent, { type: "approval.requested" }>).details;
+          expect(details.reason, label).toBe((details.policy as { why: string }).why);
+          await adapter.resolveApproval(requestId, "decline");
+          await expect(result, label).resolves.toMatchObject({ behavior: "deny" });
+          await expect(events.next(), label).resolves.toMatchObject({ value: { type: "approval.resolved", requestId, decision: "decline" } });
+        } else {
+          // Read, Glob and Grep with no policy verdict are allowed without a prompt.
+          await expect(result, label).resolves.toMatchObject({ behavior: "allow" });
+        }
+      }
+      await adapter.stop();
+    });
+  }
+
+  it("keeps credential-like files out of a Grep that has no file filter, in the hook and in canUseTool", async () => {
+    const { adapter, hook, permission } = await enforced("grep-exclusion", "ask");
+    const updated = await hook("Grep", { pattern: "TOKEN", path: "src" });
+    expect(updated).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", path: "src", glob: expect.stringMatching(/^!\{\*\*\/\.env,/) } } });
+    const glob = String(((updated as { hookSpecificOutput?: { updatedInput?: Record<string, unknown> } }).hookSpecificOutput?.updatedInput ?? {}).glob);
+    // The exclusion itself passes the check that a supplied filter gets.
+    expect(grepGlobMayMatchSensitive(glob)).toBe(false);
+    await expect(hook("Grep", { pattern: "TOKEN", glob })).resolves.toEqual({});
+    // A filter that only excludes searches everything else, so it gets the exclusion too.
+    await expect(hook("Grep", { pattern: "TOKEN", glob: "!*.md" })).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } } });
+    await expect(permission("Grep", { pattern: "TOKEN", glob: "!*.md" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } });
+    await expect(permission("Grep", { pattern: "TOKEN" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob } });
+    await adapter.stop();
+  });
+
+  it("does not offer Claude's always-allow suggestions with a policy prompt, and keeps them for ordinary prompts", async () => {
+    const { adapter, events, permission } = await enforced("suggestions", "ask");
+    const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Write" }], behavior: "allow", destination: "session" }];
+    const policyPrompt = permission("Write", { file_path: ".husky/pre-commit", content: "" }, suggestions);
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: policyPrompt.requestId, details: { suggestions: [], policy: { rule: "protected-write" } } } });
+    const ordinary = permission("Write", { file_path: "src/b.ts", content: "" }, suggestions);
+    const requested = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(requested).toMatchObject({ requestId: ordinary.requestId, details: { suggestions } });
+    expect(requested.details.policy).toBeUndefined();
+    await adapter.stop();
+  });
+
+  it("maps each tool call to what it reads, writes, searches, lists or runs", () => {
+    expect(claudeToolAccesses("Read", { file_path: "a.ts" })).toEqual([{ operation: "read", path: "a.ts" }]);
+    expect(claudeToolAccesses("NotebookRead", { notebook_path: "n.ipynb" })).toEqual([{ operation: "read", path: "n.ipynb" }]);
+    for (const tool of ["Write", "Edit", "MultiEdit"]) expect(claudeToolAccesses(tool, { file_path: "a.ts" })).toEqual([{ operation: "write", path: "a.ts" }]);
+    expect(claudeToolAccesses("NotebookEdit", { notebook_path: "n.ipynb" })).toEqual([{ operation: "write", path: "n.ipynb" }]);
+    expect(claudeToolAccesses("Glob", { pattern: "**/*.ts", path: "src" })).toEqual([{ operation: "list", path: "src" }]);
+    expect(claudeToolAccesses("LS", { path: "src" })).toEqual([{ operation: "list", path: "src" }]);
+    expect(claudeToolAccesses("Bash", { command: "ls" })).toEqual([{ operation: "command", command: "ls" }]);
+    expect(claudeToolAccesses("Grep", { pattern: "x" })).toEqual([{ operation: "search", path: "." }]);
+    expect(claudeToolAccesses("Grep", { pattern: "x", path: "src", glob: "config.json *.ts" })).toEqual([
+      { operation: "search", path: "src" }, { operation: "search", path: path.join("src", "config.json") },
+    ]);
+    expect(claudeToolAccesses("mcp__fs__copy", { source_path: "a", destination_path: "b" })).toEqual([{ operation: "write", path: "a" }, { operation: "write", path: "b" }]);
+    expect(claudeToolAccesses("Task", { prompt: "go" })).toEqual([]);
+  });
+
+  it("tells which Grep file filters could include credential-like files", () => {
+    for (const glob of ["*", "**/*", "*.env*", ".env*", "*.{pem,crt}", "{src/a.ts,config/.env}", "**/id_*", "config/**", "src/", "*.{a", "[.]env", "*.KEY"]) {
+      expect(grepGlobMayMatchSensitive(glob), glob).toBe(true);
+    }
+    for (const glob of [undefined, "", "*.ts", "*.{ts,tsx}", "src/**/*.md", "!*.env", "!{**/.env}", "*.ts,*.js", ".env.example"]) {
+      expect(grepGlobMayMatchSensitive(glob), String(glob)).toBe(false);
+    }
+    expect(grepWithoutSensitiveFiles("Read", { file_path: "a" })).toBeUndefined();
+    expect(grepWithoutSensitiveFiles("Grep", { pattern: "x", glob: "*.ts" })).toBeUndefined();
+  });
+});
+
+describe("Claude Bash sandbox (--claude-sandbox)", () => {
+  /** A Linux-looking host whose PATH has stand-ins for bubblewrap and socat, so the probe finds the sandbox. */
+  async function sandboxHost(options: { claudeSandbox?: boolean; platform?: NodeJS.Platform; tools?: string[] } = {}) {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-")));
+    const cwd = path.join(base, "workspace");
+    const bin = path.join(base, "bin");
+    const dataDirectory = path.join(base, "data");
+    const storage = path.join(base, "storage");
+    await mkdir(cwd); await mkdir(bin); await mkdir(dataDirectory); await mkdir(storage);
+    for (const tool of options.tools ?? ["bwrap", "socat"]) { await writeFile(path.join(bin, tool), "#!/bin/sh\n"); await chmod(path.join(bin, tool), 0o755); }
+    const fake = fakeQueryFactory();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({
+      queryFactory: fake.factory,
+      onDiagnostic: (entry) => { diagnostics.push(entry); },
+      environment: { PATH: bin },
+      policy: { dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux", ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }) },
+    });
+    const { threadId } = await adapter.start({ cwd });
+    return { adapter, fake, diagnostics, base, cwd, dataDirectory, storage, threadId };
+  }
+
+  it("is off by default: no SDK sandbox option, and the statement says commands run unsandboxed", async () => {
+    const { adapter, fake } = await sandboxHost({ claudeSandbox: false });
+    expect(fake.options().sandbox).toBeUndefined();
+    expect(adapter.sandboxStatus()).toBe("off");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "ask"));
+    await adapter.stop();
+  });
+
+  it("maps the flag to the SDK sandbox option, denying reads of the data directory, host-control and credential paths", async () => {
+    const { adapter, fake, base, dataDirectory, storage, diagnostics } = await sandboxHost();
+    const sandbox = fake.options().sandbox;
+    expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true });
+    expect(sandbox?.network).toBeUndefined();
+    expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining([dataDirectory, storage, path.join(base, ".ssh"), path.join(base, ".claude", ".credentials.json")]));
+    expect(new Set(sandbox?.filesystem?.denyRead).size).toBe(sandbox?.filesystem?.denyRead?.length);
+    expect(adapter.sandboxStatus()).toBe("on");
+    const policy = adapter.configuration().policy;
+    expect(policy).toEqual(agentPolicySummary("claude", "ask", "full", [], "sandboxed"));
+    expect(policy?.enforcement).toBe("full");
+    expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
+    expect(policy?.alwaysAsks.join("\n")).not.toMatch(/without a sandbox/);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("puts every command Claude wants to run outside the sandbox to the room, without session grants", async () => {
+    const { adapter, fake, cwd, threadId } = await sandboxHost();
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls", dangerouslyDisableSandbox: true } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/outside the sandbox/) } });
+    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls" } }, "tool-1", { signal })).resolves.toEqual({});
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
+    void fake.options().canUseTool?.("Bash", { command: "ls", dangerouslyDisableSandbox: true }, { signal, toolUseID: "bash-1", requestId: "outside", suggestions });
+    const outside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] } });
+    void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal, toolUseID: "bash-2", requestId: "inside", suggestions });
+    const inside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+    expect(inside.details.suggestions).toEqual(suggestions);
+    await adapter.stop();
+  });
+
+  it("reports partial enforcement and tells the host when the platform has no sandbox", async () => {
+    const { adapter, fake, diagnostics, cwd, threadId } = await sandboxHost({ platform: "freebsd" });
+    // Still passed, in case Claude Code can start it after all.
+    expect(fake.options().sandbox).toMatchObject({ enabled: true, failIfUnavailable: false });
+    expect(adapter.sandboxStatus()).toBe("unavailable");
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "ask", "partial", [claudeSandboxUnavailableWarning]));
+    expect(diagnostics).toEqual([{ level: "notice", text: expect.stringMatching(/Claude's sandbox is not available on this host \(it supports macOS, Linux and WSL2, not freebsd\)/) }]);
+    // Should Claude Code start the sandbox after all, a request to leave it still goes to the room.
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    await expect(guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Bash", tool_input: { command: "ls", dangerouslyDisableSandbox: true } }, "tool-1", { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    await adapter.stop();
+  });
+
+  it("reports partial enforcement when Claude Code says the sandbox cannot start", async () => {
+    const { adapter, fake, diagnostics } = await sandboxHost();
+    expect(adapter.configuration().policy?.enforcement).toBe("full");
+    fake.options().stderr?.("sandbox is enabled but dependencies are missing: bwrap\n");
+    expect(adapter.sandboxStatus()).toBe("unavailable");
+    expect(adapter.configuration().policy?.enforcement).toBe("partial");
+    expect(adapter.configuration().policy?.warnings).toEqual([claudeSandboxUnavailableWarning]);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([{ level: "notice", text: expect.stringMatching(/Claude Code reported: sandbox is enabled but dependencies are missing/) }]);
+    await adapter.stop();
+  });
+
+  it("probes the platform for what the sandbox needs", async () => {
+    const bin = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-probe-")));
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBe("it needs bubblewrap and socat (for example, apt install bubblewrap socat)");
+    await writeFile(path.join(bin, "bwrap"), "#!/bin/sh\n"); await chmod(path.join(bin, "bwrap"), 0o755);
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBe("it needs socat (for example, apt install bubblewrap socat)");
+    await writeFile(path.join(bin, "socat"), "#!/bin/sh\n"); await chmod(path.join(bin, "socat"), 0o755);
+    await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBeUndefined();
+    await expect(claudeSandboxUnavailableReason("win32", {})).resolves.toMatch(/not win32/);
+    if (process.platform === "darwin") await expect(claudeSandboxUnavailableReason("darwin", {})).resolves.toBeUndefined();
   });
 });

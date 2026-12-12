@@ -1,4 +1,4 @@
-import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
+import { HostSession, maxAgentEventBytes, maxSealedPayloadBytes, type AgentEvent, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { RoomTranscript, belongsInTranscript, restoredSeqGap } from "./transcript.js";
 
@@ -20,6 +20,15 @@ describe("RoomTranscript", () => {
     expect(kinds(entries(transcript))).toEqual(["prompt.started", "turn.started"]);
     // A reconnect that saw the first message gets only the second.
     expect(kinds(entries(transcript, 1))).toEqual(["turn.started"]);
+  });
+
+  it("keeps a persistent agent status and leaves a transient one out", () => {
+    const transcript = new RoomTranscript();
+    const status = { type: "agent.status", threadId: "t", kind: "retrying", text: "Retrying" } as const;
+    expect(belongsInTranscript(agent({ ...status, transient: true }))).toBe(false);
+    expect(belongsInTranscript(agent({ ...status, kind: "warning", tone: "warning" }))).toBe(true);
+    transcript.record(agent({ ...status, kind: "warning" }));
+    expect(kinds(entries(transcript))).toEqual(["agent.status"]);
   });
 
   it("collapses streamed text and output into their final events", () => {
@@ -66,6 +75,23 @@ describe("RoomTranscript", () => {
     expect(transcript.replay("epoch-1234", 23)[0]).not.toHaveProperty("truncated");
   });
 
+  it("keeps the start of a running turn past its budget, so a restarted host can end it", () => {
+    const transcript = new RoomTranscript(1_000);
+    transcript.record(agent({ type: "turn.started", threadId: "t", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.started", threadId: "t", turnId: "u2" }));
+    for (let index = 0; index < 20; index += 1) transcript.record(agent({ type: "command.output", threadId: "t", turnId: "u2", itemId: `c${index}`, text: "x".repeat(100) }));
+    expect(transcript.size).toBeLessThanOrEqual(1_000);
+    const started = (list: TranscriptEntry[]) => list.flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started" ? [entry.message.event.turnId] : []);
+    expect(started(entries(transcript))).toEqual(["u2"]);
+    const restored = RoomTranscript.restore(transcript.snapshot(), 1_000);
+    expect(started(entries(restored))).toEqual(["u2"]);
+    // Once the turn ends, its start may go like anything else.
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u2" }));
+    for (let index = 0; index < 20; index += 1) transcript.record(prompt(`p${index}`, "x".repeat(100)));
+    expect(started(entries(transcript))).toEqual([]);
+  });
+
   it("keeps streamed text when the final event has none, and folded text where it started", () => {
     const transcript = new RoomTranscript();
     transcript.record(agent({ type: "agent.reasoning.delta", threadId: "t", turnId: "u1", itemId: "r1", text: "Plan" }));
@@ -97,6 +123,25 @@ describe("RoomTranscript", () => {
     expect(transcript.size).toBeLessThanOrEqual(1_500_000);
   });
 
+  it("fits text folded from long streams, so every replay chunk seals in one frame", () => {
+    const transcript = new RoomTranscript();
+    // 300 KiB streamed in each of three scripts: one folded at turn end, one into a final event without text.
+    for (const [itemId, unit] of [["m1", "y"], ["m2", "漢"], ["m3", "😀"]] as const) {
+      const count = Math.ceil(300 * 1024 / Buffer.byteLength(unit) / 1000);
+      for (let index = 0; index < count; index += 1) transcript.record(agent({ type: "agent.message.delta", threadId: "t", turnId: "u", itemId, text: unit.repeat(1000) }));
+    }
+    transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: "m3", text: "" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t", turnId: "u" }));
+    const folded = entries(transcript).flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.message.completed" ? [entry.message.event] : []);
+    expect(folded.map((event) => event.itemId).sort()).toEqual(["m1", "m2", "m3"]);
+    for (const event of folded) {
+      expect(event).toMatchObject({ truncated: true });
+      expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(maxAgentEventBytes);
+    }
+    const session = new HostSession(Buffer.alloc(32, 1));
+    for (const message of transcript.replay("epoch-1234")) expect(session.broadcast(message).byteLength).toBeLessThanOrEqual(maxSealedPayloadBytes);
+  });
+
   it("splits a long history into messages that fit a frame", () => {
     const transcript = new RoomTranscript();
     for (let index = 0; index < 8; index += 1) transcript.record(agent({ type: "agent.message.completed", threadId: "t", turnId: "u", itemId: `m${index}`, text: "y".repeat(50_000) }));
@@ -120,5 +165,16 @@ describe("RoomTranscript", () => {
     expect(next.seq).toBe(2 + restoredSeqGap + 1);
     // The client that saw seq 3 asks for what came after it and gets the new message.
     expect(kinds(entries(after, 3))).toEqual(["prompt.started"]);
+  });
+
+  it("lists the turns that started and never completed, also after a restore", () => {
+    const transcript = new RoomTranscript();
+    transcript.record(agent({ type: "turn.started", threadId: "t1", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t1", turnId: "u1", status: "completed" }));
+    transcript.record(agent({ type: "turn.started", threadId: "t2", turnId: "u2" }));
+    expect(transcript.unfinishedTurns()).toEqual([{ turnId: "u2", threadId: "t2" }]);
+    expect(RoomTranscript.restore(transcript.snapshot()).unfinishedTurns()).toEqual([{ turnId: "u2", threadId: "t2" }]);
+    transcript.record(agent({ type: "agent.exited", exitCode: 1, signal: null }));
+    expect(transcript.unfinishedTurns()).toEqual([]);
   });
 });

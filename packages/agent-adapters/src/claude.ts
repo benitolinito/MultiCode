@@ -1,15 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
+  EffortLevel,
   HookCallback,
   ModelInfo,
+  Options,
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
   Query,
+  query as sdkQuery,
+  SandboxSettings,
+  SDKControlGetContextUsageResponse,
   SDKMessage,
+  SDKMessageOrigin,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -24,14 +31,75 @@ import type {
   AgentQuestion,
   AgentStartOptions,
   ApprovalDecision,
+  ApprovalFileChange,
+  ApprovalRequest,
+  ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { planItemStatus } from "@multicode/protocol";
+import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
+import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
+import { mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+import { compareVersions } from "./versions.js";
 
 type JsonObject = Record<string, unknown>;
 
-export interface ClaudeQueryFactory {
-  (options: { prompt: AsyncIterable<SDKUserMessage>; options: Record<string, unknown> }): Query;
+/**
+ * The part of the SDK's Query the adapter uses. Parameter types come from the
+ * SDK; return types are only what the adapter reads, so a test fake needs no
+ * casts. The assertion below proves the real SDK still fits.
+ */
+export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
+  supportedModels(): Promise<ModelInfo[]>;
+  setModel(model?: string): Promise<void>;
+  applyFlagSettings(settings: Parameters<Query["applyFlagSettings"]>[0]): Promise<unknown>;
+  setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** Resolves to the interrupt receipt (`{ still_queued }`) on CLIs advertising interrupt_receipt_v1. */
+  interrupt(): Promise<unknown>;
+  /**
+   * Drops a queued user message by uuid; resolves true when it was still
+   * queued. The 0.3.239 SDK has it at runtime but not in its types, so the
+   * adapter feature-detects it.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<unknown>;
+  close(): void;
+  /** Absent from older SDKs; the context meter then stays hidden. */
+  getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
 }
+
+/**
+ * Starts a query. `options` is the SDK's own Options type, so an SDK release
+ * that renames an option MultiCode relies on (settingSources, canUseTool,
+ * pathToClaudeCodeExecutable) fails to compile instead of silently falling
+ * back to a default that could bypass room approvals.
+ */
+export type ClaudeQueryFactory = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => ClaudeQuery;
+
+/** Compile-time check that the real SDK `query` is a ClaudeQueryFactory. */
+export type SdkQueryFitsClaudeQueryFactory = typeof sdkQuery extends ClaudeQueryFactory ? true : never;
+const sdkQueryFits: SdkQueryFitsClaudeQueryFactory = true;
+void sdkQueryFits;
+
+const effortLevels: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+
+function claudeEffort(value: string): EffortLevel {
+  if ((effortLevels as readonly string[]).includes(value)) return value as EffortLevel;
+  throw new Error(`Unsupported Claude effort: ${value}. Use ${effortLevels.join(", ")}.`);
+}
+
+/**
+ * Every message the adapter pushes is text a room member typed: a prompt, a
+ * steer, or a command such as /compact. The SDK contract (SDKMessageOrigin)
+ * says a host relaying keyboard input must stamp it human, because an absent
+ * origin is treated as unattributed and fails closed at strict trust gates.
+ * 'channel' marks untrusted content from an MCP bridge and 'peer' another
+ * agent session; neither describes an invite-only room member.
+ *
+ * Room trust does not rest on this: canUseTool, the PreToolUse workspace
+ * guard and `settingSources` enforce it, and none of them reads origin. Any
+ * future synthetic or automated text must use a separate helper that does
+ * not stamp a human origin.
+ */
+const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
 
 /**
  * Host-selected approval policy. `ask` requires a room decision for every
@@ -40,17 +108,50 @@ export interface ClaudeQueryFactory {
  * reviewer approves its plan. Bypassing permissions is deliberately absent:
  * prompts come from every room participant, not only the host.
  */
-export type ClaudePermissionMode = AgentPermissionMode;
-
-export const claudePermissionModes: readonly ClaudePermissionMode[] = ["ask", "auto-edit", "plan"];
+export type ClaudePermissionMode = Exclude<AgentPermissionMode, "sandboxed">;
 
 const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
 
+/** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */
 export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
-  if (value === undefined) return "ask";
-  if ((claudePermissionModes as readonly string[]).includes(value)) return value as ClaudePermissionMode;
-  throw new Error(`Unsupported Claude permission mode: ${value}. Use ${claudePermissionModes.join(", ")}.`);
+  const mode = value === undefined ? "ask" : parseAgentPermissionMode(value);
+  if (mode === "sandboxed") throw new Error("Claude has no sandboxed mode; use ask, auto-edit, or plan");
+  return mode;
 }
+
+/**
+ * How a collaborator's steer reaches a running Claude turn. `interrupt` (the
+ * default, and the permanent path for older Claude Code) interrupts the run
+ * and resends the steer. `inject` queues it with priority 'next' so Claude
+ * Code folds it into the running turn; it is dogfood-only (the CLI sets it
+ * from MULTICODE_CLAUDE_STEERING=inject) and still falls back to `interrupt`
+ * unless the running Claude Code passes canInject().
+ */
+export type ClaudeSteering = "interrupt" | "inject";
+
+/**
+ * The oldest Claude Code on which the binary spike in claude.binary.test.ts
+ * validated in-loop steering: a steer queued with priority 'next' during a
+ * tool call folds into the running turn. Capabilities gate everything they
+ * advertise; this floor covers the fold behaviour that none does. It must not
+ * be lower than agentVersionContracts.claude.minimum (versions.ts).
+ */
+export const claudeInjectSteeringSince = "2.1.239";
+
+/** How long a steer may wait for Claude Code's queued acknowledgement before injection is turned off. */
+const injectAckTimeoutMs = 3_000;
+/** How long a run's completion is held for a steer that has not started yet. */
+const injectHoldTimeoutMs = 5_000;
+
+/**
+ * An in-loop steer, by uuid: `sent`, then `received` when Claude Code queues
+ * it, then `folded` into the running turn (or removed when it runs as the
+ * turn's continuation). `cancel-on-start` marks one that survived an
+ * interrupt: if it starts, its run is interrupted and dropped.
+ */
+type InjectState = "sent" | "received" | "folded" | "cancel-on-start";
+
+type TurnCompleted = Extract<AgentEvent, { type: "turn.completed" }>;
 
 export interface ClaudeAgentAdapterOptions {
   executablePath?: string;
@@ -68,7 +169,58 @@ export interface ClaudeAgentAdapterOptions {
    * session ID, so a previous room's thread ID resumes its conversation.
    */
   resumeSessionId?: string;
+  /**
+   * The host-local log for Claude Code's stderr and the full text of exit
+   * errors. None of it is ever sent to the room. Without one, notices go to stderr.
+   */
+  onDiagnostic?: AgentDiagnosticSink;
+  /** Host paths and repository facts for the agent policy. Defaults keep only `~/.multicode` off limits. */
+  policy?: AgentPolicyOptions;
+  /** How steers reach a running turn; see ClaudeSteering. Defaults to `interrupt`. */
+  steering?: ClaudeSteering;
 }
+
+/**
+ * The SDK `sandbox` option for a host that opted into --claude-sandbox.
+ * autoAllowBashIfSandboxed:false keeps every command prompting the room;
+ * allowUnsandboxedCommands:true lets Claude ask to run one outside the
+ * sandbox, which the adapter always puts to the room; failIfUnavailable:false
+ * runs commands unsandboxed where the sandbox cannot start, and the policy
+ * statement then says enforcement is partial. No network rules: the SDK
+ * defaults apply until the owner decides on them.
+ */
+export function claudeSandboxSettings(policy: AgentPolicy): SandboxSettings {
+  return { enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true, filesystem: { denyRead: policy.sandboxDenyRead() } };
+}
+
+const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
+  for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    if (await access(path.join(directory, name), constants.X_OK).then(() => true, () => false)) return true;
+  }
+  return false;
+};
+
+/**
+ * Why Claude Code's Bash sandbox cannot run on this host, or undefined when it
+ * can as far as the host can tell: Seatbelt on macOS, bubblewrap and socat on
+ * Linux and WSL2. Claude Code's own startup warning (seen on its stderr) is
+ * the second check, for what this one misses, such as WSL1.
+ */
+export async function claudeSandboxUnavailableReason(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (platform === "darwin") return await access("/usr/bin/sandbox-exec", constants.X_OK).then(() => undefined, () => "macOS's sandbox-exec is missing");
+  if (platform === "linux") {
+    const missing = [];
+    for (const tool of ["bwrap", "socat"]) if (!await executableOnPath(tool, environment)) missing.push(tool === "bwrap" ? "bubblewrap" : tool);
+    return missing.length ? `it needs ${missing.join(" and ")} (for example, apt install bubblewrap socat)` : undefined;
+  }
+  return `it supports macOS, Linux and WSL2, not ${platform}`;
+}
+
+/** Claude Code's stderr when sandbox.enabled is set and the sandbox cannot start. */
+const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies not available|sandbox (?:configuration|policy) unavailable/i;
+
+/** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
+const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -91,6 +243,8 @@ class AsyncPushQueue<T> implements AsyncIterable<T> {
   private readonly values: T[] = [];
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
+
+  get isClosed(): boolean { return this.closed; }
 
   push(value: T): void {
     if (this.closed) throw new Error("Claude input stream is closed");
@@ -124,15 +278,14 @@ function object(value: unknown): JsonObject | undefined {
 }
 
 function text(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
+/** The actor a successful resolve stamps on its event; none when the caller named nobody. */
+function actor(options: ResolveDecisionOptions | undefined): { actorName?: string } { return options?.actorName ? { actorName: options.actorName } : {}; }
 function number(value: unknown): number | undefined { return typeof value === "number" ? value : undefined; }
 
-function safePreview(value: unknown, maximum = 2_000): string {
-  const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  if (!serialized) return "";
-  return serialized.length > maximum ? `${serialized.slice(0, maximum)}…` : serialized;
-}
-
 function toolDisplayName(name: string): string {
+  // `mcp__server__tool`, named as Codex's MCP steps are.
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return mcpDisplayName(mcp[1]!, mcp[2]!);
   const known: Record<string, string> = {
     Bash: "Shell command", Read: "Read file", Edit: "Edit file", Write: "Write file",
     Glob: "Find files", Grep: "Search files", AskUserQuestion: "Question", ExitPlanMode: "Plan approval",
@@ -147,6 +300,56 @@ function toolSummary(name: string, input: JsonObject): string {
     if (value) return `${toolDisplayName(name)}: ${value}`;
   }
   return toolDisplayName(name);
+}
+
+/** File tools whose content now travels in the typed request, so these input keys leave `details` (no client reads them). */
+const fileTools = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_source"];
+/** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
+const maxDetailsSummaryBytes = 1024;
+
+/** A path as the room sees it: lexically relative to the workspace when inside it (the policy already checked containment). */
+function workspacePath(cwd: string, filePath: string): string {
+  const relative = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
+  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
+}
+
+/**
+ * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
+ * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
+ */
+export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined }, exists: boolean): ApprovalRequest {
+  const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
+  const reason = options.decisionReason ?? options.description;
+  const base = { title, toolName, ...(reason ? { reason } : {}) };
+  const file = text(input.file_path) ?? text(input.notebook_path);
+  const shown = file ? workspacePath(cwd, file) : undefined;
+  const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
+  const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
+  const command = text(input.command);
+  if (toolName === "Bash") return { kind: "command", ...base, ...(command ? { command } : {}) };
+  if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
+  if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);
+  if (toolName === "MultiEdit" && shown) return files([{ path: shown, change: "edit", edits: (Array.isArray(input.edits) ? input.edits : []).flatMap(edit) }]);
+  if (toolName === "NotebookEdit" && shown) {
+    const mode = text(input.edit_mode), editMode = mode === "insert" || mode === "delete" ? mode : "replace";
+    const cellId = text(input.cell_id), source = text(input.new_source);
+    return files([{ path: shown, change: "notebook-cell", editMode, ...(cellId ? { cellId } : {}), ...(editMode !== "delete" && source !== undefined ? { source } : {}) }]);
+  }
+  if (toolName === "ExitPlanMode") {
+    const plan = text(input.plan);
+    return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: planApprovalOptions() };
+  }
+  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base };
+}
+
+/** What `details` carries beside the typed request: the input without a file tool's content, and a capped summary. */
+function legacyApprovalInput(toolName: string, input: JsonObject): JsonObject {
+  return fileTools.has(toolName) ? Object.fromEntries(Object.entries(input).filter(([key]) => !heavyInputKeys.includes(key))) : input;
+}
+
+function cappedSummary(summary: string): string {
+  return Buffer.byteLength(summary, "utf8") <= maxDetailsSummaryBytes ? summary : `${truncateUtf8(summary, maxDetailsSummaryBytes - 3)}…`;
 }
 
 /** The items of a TodoWrite call: `{ todos: [{ content, status, activeForm }] }`. */
@@ -172,6 +375,17 @@ export interface ClaudeNormalizationState {
   tools: Map<string, ToolState>;
   /** The session's running total_cost_usd, so each turn reports only its own share. */
   costUsd?: number;
+  /** From system/init, which Claude Code re-sends each run: what the running binary is and can do. */
+  claudeCodeVersion?: string;
+  capabilities?: string[];
+  /** The kind of the transient status on the room's working line, cleared when Claude next makes progress. */
+  statusShown?: string | undefined;
+  /** Rate-limit windows already warned about, so each warns once. */
+  warnedLimits?: Set<string>;
+  /** The Compact step of a compaction in progress. */
+  compactItemId?: string | undefined;
+  /** A compaction that system/status already finished, so its compact_boundary adds no second step. */
+  compactFinished?: boolean;
 }
 
 export function createClaudeNormalizationState(): ClaudeNormalizationState {
@@ -180,6 +394,114 @@ export function createClaudeNormalizationState(): ClaudeNormalizationState {
 
 /** Normalizes one SDK frame without throwing on future or unknown frame types. */
 export function normalizeClaudeMessage(message: SDKMessage | unknown, state: ClaudeNormalizationState, now = Date.now()): AgentEvent[] {
+  const events = normalizeClaudeFrame(message, state, now);
+  const frame = object(message);
+  const progress = frame?.type === "stream_event" || frame?.type === "assistant" || (frame?.type === "user" && events.length > 0);
+  if (!progress || !state.statusShown) return events;
+  // Claude is moving again: the retry or limit on the working line is over.
+  const clear = agentStatus(state.threadId, state.statusShown, "", { turnId: state.turnId, transient: true });
+  state.statusShown = undefined;
+  return [clear, ...events];
+}
+
+/** A transient status on the working line, remembered so the next progress clears it. */
+function workingStatus(state: ClaudeNormalizationState, kind: string, statusText: string, extra: { tone?: "warning"; until?: number | undefined } = {}): AgentEvent {
+  state.statusShown = kind;
+  return agentStatus(state.threadId, kind, statusText, { turnId: state.turnId, transient: true, ...extra });
+}
+
+const compactStep = { toolName: "compact", displayName: "Compact" } as const;
+
+/** Claude's compaction as the same Compact step Codex shows: started on system/status "compacting", finished by the boundary. */
+function claudeCompaction(frame: JsonObject, state: ClaudeNormalizationState, now: number): AgentEvent[] {
+  const threadId = state.threadId;
+  const turnId = state.turnId ?? "";
+  const events: AgentEvent[] = [];
+  const start = (id: string) => {
+    state.compactItemId = id;
+    state.compactFinished = false;
+    state.tools.set(id, { name: "compact", displayName: "Compact", startedAt: now });
+    events.push({ type: "tool.started", threadId, turnId, itemId: id, ...compactStep, summary: "Summarizing the conversation to free context" });
+  };
+  const finish = (status: "completed" | "failed", output: string) => {
+    const itemId = state.compactItemId;
+    if (!itemId) return;
+    const startedAt = state.tools.get(itemId)?.startedAt ?? now;
+    state.tools.delete(itemId);
+    state.compactItemId = undefined;
+    events.push({ type: "tool.completed", threadId, turnId, itemId, ...compactStep, status, durationMs: Math.max(0, now - startedAt), output });
+  };
+  const id = `compact:${text(frame.uuid) ?? now}`;
+  if (frame.subtype === "status") {
+    if (frame.status === "compacting") {
+      if (!state.compactItemId) start(id);
+    } else if (frame.status === null || frame.status === undefined) {
+      const result = text(frame.compact_result);
+      if (result === "failed") finish("failed", text(frame.compact_error) ?? "Compaction failed");
+      else if (result === "success" && state.compactItemId) { finish("completed", "Compacted"); state.compactFinished = true; }
+    }
+    return events;
+  }
+  // compact_boundary
+  if (!state.compactItemId && state.compactFinished) { state.compactFinished = false; return events; }
+  if (!state.compactItemId) start(id);
+  const metadata = object(frame.compact_metadata);
+  const pre = number(metadata?.pre_tokens);
+  const post = number(metadata?.post_tokens);
+  const tokens = pre === undefined ? "" : post === undefined ? ` · ${formatTokens(pre)} tokens` : ` · ${formatTokens(pre)} → ${formatTokens(post)} tokens`;
+  finish("completed", `${metadata?.trigger === "auto" ? "Auto-compacted" : "Compacted"}${tokens}`);
+  return events;
+}
+
+/** Retries, usage limits and model fallbacks: status the room sees, never part of Claude's reply. */
+function claudeSystemStatus(frame: JsonObject, state: ClaudeNormalizationState, now: number): AgentEvent[] {
+  const threadId = state.threadId;
+  if (frame.type === "rate_limit_event") {
+    const info = object(frame.rate_limit_info);
+    const status = text(info?.status);
+    if (status === "rejected") {
+      const resetsAt = number(info?.resetsAt);
+      // resetsAt is in seconds; accept milliseconds too.
+      const until = resetsAt === undefined ? undefined : resetsAt < 1e12 ? resetsAt * 1000 : resetsAt;
+      return [workingStatus(state, "rate-limited", "Claude usage limit reached", { tone: "warning", until })];
+    }
+    if (status === "allowed_warning") {
+      // Never the utilization, plan or overage fields: those describe the host's account.
+      const window = text(info?.rateLimitType) ?? "default";
+      const warned = state.warnedLimits ??= new Set();
+      if (warned.has(window)) return [];
+      warned.add(window);
+      return [agentStatus(threadId, "warning", "The host's Claude plan is close to its usage limit", { turnId: state.turnId, tone: "warning" })];
+    }
+    if (status === "allowed" && state.statusShown === "rate-limited") {
+      state.statusShown = undefined;
+      return [agentStatus(threadId, "rate-limited", "", { turnId: state.turnId, transient: true })];
+    }
+    return [];
+  }
+  if (frame.subtype === "api_retry") {
+    const attempt = number(frame.attempt);
+    const maxRetries = number(frame.max_retries);
+    const delay = number(frame.retry_delay_ms);
+    const attempts = attempt !== undefined && maxRetries !== undefined ? ` (attempt ${attempt} of ${maxRetries})` : "";
+    return [workingStatus(state, "retrying", `Claude API ${number(frame.error_status) ?? "connection"} error${attempts}`, { until: delay === undefined ? undefined : now + delay })];
+  }
+  if (frame.subtype === "model_refusal_fallback") {
+    // A "local" fallback answered only a subagent or side question; the session model is unchanged.
+    if (frame.scope === "local") return [];
+    const from = text(frame.original_model) ?? "the session model";
+    const to = text(frame.fallback_model) ?? "a fallback model";
+    return [agentStatus(threadId, "model-rerouted", `Switched from ${from} to ${to} after the model declined`, { turnId: state.turnId })];
+  }
+  if (frame.subtype === "status" || frame.subtype === "compact_boundary") return claudeCompaction(frame, state, now);
+  // Deliberately unmapped: permission_denied (the room's own approvals already
+  // show refusals), notification and informational (Claude Code's terminal UI
+  // text, often about the host's setup), tool_progress (elapsed-time ticks the
+  // room's steps already show).
+  return [];
+}
+
+function normalizeClaudeFrame(message: SDKMessage | unknown, state: ClaudeNormalizationState, now: number): AgentEvent[] {
   const frame = object(message);
   if (!frame) return [];
   const type = text(frame.type);
@@ -189,8 +511,13 @@ export function normalizeClaudeMessage(message: SDKMessage | unknown, state: Cla
   const turnId = state.turnId ?? "";
 
   if (type === "system" && frame.subtype === "init") {
+    const version = text(frame.claude_code_version);
+    if (version) state.claudeCodeVersion = version;
+    if (Array.isArray(frame.capabilities)) state.capabilities = frame.capabilities.filter((value): value is string => typeof value === "string");
     return threadId ? [{ type: "agent.started", threadId }] : [];
   }
+
+  if (type === "system" || type === "rate_limit_event") return threadId ? claudeSystemStatus(frame, state, now) : [];
 
   if (type === "stream_event") {
     const event = object(frame.event);
@@ -332,25 +659,144 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
 
-async function nearestExistingRealpath(target: string): Promise<string> {
-  let current = target;
-  while (true) {
-    try { await lstat(current); return await realpath(current); }
-    catch {
-      const parent = path.dirname(current);
-      if (parent === current) throw new Error(`No existing parent for ${target}`);
-      current = parent;
-    }
-  }
+/** One access a Claude tool call makes: a file access, or a shell command. */
+export type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string };
+
+const readTools = new Set(["Read", "NotebookRead"]);
+const listTools = new Set(["Glob", "LS"]);
+
+/** The parts of a Grep `glob` filter, as Claude Code splits it: on whitespace, and on commas outside braces. */
+function grepGlobs(glob: string | undefined): string[] {
+  return (glob ?? "").split(/\s+/).flatMap((part) => part.includes("{") && part.includes("}") ? [part] : part.split(",")).filter(Boolean);
 }
 
-export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject): Promise<void> {
-  const root = await realpath(cwd);
-  for (const candidate of candidatePaths(toolName, input)) {
-    const target = path.resolve(root, candidate);
-    const existing = await nearestExistingRealpath(target);
-    const relative = path.relative(root, existing);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error(`${toolName} path escapes the agent worktree`);
+/**
+ * What a tool call reads, writes, searches, lists or runs. Write, Edit,
+ * MultiEdit, NotebookEdit and any tool not named here that takes a path
+ * count as writes, the conservative reading for tools MultiCode does not know.
+ */
+export function claudeToolAccesses(toolName: string, input: JsonObject): ClaudeToolAccess[] {
+  if (toolName === "Bash") return [{ operation: "command", command: text(input.command) ?? "" }];
+  if (toolName === "Grep") {
+    const base = text(input.path) ?? ".";
+    // A filter that names one file (no wildcards) is read like that file.
+    const files = grepGlobs(text(input.glob)).filter((glob) => !/[*?[\]{}!]/.test(glob));
+    return [{ operation: "search", path: base }, ...files.map((file) => ({ operation: "search" as const, path: path.join(base, file) }))];
+  }
+  const operation = readTools.has(toolName) ? "read" : listTools.has(toolName) ? "list" : "write";
+  return candidatePaths(toolName, input).map((file) => ({ operation, path: file }));
+}
+
+/** Credential-like files a Grep never searches unless its filter names them; see grepWithoutSensitiveFiles. */
+const grepSensitiveExclusion = "!{**/.env,**/.env.*,**/*.pem,**/*.key,**/*.p12,**/*.pfx,**/id_rsa,**/id_dsa,**/id_ecdsa,**/id_ed25519}";
+const grepSensitiveSamples = [".env", ".env.local", ".env.production", "server.pem", "server.key", "cert.p12", "cert.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const grepSensitiveWhy = "This search's file filter could match credential-like files, which can hold secrets.";
+
+/** A glob's `{a,b}` alternatives spelled out; undefined when its braces do not balance or it has too many. */
+function expandBraces(glob: string, budget = { left: 256 }): string[] | undefined {
+  const open = glob.indexOf("{");
+  if (open < 0) return [glob];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let index = open; index < glob.length; index += 1) {
+    const character = glob[index];
+    if (character === "{") depth += 1;
+    else if (character === "," && depth === 1) { parts.push(glob.slice(start, index)); start = index + 1; }
+    else if (character === "}" && (depth -= 1) === 0) {
+      parts.push(glob.slice(start, index));
+      const expanded: string[] = [];
+      for (const part of parts) {
+        if ((budget.left -= 1) < 0) return undefined;
+        const alternatives = expandBraces(glob.slice(0, open) + part + glob.slice(index + 1), budget);
+        if (!alternatives) return undefined;
+        expanded.push(...alternatives);
+      }
+      return expanded;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One brace-free glob path segment as a RegExp. Case-insensitive on purpose:
+ * the question is whether it could match, and some filesystems fold case.
+ */
+function segmentPattern(segment: string): RegExp {
+  let pattern = "";
+  for (let index = 0; index < segment.length; index += 1) {
+    const character = segment[index] as string;
+    const end = character === "[" ? segment.indexOf("]", index + 2) : -1;
+    if (character === "*") pattern += ".*";
+    else if (character === "?") pattern += ".";
+    else if (end > 0) {
+      const members = segment.slice(index + 1, end);
+      pattern += `[${members.startsWith("!") ? `^${members.slice(1)}` : members}]`;
+      index = end;
+    } else pattern += character.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  }
+  return new RegExp(`^${pattern}$`, "i");
+}
+
+/**
+ * Whether a Grep `glob` filter could include a credential-like file: whether
+ * the last path segment of any of its alternatives could be such a name. A
+ * filter that cannot be read could.
+ */
+export function grepGlobMayMatchSensitive(glob: string | undefined): boolean {
+  return grepGlobs(glob).some((raw) => {
+    if (raw.startsWith("!")) return false;
+    const alternatives = expandBraces(raw);
+    if (!alternatives) return true;
+    return alternatives.some((alternative) => {
+      const name = alternative.split("/").at(-1) ?? "";
+      if (name === "" || name.includes("**")) return true;
+      try { return grepSensitiveSamples.some((sample) => segmentPattern(name).test(sample)); }
+      catch { return true; }
+    });
+  });
+}
+
+/**
+ * A Grep whose file filter only excludes files (or that has none), given an
+ * extra exclusion of credential-like files: such a filter searches everything
+ * else, `.env` included. Undefined for other tools and for a Grep whose
+ * filter names files to include (grepGlobMayMatchSensitive checks those).
+ */
+export function grepWithoutSensitiveFiles(toolName: string, input: JsonObject): JsonObject | undefined {
+  if (toolName !== "Grep") return undefined;
+  const globs = grepGlobs(text(input.glob));
+  if (globs.some((glob) => !glob.startsWith("!")) || globs.includes(grepSensitiveExclusion)) return undefined;
+  return { ...input, glob: [...globs, grepSensitiveExclusion].join(" ") };
+}
+
+/** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). */
+async function strictestVerdict(policy: AgentPolicy, toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
+  const verdicts = await Promise.all(claudeToolAccesses(toolName, input).map((access) =>
+    access.operation === "command" ? policy.evaluateCommand(access.command) : policy.evaluate(access)));
+  if (toolName === "Grep" && grepGlobMayMatchSensitive(text(input.glob))) {
+    verdicts.push({ decision: "ask", rule: "sensitive-read", path: text(input.glob) ?? "", why: grepSensitiveWhy, sessionGrantable: false });
+  }
+  return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
+}
+
+function refusal(toolName: string, verdict: PolicyVerdict): string {
+  return `${toolName} ${verdict.message ?? "is not allowed"}`;
+}
+
+/**
+ * Refuses a file tool call whose paths leave the workspace or touch
+ * MultiCode's data, a host-control path or a credential store. A thin wrapper
+ * over AgentPolicy, kept for existing callers; pass `policy` to reuse one.
+ * Shell commands are not checked here (the adapter checks them itself).
+ */
+export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject, policy?: AgentPolicy): Promise<void> {
+  const accesses = claudeToolAccesses(toolName, input).flatMap((access) => access.operation === "command" ? [] : [access]);
+  if (accesses.length === 0) return;
+  const active = policy ?? await AgentPolicy.create({ workspace: cwd });
+  for (const access of accesses) {
+    const verdict = await active.evaluate(access);
+    if (verdict.decision === "deny") throw new Error(refusal(toolName, verdict));
   }
 }
 
@@ -372,20 +818,34 @@ interface PendingInput {
 }
 
 export class ClaudeAgentAdapter implements AgentAdapter {
+  readonly provider = "claude" as const;
   private readonly eventQueue = new AgentEventQueue();
   private readonly inputQueue = new AsyncPushQueue<SDKUserMessage>();
   private readonly normalizer = createClaudeNormalizationState();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private readonly pendingInputs = new Map<string, PendingInput>();
-  private query: Query | undefined;
+  private query: ClaudeQuery | undefined;
   private consumeTask: Promise<void> | undefined;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
   private interruptedTurnId: string | undefined;
+  /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
+  private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
   private readonly pendingSteers: string[] = [];
+  /** In-loop steers (inject mode) Claude Code has not finished with. */
+  private readonly injected = new Map<string, InjectState>();
+  /** Set when Claude Code did not acknowledge a steer; later steers interrupt and resend. */
+  private injectDisabled = false;
+  /** A run's completion, held while a steer is still to run as the turn's continuation. */
+  private heldCompletion: { event: TurnCompleted; timer: ReturnType<typeof setTimeout> } | undefined;
+  /** True while the run of a steer cancelled by an interrupt is being interrupted again; none of it reaches the room. */
+  private droppingRun = false;
   private stopped = false;
   private cwd = "";
+  private policy: AgentPolicy | undefined;
+  /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
+  private sandbox: "off" | "on" | "unavailable" = "off";
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
@@ -400,19 +860,33 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
-    const queryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query as ClaudeQueryFactory;
+    const policy = this.policy = await AgentPolicy.create({ ...this.options.policy, workspace: this.cwd });
+    if (this.options.policy?.claudeSandbox) {
+      const unavailable = await claudeSandboxUnavailableReason(policy.platform, this.options.environment ?? process.env);
+      this.sandbox = "on";
+      if (unavailable) this.sandboxUnavailable(unavailable);
+    }
+    const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     const canUseTool: CanUseTool = (toolName, input, permissionOptions) => this.requestToolPermission(toolName, input, permissionOptions);
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
-    // hook runs for every call, so the workspace boundary also holds in
-    // auto-edit mode and for anything a settings rule pre-approves.
+    // hook runs for every call, so the agent policy holds in every mode
+    // (auto-edit included) and for anything a settings rule pre-approves:
+    // refusals are refused, and protected writes, sensitive reads and risky
+    // commands go to the room through canUseTool. Claude Code's own
+    // protected-directory check depends on its version, so this one is primary.
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
-      try {
-        await assertToolPathsWithinWorkspace(this.cwd, hookInput.tool_name, object(hookInput.tool_input) ?? {});
-        return {};
-      } catch (error) {
-        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: error instanceof Error ? error.message : String(error) } };
+      const input = object(hookInput.tool_input) ?? {};
+      const verdict = await this.policyVerdict(hookInput.tool_name, input);
+      if (verdict?.decision === "deny") {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal(hookInput.tool_name, verdict) } };
       }
+      // A command Claude wants to run outside the sandbox always goes to the room, even one Claude counts as read-only.
+      if (verdict?.decision === "ask" || this.outsideSandbox(hookInput.tool_name, input)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first." : outsideSandboxWhy } };
+      }
+      const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
+      return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
     };
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
@@ -426,26 +900,31 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
       CLAUDE_AGENT_SDK_CLIENT_APP: "multicode",
     };
-    this.query = queryFactory({
-      prompt: this.inputQueue,
-      options: {
-        cwd: this.cwd,
-        env: environment,
-        includePartialMessages: true,
-        permissionMode: sdkPermissionModes[this.permissionMode],
-        canUseTool,
-        hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
-        // Without an explicit list the SDK loads user, project, and local
-        // settings, whose allow rules would skip the room's approvals.
-        settingSources: loadProjectSettings ? ["project"] : [],
-        systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
-        persistSession: true,
-        ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.effort && options.effort !== "none" ? { effort: options.effort } : {}),
-        ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
-      },
-    });
+    const effort = options.effort && options.effort !== "none" ? claudeEffort(options.effort) : undefined;
+    const sdkOptions: Options = {
+      cwd: this.cwd,
+      env: environment,
+      includePartialMessages: true,
+      permissionMode: sdkPermissionModes[this.permissionMode],
+      canUseTool,
+      hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
+      // Without an explicit list the SDK loads user, project, and local
+      // settings, whose allow rules would skip the room's approvals.
+      settingSources: loadProjectSettings ? ["project"] : [],
+      systemPrompt: { type: "preset", preset: "claude_code", ...(instructions ? { append: instructions } : {}) },
+      persistSession: true,
+      // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
+      ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
+      // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
+      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy) } : {}),
+      ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
+      ...(options.model ? { model: options.model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
+      // Claude Code's stderr is for the host's log, never the room.
+      stderr: (data) => this.logStderr(data),
+    };
+    this.query = queryFactory({ prompt: this.inputQueue, options: sdkOptions });
 
     // The SDK does not emit its init frame until the first user message, while
     // MultiCode must finish room startup before accepting that message.
@@ -467,13 +946,16 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ]);
     } catch (error) {
       this.inputQueue.close();
-      this.query.close();
+      this.query?.close();
       await this.consumeTask.catch(() => undefined);
       this.query = undefined;
       throw new Error(this.redact(error instanceof Error ? error.message : String(error)));
     } finally {
       if (timeout) clearTimeout(timeout);
     }
+    // Claude can answer model discovery and then exit before startup resumes;
+    // consume() has already reported the exit and closed the event stream.
+    if (!this.query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
     const selected = models.find((model) => model.model === selectedModel);
@@ -488,18 +970,19 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return { threadId };
   }
 
-  /** Current host-selected approval policy. */
-  currentPermissionMode(): ClaudePermissionMode { return this.permissionMode; }
-
   /** Changes the approval policy for later tool calls, including mid-turn. */
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
+  async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
     if (!this.query) throw new Error("Claude adapter is not started");
-    await this.query.setPermissionMode(sdkPermissionModes[claudePermissionMode(mode)]);
-    this.permissionMode = mode;
+    const next = claudePermissionMode(mode);
+    await this.query.setPermissionMode(sdkPermissionModes[next]);
+    this.permissionMode = next;
   }
 
   configuration(): AgentConfig {
-    return { ...this.config, permissionMode: this.permissionMode, capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
+    // The statement follows the mode, so a mode change republishes it with the config.
+    const unavailable = this.sandbox === "unavailable";
+    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? "sandboxed" : "unsandboxed");
+    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
@@ -507,9 +990,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
     if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model); this.config.model = prompt.model; }
     if (prompt.effort && prompt.effort !== this.config.effort) {
-      await this.query.applyFlagSettings({ effortLevel: prompt.effort as "low" | "medium" | "high" | "xhigh" | "max" });
+      await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) });
       this.config.effort = prompt.effort;
     }
+    // Claude may have exited while the model or effort change was awaited.
+    if (!this.query) throw new Error("Claude adapter is not started");
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
@@ -519,37 +1004,196 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Redirects the active turn. Claude has no in-place steer, so MultiCode
-   * interrupts the current run and continues the same MultiCode turn with the
-   * new instruction once the interrupted run reports its result. Room
-   * participants see one uninterrupted turn, as with Codex.
+   * Redirects the active turn. Room participants see one uninterrupted turn,
+   * as with Codex, whichever way it happens. When canInject() holds, the steer
+   * is queued with priority 'next' and Claude Code folds it into the running
+   * turn; pending approvals stay pending. Otherwise MultiCode interrupts the
+   * current run and continues the same turn with the new instruction once the
+   * interrupted run reports its result.
    */
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
     const turnId = this.activeTurnId;
+    if (this.canInject()) {
+      this.injectSteer(prompt);
+      return { turnId };
+    }
     const alreadyInterrupting = this.pendingSteers.length > 0;
     this.pendingSteers.push(prompt.text);
     if (!alreadyInterrupting) {
       this.interruptedTurnId = turnId;
+      this.withdrawReason = "Turn redirected by a collaborator";
       this.cancelPending("Turn redirected by a collaborator");
       await this.query.interrupt();
     }
     return { turnId };
   }
 
-  private pushUserMessage(text: string, uuid: string = randomUUID()): void {
-    this.inputQueue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: this.threadId ?? "", uuid: uuid as `${string}-${string}-${string}-${string}-${string}` });
+  /**
+   * Whether a steer can be folded into the running turn: inject mode, no
+   * interrupt-and-resend steer already under way, and a Claude Code that
+   * returns interrupt receipts, reports its command lifecycle (the queued
+   * acknowledgement and the fold signal) and is at least
+   * claudeInjectSteeringSince.
+   */
+  private canInject(): boolean {
+    const { capabilities = [], claudeCodeVersion } = this.normalizer;
+    return this.options.steering === "inject" && !this.injectDisabled && !this.droppingRun && this.pendingSteers.length === 0
+      && this.interruptedTurnId === undefined
+      && capabilities.includes("interrupt_receipt_v1") && capabilities.includes("msg_lifecycle_v1")
+      && claudeCodeVersion !== undefined && compareVersions(claudeCodeVersion, claudeInjectSteeringSince) >= 0;
+  }
+
+  private injectSteer(prompt: AgentPrompt): void {
+    const uuid = uuidPattern.test(prompt.promptId) && !this.injected.has(prompt.promptId) ? prompt.promptId : randomUUID();
+    this.injected.set(uuid, "sent");
+    this.pushUserMessage(prompt.text, uuid, "next");
+    const timer = setTimeout(() => {
+      if (this.injected.get(uuid) !== "sent") return;
+      // It is already queued, so it is not resent; only later steers change path.
+      this.injectDisabled = true;
+      this.diagnose({ level: "notice", text: `Claude Code did not acknowledge an in-loop steer within ${injectAckTimeoutMs / 1000} s; later steers interrupt and resend instead.` });
+    }, injectAckTimeoutMs);
+    timer.unref?.();
+  }
+
+  /** Pushes text a room member typed. See humanOrigin for why it is stamped human. */
+  private pushUserMessage(text: string, uuid: string = randomUUID(), priority?: "next"): void {
+    this.inputQueue.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      origin: humanOrigin,
+      session_id: this.threadId ?? "",
+      uuid: uuid as `${string}-${string}-${string}-${string}-${string}`,
+      ...(priority ? { priority } : {}),
+    } satisfies SDKUserMessage);
   }
 
   async interrupt(): Promise<void> {
     if (!this.query || !this.activeTurnId) return;
     this.pendingSteers.length = 0;
     this.interruptedTurnId = this.activeTurnId;
-    await this.query.interrupt();
+    // Set before awaiting: the SDK may abort a request's signal while the
+    // interrupt is in flight, and its abort handler reports this reason.
+    this.withdrawReason = "Turn interrupted";
+    // A steer still in Claude Code's queue survives an interrupt and would run
+    // as a turn of its own. Mark it before the abort lands: Claude Code starts
+    // the next queued command as soon as the interrupted run ends.
+    for (const [uuid, state] of this.injected) if (state === "sent" || state === "received") this.injected.set(uuid, "cancel-on-start");
+    const receipt = await this.query.interrupt();
+    await this.cancelQueuedSteers(receipt);
     this.cancelPending("Turn interrupted");
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> {
+  /**
+   * Cancels the marked steers the interrupt receipt lists as still queued.
+   * Without the SDK's cancel API, or when the cancel loses the race with
+   * Claude Code's drain loop, they stay cancel-on-start: their run is
+   * interrupted as it starts. That re-interrupt is the dogfood-phase
+   * workaround; default inject mode requires the cancel API instead.
+   */
+  private async cancelQueuedSteers(receipt: unknown): Promise<void> {
+    const marked = [...this.injected].flatMap(([uuid, state]) => state === "cancel-on-start" ? [uuid] : []);
+    if (!marked.length) return;
+    const listed = object(receipt)?.still_queued;
+    // Without a receipt, assume every marked steer will still run.
+    const stillQueued = new Set(Array.isArray(listed) ? listed.filter((value): value is string => typeof value === "string") : marked);
+    for (const uuid of marked) {
+      // Not listed: it was folded into the run the interrupt aborted.
+      if (!stillQueued.has(uuid)) { this.injected.delete(uuid); continue; }
+      const query = this.query;
+      if (typeof query?.cancelAsyncMessage !== "function") continue;
+      const result = await query.cancelAsyncMessage(uuid).catch(() => false);
+      if ((result === true || object(result)?.cancelled === true) && this.injected.get(uuid) === "cancel-on-start") this.injected.delete(uuid);
+    }
+    this.releaseHeldCompletion();
+  }
+
+  /** True while a steer may still run after the current run's result. */
+  private injectPending(): boolean {
+    for (const state of this.injected.values()) if (state !== "folded") return true;
+    return false;
+  }
+
+  /**
+   * Follows in-loop steers through Claude Code's command lifecycle (the
+   * msg_lifecycle_v1 capability). The spike showed that a steer `started`
+   * before the run's result was folded into it, and one `started` after it
+   * runs as a turn of its own; the replayed user frame only comes when the
+   * steer is dequeued, so it counts as an acknowledgement at most.
+   */
+  private trackInjected(message: unknown): void {
+    if (!this.injected.size) return;
+    const frame = object(message);
+    const lifecycle = frame?.type === "command_lifecycle" ? text(frame.state) : frame?.type === "user" && frame.isReplay === true ? "replayed" : undefined;
+    const uuid = lifecycle === "replayed" ? text(frame?.uuid) : text(frame?.command_uuid);
+    const state = uuid ? this.injected.get(uuid) : undefined;
+    if (!uuid || !state || !lifecycle) return;
+    if (lifecycle === "queued" || lifecycle === "replayed") {
+      if (state === "sent") this.injected.set(uuid, "received");
+    } else if (lifecycle === "started") {
+      // A steer starting after its turn completed must not run as a turn the room never sees.
+      if (state === "cancel-on-start" || !this.activeTurnId) {
+        this.injected.delete(uuid);
+        this.droppingRun = true;
+        void this.query?.interrupt().catch(() => undefined);
+      } else if (this.heldCompletion) {
+        // The turn's run already reported its result: this run continues the turn.
+        clearTimeout(this.heldCompletion.timer);
+        this.heldCompletion = undefined;
+        this.injected.delete(uuid);
+      } else {
+        this.injected.set(uuid, "folded");
+      }
+    } else if (lifecycle === "completed" || lifecycle === "cancelled") {
+      this.injected.delete(uuid);
+      this.releaseHeldCompletion();
+    }
+  }
+
+  private holdCompletion(event: TurnCompleted): void {
+    if (this.heldCompletion) clearTimeout(this.heldCompletion.timer);
+    const timer = setTimeout(() => {
+      // Whatever has not started by now must not run as part of a finished turn.
+      for (const [uuid, state] of this.injected) if (state !== "folded") this.injected.set(uuid, "cancel-on-start");
+      this.diagnose({ level: "notice", text: `A steer queued with Claude Code had not started ${injectHoldTimeoutMs / 1000} s after the run ended; completing the turn without it.` });
+      this.releaseHeldCompletion(true);
+    }, injectHoldTimeoutMs);
+    timer.unref?.();
+    this.heldCompletion = { event, timer };
+  }
+
+  /** Completes the held run once no steer can still continue it (or at once when `force`). */
+  private releaseHeldCompletion(force = false): void {
+    const held = this.heldCompletion;
+    if (!held || (!force && (this.droppingRun || this.injectPending()))) return;
+    clearTimeout(held.timer);
+    this.heldCompletion = undefined;
+    this.finishRun(held.event);
+  }
+
+  /** A run reported its result: continue the turn with resent steering, or complete it. */
+  private finishRun(event: TurnCompleted): void {
+    if (this.pendingSteers.length && event.turnId === this.activeTurnId) {
+      // The interrupted run finished; continue the same turn with the
+      // steering instruction instead of reporting a completion.
+      const steering = this.pendingSteers.splice(0).join("\n\n");
+      this.interruptedTurnId = undefined;
+      this.withdrawReason = undefined;
+      this.cancelPending("Turn redirected by a collaborator");
+      this.pushUserMessage(steering);
+      return;
+    }
+    if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
+    this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
+    for (const [uuid, state] of this.injected) if (state === "folded") this.injected.delete(uuid);
+    this.cancelPending("Turn completed before the request was answered");
+    this.emit(event);
+    void this.reportContextUsage(event.threadId);
+  }
+
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const id = String(requestId);
     const pending = this.pendingPermissions.get(id);
     if (!pending) throw new Error(`Approval request ${id} is no longer pending`);
@@ -563,17 +1207,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       }
       pending.resolve({ behavior: "allow", updatedInput: pending.input });
     } else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
-    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision });
+    // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
+    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
     if (decision === "cancel") await this.interrupt();
   }
 
-  async resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> {
+  async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
     const pending = this.pendingInputs.get(requestId);
     if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
     this.pendingInputs.delete(requestId); pending.cleanup();
     if (!answers) {
       pending.resolve({ behavior: "deny", message: "Question cancelled by user" });
-      this.eventQueue.push({ type: "input.cancelled", requestId, reason: "Cancelled by user" });
+      this.eventQueue.push({ type: "input.cancelled", requestId, reason: "Cancelled by user", ...actor(options) });
       return;
     }
     const byQuestion: Record<string, string> = {};
@@ -582,10 +1227,22 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (answer !== undefined) byQuestion[question.question] = Array.isArray(answer) ? answer.join(", ") : answer;
     }
     pending.resolve({ behavior: "allow", updatedInput: { ...pending.input, answers: byQuestion } });
-    this.eventQueue.push({ type: "input.answered", requestId, answers });
+    this.eventQueue.push({ type: "input.answered", requestId, answers, ...actor(options) });
   }
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
+
+  /**
+   * A session-scope refusal fallback swaps Claude Code's model for the rest of
+   * the session, so the room's displayed model follows (the host republishes
+   * the config when it sees the model-rerouted status).
+   */
+  private trackModelFallback(message: unknown): void {
+    const frame = object(message);
+    if (frame?.type !== "system" || frame.subtype !== "model_refusal_fallback" || frame.scope === "local") return;
+    const fallback = text(frame.fallback_model);
+    if (fallback) this.config.model = fallback;
+  }
 
   /** The same measurement as Claude Code's /context, against the window that triggers auto-compaction. */
   private async reportContextUsage(threadId: string): Promise<void> {
@@ -614,67 +1271,140 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   private async consume(): Promise<void> {
     try {
-      for await (const message of this.query as Query) {
+      const query = this.query;
+      if (!query) return;
+      for await (const message of query) {
+        this.trackInjected(message);
         const normalized = normalizeClaudeMessage(message, this.normalizer);
+        this.trackModelFallback(message);
         for (let event of normalized) {
           if (event.type === "agent.started") continue;
+          if (this.droppingRun) {
+            // The run of a steer the room cancelled (see interrupt()): none of it is shown.
+            if (event.type === "turn.completed") { this.droppingRun = false; this.releaseHeldCompletion(); }
+            continue;
+          }
           // The SDK currently reports an internal diagnostic error as part of
           // some successful interrupt sequences. The requested interruption is
           // represented by the terminal turn event, not as an agent failure.
           if (event.type === "agent.error" && this.interruptedTurnId === this.normalizer.turnId) continue;
           if (event.type === "agent.error") event = { ...event, message: this.redact(event.message) };
-          if (event.type === "turn.completed" && this.pendingSteers.length && event.turnId === this.activeTurnId) {
-            // The interrupted run finished; continue the same turn with the
-            // steering instruction instead of reporting a completion.
-            const steering = this.pendingSteers.splice(0).join("\n\n");
-            this.interruptedTurnId = undefined;
-            this.cancelPending("Turn redirected by a collaborator");
-            this.pushUserMessage(steering);
+          if (event.type === "turn.completed" && event.turnId === this.activeTurnId && this.injectPending()) {
+            // A steer is still queued and will run next as this turn's continuation.
+            this.holdCompletion(event);
             continue;
           }
-          if (event.type === "turn.completed") {
-            if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
-            this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
-            this.cancelPending("Turn completed before the request was answered");
-          }
+          if (event.type === "turn.completed") { this.finishRun(event); continue; }
           this.eventQueue.push(event);
-          if (event.type === "turn.completed") void this.reportContextUsage(event.threadId);
+          if (event.type === "tool.completed" && event.toolName === "compact") void this.reportContextUsage(event.threadId);
         }
       }
     } catch (error) {
-      const failure = new Error(this.redact(error instanceof Error ? error.message : String(error)));
-      this.eventQueue.push({ type: "agent.error", message: failure.message });
+      // The SDK appends ". stderr: <tail>" to process-exit errors. The room
+      // gets only the head; the whole message goes to the host's log.
+      const message = this.redact(error instanceof Error ? error.message : String(error));
+      const stderrAt = message.search(/\. stderr: /);
+      this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
+      this.diagnose({ level: "notice", text: message });
     } finally {
-      if (this.threadId && !this.stopped) {
+      // Claude Code's last stderr line may not end in a newline.
+      if (this.stderrBuffer) this.logStderr("\n");
+      // Open requests settle before the turn and process end, the order every client expects.
+      this.cancelPending("Claude process exited");
+      this.withdrawReason = undefined;
+      if (this.heldCompletion) clearTimeout(this.heldCompletion.timer);
+      this.heldCompletion = undefined;
+      this.injected.clear();
+      this.droppingRun = false;
+      const exitedThreadId = this.stopped ? undefined : this.threadId;
+      if (exitedThreadId) {
         if (this.activeTurnId) {
           this.pendingSteers.length = 0;
-          this.eventQueue.push({ type: "turn.completed", threadId: this.threadId, turnId: this.activeTurnId, status: "process-exited" });
+          this.eventQueue.push({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
           this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
         }
         this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
       }
-      this.cancelPending("Claude process exited");
+      if (exitedThreadId) {
+        // Claude is gone, so later prompts must fail rather than wait on a
+        // process that will never answer, and listeners see the stream end.
+        this.query = undefined;
+        this.inputQueue.close();
+        this.eventQueue.close();
+      }
+    }
+  }
+
+  /** How Claude Code's Bash sandbox stands on this host: `off` unless the host opted in. Host-local apart from the policy statement. */
+  sandboxStatus(): "off" | "on" | "unavailable" {
+    return this.sandbox;
+  }
+
+  /**
+   * A Bash call asking to skip the sandbox. Checked whenever the host opted in,
+   * including after the probe found no sandbox, since Claude Code may start it anyway.
+   */
+  private outsideSandbox(toolName: string, input: JsonObject): boolean {
+    return this.sandbox !== "off" && toolName === "Bash" && input.dangerouslyDisableSandbox === true;
+  }
+
+  /** Marks the sandbox unavailable and tells the host; the next published statement reports partial enforcement. */
+  private sandboxUnavailable(reason: string): void {
+    if (this.sandbox !== "on") return;
+    this.sandbox = "unavailable";
+    this.diagnose({ level: "notice", text: `Claude's sandbox is not available on this host (${reason}), so approved shell commands run without it and can read MultiCode's room secrets. The room's policy statement says enforcement is partial.` });
+  }
+
+  /** The agent policy's strictest verdict on a tool call; a failed check refuses (fails closed). */
+  private async policyVerdict(toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
+    try {
+      if (!this.policy) throw new Error("the Claude adapter is not started");
+      return await strictestVerdict(this.policy, toolName, input);
+    } catch (error) {
+      return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };
     }
   }
 
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
-    try { await assertToolPathsWithinWorkspace(this.cwd, toolName, input); }
-    catch (error) { return { behavior: "deny", message: error instanceof Error ? error.message : String(error) }; }
+    // The hook already ruled on this call, but canUseTool must not trust that
+    // it ran (older Claude Code, or a call the hook did not see).
+    const verdict = await this.policyVerdict(toolName, input);
+    if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
+    const policy = verdict?.decision === "ask" ? verdict : undefined;
+    // Checked before the abort test below, so no await separates that test from the abort listener.
+    const filePath = toolName === "Write" ? text(input.file_path) : undefined;
+    const exists = filePath ? await stat(path.resolve(this.cwd, filePath)).then(() => true, () => false) : false;
+    // Already withdrawn: nothing was announced, so nothing needs settling.
+    if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
+    // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
+    if (this.droppingRun) return { behavior: "deny", message: "Turn interrupted" };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
-    if (["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: input };
+    if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
     const requestId = options.requestId || randomUUID();
     const existing = this.pendingPermissions.get(requestId);
     if (existing) return existing.promise;
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     {
-      const abort = () => { if (!this.pendingPermissions.delete(requestId)) return; settle({ behavior: "deny", message: "Permission request aborted" }); };
+      const abort = () => {
+        if (!this.pendingPermissions.delete(requestId)) return;
+        settle({ behavior: "deny", message: "Permission request aborted" });
+        this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: this.withdrawReason ?? "Claude withdrew the request" });
+      };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
-      this.pendingPermissions.set(requestId, { toolName, input, ...(options.suggestions ? { suggestions: options.suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      if (options.signal.aborted) abort();
-      if (!this.pendingPermissions.has(requestId)) return promise;
-      this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: { toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description, reason: options.decisionReason, input, summary: toolSummary(toolName, input), suggestions: options.suggestions ?? [] } });
+      // A policy prompt, or a command outside the sandbox, is for this one call: Claude's "always allow" suggestions are not offered with it.
+      const outside = this.outsideSandbox(toolName, input);
+      const suggestions = policy || outside ? undefined : options.suggestions;
+      this.pendingPermissions.set(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
+      const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
+      // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
+      this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
+        toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
+        reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
+        // Additive: clients that predate it show the generic approval.
+        ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
+      }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
     }
     return promise;
   }
@@ -700,29 +1430,60 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     {
-      const abort = () => { if (!this.pendingInputs.delete(requestId)) return; settle({ behavior: "deny", message: "Input request aborted" }); };
+      const abort = () => {
+        if (!this.pendingInputs.delete(requestId)) return;
+        settle({ behavior: "deny", message: "Input request aborted" });
+        this.emit({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
+      };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
       this.pendingInputs.set(requestId, { input, questions, resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      if (options.signal.aborted) abort();
-      if (!this.pendingInputs.has(requestId)) return promise;
       this.eventQueue.push({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
     }
     return promise;
   }
 
+  /** Settles every open request that nobody answered, telling the room each was withdrawn. */
   private cancelPending(message: string): void {
-    for (const [requestId, pending] of this.pendingPermissions) { pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId); }
-    for (const [requestId, pending] of this.pendingInputs) { pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.eventQueue.push({ type: "input.cancelled", requestId, reason: message }); this.pendingInputs.delete(requestId); }
+    for (const [requestId, pending] of this.pendingPermissions) {
+      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId);
+      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: message });
+    }
+    for (const [requestId, pending] of this.pendingInputs) {
+      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingInputs.delete(requestId);
+      this.emit({ type: "input.cancelled", requestId, reason: message, withdrawn: true });
+    }
+  }
+
+  /**
+   * Pushes an event unless the stream already ended. Abort listeners and
+   * shutdown paths call this: a throw there would be an uncaught exception.
+   */
+  private emit(event: AgentEvent): void {
+    if (!this.eventQueue.isClosed) this.eventQueue.push(event);
   }
 
   private redact(message: string): string {
-    let redacted = message.replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED]");
-    const environment = this.options.environment ?? process.env;
-    const credentials = [environment.ANTHROPIC_API_KEY, environment.ANTHROPIC_AUTH_TOKEN, environment.CLAUDE_CODE_OAUTH_TOKEN]
-      .filter((credential): credential is string => Boolean(credential))
-      .sort((left, right) => right.length - left.length);
-    for (const credential of credentials) redacted = redacted.split(credential).join("[REDACTED]");
-    return redacted;
+    return redactSecrets(message, this.options.environment ?? process.env);
+  }
+
+  private diagnose(entry: { level: "log" | "notice"; text: string }): void {
+    deliverDiagnostic(this.options.onDiagnostic ?? terminalDiagnostics("claude"), entry);
+  }
+
+  /** Partial stderr line waiting for its newline. */
+  private stderrBuffer = "";
+
+  private logStderr(data: string): void {
+    const lines = (this.stderrBuffer + data).split(/\r?\n/);
+    this.stderrBuffer = lines.pop() ?? "";
+    // A line that never ends is still logged once it is long enough to matter.
+    if (this.stderrBuffer.length > 8_192) { lines.push(this.stderrBuffer); this.stderrBuffer = ""; }
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const logged = capDiagnosticLine(this.redact(line.trimEnd()));
+      this.diagnose({ level: "log", text: logged });
+      if (sandboxUnavailableOutput.test(line)) this.sandboxUnavailable(`Claude Code reported: ${logged.slice(0, 300)}`);
+    }
   }
 }

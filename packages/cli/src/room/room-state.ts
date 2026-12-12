@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { AgentProvider } from "@multicode/protocol";
+import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
+import { relayDefaults } from "@multicode/protocol/limits";
+import { z } from "zod";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
 import type { RoomHostSnapshot } from "./room-host.js";
+import { currentRoomStateVersion, parseSavedRoom, parseSavedRoomEnvelope, type SavedRoomEnvelope } from "./room-state-schema.js";
 
 /**
  * A room saved so that a restarted host can carry it on: the same code and
@@ -12,35 +15,98 @@ import type { RoomHostSnapshot } from "./room-host.js";
  * the queue. It lives in the room's session directory, readable only by the
  * host's user, and is deleted as soon as the room ends, so a transcript never
  * reaches a later room with different people.
+ *
+ * Its format is checked by room-state-schema.ts, whose header says how to
+ * change it: a new field here needs a matching one there, or neither compiles.
  */
 export interface SavedRoom {
   version: 1;
   roomId: string;
   code: string;
   secret: string;
+  /** A v1 reviewer invite's secret: rooms saved before v2, or hosted with --legacy-reviewer-invite. Verified until the first `--new`. */
   reviewerSecret?: string;
+  /**
+   * The public keys of the room's v2 reviewer invites. Their seeds are never
+   * saved, so a copy of this file cannot make anyone a reviewer. Older CLIs
+   * ignore it (and mint a v1 invite on resume).
+   */
+  reviewerKeys?: ReviewerPublicKey[];
   transport:
     | { kind: "relay"; url: string; resumeToken: string }
     | { kind: "local"; listen: string; port: number; publicUrl?: string };
   /** The checkout the room ran in, as a real path. */
   workspace: string;
   baseCommit: string;
-  agent: { provider: AgentProvider; threadId?: string; model?: string; effort?: string; mode?: string };
+  agent: {
+    provider: AgentProvider;
+    threadId?: string;
+    model?: string;
+    effort?: string;
+    /** Claude only; read by older CLIs as --claude-mode. */
+    mode?: string;
+    /** The approval mode, for any agent. Older CLIs ignore it. */
+    permissionMode?: AgentPermissionMode;
+  };
   hostName: string;
-  /** The host process that saved it, so a restarted host can wait for it to exit. */
-  pid: number;
+  /** The host process that saved it, so a restarted host can wait for it to exit. Missing or damaged means not running. */
+  pid?: number;
   checkpoint: { sequence: number; parent: string };
   room: RoomHostSnapshot;
   turns: TurnHistorySnapshot;
+  /** The build that saved it; informational, so a build that can't read the file can say which build can. */
+  writer?: { version: string };
 }
+
+/**
+ * The saved form of the agent's approval mode. `mode` is written only for
+ * Claude, because an older CLI passes it back as --claude-mode, which it
+ * refuses for any other agent.
+ */
+export function savedAgentModeFields(provider: AgentProvider, permissionMode: AgentConfig["permissionMode"]): Pick<SavedRoom["agent"], "mode" | "permissionMode"> {
+  if (!permissionMode) return {};
+  return { permissionMode, ...(provider === "claude" ? { mode: permissionMode } : {}) };
+}
+
+/**
+ * The approval mode to resume a saved agent in: the provider-neutral field,
+ * else the legacy Claude one. A saved value this build does not know is
+ * reported in `ignored`, and never stops the room from resuming.
+ */
+export function savedAgentMode(agent: Pick<SavedRoom["agent"], "mode" | "permissionMode">): { mode?: AgentPermissionMode; ignored?: string } {
+  const mode = [agent.permissionMode, agent.mode].find(isAgentPermissionMode);
+  if (mode) return { mode };
+  return agent.mode === undefined ? {} : { ignored: agent.mode };
+}
+
+/** The version of the CLI recorded in the rooms it saves (the same string `multicode --version` prints). */
+export const roomStateWriterVersion = productVersion;
+
+/**
+ * What `RoomStateStore.load` found for a checkout:
+ * - `none`: nothing paused here.
+ * - `expired`: a room was paused here too long ago to resume; it has been deleted.
+ * - `ok`: a room to carry on, with any repairs made to damaged fields, and the
+ *   version it was migrated from if it was older.
+ * - `newer`: saved by a newer build in a format this one can't read. It is left on disk.
+ * - `unreadable`: damaged beyond repair. It is left on disk; `envelope` is
+ *   there when enough of it survived to end its room.
+ */
+export type LoadedRoom =
+  | { status: "none" }
+  | { status: "expired" }
+  | { status: "ok"; room: SavedRoom; aliveAt: number; warnings: string[]; migratedFrom?: number }
+  | { status: "newer"; version: number; envelope: SavedRoomEnvelope; aliveAt: number }
+  | { status: "unreadable"; reason: string; roomId: string; envelope?: SavedRoomEnvelope; aliveAt: number };
 
 /** The per-checkout pointer to a room that can be resumed. `aliveAt` is refreshed while the host runs. */
 interface RoomPointer { roomId: string; aliveAt: number }
 
 /** How long after the host was last alive a room can still be resumed: the relays' away window, plus a margin. */
-export const resumableForMs = 10 * 60_000 + 60_000;
+export const resumableForMs = relayDefaults.hostResumeWindowMs + 60_000;
 
 const roomIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+const pointerSchema = z.object({ roomId: z.string().regex(roomIdPattern), aliveAt: z.number() });
 
 export class RoomStateStore {
   constructor(private readonly dataDirectory = path.join(homedir(), ".multicode")) {}
@@ -57,7 +123,8 @@ export class RoomStateStore {
 
   /** Save the room and mark it alive. Written to a temporary file and renamed, so a crash never leaves half a file. */
   async save(room: SavedRoom, now = Date.now()): Promise<void> {
-    await writeAtomically(this.statePath(room.roomId), `${JSON.stringify(room)}\n`);
+    const saved: SavedRoom = { ...room, version: currentRoomStateVersion, writer: { version: roomStateWriterVersion } };
+    await writeAtomically(this.statePath(room.roomId), `${JSON.stringify(saved)}\n`);
     await this.touch(room.workspace, room.roomId, now);
   }
 
@@ -68,19 +135,33 @@ export class RoomStateStore {
 
   /**
    * The room last hosted from `workspace`, if its host was alive recently
-   * enough for the room to still be open. A room that is too old is deleted.
+   * enough for the room to still be open. A room that is too old is deleted;
+   * a newer or unreadable one never is, so the caller can decide.
    */
-  async load(workspace: string, now = Date.now()): Promise<{ room: SavedRoom; aliveAt: number } | undefined> {
-    const pointer = await readJson<RoomPointer>(await this.pointerPath(workspace).catch(() => ""));
-    if (!pointer || typeof pointer.roomId !== "string" || !roomIdPattern.test(pointer.roomId) || typeof pointer.aliveAt !== "number") return undefined;
-    if (now - pointer.aliveAt > resumableForMs) {
-      await this.delete(workspace, pointer.roomId);
-      return undefined;
+  async load(workspace: string, now = Date.now()): Promise<LoadedRoom> {
+    const pointer = pointerSchema.safeParse(await readJson(await this.pointerPath(workspace).catch(() => "")));
+    if (!pointer.success) return { status: "none" };
+    const { roomId, aliveAt } = pointer.data;
+    if (now - aliveAt > resumableForMs) {
+      await this.delete(workspace, roomId);
+      return { status: "expired" };
     }
-    const room = await readJson<SavedRoom>(this.statePath(pointer.roomId));
-    if (!room || room.version !== 1 || room.roomId !== pointer.roomId) return undefined;
-    if (room.workspace !== await realpath(workspace).catch(() => "")) return undefined;
-    return { room, aliveAt: pointer.aliveAt };
+    let text: string;
+    try { text = await readFile(this.statePath(roomId), "utf8"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "none" };
+      return { status: "unreadable", reason: `could not read the file: ${error instanceof Error ? error.message : String(error)}`, roomId, aliveAt };
+    }
+    let raw: unknown;
+    try { raw = JSON.parse(text); } catch { return { status: "unreadable", reason: "the file is not valid JSON", roomId, aliveAt }; }
+    const envelope = parseSavedRoomEnvelope(raw);
+    if (!envelope.ok) return { status: "unreadable", reason: envelope.reason, roomId, aliveAt };
+    // A file that is not this pointer's room, or was saved from another checkout, is not this checkout's paused room.
+    if (envelope.envelope.roomId !== roomId) return { status: "none" };
+    if (envelope.envelope.workspace !== await realpath(workspace).catch(() => "")) return { status: "none" };
+    if (envelope.envelope.version > currentRoomStateVersion) return { status: "newer", version: envelope.envelope.version, envelope: envelope.envelope, aliveAt };
+    const parsed = parseSavedRoom(raw);
+    if (!parsed.ok) return { status: "unreadable", reason: parsed.reason, roomId, envelope: envelope.envelope, aliveAt };
+    return { status: "ok", room: parsed.room, aliveAt, warnings: parsed.warnings, ...(parsed.migratedFrom !== undefined ? { migratedFrom: parsed.migratedFrom } : {}) };
   }
 
   /** Forget a room: it ended, or can no longer be resumed. */
@@ -92,23 +173,41 @@ export class RoomStateStore {
     if (!pointer || pointer.roomId === roomId) await rm(pointerPath, { force: true });
   }
 
-  /** Delete every saved room whose host has been gone too long to resume it, from any checkout. */
+  /**
+   * Delete every saved room whose host has been gone too long to resume it,
+   * from any checkout. That includes state files no pointer refers to: an
+   * older build that could not read a newer file starts a new room and
+   * repoints the checkout, orphaning the old file and the transcript in it.
+   */
   async prune(now = Date.now()): Promise<void> {
+    const referenced = new Set<string>();
     const directory = path.join(this.dataDirectory, "rooms");
     let names: string[];
-    try { names = await readdir(directory); } catch { return; }
+    try { names = await readdir(directory); } catch { names = []; }
     for (const name of names) {
       if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
       const pointerPath = path.join(directory, name);
-      const pointer = await readJson<RoomPointer>(pointerPath);
-      if (pointer && typeof pointer.aliveAt === "number" && now - pointer.aliveAt <= resumableForMs) continue;
-      if (pointer && typeof pointer.roomId === "string" && roomIdPattern.test(pointer.roomId)) await rm(this.statePath(pointer.roomId), { force: true });
+      const raw = await readJson(pointerPath);
+      const pointer = pointerSchema.safeParse(raw);
+      if (pointer.success && now - pointer.data.aliveAt <= resumableForMs) { referenced.add(pointer.data.roomId); continue; }
+      const roomId = (raw as { roomId?: unknown } | undefined)?.roomId;
+      if (typeof roomId === "string" && roomIdPattern.test(roomId)) await rm(this.statePath(roomId), { force: true });
       await rm(pointerPath, { force: true });
+    }
+    const sessions = path.join(this.dataDirectory, "sessions");
+    let rooms: string[];
+    try { rooms = await readdir(sessions); } catch { return; }
+    for (const roomId of rooms) {
+      if (!roomIdPattern.test(roomId) || referenced.has(roomId)) continue;
+      const file = this.statePath(roomId);
+      // Only the state file: the session directory may hold a preserved workspace.
+      const modified = await stat(file).then((info) => info.mtimeMs, () => undefined);
+      if (modified !== undefined && now - modified > resumableForMs) await rm(file, { force: true });
     }
   }
 }
 
-async function readJson<T>(file: string): Promise<T | undefined> {
+async function readJson<T = unknown>(file: string): Promise<T | undefined> {
   if (!file) return undefined;
   try { return JSON.parse(await readFile(file, "utf8")) as T; } catch { return undefined; }
 }

@@ -1,0 +1,259 @@
+/**
+ * MultiCode's provider-neutral agent policy: which workspace paths are
+ * protected or sensitive, and which may leave the host. This module is pure
+ * (no filesystem, no crypto) so every package and the webview can share it.
+ * File-identity checks live in `@multicode/agent-adapters`' AgentPolicy.
+ */
+
+const shareableEnvironmentTemplates = new Set([".env.example", ".env.sample", ".env.template"]);
+
+/**
+ * Credential-like workspace files: `.env` files (but not shareable templates)
+ * and private keys. Rooms refuse to start while such files are tracked, and
+ * they never leave the host without the host's consent.
+ */
+export function isSensitiveWorkspacePath(file: string): boolean {
+  return file.split(/[\\/]/).some((segment) => {
+    const name = segment.toLowerCase();
+    if (shareableEnvironmentTemplates.has(name)) return false;
+    return name === ".env"
+      || name.startsWith(".env.")
+      || /^(id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx))$/i.test(name);
+  });
+}
+
+/** A Node-style platform name; only `win32` changes how names are normalized. */
+export type PolicyPlatform = string;
+
+const defaultPlatform = (): PolicyPlatform =>
+  (globalThis as { process?: { platform?: string } }).process?.platform ?? "linux";
+
+/**
+ * Code points that filesystems or git ignore when comparing names. It covers
+ * git's is_hfs_dotgit list (U+200C–U+200F, U+202A–U+202E, U+206A–U+206F,
+ * U+FEFF), which HFS+ drops from names, so `.g‌it` is `.git` on a Mac.
+ */
+const ignorableCodePoints = /\p{Default_Ignorable_Code_Point}/gu;
+
+/**
+ * One path segment as a case-insensitive, Unicode-folding filesystem would
+ * see it: NFC, ignorable code points removed, lowercased, any NTFS stream
+ * suffix (`:x`, `::$INDEX_ALLOCATION`) and trailing dots and spaces dropped,
+ * and on win32 the 8.3 name `git~1` read as `.git`.
+ */
+export function normalizePolicySegment(segment: string, platform: PolicyPlatform = defaultPlatform()): string {
+  let name = segment.normalize("NFC").replace(ignorableCodePoints, "").toLowerCase();
+  const stream = name.indexOf(":");
+  if (stream >= 0) name = name.slice(0, stream);
+  name = name.replace(/[. ]+$/, "");
+  if (platform === "win32" && name === "git~1") return ".git";
+  return name;
+}
+
+/**
+ * The normalized segments of a workspace-relative path. `.` and empty
+ * segments are dropped and `..` removes the segment before it.
+ */
+export function normalizePolicyPath(file: string, platform: PolicyPlatform = defaultPlatform()): string[] {
+  const segments: string[] = [];
+  for (const raw of file.split(/[\\/]/)) {
+    if (raw === "" || raw === ".") continue;
+    if (raw === "..") { segments.pop(); continue; }
+    const name = normalizePolicySegment(raw, platform);
+    if (name) segments.push(name);
+  }
+  return segments;
+}
+
+export type ProtectedWorkspaceRuleId =
+  | "git-directory"
+  | "agent-settings"
+  | "editor-settings"
+  | "container-settings"
+  | "git-hooks"
+  | "multicode-settings"
+  | "environment-loader"
+  | "mcp-servers"
+  | "ci-workflows";
+
+export interface ProtectedWorkspaceRule {
+  id: ProtectedWorkspaceRuleId;
+  /** The names this rule matches, for documentation. */
+  pattern: string;
+  /** Why changing a matching path needs approval. */
+  why: string;
+  /** Whether normalized path segments fall under this rule. */
+  matches(segments: readonly string[]): boolean;
+}
+
+const anySegment = (names: readonly string[]) => (segments: readonly string[]) => segments.some((segment) => names.includes(segment));
+
+/**
+ * Workspace paths an agent must not change without a room decision, because
+ * they run code or change how tools behave on the host.
+ */
+export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
+  {
+    id: "git-directory", pattern: ".git (any depth)",
+    why: "Git's own data: hooks and config here run code on the host's next git command.",
+    matches: anySegment([".git"]),
+  },
+  {
+    id: "agent-settings", pattern: ".claude/, .codex/, .agents/ (any depth)",
+    why: "Agent settings can approve tools, add hooks or change instructions for every later turn.",
+    matches: anySegment([".claude", ".codex", ".agents"]),
+  },
+  {
+    id: "editor-settings", pattern: ".vscode/, .idea/ (any depth)",
+    why: "Editor settings and tasks can run programs when the workspace is opened.",
+    matches: anySegment([".vscode", ".idea"]),
+  },
+  {
+    id: "container-settings", pattern: ".devcontainer/ (any depth)",
+    why: "Dev container settings run commands when a container is built or opened.",
+    matches: anySegment([".devcontainer"]),
+  },
+  {
+    id: "git-hooks", pattern: ".husky/ (any depth)",
+    why: "Husky hooks run on every commit or push.",
+    matches: anySegment([".husky"]),
+  },
+  {
+    id: "multicode-settings", pattern: ".multicode/ (any depth)",
+    why: "MultiCode's own workspace settings.",
+    matches: anySegment([".multicode"]),
+  },
+  {
+    id: "environment-loader", pattern: ".envrc (any depth)",
+    why: "direnv runs .envrc when a shell enters the directory.",
+    matches: anySegment([".envrc"]),
+  },
+  {
+    id: "mcp-servers", pattern: ".mcp.json (any depth)",
+    why: "MCP server definitions start programs for agents.",
+    matches: anySegment([".mcp.json"]),
+  },
+  {
+    id: "ci-workflows", pattern: ".github/workflows/ (root only)",
+    why: "CI workflows run with the repository's secrets when pushed.",
+    matches: (segments) => segments[0] === ".github" && segments[1] === "workflows",
+  },
+];
+
+/** The protected rule a workspace-relative path falls under, if any. */
+export function protectedWorkspaceRule(file: string, platform: PolicyPlatform = defaultPlatform()): ProtectedWorkspaceRule | undefined {
+  const segments = normalizePolicyPath(file, platform);
+  return protectedWorkspaceRules.find((rule) => rule.matches(segments));
+}
+
+/** Whether changing this workspace-relative path needs a room decision. */
+export function isProtectedWorkspacePath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
+  return protectedWorkspaceRule(file, platform) !== undefined;
+}
+
+/**
+ * A protected path that is part of the checked-out project (editor, agent and
+ * CI settings), as opposed to git's own data or MultiCode's settings.
+ */
+export function isWorkspaceControlPath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
+  const rule = protectedWorkspaceRule(file, platform);
+  if (!rule) return false;
+  if (rule.id !== "git-directory" && rule.id !== "multicode-settings") return true;
+  // A path can match more than one rule, such as .vscode/.git.
+  const segments = normalizePolicyPath(file, platform);
+  return protectedWorkspaceRules.some((other) => other.id !== "git-directory" && other.id !== "multicode-settings" && other.matches(segments));
+}
+
+/** Whether a path is inside a `.git` directory, or is one. */
+export function isGitMetadataPath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
+  return normalizePolicyPath(file, platform).includes(".git");
+}
+
+/**
+ * Files an agent should not read without a room decision: credential-like
+ * files, and git's config and credential store, whose remote URLs often
+ * embed tokens.
+ */
+export function isSensitiveReadPath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
+  if (isSensitiveWorkspacePath(file)) return true;
+  const segments = normalizePolicyPath(file, platform);
+  const name = segments.at(-1);
+  return segments.length >= 2 && segments.at(-2) === ".git" && (name === "config" || name === "credentials");
+}
+
+/**
+ * Where workspace content can leave the host, next to the agent rules above:
+ * - `checkpoint`: workspace trees shared with the room (createWorkspaceCheckpoint
+ *   in @multicode/workspace, through egressTreeFilter; portable mirrors inherit it).
+ * - `preview`: the status, file list and diff in agent previews (readWorkspaceDiff
+ *   in the CLI lists paths, drops withheld ones, then diffs only what is kept).
+ * - `mention`: files attached to a prompt with `@path` (expandFileMentions, after
+ *   AgentPolicy resolves the real target, so a symlink cannot lead elsewhere).
+ * - `pull-request`: the commit pushed by `multicode pr` (openPullRequest).
+ * - `workspace-action`: files a room member reverts or stages on the host.
+ */
+export type EgressPoint = "checkpoint" | "preview" | "mention" | "pull-request" | "workspace-action";
+export const egressPoints: readonly EgressPoint[] = ["checkpoint", "preview", "mention", "pull-request", "workspace-action"];
+
+export interface EgressConsent {
+  /** Sensitive workspace-relative paths the host agreed to share with the room. */
+  sharedSensitive: ReadonlySet<string>;
+}
+
+/**
+ * Whether a workspace-relative path may leave the host at this point.
+ * Git's own data never does. A sensitive file leaves only in checkpoints and
+ * previews, and only with the host's consent: a pull request reaches a wider
+ * audience (and CI) than the room the consent covered.
+ */
+export function mayLeaveHost(point: EgressPoint, file: string, consent: EgressConsent, platform: PolicyPlatform = defaultPlatform()): boolean {
+  if (isGitMetadataPath(file, platform)) return false;
+  if (!isSensitiveWorkspacePath(file)) return true;
+  return (point === "checkpoint" || point === "preview") && consent.sharedSensitive.has(file);
+}
+
+/** Why a policy verdict was reached. */
+export type PolicyRule =
+  /** MultiCode's data directory, a host-control path or a credential path: refused. */
+  | "host-control"
+  /** A file tool path outside the agent's workspace: refused. */
+  | "outside-workspace"
+  /** A write to a protected path: asks. */
+  | "protected-write"
+  /** A read of a credential-like file or git config: asks. */
+  | "sensitive-read"
+  /** A shell command that names a protected or sensitive path: asks. */
+  | "protected-command";
+
+export type PolicyDecision = "allow" | "ask" | "deny" | "default";
+
+export interface PolicyVerdict {
+  /** `default` leaves the call to the provider's own approval flow. */
+  decision: PolicyDecision;
+  rule?: PolicyRule;
+  /** The path the verdict is about. */
+  path?: string;
+  /** Text for a refusal. */
+  message?: string;
+  /** One line a participant sees with the approval. */
+  why?: string;
+  /** Never true: policy prompts cannot be accepted for the whole session. */
+  sessionGrantable: boolean;
+  /** Set for verdicts from lexical command checks, which can be evaded. */
+  bestEffort?: boolean;
+}
+
+/**
+ * What an agent may do without approval in a room, as host-rendered strings.
+ * Strings rather than rule IDs keep the statement right when hosts and
+ * clients run different versions.
+ */
+export interface AgentPolicySummary {
+  version: 1;
+  /** `partial` when the provider cannot enforce part of the policy on this host. */
+  enforcement: "full" | "partial";
+  withoutApproval: string[];
+  alwaysAsks: string[];
+  neverAllowed: string[];
+  warnings?: string[];
+}

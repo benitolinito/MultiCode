@@ -1,4 +1,4 @@
-import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
+import { decisionKey, fitAgentEvent, trackDecisions, type AgentEvent, type DecisionKey, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 
 /** Roughly what a late joiner is sent, in UTF-8 bytes: small enough for the relay's per-socket buffer. */
 export const defaultTranscriptBytes = 1_500_000;
@@ -21,6 +21,8 @@ export function belongsInTranscript(message: RoomServerMessage): boolean {
     case "room.error":
       return true;
     case "agent.event":
+      // A transient status lives on the working line only: a joiner gets the current one from the host, not history.
+      if (message.event.type === "agent.status") return message.event.transient !== true;
       return message.event.type !== "context.usage" && message.event.type !== "turn.usage";
     default:
       return false;
@@ -48,7 +50,8 @@ const isDelta = (event: AgentEvent): event is Delta => event.type === "agent.mes
  * late, or reconnect, see it. It compacts as it goes: streamed text and
  * output collapse into their final event once that arrives, only the latest
  * workspace diff and plan are kept, and the oldest messages are dropped past
- * a byte budget. Decisions still waiting on someone are never dropped.
+ * a byte budget. Decisions still waiting on someone, and the start of the
+ * running turn, are never dropped.
  */
 export class RoomTranscript {
   private entries: Array<TranscriptEntry & { bytes: number }> = [];
@@ -56,7 +59,9 @@ export class RoomTranscript {
   private seq = 0;
   /** The highest `seq` dropped for space, so a replay that reaches back past it says so. */
   private droppedThrough = 0;
-  private readonly openDecisions = new Set<string>();
+  private readonly openDecisions = new Map<DecisionKey, true>();
+  /** Turns that started and haven't completed (turn ID to thread ID), so a restarted host can tell they were cut short. */
+  private readonly openTurns = new Map<string, string>();
 
   constructor(private readonly maxBytes = defaultTranscriptBytes, private readonly now: () => number = Date.now) {}
 
@@ -96,6 +101,9 @@ export class RoomTranscript {
 
   /** The highest `seq` handed out so far. */
   get lastSeq(): number { return this.seq; }
+
+  /** Turns that started and never completed: in a restored transcript, the ones the previous host was running when it stopped. */
+  unfinishedTurns(): Array<{ turnId: string; threadId: string }> { return [...this.openTurns].map(([turnId, threadId]) => ({ turnId, threadId })); }
 
   /** Everything needed to rebuild this transcript in a restarted host. */
   snapshot(): TranscriptSnapshot {
@@ -150,8 +158,8 @@ export class RoomTranscript {
         streamed.push((e as Delta).text);
         return true;
       });
-      // Clients fall back to the streamed text when the final event has none; keep that text.
-      if (!event.text && streamed.length) return { ...message, event: { ...event, text: streamed.join("") } };
+      // Clients fall back to the streamed text when the final event has none; keep that text, fitted like any live event.
+      if (!event.text && streamed.length) return { ...message, event: fitAgentEvent({ ...event, text: streamed.join("") }) };
     } else if (event.type === "command.exited" || event.type === "tool.completed") {
       const outputType = event.type === "command.exited" ? "command.output" : "tool.output";
       // Keep streamed output only when the final event doesn't carry it.
@@ -184,24 +192,24 @@ export class RoomTranscript {
       this.remove((entry) => entry.message.type === "agent.event" && members.has(entry.message.event));
       const type = first.type === "agent.message.delta" ? "agent.message.completed" : "agent.reasoning.completed";
       const text = deltas.map((delta) => delta.text).join("");
-      this.push({ type: "agent.event", event: { type, threadId: first.threadId, turnId: first.turnId, itemId: first.itemId, text }, seq: ++this.seq }, at, Math.max(0, index));
+      const event = fitAgentEvent({ type, threadId: first.threadId, turnId: first.turnId, itemId: first.itemId, text });
+      this.push({ type: "agent.event", event, seq: ++this.seq }, at, Math.max(0, index));
     }
   }
 
   private trackDecision(event: AgentEvent): void {
-    if (event.type === "approval.requested") this.openDecisions.add(`a:${String(event.requestId)}`);
-    else if (event.type === "approval.resolved") this.openDecisions.delete(`a:${String(event.requestId)}`);
-    else if (event.type === "input.requested") this.openDecisions.add(`i:${event.requestId}`);
-    else if (event.type === "input.answered" || event.type === "input.cancelled") this.openDecisions.delete(`i:${event.requestId}`);
-    // A turn that ends (stopped, steered, failed) takes its unanswered requests with it.
-    else if (event.type === "turn.completed" || event.type === "agent.exited") this.openDecisions.clear();
+    if (event.type === "turn.started") this.openTurns.set(event.turnId, event.threadId);
+    else if (event.type === "turn.completed") this.openTurns.delete(event.turnId);
+    else if (event.type === "agent.exited") this.openTurns.clear();
+    trackDecisions(this.openDecisions, event, () => true);
   }
 
-  private isOpenDecision(entry: TranscriptEntry): boolean {
+  /** A decision still waiting on someone, or the start of a turn still running. */
+  private isStillOpen(entry: TranscriptEntry): boolean {
     if (entry.message.type !== "agent.event") return false;
     const event = entry.message.event;
-    if (event.type === "approval.requested") return this.openDecisions.has(`a:${String(event.requestId)}`);
-    if (event.type === "input.requested") return this.openDecisions.has(`i:${event.requestId}`);
+    if (event.type === "turn.started") return this.openTurns.has(event.turnId);
+    if (event.type === "approval.requested" || event.type === "input.requested") return this.openDecisions.has(decisionKey(event));
     return false;
   }
 
@@ -209,7 +217,7 @@ export class RoomTranscript {
     if (this.bytes <= this.maxBytes) return;
     const kept: typeof this.entries = [];
     for (const entry of this.entries) {
-      if (this.bytes > this.maxBytes && entry.message.type !== "workspace.diff" && !this.isOpenDecision(entry)) {
+      if (this.bytes > this.maxBytes && entry.message.type !== "workspace.diff" && !this.isStillOpen(entry)) {
         this.bytes -= entry.bytes;
         this.droppedThrough = Math.max(this.droppedThrough, entry.seq);
         continue;

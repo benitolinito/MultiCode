@@ -1,8 +1,19 @@
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, codexContextUsage, codexModels, codexTokenUsage, normalizeCodexMessage } from "./codex.js";
+import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
+import { describe, expect, it, vi } from "vitest";
+import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import type { AgentDiagnostic } from "./diagnostics.js";
+import { agentPolicySummary } from "./policy.js";
+import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
+
+/** Every event until the adapter's stream ends. */
+async function drain(adapter: CodexAppServerAdapter): Promise<AgentEvent[]> {
+  const seen: AgentEvent[] = [];
+  for await (const event of adapter.events()) seen.push(event);
+  return seen;
+}
 
 describe("normalizeCodexMessage", () => {
   it("turns Codex plan updates into a checklist", () => {
@@ -11,11 +22,11 @@ describe("normalizeCodexMessage", () => {
       { step: "Patch it", status: "inProgress" },
       { step: "Test", status: "pending" },
       { step: "", status: "pending" },
-    ] } })).toEqual({ type: "plan.updated", threadId: "t", turnId: "u", explanation: "Two steps", items: [
+    ] } })).toEqual([{ type: "plan.updated", threadId: "t", turnId: "u", explanation: "Two steps", items: [
       { text: "Find the bug", status: "completed" },
       { text: "Patch it", status: "in_progress" },
       { text: "Test", status: "pending" },
-    ] });
+    ] }]);
   });
 
   it("reads the cached Codex model catalog shape used when refresh fails", () => {
@@ -44,13 +55,13 @@ describe("normalizeCodexMessage", () => {
         method: "item/agentMessage/delta",
         params: { threadId: "thr_1", turnId: "turn_1", itemId: "item_1", delta: "hello" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.message.delta",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "item_1",
       text: "hello",
-    });
+    }]);
   });
 
   it("preserves approval request IDs for a later response", () => {
@@ -60,35 +71,300 @@ describe("normalizeCodexMessage", () => {
         method: "item/commandExecution/requestApproval",
         params: { threadId: "thr_1", command: "npm test" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "approval.requested",
       requestId: 91,
       approvalKind: "item/commandExecution/requestApproval",
       details: { threadId: "thr_1", command: "npm test" },
-    });
+      request: { kind: "command", title: "Allow Codex to run a command?", command: "npm test" },
+    }]);
+  });
+
+  it("never forwards acceptForSession, even when Codex offers it", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
+    fake.send({ id: 92, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", command: "ls", availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] } });
+    const requested = await events.next();
+    expect(requested.value).toMatchObject({ type: "approval.requested", requestId: 92 });
+    expect((requested.value as { request?: { options?: unknown } }).request?.options).toBeUndefined();
+    await adapter.resolveApproval(92, "accept");
+    expect(await fake.nextWrite()).toEqual({ id: 92, result: { decision: "accept" } });
+    await adapter.stop();
   });
 
   it("responds to a pending approval once and publishes its resolution", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.handleLine(JSON.stringify({
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
+    fake.send({
       id: 91,
       method: "item/commandExecution/requestApproval",
       params: { threadId: "thr_1", command: "npm test" },
-    }));
+    });
 
-    const events = adapter.events()[Symbol.asyncIterator]();
     await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId: 91 } });
     await adapter.resolveApproval(91, "accept");
 
-    expect(JSON.parse(writes[0] as string)).toEqual({ id: 91, result: { decision: "accept" } });
+    expect(await fake.nextWrite()).toEqual({ id: 91, result: { decision: "accept" } });
     await expect(events.next()).resolves.toEqual({ value: { type: "approval.resolved", requestId: 91, decision: "accept" }, done: false });
     await expect(adapter.resolveApproval(91, "decline")).rejects.toThrow("no longer pending");
+    await adapter.stop();
+  });
+
+  it("reports the product version as clientInfo", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    expect(fake.written().find((message) => message.method === "initialize")?.params).toMatchObject({
+      clientInfo: { name: "multicode", version: productVersion },
+    });
+    await adapter.stop();
+  });
+
+  describe("withdrawing approvals nobody answered", () => {
+    const approval = (id: number, turnId = "turn_1") => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId, command: "npm test" } });
+
+    it("marks an approval withdrawn when Codex resolves it itself, and refuses a late answer", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(91));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 91 } });
+      await fake.flush();
+      await expect(adapter.resolveApproval(91, "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type.startsWith("approval."))).toEqual([
+        expect.objectContaining({ type: "approval.requested", requestId: 91 }),
+        { type: "approval.resolved", requestId: 91, decision: "cancel", withdrawn: true, reason: "Codex withdrew the request" },
+      ]);
+    });
+
+    it("names who decided, and only the call that settles the request", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(96));
+      await fake.flush();
+      const results = await Promise.allSettled([adapter.resolveApproval(96, "accept", { actorName: "Ana" }), adapter.resolveApproval(96, "decline", { actorName: "Ben" })]);
+      expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect((results[1] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/no longer pending/) });
+      fake.send(approval(97));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 97 } });
+      await fake.flush();
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.resolved")).toEqual([
+        { type: "approval.resolved", requestId: 96, decision: "accept", actorName: "Ana" },
+        // Withdrawn: nobody decided, so no name.
+        { type: "approval.resolved", requestId: 97, decision: "cancel", withdrawn: true, reason: "Codex withdrew the request" },
+      ]);
+    });
+
+    it("reports an answered approval once when Codex then confirms it resolved", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(92));
+      await fake.flush();
+      await adapter.resolveApproval(92, "accept");
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 92 } });
+      await fake.flush();
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: 92, decision: "accept" }]);
+    });
+
+    it("withdraws the turn's open approvals before reporting the turn completed", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(93));
+      fake.send(approval(94, "turn_2"));
+      fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+      await adapter.stop();
+      const events = (await drain(adapter)).filter((event) => event.type.startsWith("approval.") || event.type === "turn.completed");
+      expect(events.map((event) => [event.type, "requestId" in event ? event.requestId : undefined])).toEqual([
+        ["approval.requested", 93],
+        ["approval.requested", 94],
+        ["approval.resolved", 93],
+        ["turn.completed", undefined],
+        // Another turn's request stayed open until Codex exited.
+        ["approval.resolved", 94],
+      ]);
+      expect(events[2]).toMatchObject({ withdrawn: true, reason: "Turn ended before the request was answered" });
+      expect(events[4]).toMatchObject({ withdrawn: true, reason: "Codex exited" });
+    });
+
+    it("withdraws open approvals before reporting that Codex exited", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(approval(95));
+      await fake.flush();
+      fake.exit(1);
+      const events = await drain(adapter);
+      expect(events.map((event) => event.type)).toEqual(["agent.started", "approval.requested", "agent.error", "approval.resolved", "agent.exited"]);
+      expect(events[3]).toEqual({ type: "approval.resolved", requestId: 95, decision: "cancel", withdrawn: true, reason: "Codex exited" });
+    });
+  });
+
+  it("answers a permissions request with a grant, not a decision", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const permissions = { network: { enabled: true } };
+    const request = (id: number) => fake.send({
+      id,
+      method: "item/permissions/requestApproval",
+      params: { threadId: "thr_1", turnId: "turn_1", itemId: "item_1", cwd: "/w", startedAtMs: 0, permissions },
+    });
+    request(7);
+    request(8);
+    await fake.flush();
+    await adapter.resolveApproval(7, "accept");
+    await adapter.resolveApproval(8, "decline");
+    expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
+      { id: 7, result: { permissions, scope: "turn" } },
+      { id: 8, result: { permissions: {} } },
+    ]);
+    await adapter.stop();
+  });
+
+  it("replies to server requests it cannot route instead of leaving Codex waiting", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    fake.send({ id: 3, method: "mcpServer/elicitation/request", params: { threadId: "thr_1" } });
+    fake.send({ id: 4, method: "item/tool/call", params: { threadId: "thr_1" } });
+    expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
+      { id: 3, result: { action: "decline" } },
+      { id: 4, error: { code: -32601, message: "MultiCode does not support item/tool/call" } },
+    ]);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.status", kind: "warning", tone: "warning", text: expect.stringContaining("mcpServer/elicitation/request") } });
+    await expect(adapter.resolveApproval(3, "accept")).rejects.toThrow("no longer pending");
+    await adapter.stop();
+  });
+
+  it("answers every server request method by its route", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const methods = Object.keys(serverRequestRoute) as Array<keyof typeof serverRequestRoute>;
+    methods.forEach((method, index) => fake.send({ id: 100 + index, method, params: { threadId: "thr_1" } }));
+    await fake.flush();
+    const replies = new Map(fake.written().filter((message) => typeof message.id === "number" && message.id >= 100).map((message) => [message.id, message]));
+    for (const [index, method] of methods.entries()) {
+      const reply = replies.get(100 + index);
+      const route = serverRequestRoute[method];
+      if (route === "approval") expect(reply, method).toBeUndefined();
+      else if (route === "decline") expect(reply, method).toEqual({ id: 100 + index, result: { action: "decline" } });
+      // A request with no questions has nothing to ask the room.
+      else if (route === "input") expect(reply, method).toEqual({ id: 100 + index, result: { answers: {} } });
+      else expect(reply, method).toEqual({ id: 100 + index, error: { code: -32601, message: `MultiCode does not support ${method}` } });
+    }
+    await adapter.stop();
+  });
+
+  describe("Codex questions (item/tool/requestUserInput)", () => {
+    const ask = (id: number, questions: unknown[], turnId = "turn_1") => ({ id, method: "item/tool/requestUserInput", params: { threadId: "thr_1", turnId, itemId: `item_${id}`, isBlocking: true, questions } });
+    const pick = { id: "db", header: "Database choice", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite" }] };
+    const open = { id: "name", header: "", question: "What should the table be called?", isOther: false, isSecret: false, options: null };
+    const inputEvents = (events: AgentEvent[]) => events.filter((event) => event.type.startsWith("input."));
+
+    it("asks the room, with Codex's questions mapped to the room's shape", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(5, [{ ...pick, isOther: true }, open, { id: "blank", header: "x", question: "  ", isOther: false, isSecret: false, options: null }]));
+      await fake.flush();
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter))[0]).toEqual({ type: "input.requested", requestId: "codex:5", toolUseId: "item_5", questions: [
+        { id: "db", header: "Database cho", question: "Which database?", options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite", description: "" }], multiSelect: false, allowFreeform: true },
+        { id: "name", header: "Question 2", question: "What should the table be called?", options: [], multiSelect: false, allowFreeform: true },
+      ] });
+      expect(fake.written().some((message) => message.id === 5)).toBe(false);
+      expect(adapter.configuration().capabilities.structuredQuestions).toBe(true);
+    });
+
+    it("declines a request with a secret question at once and never shows it to the room", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(6, [pick, { ...open, id: "token", header: "API token", isSecret: true }]));
+      expect(await fake.nextWrite()).toEqual({ id: 6, result: { answers: {} } });
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(inputEvents(events)).toEqual([]);
+      const status = events.find((event) => event.type === "agent.status");
+      expect(status).toMatchObject({ kind: "warning", tone: "warning", text: "Codex asked for a secret (“API token”). MultiCode doesn't collect secrets in a shared room, so the question was skipped." });
+      expect(status).not.toHaveProperty("transient");
+      await expect(adapter.resolveInput("codex:6", { token: "x" })).rejects.toThrow("no longer pending");
+    });
+
+    it("replies with the room's answers in Codex's shape, then reports them answered", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(7, [pick, open]));
+      await fake.flush();
+      await adapter.resolveInput("codex:7", { db: "Postgres", name: ["users"], other: "ignored" });
+      expect(await fake.nextWrite()).toEqual({ id: 7, result: { answers: { db: { answers: ["Postgres"] }, name: { answers: ["users"] } } } });
+      await expect(adapter.resolveInput("codex:7", { db: "SQLite" })).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.answered", requestId: "codex:7", answers: { db: "Postgres", name: ["users"], other: "ignored" } }]);
+    });
+
+    it("skips with empty answers when the room cancels", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(8, [pick]));
+      await fake.flush();
+      await adapter.resolveInput("codex:8", null);
+      expect(await fake.nextWrite()).toEqual({ id: 8, result: { answers: {} } });
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.cancelled", requestId: "codex:8", reason: "Skipped" }]);
+    });
+
+    it("names who answered or skipped a question", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(12, [pick]));
+      fake.send(ask(13, [pick]));
+      await fake.flush();
+      await adapter.resolveInput("codex:12", { db: "Postgres" }, { actorName: "Ana" });
+      await adapter.resolveInput("codex:13", null, { actorName: "Ben" });
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(2)).toEqual([
+        { type: "input.answered", requestId: "codex:12", answers: { db: "Postgres" }, actorName: "Ana" },
+        { type: "input.cancelled", requestId: "codex:13", reason: "Skipped", actorName: "Ben" },
+      ]);
+    });
+
+    it("withdraws a question Codex resolved itself", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(9, [pick]));
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_1", requestId: 9 } });
+      await fake.flush();
+      await expect(adapter.resolveInput("codex:9", { db: "Postgres" })).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      expect(inputEvents(await drain(adapter)).slice(1)).toEqual([{ type: "input.cancelled", requestId: "codex:9", reason: "Codex continued without an answer", withdrawn: true }]);
+    });
+
+    it("withdraws the turn's open questions when it completes, and the rest when Codex exits", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(ask(10, [pick]));
+      fake.send(ask(11, [pick], "turn_2"));
+      fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+      await adapter.stop();
+      const events = (await drain(adapter)).filter((event) => event.type.startsWith("input.") || event.type === "turn.completed");
+      expect(events.slice(2)).toEqual([
+        { type: "input.cancelled", requestId: "codex:10", reason: "Turn ended before the question was answered", withdrawn: true },
+        expect.objectContaining({ type: "turn.completed" }),
+        { type: "input.cancelled", requestId: "codex:11", reason: "Codex exited", withdrawn: true },
+      ]);
+    });
+  });
+
+  it("routes server requests newer than the vendored schema as before", () => {
+    expect(serverRequestRouteFor("item/future/requestApproval")).toBe("approval");
+    expect(serverRequestRouteFor("future/request")).toBe("unsupported");
+    expect(serverRequestRouteFor("toString")).toBe("unsupported");
+    expect(normalizeCodexMessage({ id: 9, method: "item/future/requestApproval", params: { threadId: "t" } })).toMatchObject([{ type: "approval.requested", requestId: 9 }]);
   });
 
   it("normalizes streamed Codex reasoning summaries", () => {
@@ -97,13 +373,13 @@ describe("normalizeCodexMessage", () => {
         method: "item/reasoning/summaryTextDelta",
         params: { threadId: "thr_1", turnId: "turn_1", itemId: "reason_1", delta: "Inspecting the code" },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.reasoning.delta",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "reason_1",
       text: "Inspecting the code",
-    });
+    }]);
   });
 
   it("normalizes completed Codex reasoning summaries", () => {
@@ -116,25 +392,18 @@ describe("normalizeCodexMessage", () => {
           item: { type: "reasoning", id: "reason_1", summary: ["Inspecting", "Implementing"] },
         },
       }),
-    ).toEqual({
+    ).toEqual([{
       type: "agent.reasoning.completed",
       threadId: "thr_1",
       turnId: "turn_1",
       itemId: "reason_1",
       text: "Inspecting\nImplementing",
-    });
+    }]);
   });
 
   it("passes per-turn model and reasoning overrides to Codex", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
 
     const result = adapter.sendPrompt({
       promptId: "prompt_1",
@@ -142,30 +411,45 @@ describe("normalizeCodexMessage", () => {
       model: "gpt-5.6-terra",
       effort: "high",
     });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({
       method: "turn/start",
       params: { threadId: "thr_1", model: "gpt-5.6-terra", effort: "high" },
     });
-    internals.handleLine(JSON.stringify({ id: request.id, result: { turn: { id: "turn_1" } } }));
+    fake.send({ id: request.id as number, result: { turn: { id: "turn_1" } } });
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+    await adapter.stop();
+  });
+
+  it("accepts the next prompt when a turn completes before turn/start's reply is handled", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const first = adapter.sendPrompt({ promptId: "prompt_1", text: "Quick" });
+    const request = await fake.nextWrite();
+    // Both lines reach the adapter before sendPrompt's await resumes.
+    fake.send({ id: request.id as number, result: { turn: { id: "turn_1" } } });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } });
+    await expect(first).resolves.toEqual({ turnId: "turn_1" });
+    await fake.flush();
+
+    const second = adapter.sendPrompt({ promptId: "prompt_2", text: "Next" });
+    const next = await fake.nextWrite();
+    expect(next).toMatchObject({ method: "turn/start" });
+    fake.send({ id: next.id as number, result: { turn: { id: "turn_2" } } });
+    await expect(second).resolves.toEqual({ turnId: "turn_2" });
+    await adapter.stop();
   });
 
   it("steers the active turn without starting a new turn", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      activeTurnId: string;
-      handleLine: (line: string) => void;
-    };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
-    internals.activeTurnId = "turn_1";
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    await expect(adapter.steer({ promptId: "prompt_0", text: "Too early" })).rejects.toThrow(/no active Codex turn/);
+    const started = adapter.sendPrompt({ promptId: "prompt_1", text: "Fix it" });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { turn: { id: "turn_1" } } });
+    await started;
 
     const result = adapter.steer({ promptId: "prompt_2", text: "Focus on the failing test" });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({
       method: "turn/steer",
       params: {
@@ -174,40 +458,47 @@ describe("normalizeCodexMessage", () => {
         input: [{ type: "text", text: "Focus on the failing test" }],
       },
     });
-    internals.handleLine(JSON.stringify({ id: request.id, result: { turnId: "turn_1" } }));
+    fake.send({ id: request.id as number, result: { turnId: "turn_1" } });
     await expect(result).resolves.toEqual({ turnId: "turn_1" });
+    await adapter.stop();
   });
 
   it("compacts with thread/compact/start and runs the turn Codex opens for it", async () => {
-    const writes: string[] = [];
-    const adapter = new CodexAppServerAdapter();
-    const internals = adapter as unknown as {
-      process: { stdin: { writable: boolean; write: (value: string) => void } };
-      threadId: string;
-      activeTurnId: string | undefined;
-      handleLine: (line: string) => void;
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    // Whether a turn is active shows in whether steering is accepted.
+    const steerable = async (): Promise<string | undefined> => {
+      const steer = adapter.steer({ promptId: "probe", text: "probe" });
+      const idle = await Promise.race([steer.then(() => false, () => true), fake.flush().then(() => false)]);
+      if (idle) return undefined;
+      const request = await fake.nextWrite();
+      expect(request).toMatchObject({ method: "turn/steer" });
+      fake.send({ id: request.id as number, result: { turnId: (request.params as { expectedTurnId: string }).expectedTurnId } });
+      return (await steer).turnId;
     };
-    internals.process = { stdin: { writable: true, write: (value) => { writes.push(value); } } };
-    internals.threadId = "thr_1";
 
     const result = adapter.sendPrompt({ promptId: "prompt_3", text: " /compact " });
-    const request = JSON.parse(writes[0] as string);
+    const request = await fake.nextWrite();
     expect(request).toMatchObject({ method: "thread/compact/start", params: { threadId: "thr_1" } });
     // Codex announces the compaction turn as the request returns, in either order.
-    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_9", status: "inProgress" } } }));
-    internals.handleLine(JSON.stringify({ id: request.id, result: {} }));
+    fake.send({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_9", status: "inProgress" } } });
+    fake.send({ id: request.id as number, result: {} });
     await expect(result).resolves.toEqual({ turnId: "turn_9" });
-    expect(internals.activeTurnId).toBe("turn_9");
+    await expect(steerable()).resolves.toBe("turn_9");
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_9", status: "completed" } } });
+    await fake.flush();
+    await expect(steerable()).resolves.toBeUndefined();
 
     // A compaction that starts and finishes before the request returns leaves no turn marked active.
-    internals.activeTurnId = undefined;
     const quick = adapter.sendPrompt({ promptId: "prompt_4", text: "/compact" });
-    const second = JSON.parse(writes[1] as string);
-    internals.handleLine(JSON.stringify({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_10" } } }));
-    internals.handleLine(JSON.stringify({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_10", status: "failed" } } }));
-    internals.handleLine(JSON.stringify({ id: second.id, result: {} }));
+    const second = await fake.nextWrite();
+    expect(second).toMatchObject({ method: "thread/compact/start" });
+    fake.send({ method: "turn/started", params: { threadId: "thr_1", turn: { id: "turn_10" } } });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_10", status: "failed" } } });
+    fake.send({ id: second.id as number, result: {} });
     await expect(quick).resolves.toEqual({ turnId: "turn_10" });
-    expect(internals.activeTurnId).toBeUndefined();
+    await expect(steerable()).resolves.toBeUndefined();
+    await adapter.stop();
   });
 
   it("continues a previous thread, and starts a new one when Codex no longer has it", async () => {
@@ -220,6 +511,10 @@ const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }
 lines.on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
+  // The room's policy, never whatever the host's own Codex config says.
+  if ((method === "thread/resume" || method === "thread/start") && (params.approvalPolicy !== "on-request" || params.sandbox !== "workspace-write" || params.approvalsReviewer !== "user")) {
+    return process.stdout.write(JSON.stringify({ id, error: { message: "missing room policy" } }) + "\\n");
+  }
   if (method === "thread/resume") {
     if (params.threadId !== "thr_known" || params.excludeTurns !== true) return process.stdout.write(JSON.stringify({ id, error: { message: "no rollout found" } }) + "\\n");
     return reply(id, { thread: { id: "thr_known" }, model: "gpt-x", reasoningEffort: "low" });
@@ -230,12 +525,14 @@ lines.on("line", (line) => {
 `);
     await chmod(executable, 0o755);
 
-    const resumed = new CodexAppServerAdapter(executable, undefined, "thr_known");
+    // No models from the stand-in, so the adapter falls back to the cache in this CODEX_HOME, never the developer's.
+    const environment = { ...process.env, CODEX_HOME: directory };
+    const resumed = new CodexAppServerAdapter({ executable, environment, resumeThreadId: "thr_known" });
     await expect(resumed.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_known" });
     expect(resumed.configuration()).toMatchObject({ model: "gpt-x", effort: "low" });
     await resumed.stop();
 
-    const gone = new CodexAppServerAdapter(executable, undefined, "thr_gone");
+    const gone = new CodexAppServerAdapter({ executable, environment, resumeThreadId: "thr_gone" });
     await expect(gone.start({ cwd: directory })).resolves.toEqual({ threadId: "thr_new" });
     const events = gone.events()[Symbol.asyncIterator]();
     expect((await events.next()).value).toMatchObject({ type: "agent.error", message: expect.stringMatching(/starts a new one/) });
@@ -244,8 +541,209 @@ lines.on("line", (line) => {
 
   it("shows a Codex compaction as a step", () => {
     const params = { threadId: "thr_1", turnId: "turn_9", item: { type: "contextCompaction", id: "c1" } };
-    expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject({ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" });
-    expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject({ type: "tool.completed", status: "completed" });
+    expect(normalizeCodexMessage({ method: "item/started", params })).toMatchObject([{ type: "tool.started", toolName: "compact", displayName: "Compact", itemId: "c1" }]);
+    expect(normalizeCodexMessage({ method: "item/completed", params })).toMatchObject([{ type: "tool.completed", status: "completed" }]);
+  });
+});
+
+describe("normalizeCodexMessage status", () => {
+  const notify = (method: string, params: Record<string, unknown>) => ({ method, params });
+
+  it("shows a retried error on the working line and clears it when Codex moves on", () => {
+    const state = createCodexNormalizationState();
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t1", willRetry: true, error: { message: "stream disconnected", codexErrorInfo: null, additionalDetails: null } }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "retrying", text: "Codex error: stream disconnected", transient: true },
+    ]);
+    const next = normalizeCodexMessage(notify("item/agentMessage/delta", { threadId: "thr", turnId: "t1", itemId: "m", delta: "Hi" }), state);
+    expect(next).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "retrying", text: "", transient: true },
+      { type: "agent.message.delta", threadId: "thr", turnId: "t1", itemId: "m", text: "Hi" },
+    ]);
+    expect(normalizeCodexMessage(notify("item/agentMessage/delta", { threadId: "thr", turnId: "t1", itemId: "m", delta: "!" }), state)).toHaveLength(1);
+  });
+
+  it("reports a final error once, whether it comes as an error notification or only as a failed turn", () => {
+    const state = createCodexNormalizationState();
+    const failed = (turnId: string) => notify("turn/completed", { threadId: "thr", turn: { id: turnId, status: "failed", error: { message: "Quota exceeded" } } });
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t1", willRetry: false, error: { message: "Quota exceeded" } }), state)).toEqual([{ type: "agent.error", message: "Quota exceeded" }]);
+    expect(normalizeCodexMessage(failed("t1"), state)).toEqual([{ type: "turn.completed", threadId: "thr", turnId: "t1", status: "failed" }]);
+    expect(normalizeCodexMessage(failed("t2"), state)).toEqual([
+      { type: "agent.error", message: "Quota exceeded" },
+      { type: "turn.completed", threadId: "thr", turnId: "t2", status: "failed" },
+    ]);
+  });
+
+  it("keeps warnings, guardian warnings and reroutes as persistent statuses", () => {
+    const state = createCodexNormalizationState();
+    expect(normalizeCodexMessage(notify("warning", { threadId: null, message: "Low disk" }), state)).toEqual([
+      { type: "agent.status", threadId: "", kind: "warning", text: "Low disk", tone: "warning" },
+    ]);
+    expect(normalizeCodexMessage(notify("guardianWarning", { threadId: "thr", message: "Risky command" }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", kind: "warning", text: "Risky command", tone: "warning" },
+    ]);
+    expect(normalizeCodexMessage(notify("model/rerouted", { threadId: "thr", turnId: "t1", fromModel: "gpt-a", toModel: "gpt-b", reason: "highRiskCyberActivity" }), state)).toEqual([
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "model-rerouted", text: "Codex switched from gpt-a to gpt-b" },
+    ]);
+    expect(normalizeCodexMessage(notify("configWarning", { summary: "x", details: null }), state)).toEqual([]);
+    expect(normalizeCodexMessage(notify("deprecationNotice", { summary: "x", details: null }), state)).toEqual([]);
+  });
+});
+
+describe("CodexAppServerAdapter process seam", () => {
+  it("reports a closed stdin and rejects requests in flight", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const turn = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.nextWrite();
+    fake.stdinError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    await expect(turn).rejects.toThrow("write EPIPE");
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: "Codex input closed: write EPIPE" } });
+    await adapter.stop();
+  });
+
+  it("rejects a pending turn when Codex exits, tells the room without its output, and ends the stream", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { OPENAI_API_KEY: "sk-openai-room-secret-value" } });
+    const turn = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.nextWrite();
+    fake.stderr("panic: config at /Users/x/.codex/config.toml key sk-openai-room-secret-value\n");
+    fake.exit(1);
+    await expect(turn).rejects.toThrow("Codex exited with code 1");
+    const events = await drain(adapter);
+    expect(events).toEqual([
+      { type: "agent.started", threadId: "thr_1" },
+      { type: "agent.error", message: "Codex exited with code 1. Details are in the host's MultiCode log." },
+      { type: "agent.exited", exitCode: 1, signal: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("config.toml");
+    // The host sees why it died, redacted.
+    const notice = diagnostics.find((entry) => entry.level === "notice");
+    expect(notice?.text).toContain("panic: config at /Users/x/.codex/config.toml key [REDACTED]");
+    expect(JSON.stringify(diagnostics)).not.toContain("sk-openai-room-secret-value");
+  });
+
+  it("kills Codex once on stop and reports the exit without an error", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    await adapter.stop();
+    await adapter.stop();
+    expect(fake.killed).toEqual(["SIGTERM"]);
+    expect(await drain(adapter)).toEqual([
+      { type: "agent.started", threadId: "thr_1" },
+      { type: "agent.exited", exitCode: null, signal: "SIGTERM" },
+    ]);
+  });
+
+  it("reads the cached model catalog from the adapter's CODEX_HOME when model/list is empty", async () => {
+    const codexHome = await mkdtemp(path.join(tmpdir(), "multicode-codex-home-"));
+    await writeFile(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "cached-model", display_name: "Cached", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }] }] }));
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, environment: { CODEX_HOME: codexHome } });
+    expect(adapter.provider).toBe("codex");
+    expect("setPermissionMode" in adapter).toBe(true);
+    const started = adapter.start({ cwd: codexHome });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
+    await fake.nextWrite();
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { thread: { id: "thr_c" } } });
+    await expect(started).resolves.toEqual({ threadId: "thr_c" });
+    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
+    expect(adapter.configuration().models).toMatchObject([{ model: "cached-model", displayName: "Cached" }]);
+    await adapter.stop();
+  });
+
+  it("sends Codex stderr to the host log, cleaned and redacted, and never to the room", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { OPENAI_API_KEY: "openai-env-secret-1234" } });
+    fake.stderr("\u001b[33mWARN\u001b[0m codex_core: retrying with openai-env-secret-1234\nsecond line\n");
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "log", text: "WARN codex_core: retrying with [REDACTED]" },
+      { level: "log", text: "second line" },
+    ]);
+    expect(adapter.stderrTail()).toEqual(["WARN codex_core: retrying with [REDACTED]", "second line"]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("sends config warnings and deprecation notices to the host log only", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry) });
+    fake.send({ method: "configWarning", params: { summary: "Unknown key", details: "in /home/host/.codex/config.toml", path: "/home/host/.codex/config.toml" } });
+    fake.send({ method: "deprecationNotice", params: { summary: "approval_policy is deprecated", details: null } });
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "notice", text: "Codex config warning: Unknown key (in /home/host/.codex/config.toml)" },
+      { level: "notice", text: "Codex deprecation notice: approval_policy is deprecated" },
+    ]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("redacts the host's secrets from Codex errors and warnings before they reach the room", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, { environment: { OPENAI_API_KEY: "openai-env-secret-9999" } });
+    fake.send({ method: "warning", params: { threadId: "thr_1", message: "key openai-env-secret-9999 is near its limit" } });
+    fake.send({ method: "error", params: { threadId: "thr_1", turnId: "t1", willRetry: false, error: { message: "401 for openai-env-secret-9999" } } });
+    await fake.flush();
+    await adapter.stop();
+    const events = await drain(adapter);
+    expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", text: "key [REDACTED] is near its limit" }));
+    expect(events).toContainEqual({ type: "agent.error", message: "401 for [REDACTED]" });
+  });
+
+  it("sends non-JSON stdout to the host log instead of the room", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry), environment: { CODEX_API_KEY: "codex-env-secret-5678" } });
+    fake.sendLine("debug: token codex-env-secret-5678");
+    fake.sendLine("");
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "notice", text: "Invalid JSON from Codex (34 bytes)" },
+      { level: "log", text: "debug: token [REDACTED]" },
+    ]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("includes what Codex printed when it fails before the thread starts", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: (entry) => diagnostics.push(entry) });
+    const started = adapter.start({ cwd: process.cwd() });
+    await fake.nextWrite();
+    for (let line = 1; line <= 12; line += 1) fake.stderr(`line ${line}\n`);
+    // Written just before the exit; still in the error.
+    fake.stderr("Error: unknown field `sandbox_mod` in config.toml");
+    fake.exit(1);
+    const error = await started.then(() => undefined, (reason: unknown) => reason as Error);
+    expect(error?.message).toMatch(/^Codex exited with code 1\nCodex output:\n/);
+    expect(error?.message).toContain("Error: unknown field `sandbox_mod` in config.toml");
+    expect(error?.message).toContain("line 4");
+    expect(error?.message).not.toContain("line 3\n");
+    // A start failure is the host's to print; the room gets no error for it.
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.exited"]);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+  });
+
+  it("keeps a thread/start failure host-local, with the output tail", async () => {
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: process.cwd() });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
+    await fake.nextWrite();
+    fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.stderr("auth: not logged in\n");
+    await fake.flush();
+    fake.send({ id: (await fake.nextWrite()).id as number, error: { message: "unauthorized" } });
+    await expect(started).rejects.toThrow("unauthorized\nCodex output:\nauth: not logged in");
+    await adapter.stop();
   });
 });
 
@@ -265,5 +763,993 @@ describe("codexTokenUsage", () => {
     expect(update(52_000, 2_000)).toBeUndefined();
     expect(update(53_000, 1_000, "u2")).toMatchObject({ turnId: "u2", tokens: 1_000 });
     expect(codexTokenUsage({ threadId: "t" }, totals)).toBeUndefined();
+  });
+});
+
+describe("CodexAppServerAdapter permission profile", () => {
+  interface ProfileFixture {
+    workspace: string;
+    home: string;
+    dataDirectory: string;
+    policy: { dataDirectory: string; home: string };
+  }
+
+  async function profileFixture(): Promise<ProfileFixture> {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-codex-profile-")));
+    const workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    const dataDirectory = path.join(home, ".multicode");
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    await mkdir(path.join(dataDirectory, "sessions"), { recursive: true });
+    return { workspace, home, dataDirectory, policy: { dataDirectory, home } };
+  }
+
+  type Reply = { result: Record<string, unknown> } | { error: { code?: number; message: string } } | null;
+  type Handlers = Record<string, (params: Record<string, unknown>) => Reply | Promise<Reply>>;
+
+  const profileListed = { result: { data: [{ id: ":workspace", description: null, allowed: true }, { id: "multicode-room", description: null, allowed: true }], nextCursor: null } };
+  const applied = { id: "multicode-room", extends: ":workspace" };
+  const defaultHandlers: Handlers = {
+    initialize: () => ({ result: {} }),
+    "permissionProfile/list": () => profileListed,
+    "command/exec": () => ({ result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } }),
+    "model/list": () => ({ result: { data: scriptedCodexModels } }),
+    "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", activePermissionProfile: applied } }),
+    "thread/resume": (params) => ({ result: { thread: { id: params.threadId }, model: "gpt-test", activePermissionProfile: applied } }),
+  };
+
+  /** Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are answered. */
+  async function answer(fake: ScriptedCodex, handlers: Handlers, threads = 1): Promise<void> {
+    let answered = 0;
+    while (answered < threads) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      const handler = handlers[message.method] ?? defaultHandlers[message.method];
+      const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : { result: {} };
+      if (reply) fake.send({ id: message.id, ...reply });
+      if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
+    }
+  }
+
+  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode } = {}) {
+    const fake = options.fake ?? scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new CodexAppServerAdapter({
+      spawnProcess: options.spawnProcess ?? fake.spawn,
+      policy: paths.policy,
+      onDiagnostic: (entry) => diagnostics.push(entry),
+      ...(options.probeTimeoutMs ? { sandboxProbeTimeoutMs: options.probeTimeoutMs } : {}),
+      ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}),
+      ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+    });
+    const started = adapter.start({ cwd: paths.workspace });
+    await answer(fake, options.handlers ?? {}, options.threads);
+    await started;
+    return { adapter, fake, diagnostics };
+  }
+
+  const sent = (fake: ScriptedCodex, method: string) => fake.written().filter((message) => message.method === method);
+
+  it("runs Codex under the MultiCode profile when the probe lists it", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const args = fake.spawned[0]?.args ?? [];
+    expect(args[0]).toBe("app-server");
+    expect(args.at(-1)).toBe("--stdio");
+    expect(args).toContain("default_permissions=\"multicode-room\"");
+    expect(args).toContain("permissions.multicode-room.extends=\":workspace\"");
+    const filesystem = args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem="));
+    expect(filesystem).toContain(`${JSON.stringify(paths.dataDirectory)} = "none"`);
+    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, ".git"))} = "read"`);
+    expect(sent(fake, "permissionProfile/list")[0]?.params).toEqual({ cwd: paths.workspace });
+    const [start] = sent(fake, "thread/start");
+    expect(start?.params).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "user", permissions: "multicode-room" });
+    expect(start?.params).not.toHaveProperty("sandbox");
+    // The self-test ran under the profile and left nothing behind.
+    const execs = sent(fake, "command/exec");
+    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room"]);
+    const [cat, canary] = (execs[0]?.params?.command ?? []) as string[];
+    expect(cat).toBe("cat");
+    expect(path.dirname(canary ?? "")).toBe(paths.dataDirectory);
+    expect(path.basename(canary ?? "")).toMatch(/^sandbox-canary-[0-9a-f]{12}$/);
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("codex", undefined, "full"));
+    await adapter.stop();
+  });
+
+  it("falls back to the legacy policy, partial, when the thread does not report the profile", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths, {
+      handlers: { "thread/start": () => ({ result: { thread: { id: "thr_old" }, activePermissionProfile: { id: ":workspace", extends: null } } }) },
+      threads: 2,
+    });
+    const [first, second] = sent(fake, "thread/start");
+    expect(first?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(second?.params).toMatchObject({ sandbox: "workspace-write", approvalPolicy: "on-request" });
+    expect(second?.params).not.toHaveProperty("permissions");
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "thread-mismatch" });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.startsWith("Sandbox partial:"))).toBe(true);
+    await adapter.stop();
+  });
+
+  it("uses the legacy policy when Codex has no permissionProfile/list", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, {
+      handlers: { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) },
+    });
+    expect(sent(fake, "command/exec")).toEqual([]);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    // The room is told, through the policy statement's warning.
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("update Codex")] });
+    await adapter.stop();
+  });
+
+  it("publishes no policy statement before start or without a policy", async () => {
+    expect(new CodexAppServerAdapter({ policy: { home: "/nonexistent" } }).configuration().policy).toBeUndefined();
+  });
+
+  it("uses the legacy policy when the profile is listed but not allowed", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: { "permissionProfile/list": () => ({ result: { data: [{ id: "multicode-room", description: null, allowed: false }], nextCursor: null } }) },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    await adapter.stop();
+  });
+
+  it("starts Codex again without the flags when it exits before initialize answers", async () => {
+    const paths = await profileFixture();
+    const first = scriptedCodex();
+    const second = scriptedCodex();
+    const spawned: Array<readonly string[]> = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      spawned.push(args);
+      return (spawned.length === 1 ? first : second).spawn(command, args, options);
+    };
+    const rejecting = answer(first, {
+      initialize: () => {
+        first.stderr("Error: unknown field `default_permissions`\n");
+        first.exit(1);
+        return null;
+      },
+    }).catch(() => undefined);
+    const { adapter, diagnostics } = await startProfiled(paths, { fake: second, spawnProcess });
+    void rejecting;
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]).toContain("default_permissions=\"multicode-room\"");
+    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(sent(second, "permissionProfile/list")).toEqual([]);
+    expect(sent(second, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
+    expect(diagnostics).toContainEqual({ level: "log", text: "Error: unknown field `default_permissions`" });
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: Codex did not start with MultiCode's permission profile/)]);
+    await adapter.stop();
+    // The first process's exit is not the room's business.
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("starts Codex again without the flags when initialize fails on a config error", async () => {
+    const paths = await profileFixture();
+    const first = scriptedCodex();
+    const second = scriptedCodex();
+    let spawns = 0;
+    const spawnProcess: CodexSpawn = (command, args, options) => (++spawns === 1 ? first : second).spawn(command, args, options);
+    void answer(first, {
+      initialize: () => {
+        first.stderr("Error: invalid type: string \"oops\", expected struct FilesystemPermissionsToml\nin `permissions`\n");
+        return { error: { message: "config error" } };
+      },
+    }).catch(() => undefined);
+    const { adapter } = await startProfiled(paths, { fake: second, spawnProcess });
+    expect(first.killed).toEqual(["SIGTERM"]);
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
+    await adapter.stop();
+  });
+
+  it("resumes a thread under the profile", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
+    const [resume] = sent(fake, "thread/resume");
+    expect(resume?.params).toMatchObject({ threadId: "thr_saved", permissions: "multicode-room", excludeTurns: true });
+    expect(resume?.params).not.toHaveProperty("sandbox");
+    expect(adapter.sandboxStatus().enforcement).toBe("full");
+    await adapter.stop();
+  });
+
+  it("reports partial when the self-test can read the canary", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: {
+        "command/exec": async (params) => {
+          const command = params.command as string[];
+          if (command[0] === "cat") return { result: { exitCode: 0, stdout: await readFile(command[1] as string, "utf8"), stderr: "" } };
+          return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+        },
+      },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringMatching(/^Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system \(a sandboxed command read MultiCode's data directory\)$/) });
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    await adapter.stop();
+  });
+
+  it("reports partial and removes the probe when the self-test can write to .git", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, {
+      handlers: {
+        "command/exec": async (params) => {
+          const command = params.command as string[];
+          if (command[0] === "sh") { await writeFile(command[4] as string, "x\n"); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
+          return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+        },
+      },
+    });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("wrote to .git") });
+    expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("does not hang start on a Codex that never answers the profile probe", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, { handlers: { "permissionProfile/list": () => null }, probeTimeoutMs: 50 });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
+    await adapter.stop();
+  });
+
+  it("reports partial when a self-test command never answers, and removes the canary", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { handlers: { "command/exec": () => null }, probeTimeoutMs: 50 });
+    expect(sent(fake, "thread/start")[0]?.params).not.toHaveProperty("permissions");
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("did not answer command/exec") });
+    expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
+    await adapter.stop();
+  });
+
+  it("declines a permissions request for MultiCode's data without asking the room", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const base = { threadId: "thr_p", turnId: "turn_1", itemId: "item_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null };
+    fake.send({ id: 50, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: [path.join(paths.dataDirectory, "sessions")], write: null } } } });
+    fake.send({ id: 51, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: { kind: "root" } }, access: "read" }] } } } });
+    fake.send({ id: 52, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "glob_pattern", pattern: `${paths.home}/**` }, access: "read" }] } } } });
+    await fake.flush();
+    const replies = fake.written().filter((message) => typeof message.id === "number" && message.id >= 50);
+    expect(replies).toEqual([
+      { id: 50, result: { permissions: {} } },
+      { id: 51, result: { permissions: {} } },
+      { id: 52, result: { permissions: {} } },
+    ]);
+    await expect(adapter.resolveApproval(50, "accept")).rejects.toThrow("no longer pending");
+    await adapter.stop();
+    const events = await drain(adapter);
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    expect(events.filter((event) => event.type === "agent.error")).toHaveLength(3);
+    expect(JSON.stringify(events)).not.toContain(paths.dataDirectory);
+  });
+
+  it("declines an escalated command that reads MultiCode's data", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    fake.send({ id: 60, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "cat ~/.multicode/sessions/a/room-state.json", cwd: paths.workspace } });
+    await fake.flush();
+    expect(fake.written().find((message) => message.id === 60)).toEqual({ id: 60, result: { decision: "decline" } });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "approval.requested")).toBe(false);
+  });
+
+  it("forwards a protected-path request with the policy's reason", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send({ id: 70, method: "item/permissions/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "item_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null, permissions: { network: null, fileSystem: { read: null, write: [path.join(paths.workspace, ".vscode")] } } } });
+    const next = await events.next();
+    expect(next.value).toMatchObject({
+      type: "approval.requested",
+      requestId: 70,
+      details: { policy: { decision: "ask", rule: "protected-write", sessionGrantable: false, why: expect.stringContaining("Editor settings") } },
+    });
+    // An ordinary command is forwarded untouched.
+    fake.send({ id: 71, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_2", startedAtMs: 0, environmentId: null, command: "npm install", cwd: paths.workspace } });
+    const plain = await events.next();
+    expect(plain.value).toMatchObject({ type: "approval.requested", requestId: 71 });
+    expect((plain.value as { details: Record<string, unknown> }).details).not.toHaveProperty("policy");
+    await adapter.stop();
+  });
+
+  it("screens a file-change approval by the patch's files", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send({ method: "item/started", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "fileChange", id: "fc_1", status: "inProgress", changes: [{ path: path.join(paths.workspace, ".vscode", "settings.json"), kind: { type: "update", move_path: null }, diff: "" }] } } });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: `Edit file: ${path.join(".vscode", "settings.json")}` });
+    fake.send({ id: 80, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_1", startedAtMs: 0, reason: null, grantRoot: null } });
+    expect((await events.next()).value).toMatchObject({
+      type: "approval.requested",
+      requestId: 80,
+      details: { title: "Allow Codex to change files?", paths: [path.join(paths.workspace, ".vscode", "settings.json")], policy: { decision: "ask", rule: "protected-write" } },
+    });
+    await adapter.stop();
+  });
+
+  describe("approval modes", () => {
+    /** The legacy sandbox: a Codex with no permission profiles. */
+    const legacy: Handlers = { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) };
+
+    /** Starts a turn, answering what the adapter asks first (collaborationMode/list); returns turn/start's params. */
+    async function startTurn(adapter: CodexAppServerAdapter, fake: ScriptedCodex, handlers: Handlers = {}, turnId = "turn_1"): Promise<Record<string, unknown>> {
+      const sending = adapter.sendPrompt({ promptId: `prompt_${turnId}`, text: "Go" });
+      for (;;) {
+        const message = await fake.nextWrite();
+        if (message.id === undefined || !message.method) continue;
+        const handler = handlers[message.method];
+        const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : message.method === "turn/start" ? { result: { turn: { id: turnId } } } : { result: {} };
+        if (reply) fake.send({ id: message.id, ...reply });
+        if (message.method !== "turn/start") continue;
+        await sending;
+        return (message.params ?? {}) as Record<string, unknown>;
+      }
+    }
+
+    const patch = (fake: ScriptedCodex, itemId: string, files: Array<string | { path: string; move: string }>, turnId = "turn_1") => fake.send({
+      method: "item/started",
+      params: { threadId: "thr_p", turnId, item: { type: "fileChange", id: itemId, status: "inProgress", changes: files.map((file) => typeof file === "string" ? { path: file, kind: { type: "add" }, diff: "+x" } : { path: file.path, kind: { type: "update", move_path: file.move }, diff: "" }) } },
+    });
+    const askToPatch = (fake: ScriptedCodex, id: number, itemId: string, extra: Record<string, unknown> = {}, turnId = "turn_1") => fake.send({ id, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId, itemId, startedAtMs: 0, reason: null, grantRoot: null, ...extra } });
+    const reply = (fake: ScriptedCodex, id: number) => fake.written().find((message) => message.id === id && !message.method);
+    const asked = (events: AgentEvent[]) => events.flatMap((event) => event.type === "approval.requested" ? [event.requestId] : []);
+
+    it("gives each mode its turn policy, never looser than the mode", () => {
+      const workspaceSandbox = { type: "workspaceWrite" as const, writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+      const legacyContext = { profileActive: false, workspaceSandbox, supportsPlanMode: false };
+      expect(codexTurnPolicy("sandboxed", legacyContext)).toEqual({ approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
+      expect(codexTurnPolicy("ask", legacyContext)).toEqual({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
+      expect(codexTurnPolicy("auto-edit", legacyContext)).toEqual(codexTurnPolicy("ask", legacyContext));
+      expect(codexTurnPolicy("plan", legacyContext)).toEqual({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly", networkAccess: false } });
+      // Under the profile its kernel read denies stay, even in plan.
+      for (const mode of ["sandboxed", "ask", "auto-edit", "plan"] as const) {
+        expect(codexTurnPolicy(mode, { ...legacyContext, profileActive: true })).toEqual({ approvalPolicy: mode === "sandboxed" ? "on-request" : "untrusted", approvalsReviewer: "user", permissions: "multicode-room" });
+      }
+      // A collaboration mode needs a model; an older Codex without one gets none.
+      expect(codexTurnPolicy("plan", { ...legacyContext, supportsPlanMode: true, model: "gpt-test", effort: "high" }).collaborationMode).toEqual({ mode: "plan", settings: { model: "gpt-test", reasoning_effort: "high", developer_instructions: null } });
+      expect(codexTurnPolicy("ask", { ...legacyContext, supportsPlanMode: true, model: "gpt-test" }).collaborationMode).toEqual({ mode: "default", settings: { model: "gpt-test", reasoning_effort: null, developer_instructions: null } });
+      expect(codexTurnPolicy("plan", { ...legacyContext, supportsPlanMode: true })).not.toHaveProperty("collaborationMode");
+    });
+
+    it("refuses a thread Codex runs with full access or another approval policy", () => {
+      expect(refusedThreadPolicy({ sandbox: { type: "workspaceWrite" }, approvalPolicy: "untrusted" }, "untrusted", false)).toBeUndefined();
+      // An older Codex reports neither.
+      expect(refusedThreadPolicy({}, "on-request", false)).toBeUndefined();
+      expect(refusedThreadPolicy({ sandbox: { type: "dangerFullAccess" } }, "on-request", false)).toMatch(/sandbox dangerFullAccess.*start the room again/);
+      expect(refusedThreadPolicy({ sandbox: { type: "externalSandbox", networkAccess: "enabled" } }, "on-request", false)).toMatch(/externalSandbox/);
+      expect(refusedThreadPolicy({ approvalPolicy: "never" }, "untrusted", false)).toMatch(/approval policy "never" instead of "untrusted".*approval_policy/);
+      expect(refusedThreadPolicy({ approvalPolicy: { granular: {} } }, "on-request", true)).toMatch(/approval policy/);
+      // Under the profile the legacy sandbox field is only its translation.
+      expect(refusedThreadPolicy({ sandbox: { type: "externalSandbox" }, approvalPolicy: "on-request" }, "on-request", true)).toBeUndefined();
+    });
+
+    it("fails start closed on full access, an external sandbox or an overridden approval policy", async () => {
+      for (const result of [{ sandbox: { type: "dangerFullAccess" } }, { sandbox: { type: "externalSandbox", networkAccess: "restricted" } }, { approvalPolicy: "never", sandbox: { type: "workspaceWrite" } }]) {
+        const paths = await profileFixture();
+        const fake = scriptedCodex();
+        const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: paths.policy, permissionMode: "ask", onDiagnostic: () => undefined });
+        const started = adapter.start({ cwd: paths.workspace });
+        started.catch(() => undefined);
+        await answer(fake, { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_x" }, model: "gpt-test", ...result } }) });
+        await expect(started).rejects.toThrow(/Codex's own configuration/);
+        expect(adapter.configuration().policy).toBeUndefined();
+        await adapter.stop();
+      }
+      // The same thread under the profile, with the profile's own approval policy, starts.
+      const { adapter } = await startProfiled(await profileFixture(), { handlers: { "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", approvalPolicy: "on-request", activePermissionProfile: applied } }) } });
+      expect(adapter.configuration().permissionMode).toBe("sandboxed");
+      await adapter.stop();
+    });
+
+    it("starts the thread in its mode and reports the mode, its choices and its statement", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: legacy, permissionMode: "plan" });
+      expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" });
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", []) });
+      await adapter.setPermissionMode("auto-edit");
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "auto-edit", policy: { withoutApproval: expect.arrayContaining(["File edits inside the workspace (not protected paths)"]) } });
+      await expect(adapter.setPermissionMode("bypass" as AgentPermissionMode)).rejects.toThrow("Mode must be ask, auto-edit, or plan");
+      await adapter.stop();
+    });
+
+    it("sends a changed mode's policy with the next turn, and nothing when it is unchanged", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-thread", approvalPolicy: "on-request", sandbox: { type: "workspaceWrite", writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } } }) } });
+      const first = await startTurn(adapter, fake, {}, "turn_1");
+      for (const key of ["approvalPolicy", "sandboxPolicy", "permissions", "collaborationMode"]) expect(first).not.toHaveProperty(key);
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+
+      await adapter.setPermissionMode("plan");
+      const plan = await startTurn(adapter, fake, { "collaborationMode/list": () => ({ result: { data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] } }) }, "turn_2");
+      // The thread's model stands in for the room's, which named none.
+      expect(plan).toMatchObject({
+        approvalPolicy: "untrusted",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+        collaborationMode: { mode: "plan", settings: { model: "gpt-thread", developer_instructions: null } },
+      });
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_2", status: "completed" } } });
+      await fake.flush();
+
+      await adapter.setPermissionMode("ask");
+      const ask = await startTurn(adapter, fake, {}, "turn_3");
+      // Back to the thread's own workspace sandbox, out of plan's collaboration mode; Codex is asked about plan only once.
+      expect(ask).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/extra"] }, collaborationMode: { mode: "default" } });
+      expect(sent(fake, "collaborationMode/list")).toHaveLength(1);
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_3", status: "completed" } } });
+      await fake.flush();
+      const again = await startTurn(adapter, fake, {}, "turn_4");
+      for (const key of ["approvalPolicy", "sandboxPolicy", "collaborationMode"]) expect(again).not.toHaveProperty(key);
+      await adapter.stop();
+    });
+
+    it("leaves out the collaboration mode on a Codex without one", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { permissionMode: "plan" });
+      const params = await startTurn(adapter, fake, { "collaborationMode/list": () => ({ error: { code: -32601, message: "Method not found" } }) });
+      expect(params).not.toHaveProperty("collaborationMode");
+      await adapter.stop();
+    });
+
+    it("auto-edit accepts an in-workspace patch itself and puts anything else to the room", async () => {
+      const paths = await profileFixture();
+      await symlink(paths.home, path.join(paths.workspace, "outside-link"));
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      const inside = path.join(paths.workspace, "src", "new.ts");
+      patch(fake, "fc_in", [inside, { path: path.join(paths.workspace, "a.ts"), move: path.join(paths.workspace, "b.ts") }]);
+      askToPatch(fake, 100, "fc_in");
+      await vi.waitFor(() => expect(reply(fake, 100)).toEqual({ id: 100, result: { decision: "accept" } }));
+
+      patch(fake, "fc_out", [path.join(paths.home, "notes.txt")]);
+      askToPatch(fake, 101, "fc_out");
+      patch(fake, "fc_link", [path.join(paths.workspace, "outside-link", "notes.txt")]);
+      askToPatch(fake, 102, "fc_link");
+      patch(fake, "fc_git", [path.join(paths.workspace, ".git", "hooks", "pre-commit")]);
+      askToPatch(fake, 103, "fc_git");
+      patch(fake, "fc_vscode", [path.join(paths.workspace, ".vscode", "tasks.json")]);
+      askToPatch(fake, 104, "fc_vscode");
+      patch(fake, "fc_root", [inside]);
+      askToPatch(fake, 105, "fc_root", { grantRoot: paths.workspace });
+      askToPatch(fake, 106, "fc_unknown");
+      patch(fake, "fc_move", [{ path: path.join(paths.workspace, "c.ts"), move: path.join(paths.home, "c.ts") }]);
+      askToPatch(fake, 107, "fc_move");
+      // patchUpdated replaces the files the approval is judged by.
+      patch(fake, "fc_updated", [inside]);
+      fake.send({ method: "item/fileChange/patchUpdated", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_updated", changes: [{ path: inside, kind: { type: "add" }, diff: "" }, { path: path.join(paths.home, "late.txt"), kind: { type: "add" }, diff: "" }] } });
+      askToPatch(fake, 108, "fc_updated");
+      await fake.flush();
+      await vi.waitFor(() => expect([...adapter["pendingApprovals"].keys()].sort()).toEqual([101, 102, 103, 104, 105, 106, 107, 108]));
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(asked(events).sort()).toEqual([101, 102, 103, 104, 105, 106, 107, 108]);
+      for (const id of [101, 102, 103, 104, 105, 106, 107, 108]) expect(reply(fake, id)).toBeUndefined();
+    });
+
+    it("switches between ask and auto-edit for the next approval in the same turn", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
+      const inside = path.join(paths.workspace, "one.ts");
+      patch(fake, "fc_1", [inside]);
+      askToPatch(fake, 110, "fc_1");
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(110)).toBe(true));
+      await adapter.setPermissionMode("auto-edit");
+      patch(fake, "fc_2", [inside]);
+      askToPatch(fake, 111, "fc_2");
+      await vi.waitFor(() => expect(reply(fake, 111)).toEqual({ id: 111, result: { decision: "accept" } }));
+      await adapter.setPermissionMode("ask");
+      patch(fake, "fc_3", [inside]);
+      askToPatch(fake, 112, "fc_3");
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(112)).toBe(true));
+      await adapter.stop();
+    });
+
+    it("plan declines patches, permission requests and, under the profile, commands, telling the room once a turn", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "plan" });
+      patch(fake, "fc_1", [path.join(paths.workspace, "a.ts")]);
+      askToPatch(fake, 120, "fc_1");
+      fake.send({ id: 121, method: "item/permissions/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "p_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null, permissions: { network: null, fileSystem: { read: null, write: [path.join(paths.workspace, "out")] } } } });
+      fake.send({ id: 122, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "touch x", cwd: paths.workspace } });
+      fake.send({ id: 123, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_2", itemId: "fc_9", startedAtMs: 0, reason: null, grantRoot: null } });
+      // An approval kind a newer Codex adds is declined too, not put to the room.
+      fake.send({ id: 124, method: "item/futureTool/requestApproval", params: { threadId: "thr_p", turnId: "turn_2", itemId: "ft_1" } });
+      await fake.flush();
+      expect([120, 121, 122, 123, 124].map((id) => reply(fake, id)?.result)).toEqual([{ decision: "decline" }, { permissions: {} }, { decision: "decline" }, { decision: "decline" }, { decision: "decline" }]);
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(asked(events)).toEqual([]);
+      const notices = events.filter((event) => event.type === "agent.status" && event.kind === "plan-mode");
+      expect(notices).toEqual([
+        { type: "agent.status", threadId: "thr_p", kind: "plan-mode", text: "Plan mode is read-only; Codex was not allowed to change files or run commands", turnId: "turn_1", tone: "warning" },
+        { type: "agent.status", threadId: "thr_p", kind: "plan-mode", text: "Plan mode is read-only; Codex was not allowed to change files or run commands", turnId: "turn_2", tone: "warning" },
+      ]);
+    });
+
+    it("plan declines commands even on a read-only turn, since Codex runs approved commands outside its sandbox", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { handlers: legacy, permissionMode: "plan" });
+      const params = await startTurn(adapter, fake, {}, "turn_1");
+      expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "read-only" });
+      expect(params).not.toHaveProperty("sandboxPolicy");
+      fake.send({ id: 130, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "npm test", cwd: paths.workspace } });
+      await fake.flush();
+      expect(reply(fake, 130)?.result).toEqual({ decision: "decline" });
+      await adapter.stop();
+      expect(asked(await drain(adapter))).toEqual([]);
+    });
+
+    it("declines a command after a mid-turn switch to plan, and says when Codex's own policy lags", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { handlers: legacy });
+      await startTurn(adapter, fake, {}, "turn_1");
+      await adapter.setPermissionMode("plan");
+      fake.send({ id: 140, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "curl example.com", cwd: paths.workspace } });
+      await fake.flush();
+      expect(reply(fake, 140)?.result).toEqual({ decision: "decline" });
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(events).toContainEqual({ type: "agent.status", threadId: "thr_p", kind: "mode", text: "Codex keeps working in its sandbox without asking until this turn ends; plan mode applies from its next turn", turnId: "turn_1", tone: "warning" });
+      expect(asked(events)).toEqual([]);
+    });
+
+    it("declines what the room was already asked when the host switches to plan", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
+      await startTurn(adapter, fake, {}, "turn_1");
+      fake.send({ id: 145, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "touch x", cwd: paths.workspace } });
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(145)).toBe(true));
+      await adapter.setPermissionMode("plan");
+      await vi.waitFor(() => expect(reply(fake, 145)?.result).toEqual({ decision: "decline" }));
+      // Approving it afterwards can't run the command.
+      await expect(adapter.resolveApproval(145, "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(events).toContainEqual({ type: "approval.resolved", requestId: 145, decision: "decline", reason: "Plan mode is read-only; Codex was not allowed to change files or run commands" });
+      expect(events.filter((event) => event.type === "agent.status" && event.kind === "plan-mode")).toHaveLength(1);
+    });
+
+    it("drops an auto-edit approval withdrawn while its files were checked", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      patch(fake, "fc_1", [path.join(paths.home, "x.txt")]);
+      askToPatch(fake, 150, "fc_1");
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_p", requestId: 150 } });
+      await fake.flush();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(adapter["pendingApprovals"].has(150)).toBe(false);
+      await adapter.stop();
+      expect(asked(await drain(adapter))).toEqual([]);
+    });
+  });
+
+  it("reports the sandbox without starting a thread", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: paths.policy, onDiagnostic: () => undefined }, paths.workspace);
+    for (let index = 0; index < 4; index += 1) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined) { index -= 1; continue; }
+      const reply = await defaultHandlers[message.method ?? ""]?.((message.params ?? {}) as Record<string, unknown>);
+      if (reply) fake.send({ id: message.id, ...reply });
+    }
+    await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
+    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec"]);
+    expect(fake.killed).toEqual(["SIGTERM"]);
+  });
+});
+
+describe("Codex tool items", () => {
+  const base = { threadId: "thr_1", turnId: "turn_1" };
+  const item = (method: "item/started" | "item/completed", value: Record<string, unknown>) => ({ method, params: { ...base, item: value } });
+  const change = (file: string, kind: Record<string, unknown>) => ({ path: file, kind, diff: "@@ -1 +1 @@" });
+  const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) => events.filter((event): event is Extract<AgentEvent, { type: T }> => event.type === type);
+
+  it("shows each file of a patch as a step, with add, delete and move kinds parsed", () => {
+    const state = createCodexNormalizationState("/work");
+    const changes = [
+      change("/work/src/new.ts", { type: "add" }),
+      change("/work/src/old.ts", { type: "delete" }),
+      change("/work/src/a.ts", { type: "update", move_path: "/work/src/b.ts" }),
+      change("/elsewhere/c.ts", { type: "update", move_path: null }),
+    ];
+    const started = normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes }), state);
+    expect(started).toEqual([
+      { type: "tool.started", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", summary: "Write file: src/new.ts", preview: { path: "/work/src/new.ts", kind: "add" } },
+      { type: "tool.started", ...base, itemId: "fc:1", toolName: "apply_patch", displayName: "Delete file", summary: "Delete file: src/old.ts", preview: { path: "/work/src/old.ts", kind: "delete" } },
+      { type: "tool.started", ...base, itemId: "fc:2", toolName: "apply_patch", displayName: "Edit file", summary: "Edit file: src/a.ts → src/b.ts", preview: { path: "/work/src/a.ts", kind: "update", movePath: "/work/src/b.ts" } },
+      { type: "tool.started", ...base, itemId: "fc:3", toolName: "apply_patch", displayName: "Edit file", summary: "Edit file: /elsewhere/c.ts", preview: { path: "/elsewhere/c.ts", kind: "update" } },
+    ]);
+    expect(JSON.stringify(started)).not.toContain("@@");
+    const completed = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "completed", changes }), state);
+    expect(completed.map((event) => [event.type, (event as { itemId: string }).itemId, (event as { status?: string }).status])).toEqual([
+      ["tool.completed", "fc:0", "completed"], ["tool.completed", "fc:1", "completed"], ["tool.completed", "fc:2", "completed"], ["tool.completed", "fc:3", "completed"],
+    ]);
+  });
+
+  it("starts a step for a file patchUpdated adds after item/started", () => {
+    const state = createCodexNormalizationState();
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [change("a.ts", { type: "update", move_path: null })] }), state);
+    const updated = normalizeCodexMessage({ method: "item/fileChange/patchUpdated", params: { ...base, itemId: "fc", changes: [change("a.ts", { type: "update", move_path: null }), change("b.ts", { type: "add" })] } }, state);
+    expect(updated).toEqual([{ type: "tool.started", ...base, itemId: "fc:1", toolName: "apply_patch", displayName: "Write file", summary: "Write file: b.ts", preview: { path: "b.ts", kind: "add" } }]);
+    expect(state.fileChanges.get("fc")?.map((entry) => entry.path)).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("shows a patch of more than 10 files as one step", () => {
+    const state = createCodexNormalizationState();
+    const changes = Array.from({ length: 12 }, (_, index) => change(`f${index}.ts`, { type: "update", move_path: null }));
+    expect(normalizeCodexMessage(item("item/started", { type: "fileChange", id: "big", status: "inProgress", changes }), state)).toEqual([
+      { type: "tool.started", ...base, itemId: "big:all", toolName: "apply_patch", displayName: "Edit files", summary: "Edit 12 files: f0.ts, f1.ts, f2.ts…", preview: { files: 12 } },
+    ]);
+    expect(normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "big", status: "completed", changes }), state)).toEqual([
+      { type: "tool.completed", ...base, itemId: "big:all", toolName: "apply_patch", displayName: "Edit files", status: "completed" },
+    ]);
+  });
+
+  it("fails the steps of a declined patch, and starts the steps of one completed without started", () => {
+    const declined = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "declined", changes: [change("a.ts", { type: "add" })] }), createCodexNormalizationState());
+    expect(declined).toEqual([
+      { type: "tool.started", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", summary: "Write file: a.ts", preview: { path: "a.ts", kind: "add" } },
+      { type: "tool.completed", ...base, itemId: "fc:0", toolName: "apply_patch", displayName: "Write file", status: "failed", output: "Declined" },
+    ]);
+    const failed = normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "failed", changes: [change("a.ts", { type: "add" })] }), createCodexNormalizationState());
+    expect(ofType(failed, "tool.completed")).toMatchObject([{ status: "failed" }]);
+    expect(ofType(failed, "tool.completed")[0]).not.toHaveProperty("output");
+  });
+
+  it("gives a file-change approval the patch's title, summary and paths, and leaves an unknown item's alone", () => {
+    const state = createCodexNormalizationState("/work");
+    const changes = [...Array.from({ length: 5 }, (_, index) => change(`/work/f${index}.ts`, { type: "add" })), change("/work/a.ts", { type: "update", move_path: "/work/b.ts" })];
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes }), state);
+    const params = { ...base, itemId: "fc", startedAtMs: 1, reason: "needs write", grantRoot: null };
+    expect(normalizeCodexMessage({ id: 7, method: "item/fileChange/requestApproval", params }, state)).toEqual([{
+      type: "approval.requested",
+      requestId: 7,
+      approvalKind: "item/fileChange/requestApproval",
+      details: {
+        ...params,
+        title: "Allow Codex to change files?",
+        summary: "Write file: f0.ts; Write file: f1.ts; Write file: f2.ts; Write file: f3.ts; Write file: f4.ts; …",
+        paths: ["/work/f0.ts", "/work/f1.ts", "/work/f2.ts", "/work/f3.ts", "/work/f4.ts", "/work/a.ts", "/work/b.ts"],
+      },
+      request: {
+        kind: "file-change", title: "Allow Codex to change files?", reason: "needs write",
+        files: [
+          ...Array.from({ length: 5 }, (_, index) => ({ path: `f${index}.ts`, change: "patch", operation: "add", diff: "@@ -1 +1 @@" })),
+          { path: "a.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@", movePath: "b.ts" },
+        ],
+      },
+    }]);
+    const unknown = { ...params, itemId: "other" };
+    expect(normalizeCodexMessage({ id: 8, method: "item/fileChange/requestApproval", params: unknown }, state)).toEqual([{
+      type: "approval.requested", requestId: 8, approvalKind: "item/fileChange/requestApproval", details: unknown,
+      request: { kind: "file-change", title: "Codex wants to change files", files: [], reason: "needs write" },
+    }]);
+  });
+
+  it("shows MCP tool calls with their result, error and progress", () => {
+    const call = { type: "mcpToolCall", id: "m1", server: "github", tool: "search_issues", status: "inProgress", arguments: { query: "bug" }, result: null, error: null, durationMs: null };
+    expect(normalizeCodexMessage(item("item/started", call))).toEqual([{ type: "tool.started", ...base, itemId: "m1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", summary: 'github · search_issues: {"query":"bug"}', preview: { query: "bug" } }]);
+    expect(normalizeCodexMessage({ method: "item/mcpToolCall/progress", params: { ...base, itemId: "m1", message: "Fetching page 2" } })).toEqual([{ type: "tool.output", ...base, itemId: "m1", text: "Fetching page 2\n" }]);
+    const result = { content: [{ type: "text", text: "Issue 1" }, { type: "image", data: "x" }, { type: "text", text: "Issue 2" }], structuredContent: null, _meta: null };
+    expect(normalizeCodexMessage(item("item/completed", { ...call, status: "completed", result, durationMs: 42 }))).toEqual([{ type: "tool.completed", ...base, itemId: "m1", toolName: "mcp__github__search_issues", displayName: "github · search_issues", status: "completed", durationMs: 42, output: "Issue 1\nIssue 2" }]);
+    expect(normalizeCodexMessage(item("item/completed", { ...call, status: "completed", error: { message: "rate limited" } }))).toMatchObject([{ type: "tool.completed", status: "failed", output: "rate limited" }]);
+    const long = normalizeCodexMessage(item("item/started", { ...call, arguments: { text: "x".repeat(500) } }));
+    expect(ofType(long, "tool.started")[0]!.summary.length).toBeLessThan(260);
+  });
+
+  it("shows dynamic tool calls by namespace", () => {
+    const call = { type: "dynamicToolCall", id: "d1", namespace: null, tool: "lookup", arguments: {}, status: "inProgress", contentItems: null, success: null, durationMs: null };
+    expect(normalizeCodexMessage(item("item/started", call))).toMatchObject([{ type: "tool.started", toolName: "lookup", displayName: "tool · lookup", summary: "tool · lookup" }]);
+    expect(normalizeCodexMessage(item("item/completed", { ...call, namespace: "docs", status: "completed", success: false, contentItems: [{ type: "inputText", text: "not found" }] }))).toMatchObject([{ type: "tool.completed", toolName: "docs__lookup", displayName: "docs · lookup", status: "failed", output: "not found" }]);
+  });
+
+  it.each([
+    ["a query", { query: "vitest mocks", action: { type: "search", query: "vitest mocks", queries: null } }, "Web search: vitest mocks"],
+    ["queries only", { query: "", action: { type: "search", query: null, queries: ["", "node streams"] } }, "Web search: node streams"],
+    ["an opened page", { query: "", action: { type: "openPage", url: "https://example.com/docs" } }, "Web search: https://example.com/docs"],
+    ["nothing yet", { query: "", action: null }, "Web search"],
+  ])("shows a web search with %s", (_name, fields, summary) => {
+    const search = { type: "webSearch", id: "w1", results: null, ...fields };
+    expect(normalizeCodexMessage(item("item/started", search))).toEqual([{ type: "tool.started", ...base, itemId: "w1", toolName: "web_search", displayName: "Web search", summary }]);
+    expect(normalizeCodexMessage(item("item/completed", search))).toMatchObject([{ type: "tool.completed", itemId: "w1", status: "completed" }]);
+  });
+
+  it("shows an image view with a workspace-relative path", () => {
+    const state = createCodexNormalizationState("/work");
+    expect(normalizeCodexMessage(item("item/started", { type: "imageView", id: "i1", path: "/work/shots/a.png" }), state)).toMatchObject([{ type: "tool.started", toolName: "view_image", displayName: "View image", summary: "View image: shots/a.png" }]);
+  });
+
+  it("streams a plan item as an agent message", () => {
+    expect(normalizeCodexMessage({ method: "item/plan/delta", params: { ...base, itemId: "p1", delta: "1. Read" } })).toEqual([{ type: "agent.message.delta", ...base, itemId: "p1", text: "1. Read" }]);
+    expect(normalizeCodexMessage(item("item/started", { type: "plan", id: "p1", text: "" }))).toEqual([]);
+    expect(normalizeCodexMessage(item("item/completed", { type: "plan", id: "p1", text: "1. Read\n2. Fix" }))).toEqual([{ type: "agent.message.completed", ...base, itemId: "p1", text: "1. Read\n2. Fix" }]);
+  });
+
+  it("produces nothing for unmapped and unknown items", () => {
+    for (const type of ["subAgentActivity", "collabAgentToolCall", "hookPrompt", "userMessage", "imageGeneration", "sleep", "futureThing"]) {
+      expect(normalizeCodexMessage(item("item/started", { type, id: "x" }))).toEqual([]);
+      expect(normalizeCodexMessage(item("item/completed", { type, id: "x" }))).toEqual([]);
+    }
+  });
+
+  it("forgets the oldest patches beyond 64, and every patch when the turn completes", () => {
+    const state = createCodexNormalizationState();
+    for (let index = 0; index < 70; index += 1) normalizeCodexMessage(item("item/started", { type: "fileChange", id: `fc${index}`, status: "inProgress", changes: [change("a.ts", { type: "add" })] }), state);
+    expect(state.fileChanges.size).toBe(64);
+    expect(state.startedFileSteps.size).toBe(64);
+    expect(state.fileChanges.has("fc0")).toBe(false);
+    expect(state.fileChanges.has("fc69")).toBe(true);
+    normalizeCodexMessage({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } }, state);
+    expect(state.fileChanges.size).toBe(0);
+    expect(state.startedFileSteps.size).toBe(0);
+  });
+
+  it("gives a file-change approval the diff as patchUpdated last had it", () => {
+    const state = createCodexNormalizationState("/work");
+    normalizeCodexMessage(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [{ path: "/work/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-old\n+first" }] }), state);
+    normalizeCodexMessage({ method: "item/fileChange/patchUpdated", params: { ...base, itemId: "fc", changes: [
+      { path: "/work/a.ts", kind: { type: "update", move_path: "/work/b.ts" }, diff: "@@ -1 +1 @@\n-old\n+second" },
+      { path: "/work/gone.ts", kind: { type: "delete" }, diff: "-bye" },
+    ] } }, state);
+    const [event] = normalizeCodexMessage({ id: 9, method: "item/fileChange/requestApproval", params: { ...base, itemId: "fc", startedAtMs: 0, reason: null, grantRoot: "/work/out" } }, state);
+    expect(event).toMatchObject({ request: {
+      kind: "file-change", title: "Allow Codex to change files?", reason: "Also asks to allow writes under /work/out",
+      files: [
+        { path: "a.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-old\n+second", movePath: "b.ts" },
+        { path: "gone.ts", change: "patch", operation: "delete", diff: "-bye" },
+      ],
+    } });
+    // The steps never carry the diff.
+    expect(JSON.stringify(normalizeCodexMessage(item("item/completed", { type: "fileChange", id: "fc", status: "completed", changes: [] }), state))).not.toContain("second");
+  });
+
+  it("types command, stdin, network and permission approvals", () => {
+    const cache = new Map();
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { command: ["bash", "-lc", "rm -rf x; ls"], cwd: "/w", reason: "Clean" }, cache)).toEqual({ kind: "command", title: "Allow Codex to run a command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/w", reason: "Clean" });
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { kind: "writeStdin", command: "python" }, cache)).toMatchObject({ kind: "command", title: "Send input to a running command", command: "python" });
+    expect(codexApprovalRequest("item/commandExecution/requestApproval", { command: "curl x", networkApprovalContext: { host: "x.dev", protocol: "https" } }, cache)).toMatchObject({ kind: "network", title: "Allow Codex to reach x.dev?", command: "curl x" });
+    expect(codexApprovalRequest("item/permissions/requestApproval", { cwd: "/w", reason: null, permissions: {
+      network: { enabled: true },
+      fileSystem: { read: ["/r"], write: ["/w/out"], entries: [{ path: { type: "glob_pattern", pattern: "/h/**" }, access: "read" }, { path: { type: "special", value: { kind: "root" } }, access: "write" }] },
+    } }, cache)).toEqual({ kind: "permissions", title: "Allow Codex more access?", cwd: "/w", permissions: ["Network access", "Read: /r", "Write: /w/out", "read: /h/**", "write: root"] });
+    expect(codexApprovalRequest("item/fileChange/requestApproval", { itemId: "missing" }, cache)).toEqual({ kind: "file-change", title: "Codex wants to change files", files: [] });
+    expect(codexApprovalRequest("item/future/requestApproval", {}, cache)).toBeUndefined();
+  });
+
+  it("routes a patch's steps through the adapter and enriches its approval", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send(item("item/started", { type: "fileChange", id: "fc", status: "inProgress", changes: [change("a.ts", { type: "add" }), change("b.ts", { type: "delete" })] }));
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc:0" });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc:1" });
+    fake.send({ id: 30, method: "item/fileChange/requestApproval", params: { ...base, itemId: "fc", startedAtMs: 0 } });
+    expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId: 30, details: { title: "Allow Codex to change files?", summary: "Write file: a.ts; Delete file: b.ts", paths: ["a.ts", "b.ts"] } });
+    await adapter.resolveApproval(30, "accept");
+    expect(await fake.nextWrite()).toEqual({ id: 30, result: { decision: "accept" } });
+    await adapter.stop();
+  });
+});
+
+describe("Codex plan approval", () => {
+  const thread = "thr_1";
+
+  /** Every event the adapter emits, as it emits them. */
+  function collect(adapter: CodexAppServerAdapter): AgentEvent[] {
+    const seen: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) seen.push(event); })();
+    return seen;
+  }
+
+  /** Answers what the adapter asks until its turn/start, which gets `turn` (an id, or an error); returns turn/start's params. */
+  async function serveTurnStart(fake: ScriptedCodex, turn: string | { error: string }): Promise<Record<string, unknown>> {
+    for (;;) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      if (message.method === "collaborationMode/list") { fake.send({ id: message.id, result: { data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] } }); continue; }
+      if (message.method !== "turn/start") { fake.send({ id: message.id, result: {} }); continue; }
+      fake.send(typeof turn === "string" ? { id: message.id, result: { turn: { id: turn } } } : { id: message.id, error: { code: -32000, message: turn.error } });
+      return (message.params ?? {}) as Record<string, unknown>;
+    }
+  }
+
+  const planItem = (turnId: string, text: string) => ({ method: "item/completed", params: { threadId: thread, turnId, item: { type: "plan", id: `plan_${turnId}`, text } } });
+  const completed = (turnId: string, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { id: turnId, status } } });
+  const of = <T extends AgentEvent["type"]>(seen: AgentEvent[], type: T) => seen.filter((event): event is Extract<AgentEvent, { type: T }> => event.type === type);
+
+  /** A plan-mode turn (turn_1) that ends with a plan, held for the room. */
+  async function heldPlan(options: { plan?: string | null } = {}) {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, { permissionMode: "plan", onDiagnostic: () => undefined });
+    const seen = collect(adapter);
+    const sending = adapter.sendPrompt({ promptId: "p1", text: "Plan the fix" });
+    const params = await serveTurnStart(fake, "turn_1");
+    await sending;
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_1" } } });
+    if (options.plan !== null) fake.send(planItem("turn_1", options.plan ?? "1. Read the parser\n2. Fix it"));
+    fake.send(completed("turn_1"));
+    await fake.flush();
+    return { fake, adapter, seen, params };
+  }
+
+  it("holds a plan-mode turn that ends in a plan for the room's approval, shown as Claude's plan approval", async () => {
+    const { adapter, seen, params } = await heldPlan();
+    expect(params).toMatchObject({ collaborationMode: { mode: "plan" } });
+    expect(of(seen, "approval.requested")).toEqual([{
+      type: "approval.requested",
+      requestId: "codex-plan:turn_1",
+      approvalKind: "codex.plan",
+      details: { toolName: "ExitPlanMode", displayName: "Plan approval", title: "Approve this plan?", input: { plan: "1. Read the parser\n2. Fix it" }, summary: "Plan approval" },
+      request: expect.objectContaining({ kind: "plan", title: "Approve this plan?", plan: "1. Read the parser\n2. Fix it" }),
+    }]);
+    expect(of(seen, "turn.completed")).toEqual([]);
+    // The room's turn is still running.
+    await expect(adapter.sendPrompt({ promptId: "p2", text: "Next" })).rejects.toThrow("already active");
+    await adapter.stop();
+  });
+
+  it("on accept switches to ask and implements the plan in the same room turn, with one completion and its usage", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept", { actorName: "Grace" });
+    const params = await serveTurnStart(fake, "turn_2");
+    await resolving;
+    await fake.flush();
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    expect(params).toMatchObject({
+      input: [{ type: "text", text: "Implement the plan." }],
+      approvalPolicy: "untrusted",
+      sandboxPolicy: { type: "workspaceWrite" },
+      collaborationMode: { mode: "default" },
+    });
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "accept", actorName: "Grace" }]);
+
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: "turn_2", itemId: "m1", delta: "Fixing" } });
+    fake.send({ method: "thread/tokenUsage/updated", params: { threadId: thread, turnId: "turn_2", tokenUsage: { total: { totalTokens: 500 }, last: { totalTokens: 120 } } } });
+    fake.send(completed("turn_2"));
+    await vi.waitFor(() => expect(of(seen, "turn.completed")).toHaveLength(1));
+    expect(of(seen, "turn.started")).toEqual([{ type: "turn.started", threadId: thread, turnId: "turn_1" }]);
+    expect(of(seen, "agent.message.delta")).toEqual([expect.objectContaining({ turnId: "turn_1", text: "Fixing" })]);
+    expect(of(seen, "turn.usage")).toEqual([{ type: "turn.usage", threadId: thread, turnId: "turn_1", tokens: 120 }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    // The approval and the mode come before the continuation's events.
+    expect(seen.findIndex((event) => event.type === "approval.resolved")).toBeLessThan(seen.findIndex((event) => event.type === "agent.message.delta"));
+
+    // The next prompt is an ordinary turn again.
+    const next = adapter.sendPrompt({ promptId: "p2", text: "Next" });
+    await serveTurnStart(fake, "turn_3");
+    await expect(next).resolves.toEqual({ turnId: "turn_3" });
+    await adapter.stop();
+  });
+
+  it("on decline ends the room turn and stays in plan mode; on cancel ends it interrupted", async () => {
+    for (const [decision, status] of [["decline", "completed"], ["cancel", "interrupted"]] as const) {
+      const { fake, adapter, seen } = await heldPlan();
+      await adapter.resolveApproval("codex-plan:turn_1", decision);
+      await fake.flush();
+      expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision }]);
+      expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status }]);
+      expect(adapter.configuration().permissionMode).toBe("plan");
+      expect(fake.written().filter((message) => message.method === "turn/start")).toHaveLength(1);
+      await expect(adapter.resolveApproval("codex-plan:turn_1", "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+    }
+  });
+
+  it("ends a held turn as interrupted when stopped, without asking Codex", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    await adapter.interrupt();
+    await fake.flush();
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "cancel" }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "interrupted" }]);
+    expect(fake.written().some((message) => message.method === "turn/interrupt")).toBe(false);
+    await adapter.stop();
+  });
+
+  it("takes a steer while held as a decline, and continues the room turn with it, still planning", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const steering = adapter.steer({ promptId: "s1", text: "Also cover the lexer" });
+    const params = await serveTurnStart(fake, "turn_2");
+    await expect(steering).resolves.toEqual({ turnId: "turn_1" });
+    await fake.flush();
+    expect(params).toMatchObject({ input: [{ type: "text", text: "Also cover the lexer" }], clientUserMessageId: "s1", collaborationMode: { mode: "plan" } });
+    expect(params).not.toHaveProperty("approvalPolicy");
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "decline" }]);
+
+    // The revised plan is held again, under its own request.
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send(planItem("turn_2", "1. Lexer\n2. Parser"));
+    fake.send(completed("turn_2"));
+    await vi.waitFor(() => expect(of(seen, "approval.requested")).toHaveLength(2));
+    expect(of(seen, "approval.requested")[1]).toMatchObject({ requestId: "codex-plan:turn_2", details: { input: { plan: "1. Lexer\n2. Parser" } } });
+    expect(of(seen, "turn.started")).toHaveLength(1);
+    expect(of(seen, "turn.completed")).toEqual([]);
+    await adapter.resolveApproval("codex-plan:turn_2", "decline");
+    await fake.flush();
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+  });
+
+  it("ends the room turn as failed when Codex will not start the implementation", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    await serveTurnStart(fake, { error: "thread busy" });
+    await resolving;
+    await fake.flush();
+    expect(of(seen, "agent.error")).toEqual([{ type: "agent.error", message: "Codex could not continue the turn: thread busy" }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "failed" }]);
+    expect(seen.findIndex((event) => event.type === "agent.error")).toBeLessThan(seen.findIndex((event) => event.type === "turn.completed"));
+    await adapter.stop();
+  });
+
+  it("completes normally without a plan item, or when the mode left plan during the turn", async () => {
+    const { adapter, seen } = await heldPlan({ plan: null });
+    expect(of(seen, "approval.requested")).toEqual([]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+
+    const fake = scriptedCodex();
+    const switched = await startScripted(fake, { permissionMode: "plan" });
+    const events = collect(switched);
+    const sending = switched.sendPrompt({ promptId: "p1", text: "Plan" });
+    await serveTurnStart(fake, "turn_1");
+    await sending;
+    await switched.setPermissionMode("ask");
+    fake.send(planItem("turn_1", "1. Fix"));
+    fake.send(completed("turn_1"));
+    await vi.waitFor(() => expect(of(events, "turn.completed")).toHaveLength(1));
+    expect(of(events, "approval.requested")).toEqual([]);
+    await switched.stop();
+  });
+
+  it("ends a held turn as process-exited before Codex's exit", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    fake.exit(1);
+    await vi.waitFor(() => expect(of(seen, "agent.exited")).toHaveLength(1));
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "process-exited" }]);
+    expect(seen.findIndex((event) => event.type === "turn.completed")).toBeLessThan(seen.findIndex((event) => event.type === "agent.exited"));
+    expect(of(seen, "approval.resolved")).toEqual([expect.objectContaining({ requestId: "codex-plan:turn_1", decision: "cancel", withdrawn: true })]);
+  });
+
+  it("stops the implementation once Codex starts it when the room stops while it is starting", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    // The stop lands before Codex has answered turn/start.
+    await adapter.interrupt();
+    expect(fake.written().some((message) => message.method === "turn/interrupt")).toBe(false);
+    await serveTurnStart(fake, "turn_2");
+    const interrupting = await fake.nextWrite();
+    expect(interrupting).toMatchObject({ method: "turn/interrupt", params: { threadId: thread, turnId: "turn_2" } });
+    fake.send({ id: interrupting.id ?? 0, result: {} });
+    await resolving;
+    fake.send(completed("turn_2", "interrupted"));
+    await vi.waitFor(() => expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "interrupted" }]));
+    await adapter.stop();
+  });
+
+  it("keeps a mode the host chose while the plan waited when the plan is approved", async () => {
+    const { fake, adapter } = await heldPlan();
+    await adapter.setPermissionMode("sandboxed");
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    const params = await serveTurnStart(fake, "turn_2");
+    await resolving;
+    expect(adapter.configuration().permissionMode).toBe("sandboxed");
+    expect(params).toMatchObject({ approvalPolicy: "on-request", collaborationMode: { mode: "default" } });
+    await adapter.stop();
+  });
+
+  it("keeps the held plan's approval when the host switches to plan again", async () => {
+    const { fake, adapter } = await heldPlan();
+    await adapter.setPermissionMode("plan");
+    expect(fake.written().some((message) => message.id === "codex-plan:turn_1")).toBe(false);
+    await adapter.resolveApproval("codex-plan:turn_1", "decline");
+    await adapter.stop();
   });
 });

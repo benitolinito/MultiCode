@@ -1,13 +1,22 @@
 import type { ParticipantUsage } from "./index.js";
 
+/** What a host's `usage` and `limit` commands reply, and what `room.usage` carries. */
+export interface UsageReport {
+  usage: ParticipantUsage[];
+  promptLimit: number | null;
+}
+
 /** "1 prompt", "3 prompts" */
 export function promptCount(count: number): string {
   return `${count} ${count === 1 ? "prompt" : "prompts"}`;
 }
 
+/** "950", "1.5k", "120k", "12.5M". A value that rounds up to the next unit takes it: 999,999 is "1M", not "1000k". */
 export function formatTokens(tokens: number): string {
-  if (tokens < 1_000) return String(Math.round(tokens));
-  if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(tokens < 10_000 ? 1 : 0).replace(/\.0$/, "")}k`;
+  const whole = Math.round(tokens);
+  if (whole < 1_000) return String(whole);
+  const thousands = Number((tokens / 1_000).toFixed(tokens < 10_000 ? 1 : 0));
+  if (thousands < 1_000) return `${thousands}k`;
   return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 

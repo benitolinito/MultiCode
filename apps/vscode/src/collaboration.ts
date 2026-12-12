@@ -1,21 +1,24 @@
-import { createHash } from "node:crypto";
+import path from "node:path";
 import * as vscode from "vscode";
-import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { openContent, parseInvite, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
+import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
+import { openContent, parseInvite, productVersion, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
+  ApprovalScope,
   CollaborationEvent,
   ProtocolCapability,
   RoomClientMessage,
   RoomServerMessage,
   WorkspaceAction,
-  WorkspaceCheckpointDescriptor,
   WorkspaceDiff,
 } from "@multicode/protocol";
-import { applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, type MirroredWorkspaceState } from "@multicode/workspace";
+import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
+import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
 
-/** Starts with "Host connection interrupted", which `receive` watches for. */
+/** A synchronized mirror, with a note for the status bar when the checkpoint changed control files in an untrusted mirror. */
+export type SynchronizedWorkspace = MirroredWorkspaceState & { controlFilesNote?: string };
+
 const hostAwayMessage = (waitMs?: number) => waitMs
   ? `Host connection interrupted; the room waits up to ${Math.max(1, Math.round(waitMs / 60_000))} min for the host to come back`
   : "Host connection interrupted; waiting for it to resume";
@@ -52,18 +55,35 @@ export class CollaborationBridge implements vscode.Disposable {
   private latestPreviewRevision = 0;
   private latestPreviewTurn = "";
   private roomId = "";
-  private workspaceDiskOwner: "daemon" | "extension" = "extension";
-  private requestedCheckpointSequence = 0;
-  private checkpointTransfer: { descriptor: WorkspaceCheckpointDescriptor; chunks: Buffer[]; nextIndex: number; receivedBytes: number } | undefined;
+  /** Whether this client keeps a local mirror of the host workspace (participants); the host's own extension does not. */
+  private mirrorWorkspace = true;
+  /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
+  private readonly mirror: MirrorReceiver | undefined;
+  /** The commit the mirror held before the checkpoint being applied, for the control-file check. */
+  private previousMirrorCommit: string | undefined;
+  private readonly mirrorWarnings = new MirrorChangeWarnings();
 
   constructor(
     private readonly onRoomMessage?: (message: RoomServerMessage) => void,
     private readonly onAgentPreview?: (turnId: string, revision: number, diff: WorkspaceDiff) => void,
-    private readonly onWorkspaceSynchronized?: (workspace: MirroredWorkspaceState) => void | Promise<void>,
+    private readonly onWorkspaceSynchronized?: (workspace: SynchronizedWorkspace) => void | Promise<void>,
     private readonly workspaceDataDirectory?: string,
     private readonly onDiagnostic?: (event: string, details: Record<string, unknown>) => void,
-    private readonly onFatalRoomError?: (message: string) => void | Promise<void>,
+    private readonly onFatalRoomError?: (message: string, info?: RoomClientFatalInfo) => void | Promise<void>,
   ) {
+    this.mirror = workspaceDataDirectory
+      ? new MirrorReceiver({
+        dataDirectory: workspaceDataDirectory,
+        roomId: () => this.roomId || undefined,
+        checkpointKey: () => this.room?.contentKeys.checkpoint,
+        send: (message) => this.send(message),
+        onApplied: (workspace) => this.mirrorApplied(workspace),
+        onDiagnostic: (event, details) => this.diagnostic(event, details),
+        // Windowed transfers: progress goes only to hosts whose `start` carries a transfer ID.
+        // `have` lets hosts that read it send thin bundles; older hosts strip it and send full ones.
+        features: { windowed: true, have: true, skipUnchanged: true },
+      })
+      : undefined;
     this.disposables = [
       this.previewChanged,
       vscode.workspace.registerTextDocumentContentProvider("multicode-preview", {
@@ -75,21 +95,24 @@ export class CollaborationBridge implements vscode.Disposable {
 
   /**
    * Join a room. `relayUrl` is the relay base (or a direct host base such as
-   * `ws://192.168.1.5:7337`); `inviteToken` is `CODE.secret`.
+   * `ws://192.168.1.5:7337`); `inviteToken` is `CODE.secret`. `role`
+   * defaults to participant; `mirrorWorkspace` (default true) advertises
+   * workspace-mirror-v1 and requests workspace checkpoints.
    */
   connect(
     relayUrl: string,
     inviteToken: string,
     name: string,
-    requestedRole: "viewer" | "participant" = "participant",
-    workspaceDiskOwner: "daemon" | "extension" = "extension",
-    _captureLocalText?: boolean,
+    options: { role?: "viewer" | "participant"; mirrorWorkspace?: boolean } = {},
   ): void {
+    const requestedRole = options.role ?? "participant";
+    const mirrorWorkspace = options.mirrorWorkspace ?? true;
     if (
       this.relayUrl === relayUrl
       && this.inviteToken === inviteToken
       && this.displayName === name
       && this.requestedRole === requestedRole
+      && this.mirrorWorkspace === mirrorWorkspace
       && this.room && !this.room.closed
     ) return;
 
@@ -99,13 +122,13 @@ export class CollaborationBridge implements vscode.Disposable {
     this.inviteToken = inviteToken;
     this.displayName = name;
     this.requestedRole = requestedRole;
-    this.workspaceDiskOwner = workspaceDiskOwner;
+    this.mirrorWorkspace = mirrorWorkspace;
     this.latestPreviewRevision = 0;
     this.latestPreviewTurn = "";
     this.welcomed = false;
     this.roomId = "";
     this.resetCheckpointTransfer();
-    this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, workspaceDiskOwner });
+    this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, mirrorWorkspace });
     this.room = new RoomClient({
       invite,
       hello: {
@@ -114,10 +137,11 @@ export class CollaborationBridge implements vscode.Disposable {
         requestedRole,
         protocolCapabilities: this.protocolCapabilities(),
       },
+      clientVersion: productVersion,
       onMessage: (message, bytes) => this.receive(message, bytes),
       onStatus: (status) => this.connectionStatus(status),
       onNotice: (notice) => this.connectionNotice(notice),
-      onFatal: (message) => this.fatalRoomError(message),
+      onFatal: (message, info) => this.fatalRoomError(message, info),
       onError: (error) => this.messageFailed(error),
       onDiagnostic: (event, details) => this.diagnostic(event, details),
     });
@@ -127,9 +151,6 @@ export class CollaborationBridge implements vscode.Disposable {
   setAuthor(author: { name: string; email: string } | undefined): void {
     this.author = author;
   }
-
-  /** The host checkout remains external; participant mirrors are managed separately. */
-  setWorkspaceRoot(_root: vscode.Uri | undefined): void {}
 
   disconnect(): void {
     this.inviteToken = "";
@@ -200,8 +221,13 @@ export class CollaborationBridge implements vscode.Disposable {
     return true;
   }
 
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): boolean {
-    if (!this.send({ type: "approval.resolve", requestId, decision })) return false;
+  /**
+   * `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it.
+   * `scope: "session"`: allow the command for the session too, when the request offered it; older hosts do a plain accept.
+   */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope } = {}): boolean {
+    const acknowledged = decision === "accept" && options.acknowledgeTruncated === true, session = decision === "accept" && options.scope === "session";
+    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) })) return false;
     this.diagnostic("approval.response_sent", { requestId, decision });
     return true;
   }
@@ -222,7 +248,7 @@ export class CollaborationBridge implements vscode.Disposable {
       "agent-config-v1",
       "generic-tools-v1",
       "structured-input-v1",
-      ...(this.workspaceDiskOwner === "extension" && this.workspaceDataDirectory ? ["workspace-mirror-v1" as const] : []),
+      ...(this.mirrorWorkspace && this.workspaceDataDirectory ? ["workspace-mirror-v1" as const] : []),
     ];
   }
 
@@ -239,6 +265,8 @@ export class CollaborationBridge implements vscode.Disposable {
     if (notice.kind === "host-away") {
       this.resetCheckpointTransfer();
       this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage(notice.waitMs) });
+    } else if (notice.kind === "host-back") {
+      this.mirror?.hostBack();
     } else if (notice.kind === "error") {
       this.notifyRoomMessage({ type: "room.error", message: notice.message });
     }
@@ -254,8 +282,13 @@ export class CollaborationBridge implements vscode.Disposable {
   }
 
   private resetCheckpointTransfer(): void {
-    this.requestedCheckpointSequence = 0;
-    this.checkpointTransfer = undefined;
+    this.mirror?.reset();
+  }
+
+  /** The mirror receiver for an incoming transfer; without one, no checkpoint was ever requested. */
+  private checkpointReceiver(): MirrorReceiver {
+    if (!this.mirror) throw new Error("Received an unexpected workspace checkpoint");
+    return this.mirror;
   }
 
   private async receive(message: RoomServerMessage, bytes: number): Promise<void> {
@@ -268,102 +301,95 @@ export class CollaborationBridge implements vscode.Disposable {
       this.roomId = message.roomId;
       this.diagnostic("room.welcomed", { roomId: message.roomId, selfId: message.selfId, participants: message.participants.length, queuedPrompts: message.queue.length, hasActivePrompt: Boolean(message.activePrompt), checkpointSequence: message.latestCheckpoint?.sequence });
       for (const event of message.collabHistory) await this.applyReadOnlyEvent(event, false);
-      if (message.latestCheckpoint) this.requestWorkspaceCheckpoint(message.latestCheckpoint);
+      if (message.latestCheckpoint && this.mirrorWorkspace) await this.mirror?.announced(message.latestCheckpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.available") {
-      this.requestWorkspaceCheckpoint(message.checkpoint);
+      if (this.mirrorWorkspace) await this.mirror?.announced(message.checkpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.start") {
-      this.beginWorkspaceCheckpoint(message.checkpoint);
+      this.checkpointReceiver().start(message.checkpoint);
       return;
     }
     if (message.type === "workspace.checkpoint.chunk") {
-      this.acceptWorkspaceCheckpointChunk(message.chunk);
+      this.checkpointReceiver().chunk(message.chunk);
       return;
     }
     if (message.type === "workspace.checkpoint.complete") {
-      await this.completeWorkspaceCheckpoint(message.sequence);
-      return;
-    }
-    if (message.type === "room.error" && /host connection interrupted/i.test(message.message)) {
-      this.resetCheckpointTransfer();
+      const receiver = this.checkpointReceiver();
+      // The commit the mirror held, from its marker, so a window reloaded into the mirror still compares against it.
+      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId
+        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId }))?.commit
+        : undefined;
+      await receiver.complete(message.sequence);
       return;
     }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
   }
 
-  /** Show a room error that reconnecting cannot fix, then leave the room. */
-  private async fatalRoomError(message: string): Promise<void> {
+  /**
+   * After a checkpoint is applied: when it changed control files (.vscode/,
+   * .devcontainer/, .envrc and the rest of policy's list), warn in a trusted
+   * mirror, where VS Code may run them, and leave a status-bar note otherwise.
+   */
+  private async mirrorApplied(workspace: MirroredWorkspaceState): Promise<void> {
+    const previous = this.previousMirrorCommit;
+    this.previousMirrorCommit = undefined;
+    let controlFilesNote: string | undefined;
+    if (previous && previous !== workspace.commit) {
+      try {
+        const changed = nullSeparatedPaths(await gitRaw(workspace.root, gitDiffArgs(["--name-only", "-z", previous, workspace.commit])));
+        // Windows paths compare without case: Uri.fsPath lowercases the drive letter, realpath does not.
+        const comparable = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+        const trusted = vscode.workspace.isTrusted && (vscode.workspace.workspaceFolders ?? []).some((folder) => comparable(folder.uri.fsPath) === comparable(workspace.root));
+        const warning = this.mirrorWarnings.next({ roomId: workspace.roomId, sequence: workspace.sequence, changed, trusted });
+        if (warning?.kind === "note") controlFilesNote = warning.note;
+        if (warning?.kind === "warning") {
+          this.diagnostic("workspace.control_files_changed", { sequence: workspace.sequence, files: warning.files.length });
+          void vscode.window.showWarningMessage(warning.message, reviewChangesAction, manageTrustAction).then((choice) => {
+            if (choice === reviewChangesAction) return this.reviewMirrorChanges(workspace.root, previous, workspace.commit, warning.files);
+            if (choice === manageTrustAction) return vscode.commands.executeCommand("workbench.trust.manage");
+            return undefined;
+          }).then(undefined, (error: unknown) => this.diagnostic("workspace.control_files_review_failed", { message: error instanceof Error ? error.message : String(error) }));
+        }
+      } catch (error) {
+        this.diagnostic("workspace.control_files_check_failed", { message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    await this.onWorkspaceSynchronized?.(controlFilesNote ? { ...workspace, controlFilesNote } : workspace);
+  }
+
+  /** Open the changed control files as one multi-diff, the previous checkpoint against the new one, through the Git extension's `git:` documents. */
+  private async reviewMirrorChanges(root: string, previous: string, next: string, files: readonly string[]): Promise<unknown> {
+    const at = (file: string, ref: string) => {
+      const uri = vscode.Uri.file(path.join(root, file));
+      return uri.with({ scheme: "git", query: JSON.stringify({ path: uri.fsPath, ref }) });
+    };
+    return vscode.commands.executeCommand("vscode.changes", "MultiCode: changed workspace settings", files.map((file) => [vscode.Uri.file(path.join(root, file)), at(file, previous), at(file, next)]));
+  }
+
+  /** Show a room error that reconnecting cannot fix, then leave the room. When this MultiCode is too old for the room, offer the update. */
+  private async fatalRoomError(message: string, info?: RoomClientFatalInfo): Promise<void> {
     if (!this.inviteToken) return;
     this.notifyRoomMessage({ type: "room.error", message, fatal: true });
     this.disconnect();
-    await this.onFatalRoomError?.(message);
+    if (info?.outdated) void this.offerUpdate(message).catch((error: unknown) => this.diagnostic("room.update_failed", { message: error instanceof Error ? error.message : String(error) }));
+    await this.onFatalRoomError?.(message, info);
   }
 
-  private requestWorkspaceCheckpoint(checkpoint: WorkspaceCheckpointDescriptor): void {
-    if (
-      this.workspaceDiskOwner !== "extension"
-      || !this.workspaceDataDirectory
-      || checkpoint.sequence <= this.requestedCheckpointSequence
-    ) return;
-    if (!this.send({ type: "workspace.checkpoint.request", sequence: checkpoint.sequence })) return;
-    this.requestedCheckpointSequence = checkpoint.sequence;
-    this.diagnostic("workspace.checkpoint_requested", { sequence: checkpoint.sequence, commit: checkpoint.commit.slice(0, 12), bundleBytes: checkpoint.bundleBytes, chunkCount: checkpoint.chunkCount });
-  }
-
-  private beginWorkspaceCheckpoint(descriptor: WorkspaceCheckpointDescriptor): void {
-    if (descriptor.sequence !== this.requestedCheckpointSequence) throw new Error("Received an unexpected workspace checkpoint");
-    this.checkpointTransfer = { descriptor, chunks: [], nextIndex: 0, receivedBytes: 0 };
-  }
-
-  private acceptWorkspaceCheckpointChunk(chunk: { sequence: number; index: number; data: string }): void {
-    const transfer = this.checkpointTransfer;
-    if (!transfer || chunk.sequence !== transfer.descriptor.sequence || chunk.index !== transfer.nextIndex) throw new Error("Workspace checkpoint chunks arrived out of order");
-    const decoded = Buffer.from(chunk.data, "base64");
-    if (decoded.toString("base64") !== chunk.data) throw new Error("Workspace checkpoint chunk encoding is invalid");
-    transfer.chunks.push(decoded);
-    transfer.nextIndex += 1;
-    transfer.receivedBytes += decoded.byteLength;
-    if (transfer.receivedBytes > transfer.descriptor.bundleBytes) throw new Error("Workspace checkpoint exceeds its declared size");
-  }
-
-  private async completeWorkspaceCheckpoint(sequence: number): Promise<void> {
-    const transfer = this.checkpointTransfer;
-    this.checkpointTransfer = undefined;
-    if (!transfer || sequence !== transfer.descriptor.sequence) throw new Error("Workspace checkpoint completion is invalid");
-    const encrypted = Buffer.concat(transfer.chunks);
-    if (
-      transfer.nextIndex !== transfer.descriptor.chunkCount
-      || encrypted.byteLength !== transfer.descriptor.bundleBytes
-      || createHash("sha256").update(encrypted).digest("hex") !== transfer.descriptor.bundleHash
-    ) throw new Error("Workspace checkpoint failed integrity validation");
-    if (!this.room || !this.workspaceDataDirectory || !this.roomId) throw new Error("Workspace checkpoint arrived before the room was ready");
-    const bundle = decryptWorkspaceCheckpointBundle(this.room.contentKeys.checkpoint, sequence, encrypted);
-    const workspace = await applyPortableWorkspaceCheckpoint({
-      dataDirectory: this.workspaceDataDirectory,
-      roomId: this.roomId,
-      checkpoint: {
-        sequence,
-        baseCommit: transfer.descriptor.baseCommit,
-        commit: transfer.descriptor.commit,
-        ref: transfer.descriptor.ref,
-        bundle: bundle.toString("base64"),
-        createdAt: transfer.descriptor.createdAt,
-      },
-    });
-    this.send({ type: "workspace.ack", sequence, commit: transfer.descriptor.commit });
-    this.diagnostic("workspace.checkpoint_applied", { sequence, commit: transfer.descriptor.commit.slice(0, 12), bundleBytes: encrypted.byteLength, chunks: transfer.nextIndex });
-    await this.onWorkspaceSynchronized?.(workspace);
+  private async offerUpdate(message: string): Promise<void> {
+    const update = "Update MultiCode";
+    if (await vscode.window.showErrorMessage(message, update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {
     this.onDiagnostic?.(event, details);
   }
 
+  /** The relay or host address for logs; the path secret of the host's loopback listener is left out. */
   private safeRelayLabel(relayUrl: string): string {
-    try { const url = new URL(relayUrl); return `${url.protocol}//${url.host}${url.pathname}`; }
+    try { const url = new URL(relayUrl); return `${url.protocol}//${url.host}${url.pathname.replace(/^\/host-ui\/[^/]*/, "/host-ui/…")}`; }
     catch { return "invalid-relay-url"; }
   }
 

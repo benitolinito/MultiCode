@@ -1,0 +1,11 @@
+{
+  "name": "multicode-e2e-harness",
+  "displayName": "MultiCode e2e harness",
+  "description": "Loaded as the development extension only so VS Code runs suite.cjs. Never published.",
+  "version": "0.0.0",
+  "publisher": "multicode-e2e",
+  "private": true,
+  "engines": {
+    "vscode": "^1.96.0"
+  }
+}

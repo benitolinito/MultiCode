@@ -1,0 +1,910 @@
+/**
+ * DOM harness for the chat webview. It drives the real path a room takes in
+ * VS Code: room messages -> ChatModel -> MultiCodeChatView -> postMessage ->
+ * the bundled webview (`WEBVIEW_ENTRY`, built with the same esbuild as
+ * `build:webview`) -> DOM, and the webview's posts back through
+ * `onDidReceiveMessage` to the ChatActions. Assertions are on DOM state and on
+ * the actions that reach the extension, never on markup snapshots.
+ *
+ * Isolation: the bundle registers listeners on window and document and starts
+ * an interval when it is evaluated, which no module reset undoes. Each test
+ * mounts a fresh copy, records every window/document listener it adds, and
+ * removes them, its timers and its DOM afterwards.
+ *
+ * The DOM is Vitest's own happy-dom environment, installed on the globals in
+ * beforeAll (see `test-fixtures/happy-dom.ts`): the file itself runs in the
+ * Node environment so the extension side resolves `node:crypto` and the
+ * mocked `vscode` module.
+ *
+ * Messages cross a JSON round-trip in both directions, as in VS Code, and are
+ * delivered in a later microtask, never inside the post that sent them.
+ *
+ * Out of scope: scroll anchoring, FLIP moves, enter animations and anything else
+ * that needs real layout (every size here is zero). Those stay on the manual
+ * Extension Development Host checklist.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { RoomServerMessage } from "@multicode/protocol";
+import {
+  agentMessage,
+  approvalRequested,
+  claudeConfig,
+  codexConfig,
+  commandExited,
+  commandOutput,
+  commandStarted,
+  contextUsage,
+  diffText,
+  fixedNow,
+  hostPerson,
+  inputCancelled,
+  inputRequested,
+  promptQueued,
+  promptStarted,
+  prompterPerson,
+  question,
+  queuedPrompt,
+  reasoning,
+  reviewerPerson,
+  roomId,
+  roomUsage,
+  turnCompleted,
+  turnStarted,
+  viewerPerson,
+  welcome,
+  workspaceDiff,
+} from "./test-fixtures/room-messages.js";
+import { installHappyDom } from "./test-fixtures/happy-dom.js";
+
+/** The webview's entry point. The webview split changes only this line. */
+export const WEBVIEW_ENTRY = "src/webview/main.ts";
+
+const vscodeMock = vi.hoisted(() => ({ openExternal: vi.fn(), showErrorMessage: vi.fn() }));
+vi.mock("vscode", () => ({
+  Uri: {
+    joinPath: (_base: unknown, ...segments: string[]) => segments.join("/"),
+    parse: (value: string) => ({ value }),
+  },
+  env: { openExternal: vscodeMock.openExternal },
+  window: { showErrorMessage: vscodeMock.showErrorMessage },
+}));
+
+import { MultiCodeChatView, type ChatActions } from "./chat-view.js";
+
+const vscodeRoot = path.resolve(__dirname, "..");
+let bundle = "";
+let uninstallDom: (() => Promise<void>) | undefined;
+
+beforeAll(async () => {
+  // Resolved from apps/vscode, so this is the esbuild `build:webview` uses. Built before
+  // the DOM globals go in, since esbuild checks Node's TextEncoder.
+  const result = await build({ entryPoints: [WEBVIEW_ENTRY], absWorkingDir: vscodeRoot, bundle: true, format: "iife", target: "es2022", write: false, logLevel: "silent" });
+  bundle = result.outputFiles[0]!.text;
+  uninstallDom = await installHappyDom();
+});
+afterAll(async () => { await uninstallDom?.(); });
+
+type Store = { value?: unknown };
+type Recorded = { target: EventTarget; type: string; listener: EventListenerOrEventListenerObject; options?: boolean | AddEventListenerOptions };
+type Spied<T> = { [K in keyof T]: T[K] & ReturnType<typeof vi.fn> };
+
+interface Mounted {
+  view: MultiCodeChatView;
+  actions: Spied<ChatActions>;
+  /** What the webview posted, after the JSON round-trip. */
+  posted: Array<{ type: string; [key: string]: unknown }>;
+  store: Store;
+  fakeView: { badge?: unknown; html: string };
+  getState: ReturnType<typeof vi.fn>;
+  /** Feed room messages through ChatModel and the view, then let the webview render. */
+  room(...messages: RoomServerMessage[]): Promise<void>;
+}
+
+let recorded: Recorded[] = [];
+let restore: Array<() => void> = [];
+let errors: unknown[] = [];
+let consoleError: ReturnType<typeof vi.spyOn> | undefined;
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) => {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`#${id} is missing`);
+  return element as T;
+};
+const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => {
+  const element = root.querySelector<T>(selector);
+  if (!element) throw new Error(`${selector} matched nothing`);
+  return element;
+};
+const $$ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => [...root.querySelectorAll<T>(selector)];
+const text = (element: Element | null | undefined) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+const buttonByText = (label: string, root: ParentNode = document) => {
+  const button = $$<HTMLButtonElement>("button", root).find((candidate) => text(candidate) === label);
+  if (!button) throw new Error(`no button "${label}"`);
+  return button;
+};
+
+/** Let posted messages, async ChatView handlers and due timers run. */
+async function settle(ms = 0): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await vi.advanceTimersByTimeAsync(round === 0 ? ms : 0);
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+  }
+}
+
+/** Animation frames run on the 16 ms fake frame clock. */
+const nextFrame = () => settle(16);
+
+function click(element: Element): Promise<void> {
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  return settle();
+}
+function mousedown(element: Element): Promise<void> {
+  element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  return settle();
+}
+function key(element: EventTarget, keyName: string, options: KeyboardEventInit = {}): Promise<void> {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key: keyName, bubbles: true, cancelable: true, ...options }));
+  return settle();
+}
+/** Type into the composer: the whole value, with the caret at its end. */
+function type(value: string, target: HTMLTextAreaElement | HTMLInputElement = byId<HTMLTextAreaElement>("prompt")): Promise<void> {
+  target.focus();
+  target.value = value;
+  target.setSelectionRange(value.length, value.length);
+  target.dispatchEvent(new Event("input", { bubbles: true }));
+  return settle();
+}
+function choose(select: HTMLSelectElement, value: string): Promise<void> {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  return settle();
+}
+/** Deliver a message the way the extension does, outside any ChatView call. */
+function deliver(message: unknown): Promise<void> {
+  window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(message)) }));
+  return settle();
+}
+
+function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
+  const defaults: ChatActions = {
+    back: () => undefined,
+    host: () => undefined,
+    join: () => undefined,
+    stop: () => undefined,
+    interrupt: () => undefined,
+    undoTurn: () => undefined,
+    revertFile: () => undefined,
+    acceptFile: () => undefined,
+    searchFiles: async () => [],
+    submit: () => undefined,
+    updateAgentSettings: () => undefined,
+    updateQueuedPrompt: () => undefined,
+    removeQueuedPrompt: () => undefined,
+    steerQueuedPrompt: () => undefined,
+    setAgentMode: () => undefined,
+    setRole: () => undefined,
+    approve: () => undefined,
+    answer: () => undefined,
+    copyInvite: () => undefined,
+    openOutput: () => undefined,
+    reviewChanges: () => undefined,
+    openPullRequest: () => undefined,
+    setPromptLimit: () => undefined,
+    openChangedFile: () => undefined,
+    openWorkspaceFile: () => undefined,
+  };
+  const merged = { ...defaults, ...overrides };
+  return Object.fromEntries(Object.entries(merged).map(([name, implementation]) => [name, vi.fn(implementation)])) as unknown as Spied<ChatActions>;
+}
+
+/** Record listeners the bundle adds to `target`, so the test can remove them. */
+function recordListeners(target: EventTarget): void {
+  const original = target.addEventListener;
+  const hadOwn = Object.prototype.hasOwnProperty.call(target, "addEventListener");
+  const recorder = function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+    if (listener) recorded.push({ target, type, listener, ...(options !== undefined ? { options } : {}) });
+    return original.call(target, type, listener, options);
+  };
+  Object.defineProperty(target, "addEventListener", { configurable: true, writable: true, value: recorder });
+  restore.push(() => {
+    if (hadOwn) Object.defineProperty(target, "addEventListener", { configurable: true, writable: true, value: original });
+    else delete (target as { addEventListener?: unknown }).addEventListener;
+  });
+}
+
+/**
+ * happy-dom implements Element.animate, but finishes animations on its own
+ * window timers, which fake timers do not control. This stand-in finishes on
+ * the next fake timer tick, so motion code completes deterministically.
+ */
+function stubAnimations(): void {
+  const proto = Element.prototype as Element & { animate: Element["animate"]; getAnimations: Element["getAnimations"] };
+  const originalAnimate = proto.animate;
+  const originalGetAnimations = proto.getAnimations;
+  const running = new WeakMap<Element, Set<FakeAnimation>>();
+  class FakeAnimation extends EventTarget {
+    playState = "running";
+    private readonly timer: ReturnType<typeof setTimeout>;
+    constructor(private readonly element: Element) {
+      super();
+      running.get(element)?.add(this) ?? running.set(element, new Set([this]));
+      this.timer = setTimeout(() => this.finish(), 0);
+    }
+    finish(): void { this.settle("finished", "finish"); }
+    cancel(): void { this.settle("idle", "cancel"); }
+    private settle(playState: string, event: string): void {
+      if (this.playState !== "running") return;
+      clearTimeout(this.timer);
+      this.playState = playState;
+      running.get(this.element)?.delete(this);
+      this.dispatchEvent(new Event(event));
+    }
+  }
+  proto.animate = function (this: Element) { return new FakeAnimation(this) as unknown as Animation; };
+  proto.getAnimations = function (this: Element) { return [...(running.get(this) ?? [])] as unknown as Animation[]; };
+  restore.push(() => { proto.animate = originalAnimate; proto.getAnimations = originalGetAnimations; });
+}
+
+function resetDocument(): void {
+  document.head.replaceChildren();
+  document.body.replaceChildren();
+  for (const element of [document.documentElement, document.body]) {
+    for (const attribute of [...element.attributes]) element.removeAttribute(attribute.name);
+  }
+}
+
+async function mount(options: { store?: Store; actions?: Partial<ChatActions> } = {}): Promise<Mounted> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
+  vi.setSystemTime(fixedNow);
+  consoleError = vi.spyOn(console, "error");
+  const onError = (event: Event) => { errors.push((event as ErrorEvent).error ?? event); };
+  window.addEventListener("error", onError);
+  restore.push(() => window.removeEventListener("error", onError));
+  stubAnimations();
+
+  const store = options.store ?? {};
+  const actions = spyActions(options.actions);
+  const posted: Mounted["posted"] = [];
+  let receive: ((message: unknown) => void) | undefined;
+  const fakeView = {
+    visible: true,
+    badge: undefined as unknown,
+    onDidDispose: () => ({ dispose: () => undefined }),
+    webview: {
+      cspSource: "vscode-webview:",
+      html: "",
+      options: {} as unknown,
+      asWebviewUri: (uri: unknown) => `vscode-webview:/${String(uri)}`,
+      onDidReceiveMessage: (listener: (message: unknown) => void) => { receive = listener; return { dispose: () => undefined }; },
+      postMessage: (message: unknown) => {
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(message)) })));
+        return Promise.resolve(true);
+      },
+    },
+  };
+  const view = new MultiCodeChatView("ext" as never, actions);
+  view.resolveWebviewView(fakeView as never);
+
+  // Load the page the extension wrote, without its <script>: the bundle is evaluated below.
+  const page = new DOMParser().parseFromString(fakeView.webview.html, "text/html");
+  resetDocument();
+  for (const style of page.head.querySelectorAll("style")) document.head.append(document.importNode(style, true));
+  for (const attribute of [...page.body.attributes]) document.body.setAttribute(attribute.name, attribute.value);
+  for (const child of [...page.body.children]) if (child.tagName !== "SCRIPT") document.body.append(document.importNode(child, true));
+
+  const getState = vi.fn(() => store.value);
+  (globalThis as { acquireVsCodeApi?: unknown }).acquireVsCodeApi = () => ({
+    postMessage: (message: unknown) => {
+      const copy = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => { posted.push(copy); receive?.(copy); });
+    },
+    getState,
+    setState: (value: unknown) => { store.value = JSON.parse(JSON.stringify(value)); },
+  });
+  restore.push(() => { delete (globalThis as { acquireVsCodeApi?: unknown }).acquireVsCodeApi; });
+
+  recordListeners(window);
+  recordListeners(document);
+  new Function(bundle)();
+  await settle();
+
+  return {
+    view,
+    actions,
+    posted,
+    store,
+    get fakeView() { return { badge: fakeView.badge, html: fakeView.webview.html }; },
+    getState,
+    async room(...messages) {
+      for (const message of messages) view.handle(message);
+      await settle();
+    },
+  };
+}
+
+/** A connected room: the host by default, or someone who joined with `self`. */
+async function mountRoom(options: { self?: typeof hostPerson; welcome?: Parameters<typeof welcome>[0]; store?: Store; actions?: Partial<ChatActions> } = {}): Promise<Mounted> {
+  const mounted = await mount(options);
+  const self = options.self ?? hostPerson;
+  mounted.view.start(self.host ? "host" : "join");
+  await mounted.room(welcome({ selfId: self.id, participants: self.host ? [hostPerson] : [hostPerson, self], ...options.welcome }));
+  return mounted;
+}
+
+/** Remove everything one mount added: listeners, timers, stubs and the page. */
+function unmount(): void {
+  for (const { target, type, listener, options } of recorded) target.removeEventListener(type, listener, options);
+  recorded = [];
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  for (const undo of restore.reverse()) undo();
+  restore = [];
+  resetDocument();
+  consoleErrors.push(...(consoleError?.mock.calls ?? []));
+  consoleError?.mockRestore();
+  consoleError = undefined;
+}
+let consoleErrors: unknown[] = [];
+
+afterEach(() => {
+  unmount();
+  const logged = consoleErrors;
+  const uncaught = errors;
+  consoleErrors = [];
+  errors = [];
+  vscodeMock.showErrorMessage.mockClear();
+  vscodeMock.openExternal.mockClear();
+  expect(logged, "console.error during the test").toEqual([]);
+  expect(uncaught, "uncaught errors during the test").toEqual([]);
+});
+
+const article = (key: string) => $(`#conversation > [data-timeline-key="${key}"]`);
+const menuLabels = (id: "commands" | "mentions") => $$(".mention-option .mention-name", byId(id)).map(text);
+const postedOf = (mounted: Mounted, type: string) => mounted.posted.filter((message) => message.type === type);
+
+describe("chat webview harness", () => {
+  it("installs each window and document listener exactly once", async () => {
+    await mount();
+    const count = (target: EventTarget) => {
+      const counts: Record<string, number> = {};
+      for (const entry of recorded) if (entry.target === target) counts[entry.type] = (counts[entry.type] ?? 0) + 1;
+      return counts;
+    };
+    expect(count(window)).toEqual({ message: 1, resize: 1 });
+    expect(count(document)).toEqual({ mousedown: 2, keydown: 2 });
+  });
+
+  it("finds every element the webview looks up by id", async () => {
+    await mount();
+    const webviewDir = path.join(vscodeRoot, "src", "webview");
+    const ids = new Set<string>();
+    for (const file of readdirSync(webviewDir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
+      for (const match of readFileSync(path.join(webviewDir, file), "utf8").matchAll(/\bbyId(?:<[^>]*>)?\(\s*['"]([^'"]+)['"]\s*\)/g)) ids.add(match[1]!);
+    }
+    expect(ids.size).toBeGreaterThan(30);
+    expect([...ids].filter((id) => !document.getElementById(id))).toEqual([]);
+  });
+});
+
+describe("start screen", () => {
+  it("hosts a room", async () => {
+    const m = await mount();
+    expect(m.posted.map((message) => message.type)).toEqual(["ready"]);
+    expect(text($(".empty h2"))).toBe("One agent, your whole team");
+    expect($<HTMLImageElement>(".empty img").getAttribute("src")).toBe("vscode-webview:/media/multicode-square.svg");
+    expect(byId("composer").hidden).toBe(true);
+    await click(buttonByText("Host a room"));
+    expect(m.actions.host).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins a room with a pasted invite", async () => {
+    const m = await mount();
+    const join = buttonByText("Join a room");
+    expect($(".join-form").classList.contains("visible")).toBe(false);
+    await click(join);
+    expect($(".join-form").classList.contains("visible")).toBe(true);
+    expect(buttonByText("Join a room").getAttribute("aria-expanded")).toBe("true");
+    await type("  INVITE-123  ", $<HTMLInputElement>(".join-form input"));
+    await key($(".join-form input"), "Enter");
+    expect(m.actions.join).toHaveBeenCalledWith("INVITE-123");
+    await click(buttonByText("Join"));
+    expect(m.actions.join).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("connected room", () => {
+  it("shows the room, the agent and who is here", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, viewerPerson] } });
+    expect(byId("dot").className).toBe("status connected");
+    expect(byId("dot").getAttribute("aria-label")).toBe("Connected");
+    expect(text(byId("room"))).toBe(roomId);
+    expect(text(byId("agentName"))).toBe("Claude");
+    expect(byId("copy").hidden).toBe(false);
+    expect(byId("stop").getAttribute("aria-label")).toBe("Stop room");
+    expect(byId("composer").hidden).toBe(false);
+    expect(byId("people").getAttribute("aria-label")).toBe("3 people in this room: Ada (host), Grace, Linus. Show people and roles");
+    expect($$(".who", byId("people")).map(text)).toEqual(["A", "G", "L"]);
+    expect(m.fakeView.badge).toEqual({ value: 3, tooltip: "3 collaborators" });
+  });
+
+  it("lets the host change roles from the people panel", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, viewerPerson] } });
+    await click(byId("people"));
+    const panel = byId("peoplePanel");
+    expect(panel.hidden).toBe(false);
+    expect(byId("people").getAttribute("aria-expanded")).toBe("true");
+    const rows = $$(".person", panel);
+    expect(rows.map((row) => text($(".person-name", row)))).toEqual(["Ada (you)", "Grace", "Linus"]);
+    expect(rows.map((row) => text($(".person-detail", row)))).toEqual(["Host", "Can prompt", "Watching"]);
+    expect($$("input", rows[0]!)).toHaveLength(0);
+    const review = $$<HTMLLabelElement>("label", rows[1]!).find((label) => text(label) === "Can review")!;
+    const box = $<HTMLInputElement>("input", review);
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(m.actions.setRole).toHaveBeenCalledWith(["grace"], "reviewer", true);
+    await key(document, "Escape");
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("shows a joiner the host's roles without controls", async () => {
+    await mountRoom({ self: viewerPerson });
+    await click(byId("people"));
+    expect($$("input", byId("peoplePanel"))).toHaveLength(0);
+    expect(text($(".people-foot"))).toBe("The host decides who can prompt and review.");
+    expect(byId("copy").hidden).toBe(true);
+    expect(byId("stop").getAttribute("aria-label")).toBe("Leave room");
+    expect(byId<HTMLSelectElement>("agentMode").title).toBe("Ask before every edit and command (the host sets this)");
+  });
+});
+
+describe("composer", () => {
+  it("sends on Enter, keeps Shift+Enter for a new line, and ignores an empty prompt", async () => {
+    const m = await mountRoom();
+    const prompt = byId<HTMLTextAreaElement>("prompt");
+    expect(prompt.placeholder).toBe("Ask Claude or describe a change…");
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(true);
+    await type("   ");
+    await key(prompt, "Enter");
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(true);
+    await type("First line");
+    await key(prompt, "Enter", { shiftKey: true });
+    expect(m.actions.submit).not.toHaveBeenCalled();
+    expect(prompt.value).toBe("First line");
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(false);
+    await key(prompt, "Enter");
+    expect(m.actions.submit).toHaveBeenCalledTimes(1);
+    expect(m.actions.submit).toHaveBeenCalledWith("First line", { model: "opus", effort: "high" });
+    expect(prompt.value).toBe("");
+  });
+
+  it("shares a model or effort change and remembers it", async () => {
+    const m = await mountRoom();
+    const model = byId<HTMLSelectElement>("model");
+    const effort = byId<HTMLSelectElement>("effort");
+    expect([...model.options].map((option) => option.value)).toEqual(["opus", "sonnet"]);
+    expect([model.value, effort.value]).toEqual(["opus", "high"]);
+    await choose(model, "sonnet");
+    expect(m.actions.updateAgentSettings).toHaveBeenLastCalledWith("sonnet", "medium");
+    expect(effort.value).toBe("medium");
+    await choose(effort, "low");
+    expect(m.actions.updateAgentSettings).toHaveBeenLastCalledWith("sonnet", "low");
+    expect(m.store.value).toEqual({ model: "sonnet", effort: "low" });
+    await type("Go");
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.submit).toHaveBeenCalledWith("Go", { model: "sonnet", effort: "low" });
+  });
+
+  it("comes back with the same model and effort after a remount", async () => {
+    const store: Store = {};
+    const first = await mountRoom({ store });
+    await choose(byId<HTMLSelectElement>("model"), "sonnet");
+    await choose(byId<HTMLSelectElement>("effort"), "low");
+    expect(first.store.value).toEqual({ model: "sonnet", effort: "low" });
+    unmount();
+
+    // The host applied the change, so the reopened view hears it back in the room's settings.
+    // Known pre-existing gap (reported, not fixed here): chat.ts's first render() overwrites the
+    // saved {model, effort} from getState() before any room state arrives (appliedSharedSettings
+    // starts as '' but the room's settings key is always at least '\n'), so a remount cannot
+    // restore from the store alone. Once that is fixed, add an assertion for that path too.
+    const second = await mountRoom({ store, welcome: { agentConfig: claudeConfig({ model: "sonnet", effort: "low" }) } });
+    expect(second.getState).toHaveBeenCalledTimes(1);
+    expect(byId<HTMLSelectElement>("model").value).toBe("sonnet");
+    expect(byId<HTMLSelectElement>("effort").value).toBe("low");
+    expect(store.value).toEqual({ model: "sonnet", effort: "low" });
+  });
+
+  it("puts the approval mode picker back when the change fails", async () => {
+    const m = await mountRoom({ actions: { setAgentMode: () => Promise.reject(new Error("mode failed")) } });
+    const mode = byId<HTMLSelectElement>("agentMode");
+    expect(mode.value).toBe("ask");
+    expect(mode.disabled).toBe(false);
+    expect(mode.title).toBe("Ask before every edit and command");
+    await choose(mode, "plan");
+    expect(m.actions.setAgentMode).toHaveBeenCalledWith("plan");
+    expect(vscodeMock.showErrorMessage).toHaveBeenCalledWith("MultiCode: mode failed");
+    expect(mode.value).toBe("ask");
+  });
+});
+
+describe("timeline", () => {
+  const turn = (prompt = queuedPrompt("p1", "Fix **the** loop")) => [
+    promptStarted(prompt),
+    turnStarted("t1"),
+    reasoning("t1", "r1", "Planning the fix"),
+    commandStarted("t1", "c1", "cat src/loop.ts"),
+    commandExited("t1", "c1", 0, "while (true) {}"),
+    commandStarted("t1", "c2", "npm test"),
+    commandExited("t1", "c2", 0, "ok"),
+    agentMessage("t1", "m1", "**Found** it"),
+    turnCompleted("t1"),
+  ];
+
+  it("renders the prompt, the agent's reply, and its work as one activity", async () => {
+    const m = await mountRoom();
+    await m.room(...turn());
+    const user = article("prompt:p1");
+    expect(text($(".byline strong", user))).toBe("Ada");
+    expect(text($(".bubble strong", user))).toBe("the");
+    expect(text($(".markdown strong", article("message:m1")))).toBe("Found");
+    const activities = $$("#conversation > article.activity");
+    expect(activities).toHaveLength(1);
+    expect(text($("details.activity > summary .activity-label", activities[0]))).toBe("Read 1 file, ran 1 command");
+    expect($$(".step .step-label", activities[0]).map(text)).toEqual(["Thought · Planning the fix", "Read loop.ts", "Ran npm test"]);
+  });
+
+  it("keeps an activity open or closed across re-renders", async () => {
+    const m = await mountRoom();
+    await m.room(...turn());
+    const activity = () => $<HTMLDetailsElement>("#conversation > article.activity details.activity");
+    expect(activity().open).toBe(false);
+    await click($("summary", activity()));
+    expect(activity().open).toBe(true);
+    await m.room(commandOutput("t1", "c2", "\nmore output"));
+    expect(activity().open).toBe(true);
+    await click($("summary", activity()));
+    expect(activity().open).toBe(false);
+    await m.room(commandOutput("t1", "c2", "\neven more"));
+    expect(activity().open).toBe(false);
+  });
+
+  it("forgets which items it has animated in when the conversation empties", async () => {
+    const m = await mountRoom();
+    const prompt = queuedPrompt("p1", "Hello");
+    await m.room(promptStarted(prompt));
+    expect(article("prompt:p1").classList.contains("entering")).toBe(true);
+
+    // A new room without the conversation ever going empty: the item is not new.
+    m.view.stopped();
+    m.view.start("host");
+    await m.room(welcome(), promptStarted(prompt));
+    expect(article("prompt:p1").classList.contains("entering")).toBe(false);
+
+    m.view.reset();
+    await settle();
+    expect($$(".empty")).toHaveLength(1);
+    m.view.start("host");
+    await m.room(welcome(), promptStarted(prompt));
+    expect(article("prompt:p1").classList.contains("entering")).toBe(true);
+  });
+});
+
+describe("decisions", () => {
+  it("lets a reviewer allow a command", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    await m.room(turnStarted("t1"), approvalRequested(7, { command: "rm -rf build", cwd: "/repo", reason: "Clean the build" }));
+    const card = $('[data-decision="pending"]');
+    expect(text($(".decision-title", card))).toBe("Run this command?");
+    expect(text($(".decision-command", card))).toBe("rm -rf build");
+    expect(text($(".decision-reason", card))).toBe("Clean the build");
+    await click(buttonByText("Allow", card));
+    expect(m.actions.approve).toHaveBeenCalledWith(7, "accept");
+    expect(text($(".decision-state", article("approval:7")))).toBe("Sending…");
+  });
+
+  it("asks twice before allowing a request the host had to cut", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    const cut = { type: "agent.event", event: { type: "approval.requested", requestId: 8, approvalKind: "command", details: { command: "cat big" }, truncated: true, omittedBytes: 40_960 } } as const;
+    await m.room(turnStarted("t1"), cut);
+    const card = $('[data-decision="pending"]');
+    expect(text($(".decision-truncated", card))).toBe("Part of this request (≈40 KB) was too large to show. You haven't seen all of it.");
+    const allow = buttonByText("Allow without seeing all…", card);
+    await click(allow);
+    expect(m.actions.approve).not.toHaveBeenCalled();
+    expect(text(allow)).toBe("Click again to allow");
+    await settle(5_000);
+    expect(text(allow)).toBe("Allow without seeing all…");
+    await click(allow);
+    await click(allow);
+    expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true });
+  });
+
+  it("shows a viewer the decision without buttons", async () => {
+    const m = await mountRoom({ self: viewerPerson });
+    await m.room(approvalRequested("a1", { command: "npm publish" }));
+    const card = $('[data-decision="pending"]');
+    expect(card.classList.contains("observing")).toBe(true);
+    expect($$("button", card)).toHaveLength(0);
+    expect(text($(".decision-waiting", card))).toBe("Waiting for the host or a reviewer to decide.");
+  });
+
+  it("asks a reviewer to approve a plan", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    await m.room(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "1. **Add** tests" } }, "tool"));
+    const card = $('[data-decision="pending"]');
+    expect(text($(".decision-title", card))).toBe("Approve this plan?");
+    expect(text($(".markdown strong", card))).toBe("Add");
+    expect(buttonByText("Approve plan", card)).toBeDefined();
+    await click(buttonByText("Keep planning", card));
+    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline");
+  });
+
+  it("announces a new pending decision", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"));
+    expect(text(byId("announcer"))).toBe("Claude started working");
+    await m.room(approvalRequested(1, { command: "ls" }));
+    expect(text(byId("announcer"))).toBe("1 decision waiting for you");
+  });
+
+  it("answers single, multiple-choice and freeform questions", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), inputRequested("req-1", [
+      question("q1", "Which file?", ["a.ts", "b.ts"]),
+      question("q2", "Which checks?", ["lint", "test", "types"], { multiSelect: true }),
+      question("q3", "Anything else?", [], { allowFreeform: true }),
+    ]));
+    const card = $('[data-decision="pending"]');
+    expect(text($(".decision-title", card))).toBe("Claude has a question");
+    const option = (value: string) => $$<HTMLInputElement>("input", card).find((input) => input.value === value)!;
+    expect(option("a.ts").type).toBe("radio");
+    expect(option("lint").type).toBe("checkbox");
+    option("b.ts").checked = true;
+    option("lint").checked = true;
+    option("types").checked = true;
+    $<HTMLTextAreaElement>("textarea.freeform", card).value = "  Keep it short ";
+    await click(buttonByText("Send answer", card));
+    expect(m.actions.answer).toHaveBeenCalledWith("req-1", { q1: "b.ts", q2: ["lint", "types"], q3: "Keep it short" });
+  });
+
+  it("skips a question, then shows it cancelled", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), inputRequested("req-2", [question("q1", "Proceed?", ["Yes", "No"])]));
+    await click(buttonByText("Skip", $('[data-decision="pending"]')));
+    expect(m.actions.answer).toHaveBeenCalledWith("req-2", null);
+    await m.room(inputCancelled("req-2"));
+    const card = article("input:req-2");
+    expect($$('[data-decision="pending"]')).toHaveLength(0);
+    expect(text($(".decision-reason", card))).toBe("Cancelled");
+  });
+});
+
+describe("changes", () => {
+  const files = [{ path: "src/a.ts", additions: 1, deletions: 1 }, { path: "src/b.ts", additions: 2, deletions: 0 }];
+  const changedTurn = () => [
+    turnStarted("t1"),
+    commandStarted("t1", "c1", "npm run fix"),
+    commandExited("t1", "c1"),
+    workspaceDiff("t1", files, diffText([{ path: "src/a.ts", before: "old", after: "new" }, { path: "src/b.ts", before: "x", after: "y" }])),
+    turnCompleted("t1"),
+  ];
+
+  it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn());
+    const card = $("#conversation .changes");
+    expect(text($(".changes-title", card))).toBe("2 files changed");
+    await click($('[aria-label="Accept src/a.ts"]', card));
+    expect(m.actions.acceptFile).toHaveBeenCalledWith("src/a.ts");
+    await click($('[aria-label="Discard changes to src/b.ts"]', card));
+    expect(m.actions.revertFile).toHaveBeenCalledWith("src/b.ts");
+    await click($("button.undo", card));
+    expect(m.actions.undoTurn).toHaveBeenCalledWith("t1");
+    await click($("button.pull-request", card));
+    expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
+    await click($("button.review", card));
+    expect(m.actions.reviewChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a staged file and opens its diff in place", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn(), { type: "agent.event", event: { type: "workspace.action.applied", action: "accept-file", actorName: "Ada", paths: ["src/a.ts"], skipped: [] } });
+    const card = $("#conversation .changes");
+    expect($$('[aria-label="Accept src/a.ts"]', card)).toHaveLength(0);
+    expect($$('[aria-label="Accept src/b.ts"]', card)).toHaveLength(1);
+    const entry = $$(".change-file-entry", card).find((candidate) => text($(".change-path", candidate)) === "src/a.ts")!;
+    expect(text($(".file-accepted", entry))).toBe("Staged");
+    const row = $("button.change-file", entry);
+    const preview = $(".diff-preview", entry);
+    expect(preview.hidden).toBe(true);
+    await click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(preview.hidden).toBe(false);
+    expect(text($(".diff-file-heading", preview))).toBe("src/a.ts");
+  });
+
+  it("gives a viewer no file actions", async () => {
+    const m = await mountRoom({ self: viewerPerson });
+    await m.room(...changedTurn());
+    const card = $("#conversation .changes");
+    expect($$(".file-actions", card)).toHaveLength(0);
+    expect($$("button.undo, button.pull-request", card)).toHaveLength(0);
+  });
+});
+
+describe("queue", () => {
+  it("steers, removes and edits a queued prompt", async () => {
+    const queued = queuedPrompt("p2", "Add tests", prompterPerson, { model: "opus", effort: "high" });
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    await m.room(turnStarted("t1"), promptQueued(queued));
+    expect(byId("queue").classList.contains("visible")).toBe(true);
+    expect(text($(".queue-text"))).toBe("Add tests");
+    const steer = buttonByText("Steer");
+    expect(steer.disabled).toBe(false);
+    await click(steer);
+    expect(m.actions.steerQueuedPrompt).toHaveBeenCalledWith("p2");
+    await click($('[aria-label="Remove queued prompt from Grace"]'));
+    expect(m.actions.removeQueuedPrompt).toHaveBeenCalledWith("p2");
+    await click($('[aria-label="Edit queued prompt from Grace"]'));
+    await nextFrame();
+    const editor = $<HTMLTextAreaElement>(".queue-editor textarea");
+    expect(editor.value).toBe("Add tests");
+    await type("Add more tests", editor);
+    await click(buttonByText("Save"));
+    expect(m.actions.updateQueuedPrompt).toHaveBeenCalledWith("p2", "Add more tests", { model: "opus", effort: "high" });
+    expect($$(".queue-editor")).toHaveLength(0);
+  });
+});
+
+describe("slash menu", () => {
+  it("lists the room's commands and ranks /pr first for the host", async () => {
+    const m = await mountRoom();
+    await type("/");
+    expect(byId("commands").hidden).toBe(false);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Copy invite", "Show logs"]);
+    await type("/pr");
+    expect(menuLabels("commands")[0]).toBe("Open pull request");
+    await key(byId("prompt"), "Escape");
+    expect(byId("commands").hidden).toBe(true);
+    await type("/pr");
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe("");
+    expect(m.actions.submit).not.toHaveBeenCalled();
+  });
+
+  it("shows a viewer no host commands", async () => {
+    await mountRoom({ self: viewerPerson });
+    await click(byId("commandsButton"));
+    expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Mention a file", "Show logs"]);
+  });
+
+  it("offers Undo turn to a reviewer but not to a prompter", async () => {
+    const undoable = { type: "agent.event", event: { type: "workspace.undoable", turnId: "t1" } } as const;
+    const reviewer = await mountRoom({ self: reviewerPerson });
+    await reviewer.room(undoable);
+    await type("/");
+    expect(menuLabels("commands")).toContain("Undo turn");
+    expect(menuLabels("commands")).not.toContain("Open pull request");
+    unmount();
+
+    const prompter = await mountRoom({ self: prompterPerson });
+    await prompter.room(undoable);
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Undo turn");
+  });
+
+  it("offers /compact only where it works", async () => {
+    await mountRoom({ welcome: { agentConfig: codexConfig() } });
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Compact conversation");
+    unmount();
+
+    await mountRoom({ welcome: { agentConfig: codexConfig({ capabilities: { ...codexConfig().capabilities, compaction: true } }) } });
+    await type("/");
+    expect(menuLabels("commands")).toContain("Compact conversation");
+    unmount();
+
+    await mountRoom({ self: prompterPerson });
+    await type("/");
+    expect(menuLabels("commands")).toContain("Compact conversation");
+  });
+});
+
+describe("mentions", () => {
+  it("searches after the debounce, ignores stale results and inserts the choice", async () => {
+    const searches: Array<{ query: string; resolve: (files: string[]) => void }> = [];
+    const m = await mountRoom({ actions: { searchFiles: (query) => new Promise<string[]>((resolve) => { searches.push({ query, resolve }); }) } });
+    await type("@");
+    await type("@src");
+    expect(postedOf(m, "fileSearch")).toHaveLength(1);
+    await settle(89);
+    expect(postedOf(m, "fileSearch")).toHaveLength(1);
+    await settle(1);
+    const requests = postedOf(m, "fileSearch");
+    expect(requests.map((request) => request.query)).toEqual(["", "src"]);
+    expect(requests[1]!.requestId as number).toBeGreaterThan(requests[0]!.requestId as number);
+
+    searches[0]!.resolve(["stale.ts"]);
+    await settle();
+    expect(byId("mentions").hidden).toBe(true);
+    searches[1]!.resolve(["src/a.ts", "src/lib/b.ts"]);
+    await settle();
+    expect(byId("mentions").hidden).toBe(false);
+    expect(menuLabels("mentions")).toEqual(["a.ts", "b.ts"]);
+    await key(byId("prompt"), "ArrowDown");
+    expect($$(".mention-option", byId("mentions")).map((option) => option.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+    await mousedown($$(".mention-option", byId("mentions"))[0]!);
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe("@src/a.ts ");
+    expect(byId("mentions").hidden).toBe(true);
+  });
+
+  it("appends a file added from the explorer", async () => {
+    const m = await mountRoom();
+    await type("Explain");
+    byId("prompt").blur();
+    await settle();
+    m.view.insertMention("src/x.ts");
+    await settle();
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe("Explain @src/x.ts ");
+    expect(document.activeElement).toBe(byId("prompt"));
+  });
+
+  it("ignores a mention while not connected", async () => {
+    await mount();
+    await deliver({ type: "insertMention", file: "src/x.ts" });
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe("");
+  });
+});
+
+describe("usage and context", () => {
+  it("shows the usage chip and opens the usage panel", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    expect(byId("usageChip").hidden).toBe(true);
+    await m.room(roomUsage([{ name: "Ada", prompts: 2, tokens: 1500, costUsd: 0.25 }, { name: "Grace", prompts: 1, tokens: 500 }]));
+    const chip = byId("usageChip");
+    expect(chip.hidden).toBe(false);
+    expect(text(byId("usageText"))).toBe("≈$0.25");
+    await click(chip);
+    const panel = byId("usagePanel");
+    expect(panel.hidden).toBe(false);
+    expect($$(".usage-row:not(.total) .usage-name", panel).map(text)).toEqual(["Ada (you)", "Grace"]);
+    expect(text($(".usage-row.total .usage-value", panel))).toBe("3 prompts · 2k tokens · ≈$0.25");
+    await click(buttonByText("Set a limit", panel));
+    expect(m.actions.setPromptLimit).toHaveBeenCalledTimes(1);
+    expect(panel.hidden).toBe(true);
+    await click(chip);
+    await key(document, "Escape");
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("shows the context chip from half full", async () => {
+    const m = await mountRoom();
+    await m.room(contextUsage(80_000, 200_000));
+    expect(byId("contextChip").hidden).toBe(true);
+    await m.room(contextUsage(150_000, 200_000));
+    const chip = byId("contextChip");
+    expect(chip.hidden).toBe(false);
+    expect(text(chip)).toBe("25%");
+    expect(chip.classList.contains("warn")).toBe(false);
+    expect(chip.title.startsWith("25% of Claude’s context left: ")).toBe(true);
+    expect(chip.title.endsWith(". Type /compact to summarize the conversation and free space.")).toBe(true);
+  });
+
+  // webview-derived-flags changed this text on purpose ("2k" became "1.5k", as the CLI shows it):
+  // the extension now formats it with protocol formatTokens. It is the only test that pins the token wording.
+  it("context token text (changes with webview-derived-flags)", async () => {
+    const m = await mountRoom();
+    await m.room(contextUsage(1_500, 2_000));
+    expect(byId("contextChip").title).toContain("1.5k of 2k tokens (75%) used");
+    await type("/usage");
+    await key(byId("prompt"), "Enter");
+    const context = $$(".usage-row.total", byId("usagePanel")).find((row) => text($(".usage-name", row)) === "Context")!;
+    expect(text($(".usage-value", context))).toBe("1.5k of 2k tokens (75%)");
+  });
+});

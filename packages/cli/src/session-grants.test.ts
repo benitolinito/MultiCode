@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from "vitest";
+import { approvalView, type AgentEvent, type ApprovalDecision, type ResolveDecisionOptions } from "@multicode/protocol";
+import { SessionGrants, runsRepositoryCode, sessionGrantSubject } from "./session-grants.js";
+
+type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
+const codex = (requestId: number, command: string, cwd = "/w", extra: Record<string, unknown> = {}): Requested => ({
+  type: "approval.requested", requestId, approvalKind: "item/commandExecution/requestApproval",
+  details: { command, cwd, kind: "command", ...extra }, request: { kind: "command", title: "Allow Codex to run a command?", command, cwd },
+});
+const claudeBash = (requestId: number, command: string, input: Record<string, unknown> = {}): Requested => ({
+  type: "approval.requested", requestId: String(requestId), approvalKind: "claude.tool.Bash",
+  details: { toolName: "Bash", input: { command, ...input } }, request: { kind: "command", title: "Allow Claude to use Bash?", toolName: "Bash", command },
+});
+
+/** A fake adapter whose resolveApproval pushes approval.resolved, as both adapters do. */
+function harness() {
+  const resolved: AgentEvent[] = [], announced: string[] = [], warnings: string[] = [];
+  const open = new Set<string>();
+  const calls: Array<{ requestId: string | number; decision: ApprovalDecision; options: ResolveDecisionOptions }> = [];
+  const grants = new SessionGrants({
+    resolveApproval: async (requestId, decision, options) => {
+      calls.push({ requestId, decision, options });
+      if (!open.delete(String(requestId))) throw new Error(`Approval request ${requestId} is no longer pending`);
+      resolved.push({ type: "approval.resolved", requestId, decision, ...(options.actorName ? { actorName: options.actorName } : {}) });
+    },
+    announce: (text) => announced.push(text),
+    warn: (text) => warnings.push(text),
+  });
+  /** The adapter asks; returns what the room would publish. */
+  const ask = (event: Requested) => { open.add(String(event.requestId)); return grants.agentEvent(event); };
+  /** The adapter's resolved events, as the host's pump passes them on. */
+  const drain = () => resolved.splice(0).map((event) => grants.agentEvent(event));
+  return { grants, ask, drain, calls, announced, warnings };
+}
+
+describe("runsRepositoryCode", () => {
+  it.each([
+    "npm test", "npm run build", "yarn", "pnpm -r test", "npx vitest", "make", "make -C sub all", "pytest -q", "python -m pytest", "cargo test", "cargo run",
+    "go test ./...", "go run .", "gradle build", "./gradlew test", "mvn package", "./configure", "bin/rails test", "node scripts/x.js", "bash build.sh",
+    "sh -c 'echo hi'", "cat x | xargs rm", "ls && npm test", "FOO=1 npm test", "env FOO=1 npm test", "timeout 5 npm test", "sudo make install",
+    "echo $(whoami)", "echo `id`", "git commit -m x", "git -c core.pager=x log", "find . -exec rm {} ;", "./script", "/usr/bin/env ls", "$TOOL run",
+    "cd sub; ./run", "diff <(ls a) <(ls b)", "awk -f prog.awk x", "gen.py --all",
+    // Global options that take a value, and wrappers whose arguments hide the command.
+    "git -C sub commit -m x", "git --git-dir .git push", "git bisect run ls", "go -C sub test ./...", "sudo -u bob npm test", "timeout -s KILL 5 make", "nice -n 5 ./run",
+    "npx vite build", "vite build", "docker compose up", "eslint .",
+  ])("refuses %s", (command) => expect(runsRepositoryCode(command)).toBe(true));
+
+  it.each(["ls -la", "git status", "git log --oneline -5", "git diff HEAD~1", "cat README.md", "grep -rn foo src", "rg TODO", "wc -l src/a.ts", "cat tools/gen.py", "go version", "echo hi > out.txt", "mkdir -p dist"])(
+    "allows %s", (command) => expect(runsRepositoryCode(command)).toBe(false));
+});
+
+describe("sessionGrantSubject", () => {
+  it("covers a plain Claude Bash or Codex command, by its exact text and directory", () => {
+    expect(sessionGrantSubject(codex(1, "ls -la"))).toEqual({ command: "ls -la", cwd: "/w" });
+    expect(sessionGrantSubject(claudeBash(1, "git status"))).toEqual({ command: "git status" });
+  });
+
+  it("is never offered for anything that widens access, is flagged, isn't a command, or runs repository code", () => {
+    const never: Requested[] = [
+      codex(1, "ls", "/w", { kind: "writeStdin" }),
+      codex(1, "ls", "/w", { additionalPermissions: { fileSystem: { write: ["/"] } } }),
+      { ...codex(1, "curl x", "/w", { networkApprovalContext: { host: "x" } }), request: { kind: "network", title: "Reach x?", command: "curl x" } },
+      codex(1, "cat .env", "/w", { policy: { rule: "sensitive-read", sessionGrantable: false } }),
+      codex(1, "npm test"),
+      (({ request: _request, ...event }) => event)(codex(1, "ls")),
+      { type: "approval.requested", requestId: 1, approvalKind: "item/fileChange/requestApproval", details: {}, request: { kind: "file-change", title: "Change files?", files: [] } },
+      { type: "approval.requested", requestId: 1, approvalKind: "item/permissions/requestApproval", details: {}, request: { kind: "permissions", title: "More access?", permissions: ["Write: /"] } },
+      { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "x" } }, request: { kind: "plan", title: "Plan", plan: "x" } },
+      { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Write", details: { toolName: "Write" }, request: { kind: "file-change", title: "Write", files: [] } },
+    ];
+    for (const event of never) expect(sessionGrantSubject(event), JSON.stringify(event)).toBeUndefined();
+  });
+});
+
+describe("SessionGrants", () => {
+  it("offers the grant after a plain Allow, so old clients still label the plain accept", () => {
+    const { ask } = harness();
+    const offered = ask(codex(1, "ls")) as Requested;
+    expect(offered.request?.options).toEqual([
+      { id: "accept", decision: "accept", label: "Allow" },
+      { id: "accept-session", decision: "accept", label: "Allow for this session", description: "This exact command in /w, until the session ends or the host revokes it" },
+    ]);
+    expect(approvalView(offered).sessionOption?.label).toBe("Allow for this session");
+    expect(approvalView(offered).options?.find((option) => option.decision === "accept")?.label).toBe("Allow");
+    expect(ask(codex(2, "npm test"))).toEqual(codex(2, "npm test"));
+  });
+
+  it("grants on a scoped accept, then answers the identical request itself without publishing it", async () => {
+    const { grants, ask, drain, calls, announced } = harness();
+    ask(codex(1, "ls -la"));
+    await grants.resolve(1, "accept", "Ana", "session");
+    expect(calls).toEqual([{ requestId: 1, decision: "accept", options: { actorName: "Ana" } }]);
+    expect(drain()).toEqual([{ type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" }]);
+    expect(announced).toEqual([expect.stringMatching(/^Ana allowed `ls -la` in \/w for this session/)]);
+    expect(grants.list()).toEqual([{ command: "ls -la", cwd: "/w", actorName: "Ana" }]);
+
+    expect(ask(codex(2, "ls -la"))).toBeUndefined();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ requestId: 2, decision: "accept", options: { actorName: "Ana" } });
+    expect(drain()).toEqual([{ type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" }]);
+  });
+
+  it("matches exactly: other arguments or another directory ask again", async () => {
+    const { grants, ask } = harness();
+    ask(codex(1, "ls"));
+    await grants.resolve(1, "accept", "Ana", "session");
+    expect(ask(codex(2, "ls -la"))).toMatchObject({ requestId: 2 });
+    expect(ask(codex(3, "ls", "/other"))).toMatchObject({ requestId: 3 });
+    expect(ask(codex(4, "ls "))).toBeUndefined(); // the same command as every client shows it
+  });
+
+  it("refuses a scope on a request that didn't offer one, or on anything but an accept", async () => {
+    const { grants, ask, calls } = harness();
+    ask(codex(1, "npm test"));
+    await expect(grants.resolve(1, "accept", "Ana", "session")).rejects.toThrow("can't be allowed for the session");
+    ask(codex(2, "ls"));
+    await expect(grants.resolve(2, "decline", "Ana", "session")).rejects.toThrow("Only an accept");
+    expect(calls).toEqual([]);
+    await grants.resolve(2, "decline", "Ana");
+    expect(calls).toEqual([{ requestId: 2, decision: "decline", options: { actorName: "Ana" } }]);
+  });
+
+  it("grants nothing when the agent no longer takes the accept", async () => {
+    const { grants, ask, drain } = harness();
+    ask(codex(1, "ls"));
+    drain();
+    grants.agentEvent({ type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true });
+    await expect(grants.resolve(1, "accept", "Ana", "session")).rejects.toThrow("can't be allowed");
+    const again = harness();
+    again.ask(codex(1, "ls"));
+    await again.grants.resolve(1, "accept", "Ana"); // a plain accept closes it at the adapter
+    again.ask(codex(2, "ls"));
+    await again.grants.resolve(2, "accept", "Ben", "session");
+    expect(again.grants.list()).toHaveLength(1);
+  });
+
+  it("revokes every grant, announced, on revokeAll and when the agent restarts", async () => {
+    const { grants, ask, announced } = harness();
+    ask(codex(1, "ls"));
+    await grants.resolve(1, "accept", "Ana", "session");
+    expect(grants.revokeAll("the host revoked them")).toBe(1);
+    expect(announced.at(-1)).toBe("Session grants revoked (the host revoked them): 1 command asks for approval again.");
+    expect(ask(codex(2, "ls"))).toMatchObject({ requestId: 2 });
+    expect(grants.revokeAll("again")).toBe(0);
+    expect(announced).toHaveLength(2);
+
+    await grants.resolve(2, "accept", "Ana", "session");
+    grants.agentEvent({ type: "agent.exited", exitCode: 1, signal: null });
+    expect(grants.list()).toEqual([]);
+    expect(announced.at(-1)).toMatch(/agent restarted/);
+  });
+
+  it("revokes every grant when the agent's mode changes, not when the same mode is republished", async () => {
+    const { grants, ask, announced } = harness();
+    grants.modeChanged("ask");
+    ask(codex(1, "ls"));
+    await grants.resolve(1, "accept", "Ana", "session");
+    grants.modeChanged("ask");
+    expect(grants.list()).toHaveLength(1);
+    grants.modeChanged("auto-edit");
+    expect(grants.list()).toEqual([]);
+    expect(announced.at(-1)).toBe("Session grants revoked (the agent's mode changed to auto-edit): 1 command asks for approval again.");
+  });
+
+  it("keeps a grant made inside Claude's sandbox from covering the same command outside it", async () => {
+    const { grants, ask } = harness();
+    ask(claudeBash(1, "ls"));
+    await grants.resolve("1", "accept", "Ana", "session");
+    expect(ask(claudeBash(2, "ls"))).toBeUndefined();
+    expect(ask(claudeBash(3, "ls", { dangerouslyDisableSandbox: true }))).toMatchObject({ requestId: "3" });
+    expect(grants.list()).toEqual([{ command: "ls", actorName: "Ana" }]);
+  });
+
+  it("closes offers when the turn ends", async () => {
+    const { grants, ask } = harness();
+    ask(codex(1, "ls"));
+    grants.agentEvent({ type: "turn.completed", threadId: "t", turnId: "1" });
+    await expect(grants.resolve(1, "accept", "Ana", "session")).rejects.toThrow("can't be allowed");
+  });
+});

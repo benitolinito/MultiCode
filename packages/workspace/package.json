@@ -1,12 +1,12 @@
 {
   "name": "@multicode/workspace",
   "version": "0.1.0",
+  "private": true,
   "license": "MIT",
-  "files": ["dist", "!dist/**/*.test.*", "!dist/**/*.tsbuildinfo"],
-  "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "type": "module",
-  "scripts": { "prepack": "tsc -b" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@multicode/protocol": "0.1.0",
+    "@multicode/session-core": "0.1.0",
     "chokidar": "^4.0.3"
   }
 }

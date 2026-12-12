@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WorkspaceSnapshotter } from "@multicode/workspace";
 import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
@@ -101,15 +102,39 @@ describe("TurnHistory", () => {
     expect(await read(root, "t2.txt")).toBeUndefined();
     // Undoing again walks back to the turn before.
     expect(turns.undoTarget()).toEqual({ turnId: "t1", author: "Ada" });
-    expect(withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toEqual({ action: "undo-turn", turnId: "t1" });
+    expect(withLastTurn({ action: "undo-turn" }, turns.undoTarget()?.turnId)).toEqual({ action: "undo-turn", turnId: "t1" });
     await turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben");
     expect(await read(root, "t1.txt")).toBeUndefined();
     expect(turns.undoTarget()).toBeUndefined();
-    expect(() => withLastTurn({ action: "undo-turn" }, turns.lastTurnId)).toThrow(/no turn left/);
+    expect(() => withLastTurn({ action: "undo-turn" }, turns.undoTarget()?.turnId)).toThrow(/no turn left/);
 
     await turns.beforePrompt("Ada");
     turns.turnStarted("t4");
     await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben")).rejects.toThrow(/current turn/);
+  });
+
+  it("undoes correctly with the host's snapshotter while a checkpoint capture overlaps", async () => {
+    const root = await repository();
+    const session = await mkdtemp(path.join(tmpdir(), "multicode-actions-session-"));
+    repositories.push(session);
+    const snapshotter = await WorkspaceSnapshotter.open({ root, indexPath: path.join(session, "snapshot.index") });
+    let tail: Promise<unknown> = Promise.resolve();
+    const lock = <T>(operation: () => Promise<T>): Promise<T> => { const result = tail.then(operation); tail = result.catch(() => undefined); return result; };
+    // What publishCheckpoint does: capture under the workspace lock.
+    const publish = () => lock(() => snapshotter.capture());
+    const turns = new TurnHistory(root, lock, undefined, async () => (await snapshotter.capture()).tree);
+    await writeFile(path.join(root, "a.txt"), "before the turn\n");
+    await Promise.all([turns.beforePrompt("Ada"), publish(), publish()]);
+    turns.turnStarted("t1");
+    await writeFile(path.join(root, "a.txt"), "agent edit\n");
+    await writeFile(path.join(root, "new.txt"), "agent file\n");
+    await Promise.all([publish(), turns.turnCompleted("t1"), publish()]);
+
+    const [event] = await Promise.all([turns.apply({ action: "undo-turn", turnId: "t1" }, "Ben"), publish()]);
+    expect(event.paths.sort()).toEqual(["a.txt", "new.txt"]);
+    expect(event.skipped).toEqual([]);
+    expect(await read(root, "a.txt")).toBe("before the turn\n");
+    expect(await read(root, "new.txt")).toBeUndefined();
   });
 
   it("reverts and accepts single files", async () => {
@@ -129,6 +154,11 @@ describe("TurnHistory", () => {
     expect(await staged(root)).toEqual(["b.txt"]);
     await expect(turns.apply({ action: "revert-file", path: "../outside.txt" }, "Ben")).rejects.toThrow();
     await expect(turns.apply({ action: "accept-file", path: ".env" }, "Ben")).rejects.toThrow(/sensitive/);
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-actions-outside-"));
+    repositories.push(outside);
+    await symlink(outside, path.join(root, "out"));
+    await writeFile(path.join(outside, "x.txt"), "x\n");
+    await expect(turns.apply({ action: "accept-file", path: "out/x.txt" }, "Ben")).rejects.toThrow(/escapes/);
   });
 });
 
@@ -143,6 +173,29 @@ describe("expandFileMentions", () => {
     expect(expanded).not.toContain("SECRET");
     expect(expanded).not.toContain("example.com\">");
     expect(await expandFileMentions(root, "no mentions here")).toBe("no mentions here");
+  });
+
+  it("does not follow links out of the workspace or into git data and sensitive files", async () => {
+    const root = await repository();
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-actions-outside-"));
+    repositories.push(outside);
+    await writeFile(path.join(outside, "room-state.json"), "REVIEWER_SECRET\n");
+    await writeFile(path.join(root, ".env"), "SECRET=1\n");
+    await symlink(path.join(outside, "room-state.json"), path.join(root, "link"));
+    await symlink(".env", path.join(root, "notes.txt"));
+    await symlink(".git/config", path.join(root, "config-link"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const expanded = await expandFileMentions(root, "Read @link, @.git/config, @config-link, @notes.txt and @a.txt");
+      expect(expanded).toContain('<file path="a.txt">\na1\n</file>');
+      expect(expanded).not.toMatch(/REVIEWER_SECRET|SECRET=1|repositoryformatversion/);
+      expect(expanded).not.toMatch(/<file path="(link|\.git\/config|config-link|notes\.txt)"/);
+      // .git/config is refused as a repository path before the policy is asked; the links are reported to the host.
+      const notes = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("Not attaching"));
+      expect(notes.map((line) => /@(\S+):/.exec(line)?.[1]).sort()).toEqual(["config-link", "link", "notes.txt"]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("attaches only the mentioned lines for @file#L10-20, as Claude Code does", async () => {

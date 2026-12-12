@@ -1,0 +1,75 @@
+{
+  "trees": {
+    "TREE_1": {
+      "README.md": "# e2e\n"
+    },
+    "TREE_2": {
+      "README.md": "# e2e\n",
+      "notes.txt": "Bob's notes\n"
+    }
+  },
+  "commits": [
+    {
+      "id": "BASE_COMMIT",
+      "tree": "TREE_1",
+      "parents": [],
+      "message": "Initial commit\n"
+    },
+    {
+      "id": "COMMIT_5",
+      "tree": "TREE_1",
+      "parents": [
+        "BASE_COMMIT"
+      ],
+      "message": "MultiCode checkpoint 1\n"
+    },
+    {
+      "id": "COMMIT_4",
+      "tree": "TREE_2",
+      "parents": [
+        "COMMIT_5"
+      ],
+      "message": "MultiCode checkpoint 2\n"
+    },
+    {
+      "id": "COMMIT_1",
+      "tree": "TREE_1",
+      "parents": [
+        "COMMIT_4"
+      ],
+      "message": "MultiCode checkpoint 3\n"
+    },
+    {
+      "id": "COMMIT_2",
+      "tree": "TREE_1",
+      "parents": [
+        "BASE_COMMIT"
+      ],
+      "message": "MultiCode checkpoint 1\n"
+    },
+    {
+      "id": "COMMIT_6",
+      "tree": "TREE_1",
+      "parents": [],
+      "message": "MultiCode mirror base\n"
+    },
+    {
+      "id": "COMMIT_3",
+      "tree": "TREE_1",
+      "parents": [
+        "COMMIT_6"
+      ],
+      "message": "MultiCode mirror\n"
+    }
+  ],
+  "refs": {
+    "refs/heads/main": "BASE_COMMIT",
+    "refs/multicode/checkpoints/{{SESSION_ID}}": "COMMIT_1",
+    "refs/multicode/mirrors/{{SESSION_ID}}": "COMMIT_3"
+  },
+  "head": "refs/heads/main",
+  "worktree": {
+    "README.md": "# e2e\n",
+    "draft.txt": "Alice's draft\n"
+  }
+}

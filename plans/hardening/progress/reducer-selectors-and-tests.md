@@ -1,0 +1,18 @@
+# reducer-selectors-and-tests progress
+- [x] 1. survey (ui.tsx is now tui/; alert built in tui/session-process.ts; ownUsage used in tui/composer.tsx)
+- [x] 2. selectors.ts (exported from index.ts) (self, can, selfUsage, participantGroups, promptAllowance, alertContext, canCompact, contextView)
+- [x] 3. CLI: session-model can/self/ownUsage removed; tui session-process alertContext, app can(room), composer promptAllowance/contextView/canCompact (session-model tests still to update)
+- [x] 4. VS Code chat-model uses selectors (alertFor, usageBadge, snapshot participants/can/context)
+- [x] 5. selectors.test.ts + fixtures/conversation.json + golden + wire-capture tests in reduce.test.ts (snapshot written on first run)
+- [x] 6. build-locked OK; focused vitest green (reducer, cli session-model*, ui, tui, join, vscode chat-model*, browser bundle, alerts); oxlint clean; non-test lines: tracked +34/-97, new selectors.ts +54 => net -9 (fixtures/ and __snapshots__ excluded by the gate)
+needs-followup: (none)
+Notes: can(view,'host') now true for a participant holding the host capability (spec); CLI status line shows the prompt count only when the limit applies (reviewers exempt); CLI /compact needs prompter (canCompact), as VS Code already did.
+DONE.
+
+## Review (wave 22, independent reviewer)
+- Spec items checked against room-reducer.md#selectors-and-test-consolidation: self, can, selfUsage, participantGroups, promptAllowance (warn at max(1, floor(limit/5))), alertContext, canCompact and contextView (clamped, safe at window 0) are all in selectors.ts and exported from room-reducer/index.ts. The CLI's can/self/ownUsage are gone from session-model.ts, with no callers left. The TUI builds its alert context with alertContext(state.room). VS Code's alertFor, usageBadge, participants, canApprove, canManageQueue, canCompact and context now use the selectors, and the private self(), the hand-written participant merge and the context math are deleted.
+- Correctness: VS Code's `mode === "host"` maps to `localRole === "host"`, because the constructor sets localRole from mode and the welcome does not demote a host. can(view, 'host') is now true for a participant that carries the host capability, but room-host strips 'host' from every remote participant (room-host.ts:357, :497), so a joined CLI is never offered host commands. Hiding the prompt count from reviewers and gating /compact on prompter both match the host's rules (reviewers are exempt from /limit) and VS Code's existing behaviour.
+- Tests: selectors.test.ts is meaningful, and its alertContext cases are checked against both clients' old construction. The golden fixture covers welcome+history, a queue, an approval, an interrupt, an undo and an agent exit, and it snapshots facts, view and selectors. The 0.4.18 N-1 wire captures (tracked under compat-fixtures/wire) are folded for Bob, Grace and Carol. No client tests were deleted, and session-model.test.ts only switched to the shared can/selfUsage.
+- Rule (c): git diff --numstat HEAD on the owned non-test files gives +34/-97, plus the new selectors.ts at 54 lines, so a net of -9. Rule (a): selectors.ts is imported by the CLI (session-model, tui/app, tui/composer, tui/session-process) and by VS Code chat-model. Rule (b): no client copies are left; a grep for the context math, the warn threshold and capability checks finds only host-side enforcement.
+- Verified: build-locked.sh OK. vitest passes for room-reducer, cli session-model*, tui, ui, vscode chat-model*, alerts and protocol-browser-bundle (332 passed, 4 skipped; the skips are not in the new selector or golden tests, and this diff adds no .skip). oxlint is clean on the owned files.
+- No changes were needed. No wire change and nothing persisted.

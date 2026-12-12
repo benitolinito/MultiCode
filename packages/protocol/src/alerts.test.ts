@@ -30,9 +30,14 @@ describe("room alerts", () => {
   });
 
   it("alerts reviewers about approvals and the author about their prompt", () => {
-    const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { input: { command: "npm test" } } } };
+    const approval = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } };
     expect(roomAlert(approval, context())).toBeUndefined();
     expect(roomAlert(approval, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
+    expect(roomAlert({ ...approval, event: { ...approval.event, truncated: true, omittedBytes: 900_000 } }, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test (too large to show in full)" });
+    expect(roomAlert({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "claude.tool", details: { toolName: "Write" }, truncated: true } }, context({ canReview: true }))).toEqual({ kind: "approval", text: "The agent is waiting for an approval (too large to show in full)" });
+    // Codex's legacy array command reads the same as everywhere else (approvalView).
+    const arrayCommand = { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId: 2, approvalKind: "execCommandApproval", details: { command: ["npm", "test"] } } };
+    expect(roomAlert(arrayCommand, context({ canReview: true }))).toEqual({ kind: "approval", text: "Approval needed to run: npm test" });
 
     expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it") }, context(), now)).toMatchObject({ kind: "prompt-started" });
     expect(roomAlert({ type: "prompt.started", prompt: prompt("me", "Fix it", "2026-12-07T12:00:59.000Z") }, context(), now)).toBeUndefined();
@@ -62,6 +67,16 @@ describe("usage", () => {
     expect(describeUsage({ prompts: 3, tokens: 120_400, costUsd: 0.31 }, 10)).toBe("3/10 prompts · 120k tokens · ≈$0.31");
     expect(usageTotals([{ name: "A", prompts: 1, tokens: 10 }, { name: "B", prompts: 2, tokens: 5, costUsd: 0.5 }])).toEqual({ prompts: 3, tokens: 15, costUsd: 0.5 });
     expect(usageTotals([{ name: "A", prompts: 1, tokens: 10 }])).toEqual({ prompts: 1, tokens: 10 });
+  });
+
+  it("formats tokens at the unit boundaries", () => {
+    expect(formatTokens(999.4)).toBe("999");
+    expect(formatTokens(999.6)).toBe("1k");
+    expect(formatTokens(1_500)).toBe("1.5k");
+    expect(formatTokens(9_960)).toBe("10k");
+    expect(formatTokens(999_499)).toBe("999k");
+    expect(formatTokens(999_999)).toBe("1M");
+    expect(formatTokens(12_500_000)).toBe("12.5M");
   });
 
   it("parses prompt limits", () => {

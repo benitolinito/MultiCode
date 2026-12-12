@@ -1,11 +1,9 @@
-import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
-import { promisify } from "node:util";
 import { isSensitiveWorkspacePath, publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
 import {
+  gitRaw,
   inspectManagedRoomWorktree,
   inspectRepository,
   prepareDirectHostedWorkspace,
@@ -15,11 +13,7 @@ import { type AgentLaunchOptions } from "./agent.js";
 import { err, out } from "./output.js";
 import { decodeUiInput, emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 
-export const execFileAsync = promisify(execFile);
 export const defaultRelayUrl = process.env.MULTICODE_RELAY_URL ?? publicRelayUrl;
-export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode";
-export const inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-export function localInviteCode(): string { const bytes = randomBytes(10); const value = [...bytes].map((byte) => inviteAlphabet[byte % inviteAlphabet.length]).join(""); return `${value.slice(0, 5)}-${value.slice(5)}`; }
 
 export async function prepareRoom(dryRun = false, includeSensitive = false): Promise<{
   roomId: string;
@@ -31,7 +25,7 @@ export async function prepareRoom(dryRun = false, includeSensitive = false): Pro
   if (managedWorktree) {
     throw new Error(`Refusing to host from a MultiCode ${managedWorktree.role} worktree. Open the original repository at ${managedWorktree.repositoryRoot}`);
   }
-  const tracked = (await execFileAsync("git", ["-C", repository.root, "ls-files", "-z"], { encoding: "utf8" })).stdout.split("\0").filter(Boolean);
+  const tracked = (await gitRaw(repository.root, ["ls-files", "-z"])).split("\0").filter(Boolean);
   const sensitive = tracked.filter(isSensitiveWorkspacePath);
   if (sensitive.length && !includeSensitive) throw new Error(`Tracked sensitive files require explicit confirmation: ${sensitive.slice(0, 5).join(", ")}. Re-run with --include-sensitive only if every participant may receive them.`);
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));

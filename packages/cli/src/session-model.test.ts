@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
-import { applyLogLine, applyUiEvent, availableCommands, can, filesFromPatch, initialSession, latestThinking, ownUsage, shellCommand, type SessionState } from "./session-model.js";
+import { agentPolicySummary } from "@multicode/agent-adapters";
+import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
+import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
+import { applyLogLine, applyUiEvent, availableCommands, initialSession, latestThinking, liveThinking, policyNotice, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
 const room = (state: SessionState, message: RoomServerMessage, now = 0) => applyUiEvent(state, { kind: "room", message }, now);
 const agent = (state: SessionState, event: AgentEvent, now = 0) => room(state, { type: "agent.event", event }, now);
 const base = { threadId: "t", turnId: "turn" };
+/** The open approvals as the TUI shows them: the shared approval views. */
+const approvals = (state: SessionState) => state.room.approvals.map((approval) => approval.view);
 
 function hosting(): SessionState {
   return applyUiEvent(initialSession({ title: "Hosting with Codex" }), { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ" });
@@ -17,8 +21,8 @@ describe("session model", () => {
     const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
     let state = room(initialSession(), welcome, 100_000);
     state = room(state, { type: "room.history", epoch: "epoch-1", done: true, entries: [{ seq: 1, at: 1_000, message: { type: "prompt.started", prompt: prompt("Fix the tests") } }] }, 100_000);
-    expect(state.activePrompt).toBeNull();
-    expect(state.turnStartedAt).toBeUndefined();
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.activePromptStartedAt).toBeUndefined();
   });
 
   it("prints a late joiner's history once, timed as it happened", () => {
@@ -35,16 +39,40 @@ describe("session model", () => {
     expect(state.transcript).toEqual(expect.arrayContaining([expect.objectContaining({ text: "Earlier conversation not shown" }), expect.objectContaining({ name: "Shell", durationMs: 1_500 })]));
   });
 
+  it("shows the running prompt once after a truncated first replay, and not again on reconnect", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: prompt("Fix the tests"), queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
+    const turnOnly: RoomServerMessage = { type: "room.history", epoch: "epoch-1", done: true, truncated: true, entries: [{ seq: 9, at: 1_000, message: { type: "agent.event", event: { type: "turn.started", ...base } } }] };
+    let state = room(room(initialSession(), welcome, 100_000), turnOnly, 100_000);
+    const prompts = () => state.transcript.filter((item) => item.kind === "prompt").map((item) => item.kind === "prompt" && item.text);
+    expect(prompts()).toEqual(["Fix the tests"]);
+    expect(state.room.activePrompt?.promptId).toBe("Fix the tests");
+    expect(state.room.activePromptStartedAt).toBe(100_000);
+    // The reconnect's history picks up after what this client saw, so it lacks the prompt's start.
+    state = room(room(state, welcome, 200_000), { type: "room.history", epoch: "epoch-1", done: true, entries: [] }, 200_000);
+    expect(prompts()).toEqual(["Fix the tests"]);
+    expect(state.room.activePromptStartedAt).toBe(100_000);
+    expect(state.transcript.filter((item) => item.kind === "log" && item.text.startsWith("Joined room"))).toHaveLength(2);
+  });
+
+  it("strips terminal escape sequences from what other participants send", () => {
+    let state = hosting();
+    state = room(state, { type: "prompt.queued", position: 1, prompt: prompt("queued\u001B]52;c;aGk=\u0007 text", "p", "Eve\u001B[2J") });
+    state = room(state, { type: "prompt.started", prompt: prompt("run\u001B]0;owned\u0007 this\u009b2J", "p", "Eve") });
+    expect(state.room.queue[0]?.text).toBe("queued text");
+    expect(state.room.queue[0]?.participantName).toBe("Eve");
+    expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "run this" }));
+  });
+
   it("keeps the latest context measurement and offers /compact where the agent runs it", () => {
     let state = hosting();
     state = agent(state, { type: "context.usage", threadId: "t", usedTokens: 150_000, windowTokens: 200_000 });
-    expect(state.context).toEqual({ usedTokens: 150_000, windowTokens: 200_000 });
+    expect(state.room.context).toEqual({ usedTokens: 150_000, windowTokens: 200_000 });
     const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
-    expect(availableCommands({ ...state, agent: claude }).map((command) => command.name)).toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: claude } }).map((command) => command.name)).toContain("/compact");
     const codex: AgentConfig = { ...claude, provider: "codex", displayName: "Codex" };
     // A Codex room hosted by an older CLI can't compact; one that says so can.
-    expect(availableCommands({ ...state, agent: codex }).map((command) => command.name)).not.toContain("/compact");
-    expect(availableCommands({ ...state, agent: { ...codex, capabilities: { ...codex.capabilities, compaction: true } } }).map((command) => command.name)).toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: codex } }).map((command) => command.name)).not.toContain("/compact");
+    expect(availableCommands({ room: { ...state.room, agentConfig: { ...codex, capabilities: { ...codex.capabilities, compaction: true } } } }).map((command) => command.name)).toContain("/compact");
   });
 
   it("shows the agent's checklist while it works and keeps it in the transcript when the turn ends", () => {
@@ -52,24 +80,48 @@ describe("session model", () => {
     state = agent(state, { type: "turn.started", ...base });
     state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "in_progress" }, { text: "Test", status: "pending" }] });
     state = agent(state, { type: "plan.updated", ...base, items: [{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }] });
-    expect(state.plan).toEqual([{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }]);
+    expect(livePlan(state.room)).toEqual([{ text: "Fix", status: "completed" }, { text: "Test", status: "in_progress" }]);
     state = agent(state, { type: "turn.completed", ...base });
-    expect(state.plan).toBeUndefined();
+    expect(livePlan(state.room)).toBeUndefined();
     expect(state.transcript.slice(-2)).toMatchObject([{ kind: "plan", items: [{ text: "Fix" }, { text: "Test" }] }, { kind: "turn" }]);
+  });
+
+  it("shows a transient agent status on the working line, clears it, and keeps a persistent one as a line", () => {
+    let state = hosting();
+    state = agent(state, { type: "turn.started", ...base });
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "Claude API 529 error", transient: true, until: 5_000 });
+    expect(state.status).toEqual({ kind: "retrying", text: "Claude API 529 error", until: 5_000 });
+    const lines = state.transcript.length;
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "", transient: true });
+    expect(state.status).toBeUndefined();
+    state = agent(state, { type: "agent.status", ...base, kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning" });
+    expect(state.status).toMatchObject({ tone: "warning" });
+    expect(state.transcript).toHaveLength(lines);
+    state = agent(state, { type: "agent.status", ...base, kind: "warning", text: "Plan near its limit", tone: "warning" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", tone: "warning", text: "Plan near its limit" });
+    expect(state.status).toBeDefined();
+    state = agent(state, { type: "turn.completed", ...base });
+    expect(state.status).toBeUndefined();
+    state = agent(state, { type: "agent.status", ...base, kind: "retrying", text: "Again", transient: true });
+    state = agent(state, { type: "agent.exited", exitCode: 1, signal: null });
+    expect(state.status).toBeUndefined();
+    // A future kind is shown like any other.
+    state = agent(state, { type: "agent.status", ...base, kind: "something-new", text: "New" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", tone: "muted", text: "New" });
   });
 
   it("turns a prompt, streamed reply, tool call, and turn end into transcript entries", () => {
     let state = hosting();
     state = room(state, { type: "prompt.queued", prompt: prompt("Fix the tests"), position: 1 });
     state = room(state, { type: "prompt.started", prompt: prompt("Fix the tests") }, 1_000);
-    expect(state.queue).toEqual([]);
+    expect(state.room.queue).toEqual([]);
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Looking " });
     state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "now." });
-    expect(state.streaming[0]?.text).toBe("Looking now.");
+    expect(state.room.streams[0]?.text).toBe("Looking now.");
     state = agent(state, { type: "agent.message.completed", ...base, itemId: "m1", text: "" });
     state = agent(state, { type: "command.started", ...base, itemId: "c1", command: "npm   test" }, 2_000);
     state = agent(state, { type: "command.output", ...base, itemId: "c1", text: "18 passed\n" });
-    expect(state.tools).toHaveLength(1);
+    expect(state.room.tools).toHaveLength(1);
     state = agent(state, { type: "command.exited", ...base, itemId: "c1", exitCode: 0 }, 3_500);
     state = agent(state, { type: "turn.completed", ...base, status: "completed" }, 6_000);
 
@@ -79,17 +131,139 @@ describe("session model", () => {
     expect(state.transcript[3]).toMatchObject({ text: "Looking now." });
     expect(state.transcript[4]).toMatchObject({ name: "Shell", detail: "npm test", status: "completed", output: "18 passed\n", durationMs: 1_500 });
     expect(state.transcript[5]).toMatchObject({ durationMs: 5_000 });
-    expect(state.activePrompt).toBeNull();
-    expect(state.tools).toEqual([]);
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.tools).toEqual([]);
+  });
+
+  it("stops working when the agent exits mid-turn", () => {
+    let state = hosting();
+    state = room(state, { type: "prompt.started", prompt: prompt("Fix the tests") }, 1_000);
+    state = agent(state, { type: "turn.started", ...base }, 1_000);
+    state = agent(state, { type: "agent.message.delta", ...base, itemId: "m1", text: "Halfway" });
+    state = agent(state, { type: "command.started", ...base, itemId: "c1", command: "npm test" }, 2_000);
+    state = agent(state, { type: "agent.exited", exitCode: 1, signal: null }, 3_000);
+    expect(state.room.activePrompt).toBeNull();
+    expect(state.room.activeTurns).toEqual([]);
+    expect(state.room.streams).toEqual([]);
+    expect(state.room.tools).toEqual([]);
+    // Output that arrives after the tool was settled is not kept.
+    expect(agent(state, { type: "command.output", ...base, itemId: "c1", text: "late" }).outputs).toEqual({});
+    expect(state.transcript.slice(-3)).toMatchObject([{ kind: "message", text: "Halfway" }, { kind: "tool", status: "interrupted", durationMs: 1_000 }, { kind: "log", level: "error", text: "The agent exited (exit 1)" }]);
   });
 
   it("tracks pending approvals and records how they were resolved", () => {
     let state = hosting();
     state = agent(state, { type: "approval.requested", requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm run build" }, reason: "Check the build" } });
-    expect(state.approvals[0]).toMatchObject({ requestId: 7, title: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false });
+    expect(approvals(state)[0]).toMatchObject({ requestId: 7, heading: "Run this command?", command: "npm run build", reason: "Check the build", isPlan: false, truncated: false });
+    state = agent(state, { type: "approval.requested", requestId: 8, approvalKind: "claude.tool", details: { toolName: "Write", title: "Write file" }, truncated: true, omittedBytes: 800_000 });
+    expect(approvals(state)[1]).toMatchObject({ requestId: 8, truncated: true, omittedBytes: 800_000 });
+    state = agent(state, { type: "approval.resolved", requestId: 8, decision: "decline" });
     state = agent(state, { type: "approval.resolved", requestId: 7, decision: "decline" });
-    expect(state.approvals).toEqual([]);
+    expect(state.room.approvals).toEqual([]);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
+  });
+
+  it("shows a session grant being made, and the requests it answers that the room never saw", () => {
+    let state = hosting();
+    state = agent(agent(state, { type: "approval.requested", requestId: 1, approvalKind: "x", details: { command: "ls -la" } }), { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "ls -la · for this session · Ana" });
+    state = agent(state, { type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "Ana's session grant allowed `ls -la`" });
+  });
+
+  it("names who decided an approval or answered a question, and nobody when an older host doesn't say", () => {
+    let state = hosting();
+    const ask = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });
+    state = agent(agent(state, ask(1)), { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "npm test · Ana" });
+    state = agent(agent(state, ask(2)), { type: "approval.resolved", requestId: 2, decision: "cancel", actorName: "Ben" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "stopped", text: "npm test · Ben" });
+    state = agent(agent(state, ask(3)), { type: "approval.resolved", requestId: 3, decision: "decline" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "denied", text: "npm test" });
+    const question = { id: "q", header: "Color", question: "Which?", options: [], multiSelect: false, allowFreeform: true };
+    state = agent(state, { type: "input.requested", requestId: "i1", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.answered", requestId: "i1", answers: { q: "Red" }, actorName: "Ana" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "answered", text: "Color: Red · Ana" });
+    state = agent(state, { type: "input.requested", requestId: "i2", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.cancelled", requestId: "i2", reason: "Skipped", actorName: "Ben" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped · Ben" });
+    state = agent(state, { type: "input.requested", requestId: "i3", toolUseId: "t", questions: [question] });
+    state = agent(state, { type: "input.answered", requestId: "i3", answers: { q: "Blue" } });
+    expect(state.transcript.at(-1)).toMatchObject({ text: "Color: Blue" });
+  });
+
+  it("keeps a typed request's files and button labels on the pending approval", () => {
+    const files = [{ path: "a.ts", change: "create" as const, content: "x" }];
+    const options = [{ id: "accept", decision: "accept" as const, label: "Approve plan" }];
+    const state = agent(hosting(), { type: "approval.requested", requestId: 1, approvalKind: "x", details: {}, request: { kind: "file-change", title: "Write a.ts?", files, options } });
+    expect(approvals(state)[0]).toMatchObject({ requestId: 1, heading: "Write a.ts?", isPlan: false, files, options });
+  });
+
+  it("reads approvals with the shared approvalView, shell-quoting an array command", () => {
+    const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
+      { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["bash", "-lc", "rm -rf x; ls"], cwd: " /repo " } },
+      { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } },
+      { type: "approval.requested", requestId: 3, approvalKind: "item/fileChange/requestApproval", details: { title: "Edit files", summary: "Edit files", description: "Needs write access" } },
+    ];
+    let state = hosting();
+    for (const event of events) state = agent(state, event);
+    expect(approvals(state)).toMatchObject([
+      { requestId: 1, heading: "Run this command?", command: "bash -lc 'rm -rf x; ls'", cwd: "/repo", isPlan: false },
+      { requestId: 2, heading: "Approve this plan?", plan: "1. Fix", isPlan: true },
+      { requestId: 3, heading: "Edit files", reason: "Needs write access", isPlan: false },
+    ]);
+    expect(approvals(state)).toEqual(events.map((event) => approvalView(event)));
+    // Nobody decided a withdrawn request: it expired. A person's stop still reads as stopped.
+    state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "Codex resolved it" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "expired", text: "bash -lc 'rm -rf x; ls' · Codex resolved it" });
+    state = agent(state, { type: "approval.resolved", requestId: 2, decision: "cancel" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "stopped", text: "Plan" });
+  });
+
+  describe("settles decisions nobody made as expired", () => {
+    const question: AgentEvent = { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] };
+    const requested = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });
+    const decisions = (state: SessionState) => state.transcript.filter((item) => item.kind === "decision");
+
+    it("on turn.completed, one expired line per open approval", () => {
+      let state = agent(hosting(), requested(1));
+      state = agent(state, { type: "turn.completed", ...base, status: "interrupted" });
+      expect(state.room.approvals).toEqual([]);
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Turn stopped" }]);
+    });
+
+    it("on agent.exited, clearing approvals and questions", () => {
+      let state = agent(agent(hosting(), requested(1)), question);
+      state = agent(state, { type: "agent.exited", exitCode: 1, signal: null });
+      expect(state.room.approvals).toEqual([]);
+      expect(state.room.questions).toEqual([]);
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "npm test · Agent exited" }, { outcome: "expired", text: "Color · Agent exited" }]);
+      expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "error" });
+    });
+
+    it("when the agent withdraws a question, but not when someone skips it", () => {
+      let state = agent(hosting(), question);
+      state = agent(state, { type: "input.cancelled", requestId: "q1", withdrawn: true });
+      expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "Color · Withdrawn" }]);
+      state = agent(agent(state, question), { type: "input.cancelled", requestId: "q1", reason: "Skipped by Ada" });
+      expect(decisions(state).at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped by Ada" });
+      expect(decisions(agent(state, { type: "turn.completed", ...base }))).toHaveLength(2);
+    });
+
+    it("and prints nothing more when a fixed host's cancel arrives after the turn ended", () => {
+      let state = agent(agent(hosting(), requested(1)), { type: "turn.completed", ...base });
+      const before = state.transcript.length;
+      state = agent(state, { type: "approval.resolved", requestId: 1, decision: "cancel", actorName: "Ada" });
+      state = agent(agent(state, question), { type: "agent.exited", exitCode: 0, signal: null });
+      state = agent(state, { type: "input.cancelled", requestId: "q1", withdrawn: true });
+      expect(state.transcript.slice(before).map((item) => item.kind === "decision" ? item.text : item.kind)).toEqual(["Color · Agent exited", "event"]);
+    });
+
+    it("lists the turn's settled output, then its expired lines, then its end (the reducer's fact order)", () => {
+      let state = agent(agent(hosting(), { type: "turn.started", ...base }), { type: "agent.message.delta", ...base, itemId: "m", text: "Halfway" });
+      state = agent(agent(state, requested(1)), { type: "turn.completed", ...base });
+      expect(state.transcript.slice(-3).map((item) => item.kind)).toEqual(["message", "decision", "turn"]);
+    });
   });
 
   it("follows the queue, participants, and roles for a joining participant", () => {
@@ -98,26 +272,54 @@ describe("session model", () => {
       type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, viewer], activePrompt: null,
       queue: [prompt("Later")], latestDiff: null, latestCheckpoint: null, collabHistory: [],
     });
-    expect(state.role).toBe("participant");
-    expect(state.roomCode).toBe("ABCDE-FGHJK");
-    expect(state.queue).toHaveLength(1);
-    expect(can(state, "prompter")).toBe(false);
+    expect(state.room.localRole).toBe("participant");
+    expect(state.room.roomCode).toBe("ABCDE-FGHJK");
+    expect(state.room.queue).toHaveLength(1);
+    expect(can(state.room, "prompter")).toBe(false);
     state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
-    expect(can(state, "prompter")).toBe(true);
-    expect(can(state, "reviewer")).toBe(false);
+    expect(can(state.room, "prompter")).toBe(true);
+    expect(can(state.room, "reviewer")).toBe(false);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "You are now a prompter" });
     state = room(state, { type: "prompt.removed", promptId: "Later" });
-    expect(state.queue).toEqual([]);
+    expect(state.room.queue).toEqual([]);
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
+  it("offers /undo to a reviewer, for the turn the host names, and says when there is nothing to undo", () => {
+    const reviewer: RoomParticipant = { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
+    let state = room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, reviewer], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] });
+    const names = availableCommands(state).map((command) => command.name);
+    expect(names).toContain("/undo");
+    expect(names).not.toContain("/limit");
+    expect(undoRequest(state)).toEqual({ notice: "Nothing to undo" });
+    state = agent(state, { type: "turn.started", ...base });
+    state = agent(state, { type: "turn.completed", ...base });
+    // A host that predates naming the target: the last turn.
+    expect(undoRequest(state)).toEqual({ line: "/undo turn", notice: "Undoing the last turn…" });
+    state = agent(state, { type: "workspace.undoable", turnId: "turn", author: "Bob" });
+    expect(undoRequest(state)).toEqual({ line: "/undo turn", notice: "Undoing the turn Bob prompted…" });
+    state = agent(state, { type: "workspace.action.applied", action: "undo-turn", actorName: "Grace", turnId: "turn", paths: ["a.ts"], skipped: [] });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "Grace undid the last turn, restoring 1 file" });
+    state = agent(state, { type: "workspace.undoable", turnId: null });
+    expect(undoRequest(state)).toEqual({ notice: "Nothing to undo" });
+    state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
+    expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
+  it("offers each participant the commands the room-command table gives their roles", () => {
+    const names = (capabilities: RoomParticipant["capabilities"]) => availableCommands(room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] })).map((command) => command.name);
+    expect(names(["viewer"])).toEqual(["/help", "/participants", "/thinking", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter"])).toEqual(["/help", "/stop", "/participants", "/thinking", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter", "reviewer"])).toEqual(["/help", "/stop", "/undo", "/participants", "/thinking", "/usage", "/quit"]);
   });
 
   it("follows room usage and announces prompt limit changes", () => {
     let state = hosting();
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });
-    expect(ownUsage(state)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
+    expect(selfUsage(state.room)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
     const before = state.transcript.length;
-    state = room(state, { type: "room.usage", usage: state.usage, promptLimit: 5 });
-    expect(state.promptLimit).toBe(5);
+    state = room(state, { type: "room.usage", usage: state.room.usage, promptLimit: 5 });
+    expect(state.room.promptLimit).toBe(5);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "Prompt limit: 5 prompts per participant (the host and reviewers are exempt)" });
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 5_000 }], promptLimit: 5 });
     expect(state.transcript).toHaveLength(before + 1);
@@ -127,10 +329,10 @@ describe("session model", () => {
   it("folds a finished thought to its headline and how long it took", () => {
     let state = initialSession();
     state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: "**Planning the fix**\n\nRelease the lease" }, 1_000);
-    expect(state.thinking).toMatchObject({ itemId: "r", startedAt: 1_000 });
+    expect(liveThinking(state)).toMatchObject({ itemId: "r", startedAt: 1_000 });
     state = agent(state, { type: "agent.reasoning.delta", threadId: "t", turnId: "u", itemId: "r", text: " on SIGHUP." }, 5_000);
     state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r", text: "" }, 13_000);
-    expect(state.thinking).toBeUndefined();
+    expect(liveThinking(state)).toBeUndefined();
     expect(latestThinking(state)).toMatchObject({ kind: "thinking", headline: "Planning the fix", durationMs: 12_000, text: "**Planning the fix**\n\nRelease the lease on SIGHUP." });
     // A thought that arrives whole has no measurable duration.
     state = agent(state, { type: "agent.reasoning.completed", threadId: "t", turnId: "u", itemId: "r2", text: "Checking the tests." }, 14_000);
@@ -146,6 +348,9 @@ describe("session model", () => {
   });
 
   it("reads per-file totals from a patch when the room does not send them", () => {
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n";
+    const state = room(initialSession(), { type: "workspace.diff", diff: { revision: "r", text: patch, truncated: false, createdAt: "" } });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "diff", files: [{ path: "src/a.ts", additions: 2, deletions: 1 }], additions: 2, deletions: 1 });
     expect(filesFromPatch("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n")).toEqual([{ path: "src/a.ts", additions: 2, deletions: 1 }]);
   });
 
@@ -156,5 +361,53 @@ describe("session model", () => {
     state = applyLogLine(state, "! Room resumed.");
     expect(state.connection).toBe("connected");
     expect(applyLogLine(state, "   ")).toBe(state);
+  });
+});
+
+describe("agent policy statement", () => {
+  const capabilities = { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true };
+  const claude = (permissionMode: "ask" | "auto-edit", policy = true): AgentConfig => ({
+    provider: "claude", displayName: "Claude", models: [], permissionMode, capabilities,
+    ...(policy ? { policy: agentPolicySummary("claude", permissionMode) } : {}),
+  });
+  const codex = (enforcement: "full" | "partial"): AgentConfig => ({ provider: "codex", displayName: "Codex", models: [], capabilities, policy: agentPolicySummary("codex", undefined, enforcement) });
+  const events = (state: SessionState, tone: "muted" | "warning") => state.transcript.flatMap((item) => item.kind === "event" && item.tone === tone ? [item.text] : []);
+
+  it("shows partial enforcement's warning as a notice and in the transcript, once", () => {
+    let state = room(hosting(), { type: "agent.config", config: codex("partial") });
+    expect(policyNotice(state)).toContain("update Codex to restore the read sandbox");
+    expect(events(state, "warning")).toEqual([expect.stringContaining("update Codex")]);
+    expect(events(state, "muted")).toContain(describeAgentPolicy(codex("partial").policy!, "Codex")[0]);
+    state = room(state, { type: "agent.config", config: codex("partial") });
+    expect(events(state, "warning")).toHaveLength(1);
+    // The room opening with a config the room already announced says nothing new.
+    state = applyUiEvent(state, { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ", agentConfig: codex("partial") });
+    expect(events(state, "warning")).toHaveLength(1);
+  });
+
+  it("has no notice or statement when the host sends no policy", () => {
+    const state = room(hosting(), { type: "agent.config", config: claude("ask", false) });
+    expect(policyNotice(state)).toBeUndefined();
+    expect(events(state, "warning")).toEqual([]);
+    expect(events(state, "muted").some((text) => text.includes("without approval"))).toBe(false);
+  });
+
+  it("has no notice when enforcement is full", () => {
+    expect(policyNotice(room(hosting(), { type: "agent.config", config: codex("full") }))).toBeUndefined();
+  });
+
+  it("updates the statement when the mode changes", () => {
+    let state = room(hosting(), { type: "agent.config", config: claude("ask") });
+    state = room(state, { type: "agent.config", config: claude("auto-edit") });
+    expect(state.room.agentConfig?.policy).toEqual(agentPolicySummary("claude", "auto-edit"));
+    const muted = events(state, "muted");
+    expect(muted).toContain("Approval mode is now auto-edit");
+    expect(muted.filter((text) => text.startsWith("Claude runs without approval")).at(-1)).toContain("File edits inside the workspace");
+  });
+
+  it("states the policy to a participant who joins", () => {
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "e", agentConfig: claude("ask") } as RoomServerMessage;
+    const state = room(initialSession(), welcome);
+    expect(events(state, "muted").some((text) => text.startsWith("Claude runs without approval"))).toBe(true);
   });
 });

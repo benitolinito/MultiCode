@@ -8,6 +8,7 @@
     { "path": "./packages/room-client" },
     { "path": "./packages/session-core" },
     { "path": "./packages/cli" },
+    { "path": "./packages/e2e" },
     { "path": "./apps/vscode" }
   ]
 }

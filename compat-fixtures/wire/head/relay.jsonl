@@ -1,0 +1,10 @@
+{"i":0,"side":"client","conn":1,"who":"Bob","open":"/v3/rooms/in-process"}
+{"i":8,"side":"client","conn":2,"who":"Grace","open":"/v3/rooms/in-process"}
+{"i":156,"side":"client","conn":3,"who":"Bob","open":"/v3/rooms/in-process"}
+{"i":159,"side":"client","conn":1,"who":"Bob","close":{"code":4021,"reason":"Replaced by a newer connection"},"by":"relay"}
+{"i":167,"side":"client","conn":3,"who":"Bob","close":{"code":1000,"reason":"Participant left"},"by":"peer","outcome":"left"}
+{"i":169,"side":"client","conn":4,"who":"Carol","open":"/v3/rooms/in-process"}
+{"i":177,"side":"client","conn":2,"who":"Grace","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true,"code":4005}}
+{"i":178,"side":"client","conn":2,"who":"Grace","close":{"code":4005,"reason":"The host ended the room"},"by":"relay"}
+{"i":179,"side":"client","conn":4,"who":"Carol","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true,"code":4005}}
+{"i":180,"side":"client","conn":4,"who":"Carol","close":{"code":4005,"reason":"The host ended the room"},"by":"relay"}

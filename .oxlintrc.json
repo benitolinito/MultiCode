@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "off",
+    "suspicious": "off",
+    "pedantic": "off",
+    "style": "off",
+    "perf": "off",
+    "restriction": "off",
+    "nursery": "off"
+  },
+  "rules": {
+    "typescript/no-floating-promises": ["error", { "ignoreVoid": true, "ignoreIIFE": false }]
+  },
+  "ignorePatterns": ["**/dist/**", "**/out/**", "website/**", "**/*.d.ts", "apps/vscode/e2e/**"]
+}

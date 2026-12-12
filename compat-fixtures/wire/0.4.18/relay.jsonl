@@ -1,0 +1,22 @@
+{"i":0,"side":"host","conn":1,"open":"/v3/host"}
+{"i":1,"side":"host","conn":1,"dir":"h2r","control":{"t":"create"}}
+{"i":2,"side":"host","conn":1,"dir":"r2h","control":{"t":"created","code":"9CC2U-EQN47","resumeToken":"smNya-txCXimPRzZJUWYlKNr14L1TmabOudcs1sw660"}}
+{"i":6,"side":"client","conn":2,"who":"Bob","open":"/v3/rooms/9CC2U-EQN47"}
+{"i":7,"side":"host","conn":1,"dir":"r2h","control":{"t":"open","conn":1}}
+{"i":22,"side":"client","conn":3,"who":"Grace","open":"/v3/rooms/9CC2U-EQN47"}
+{"i":23,"side":"host","conn":1,"dir":"r2h","control":{"t":"open","conn":2}}
+{"i":202,"side":"client","conn":4,"who":"Carol","open":"/v3/rooms/9CC2U-EQN47"}
+{"i":203,"side":"host","conn":1,"dir":"r2h","control":{"t":"open","conn":3}}
+{"i":218,"side":"host","conn":1,"dir":"h2r","control":{"t":"kick","conn":1,"reason":"The host ended the room"}}
+{"i":219,"side":"host","conn":1,"dir":"h2r","control":{"t":"kick","conn":2,"reason":"The host ended the room"}}
+{"i":220,"side":"host","conn":1,"dir":"h2r","control":{"t":"kick","conn":3,"reason":"The host ended the room"}}
+{"i":221,"side":"client","conn":2,"who":"Bob","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true}}
+{"i":222,"side":"client","conn":3,"who":"Grace","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true}}
+{"i":223,"side":"client","conn":4,"who":"Carol","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true}}
+{"i":224,"side":"host","conn":1,"close":{"code":1000,"reason":"Host stopped room"},"by":"peer"}
+{"i":225,"side":"client","conn":4,"who":"Carol","close":{"code":4003,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
+{"i":226,"side":"client","conn":3,"who":"Grace","close":{"code":4003,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
+{"i":227,"side":"client","conn":2,"who":"Bob","close":{"code":4003,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
+{"i":228,"side":"host","conn":1,"dir":"r2h","control":{"t":"close","conn":3}}
+{"i":229,"side":"host","conn":1,"dir":"r2h","control":{"t":"close","conn":2}}
+{"i":230,"side":"host","conn":1,"dir":"r2h","control":{"t":"close","conn":1}}

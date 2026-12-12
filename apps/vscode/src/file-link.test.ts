@@ -17,6 +17,8 @@ describe("parseWorkspaceFileReference", () => {
     expect(parseWorkspaceFileReference("README.md")).toEqual({ file: "README.md" });
     expect(parseWorkspaceFileReference("src/view.ts#L12C4")).toEqual({ file: "src/view.ts", line: 12, column: 4 });
     expect(parseWorkspaceFileReference("src/view.ts:18:3")).toEqual({ file: "src/view.ts", line: 18, column: 3 });
+    expect(parseWorkspaceFileReference("package.json:12")).toEqual({ file: "package.json", line: 12 });
+    expect(parseWorkspaceFileReference("README.md:5:2")).toEqual({ file: "README.md", line: 5, column: 2 });
   });
 
   it("accepts absolute and file URI references", () => {

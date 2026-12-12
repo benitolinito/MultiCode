@@ -1,0 +1,253 @@
+--- a/packages/protocol/src/agent-config.ts
++++ b/packages/protocol/src/agent-config.ts
+@@ -21,9 +21,13 @@
+  * Host-selected approval policy: `ask` needs a room decision for every edit
+  * and command, `auto-edit` lets the agent edit workspace files without asking,
+  * and `plan` keeps the agent read-only until its plan is approved.
++ * `sandboxed` is Codex only (its default): Codex works inside its sandbox
++ * without asking and asks the room before stepping outside it. Clients that
++ * predate it show no label for it; hosts list what their agent takes in
++ * AgentConfig.permissionModes.
+  */
+-export type AgentPermissionMode = "ask" | "auto-edit" | "plan";
+-export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan"];
++export type AgentPermissionMode = "ask" | "auto-edit" | "plan" | "sandboxed";
++export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan", "sandboxed"];
+ 
+ export interface AgentCapabilities {
+   modelSelection: boolean;
+@@ -49,6 +53,11 @@
+   effort?: string;
+   /** Present only for agents whose approval policy the host can change. */
+   permissionMode?: AgentPermissionMode;
++  /**
++   * The modes this agent takes, for pickers. Additive: absent from older hosts
++   * and from agents that take only ask, auto-edit and plan.
++   */
++  permissionModes?: AgentPermissionMode[];
+   capabilities: AgentCapabilities;
+   /**
+    * What the agent may do without approval, rendered by the host (see
+--- a/packages/agent-adapters/src/claude.ts
++++ b/packages/agent-adapters/src/claude.ts
+@@ -109,13 +109,15 @@
+  * reviewer approves its plan. Bypassing permissions is deliberately absent:
+  * prompts come from every room participant, not only the host.
+  */
+-export type ClaudePermissionMode = AgentPermissionMode;
++export type ClaudePermissionMode = Exclude<AgentPermissionMode, "sandboxed">;
+ 
+ const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
+ 
+-/** The mode named by `value`, `ask` when there is none; throws on an unknown mode. */
++/** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */
+ export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
+-  return value === undefined ? "ask" : parseAgentPermissionMode(value);
++  const mode = value === undefined ? "ask" : parseAgentPermissionMode(value);
++  if (mode === "sandboxed") throw new Error("Claude has no sandboxed mode; use ask, auto-edit, or plan");
++  return mode;
+ }
+ 
+ /**
+@@ -972,10 +974,11 @@
+   }
+ 
+   /** Changes the approval policy for later tool calls, including mid-turn. */
+-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
++  async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
+     if (!this.query) throw new Error("Claude adapter is not started");
+-    await this.query.setPermissionMode(sdkPermissionModes[claudePermissionMode(mode)]);
+-    this.permissionMode = mode;
++    const next = claudePermissionMode(mode);
++    await this.query.setPermissionMode(sdkPermissionModes[next]);
++    this.permissionMode = next;
+   }
+ 
+   configuration(): AgentConfig {
+--- a/packages/agent-adapters/src/claude.test.ts
++++ b/packages/agent-adapters/src/claude.test.ts
+@@ -280,6 +280,8 @@
+     expect(fake.query.permissionModes).toEqual(["plan"]);
+     expect(adapter.configuration().permissionMode).toBe("plan");
+     expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "plan"));
++    await expect(adapter.setPermissionMode("sandboxed")).rejects.toThrow("Claude has no sandboxed mode");
++    expect(adapter.configuration().permissionMode).toBe("plan");
+ 
+     const canUseTool = sdkOptions.canUseTool;
+     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
+@@ -305,6 +307,7 @@
+     expect(claudePermissionMode(undefined)).toBe("ask");
+     expect(claudePermissionMode("auto-edit")).toBe("auto-edit");
+     expect(() => claudePermissionMode("bypass")).toThrow("Mode must be ask, auto-edit, or plan");
++    expect(() => claudePermissionMode("sandboxed")).toThrow("Claude has no sandboxed mode");
+     expect(adapter.provider).toBe("claude");
+   });
+ 
+@@ -956,7 +959,8 @@
+     expect(() => createAgentAdapter({ provider: "unknown" as "claude" })).toThrow(/Unsupported/);
+     expect(createAgentAdapter({ provider: "claude", permissionMode: "plan", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("plan");
+     expect(createAgentAdapter({ provider: "claude", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("auto-edit");
+-    expect(() => createAgentAdapter({ provider: "codex", permissionMode: "ask" })).toThrow("Codex approval modes are not available in this version");
++    expect(createAgentAdapter({ provider: "codex", permissionMode: "ask" }).configuration().permissionMode).toBe("ask");
++    expect(() => createAgentAdapter({ provider: "claude", permissionMode: "sandboxed" })).toThrow("Claude has no sandboxed mode");
+   });
+ });
+ 
+--- a/packages/agent-adapters/src/policy.ts
++++ b/packages/agent-adapters/src/policy.ts
+@@ -388,6 +388,7 @@
+   if (provider === "codex") {
+     const partial = enforcement === "partial";
+     const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
++    if (mode === "ask" || mode === "auto-edit" || mode === "plan") return codexModeSummary(mode, enforcement, warnings);
+     return {
+       version: 1,
+       enforcement,
+@@ -420,6 +421,28 @@
+     ],
+     neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials"] : [])],
+     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
++  };
++}
++
++/**
++ * Codex under ask, auto-edit or plan: its `untrusted` approval policy asks
++ * before everything but the read-only commands it treats as known-safe
++ * (Codex 0.157 asks for those too), and runs a command the room approves
++ * outside its sandbox, as the host user. Plan declines every change and
++ * command that asks, so nothing is left to approve.
++ */
++function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full" | "partial", warnings: readonly string[]): AgentPolicySummary {
++  const partial = enforcement === "partial";
++  const reads = partial ? "they can read any file this user can, including MultiCode's room secrets" : "they can read files outside the workspace except credentials and room secrets";
++  const safeReads = `Read-only commands Codex treats as known-safe, such as ls, cat or git status, when it runs them without asking (${reads})`;
++  const secrets = partial ? [secretApprovals] : ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", secretApprovals];
++  return {
++    version: 1,
++    enforcement,
++    withoutApproval: mode === "auto-edit" ? [workspaceEdits, safeReads] : [safeReads],
++    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(), "Other commands (approved ones run as the host user without a sandbox)"],
++    neverAllowed: [...(mode === "plan" ? ["File edits (plan mode is read-only)", "Commands other than known-safe reads"] : []), ...secrets],
++    ...(warnings.length ? { warnings: [...warnings] } : {}),
+   };
+ }
+ 
+@@ -431,8 +454,11 @@
+   { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
+   { label: "Claude, Auto-edit", provider: "claude", mode: "auto-edit" },
+   { label: "Claude, Plan only", provider: "claude", mode: "plan" },
+-  { label: "Codex", provider: "codex" },
+-  { label: "Codex without MultiCode's sandbox profile (older Codex)", provider: "codex", enforcement: "partial" },
++  { label: "Codex, Sandboxed (default)", provider: "codex", mode: "sandboxed" },
++  { label: "Codex, Ask before changes", provider: "codex", mode: "ask" },
++  { label: "Codex, Auto-edit", provider: "codex", mode: "auto-edit" },
++  { label: "Codex, Plan only", provider: "codex", mode: "plan" },
++  { label: "Codex, Sandboxed, without MultiCode's sandbox profile (older Codex)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
+ ];
+ 
+ /**
+--- a/packages/agent-adapters/src/policy.test.ts
++++ b/packages/agent-adapters/src/policy.test.ts
+@@ -192,6 +192,27 @@
+     expect(agentPolicySummary("claude", "auto-edit").alwaysAsks).not.toContain("File edits");
+   });
+ 
++  it("describes Codex's modes: sandboxed is the statement it always had, the others ask before more", () => {
++    for (const enforcement of ["full", "partial"] as const) {
++      expect(agentPolicySummary("codex", "sandboxed", enforcement)).toEqual(agentPolicySummary("codex", undefined, enforcement));
++      for (const mode of ["ask", "auto-edit", "plan"]) {
++        const summary = agentPolicySummary("codex", mode, enforcement);
++        // Codex's known-safe reads may run without asking in every mode, and reads are not sandboxed.
++        expect(summary.withoutApproval.join(" ")).toContain("known-safe");
++        expect(summary.withoutApproval.join(" ")).not.toContain("Commands inside the sandbox");
++        expect(summary.warnings?.length ?? 0).toBe(enforcement === "partial" ? 1 : 0);
++      }
++    }
++    // Under untrusted, Codex runs a room-approved command outside its sandbox (codex.binary.test.ts).
++    expect(agentPolicySummary("codex", "ask").alwaysAsks).toEqual(["File edits", "Other commands (approved ones run as the host user without a sandbox)"]);
++    expect(agentPolicySummary("codex", "auto-edit").withoutApproval).toContain("File edits inside the workspace (not protected paths)");
++    expect(agentPolicySummary("codex", "auto-edit").alwaysAsks.some((item) => item.startsWith("Edits to "))).toBe(true);
++    for (const enforcement of ["full", "partial"] as const) {
++      expect(agentPolicySummary("codex", "plan", enforcement).alwaysAsks).toEqual([]);
++      expect(agentPolicySummary("codex", "plan", enforcement).neverAllowed).toEqual(expect.arrayContaining(["File edits (plan mode is read-only)", "Commands other than known-safe reads"]));
++    }
++  });
++
+   it("warns when Codex enforcement is partial", () => {
+     expect(agentPolicySummary("codex", undefined, "full").warnings).toBeUndefined();
+     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
+--- a/packages/cli/src/room/room-state-schema.ts
++++ b/packages/cli/src/room/room-state-schema.ts
+@@ -170,7 +170,7 @@
+       effort: optional(z.string(), "agent effort"),
+       mode: optional(z.string(), "agent mode"),
+       // An approval mode this build does not know (one a newer build added) is dropped; the agent starts in its default.
+-      permissionMode: z.enum(["ask", "auto-edit", "plan"]).exactOptional().catch((context) => {
++      permissionMode: z.enum(["ask", "auto-edit", "plan", "sandboxed"]).exactOptional().catch((context) => {
+         if (context.value !== undefined) warnings.push(`ignored the saved approval mode ${JSON.stringify(context.value)}, which this version does not know`);
+         return undefined as never;
+       }),
+--- a/packages/cli/src/room/room-state.test.ts
++++ b/packages/cli/src/room/room-state.test.ts
+@@ -255,9 +255,9 @@
+   it("resumes a room whose saved mode this version does not know, with a warning", async () => {
+     const { store, workspace, room, file } = await setUp();
+     await store.save(room, 1_000);
+-    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", mode: "bypass", permissionMode: "sandboxed" }; });
++    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", mode: "bypass", permissionMode: "careful" }; });
+     const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+-    expect(loaded.warnings).toEqual(['ignored the saved approval mode "sandboxed", which this version does not know']);
++    expect(loaded.warnings).toEqual(['ignored the saved approval mode "careful", which this version does not know']);
+     expect(loaded.room.agent).toEqual({ provider: "claude", mode: "bypass" });
+     expect(savedAgentMode(loaded.room.agent)).toEqual({ ignored: "bypass" });
+     // A known legacy mode still applies when only the new field is unknown.
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -37,7 +37,7 @@
+   .option("--agent <agent>", "agent adapter: codex (the default) or claude")
+   .option("--agent-executable <path>", "override the selected agent executable")
+   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
+-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
++  .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
+   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
+   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
+   .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
+@@ -83,7 +83,7 @@
+   .option("--agent <agent>", "agent adapter", "codex")
+   .option("--agent-executable <path>", "override the selected agent executable")
+   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
+-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
++  .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
+   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
+   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
+   .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
+@@ -138,7 +138,7 @@
+   console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
+ });
+ program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
+-program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, or plan", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
++program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, plan, or (Codex) sandboxed", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+ program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
+   const report = await control(options).request({ type: "usage" });
+   if (options.json) { console.log(JSON.stringify(report)); return; }
+--- a/packages/cli/src/index.test.ts
++++ b/packages/cli/src/index.test.ts
+@@ -54,12 +54,15 @@
+       .rejects.toMatchObject({ stderr: expect.stringContaining("Mode must be ask, auto-edit, or plan") });
+   });
+ 
+-  it("refuses a mode for Codex and a conflicting pair before signing in", async () => {
++  it("refuses Codex's sandboxed mode for Claude and a conflicting pair before signing in, and takes Codex's modes", async () => {
+     const home = await mkdtemp(path.join(tmpdir(), "multicode-agent-mode-"));
+     const run = (args: string[]) => execFileAsync(process.execPath, [cli, ...args], { cwd: home, env: { ...process.env, HOME: home } });
+     for (const command of commands) {
+-      await expect(run([...command, "--agent", "codex", "--agent-mode", "plan", "--agent-executable", "/nonexistent/codex"]))
+-        .rejects.toMatchObject({ stderr: expect.stringContaining("Codex approval modes are not available in this version") });
++      // Codex takes the mode, so the room gets as far as the missing checkout.
++      await expect(run([...command, "--agent", "codex", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/codex"]))
++        .rejects.toMatchObject({ stderr: expect.stringContaining("is not inside a Git repository") });
++      await expect(run([...command, "--agent", "claude", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/claude"]))
++        .rejects.toMatchObject({ stderr: expect.stringContaining("Only Codex rooms have a sandboxed mode") });
+       await expect(run([...command, "--agent", "claude", "--agent-mode", "plan", "--claude-mode", "ask", "--agent-executable", "/nonexistent/claude"]))
+         .rejects.toMatchObject({ stderr: expect.stringContaining("disagree") });
+     }

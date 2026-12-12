@@ -1,0 +1,327 @@
+name: Agent drift
+
+# Weekly check of the agents MultiCode drives against what this repository was
+# built and tested with: the Codex app-server schema, the latest Claude Agent
+# SDK, and the latest claude-code and codex CLIs. Needs no secrets and costs no
+# API spend. Results go to the run summary and, when anything drifts, to one
+# rolling issue labelled agent-drift. It never commits or pushes.
+#
+# Scheduled workflows run only from the default branch, so the cron starts once
+# this file is on main. Use workflow_dispatch to try it from a branch first.
+# Live credentialed fixture recording is deferred (DECISIONS.md, live-ci-recording).
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# One run at a time, so two runs never race to create the rolling issue.
+concurrency:
+  group: agent-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Check agent drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ADAPTERS: packages/agent-adapters
+      # Plain logs, since their tails are pasted into the issue.
+      NO_COLOR: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # Packages resolve each other through dist, so tsc -b must run before any
+      # test. A failure here means the branch itself is broken, not drift.
+      - name: Type-check (baseline)
+        run: npm run typecheck
+
+      - name: Read latest and contract versions
+        id: versions
+        run: |
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          latest() {
+            local version
+            version="$(npm view "$1" version)"
+            if [[ ! $version =~ $semver ]]; then
+              echo "::error::npm view $1 version gave '$version'" >&2
+              return 1
+            fi
+            echo "$version"
+          }
+          codex="$(latest @openai/codex)"
+          sdk="$(latest @anthropic-ai/claude-agent-sdk)"
+          claude_code="$(latest @anthropic-ai/claude-code)"
+          pin="$(node -p 'require("./packages/agent-adapters/package.json").dependencies["@anthropic-ai/claude-agent-sdk"]')"
+          {
+            echo "codex=$codex"
+            echo "sdk=$sdk"
+            echo "claude_code=$claude_code"
+            echo "sdk_pin=$pin"
+            node --input-type=module -e '
+              import { agentVersionContracts as c } from "./packages/agent-adapters/dist/versions.js";
+              console.log("built_against=" + c.claude.builtAgainst);
+              console.log("claude_tested=" + c.claude.testedThrough);
+              console.log("codex_tested=" + c.codex.testedThrough);
+            '
+            echo "codex_vendored=$(cat "$ADAPTERS/src/generated/codex/VERSION")"
+          } >> "$GITHUB_OUTPUT"
+          # The adapter tests without versions.test.ts: its builtAgainst
+          # tripwire is expected to fail under a newer SDK and gets its own
+          # step below. vitest's --exclude does not reach the configured
+          # projects, so the files are listed explicitly.
+          git ls-files "$ADAPTERS/*.test.ts" | grep -v '/versions\.test\.ts$' > "$RUNNER_TEMP/adapter-tests.txt"
+
+      - name: Diff the Codex schema against the vendored types
+        id: codex-schema
+        env:
+          CODEX: ${{ steps.versions.outputs.codex }}
+        run: |
+          log="$RUNNER_TEMP/codex-schema.txt"
+          code=0
+          npx -y "@openai/codex@$CODEX" app-server generate-ts --experimental --out "$RUNNER_TEMP/codex-ts" > "$log" 2>&1 || code=$?
+          if [ "$code" -ne 0 ]; then
+            status=broken
+            detail="codex-cli $CODEX app-server generate-ts failed"
+          else
+            # generate-ts writes no VERSION file, so the version is passed in.
+            node "$ADAPTERS/scripts/codex-types.mjs" --from "$RUNNER_TEMP/codex-ts" --codex-version "$CODEX" --check > "$log" 2>&1 || code=$?
+            case "$code" in
+              0) status=ok; detail="vendored types match codex-cli $CODEX" ;;
+              # An uncaught error (a root type gone from the output) also exits 1.
+              1) if grep -q '^Vendored Codex types differ' "$log"; then
+                   status=drift; detail="vendored types differ from codex-cli $CODEX; regenerate with npm run codex:types -w @multicode/agent-adapters"
+                 else
+                   status=broken; detail="codex-types.mjs --check failed against codex-cli $CODEX"
+                 fi ;;
+              *) status=broken; detail="codex-types.mjs --check failed (exit $code)" ;;
+            esac
+          fi
+          { echo "status=$status"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"
+
+      - name: Type-check and test against the latest Codex types
+        id: codex-tests
+        if: steps.codex-schema.outputs.status == 'drift'
+        env:
+          CODEX: ${{ steps.versions.outputs.codex }}
+        run: |
+          mapfile -t tests < "$RUNNER_TEMP/adapter-tests.txt"
+          code=0
+          {
+            node "$ADAPTERS/scripts/codex-types.mjs" --from "$RUNNER_TEMP/codex-ts" --codex-version "$CODEX" &&
+              npm run typecheck &&
+              npx vitest run --project unit "${tests[@]}"
+          } > "$RUNNER_TEMP/codex-tests.txt" 2>&1 || code=$?
+          # Put the committed copy back before the Claude checks.
+          git checkout -- "$ADAPTERS/src/generated"
+          git clean -fdq -- "$ADAPTERS/src/generated"
+          if [ "$code" -eq 0 ]; then
+            status=ok
+            detail="the adapters type-check and pass with codex-cli $CODEX types"
+          else
+            status=broken
+            detail="the adapters fail with codex-cli $CODEX types"
+          fi
+          { echo "status=$status"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"
+
+      - name: Type-check and test against the latest Agent SDK
+        id: claude-sdk
+        env:
+          SDK: ${{ steps.versions.outputs.sdk }}
+          PIN: ${{ steps.versions.outputs.sdk_pin }}
+        run: |
+          if [ "$SDK" = "$PIN" ]; then
+            { echo "status=ok"; echo "detail=the pinned $PIN is the latest"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t tests < "$RUNNER_TEMP/adapter-tests.txt"
+          code=0
+          {
+            npm i --no-save --no-audit --no-fund "@anthropic-ai/claude-agent-sdk@$SDK" -w @multicode/agent-adapters &&
+              npm run typecheck &&
+              npx vitest run --project unit "${tests[@]}"
+          } > "$RUNNER_TEMP/claude-sdk.txt" 2>&1 || code=$?
+          if [ "$code" -eq 0 ]; then
+            status=drift
+            detail="SDK $SDK (pinned $PIN) type-checks and passes the adapter tests; bump the pin"
+          else
+            status=broken
+            detail="SDK $SDK (pinned $PIN) fails to install, type-check or pass the adapter tests"
+          fi
+          { echo "status=$status"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"
+
+      # Reads the SDK the previous step left installed: the latest if it
+      # differs from the pin, otherwise the pin.
+      - name: Check the builtAgainst tripwire
+        id: tripwire
+        env:
+          BUILT_AGAINST: ${{ steps.versions.outputs.built_against }}
+        run: |
+          manifest="$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const requireFromAdapters = require("node:module").createRequire(path.resolve("packages/agent-adapters/package.json"));
+            // The SDK exports map has no ./package.json entry; read it beside the entry point.
+            const file = path.join(path.dirname(requireFromAdapters.resolve("@anthropic-ai/claude-agent-sdk")), "package.json");
+            const m = JSON.parse(fs.readFileSync(file, "utf8"));
+            console.log(m.version + " " + m.claudeCodeVersion);
+          ')"
+          installed="${manifest% *}"
+          pinned_claude="${manifest#* }"
+          if [ "$pinned_claude" = "$BUILT_AGAINST" ]; then
+            status=ok
+            detail="SDK $installed pins Claude Code $pinned_claude, which is builtAgainst"
+          else
+            status=drift
+            detail="SDK $installed pins Claude Code $pinned_claude; update builtAgainst to $pinned_claude in $ADAPTERS/src/versions.ts and re-record the Claude fixtures"
+          fi
+          { echo "status=$status"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"
+
+      - name: Compare the latest CLIs with testedThrough
+        id: clis
+        env:
+          CLAUDE_CODE: ${{ steps.versions.outputs.claude_code }}
+          CLAUDE_TESTED: ${{ steps.versions.outputs.claude_tested }}
+          CODEX: ${{ steps.versions.outputs.codex }}
+          CODEX_TESTED: ${{ steps.versions.outputs.codex_tested }}
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import { compareVersions } from "./packages/agent-adapters/dist/versions.js";
+            const { CLAUDE_CODE, CLAUDE_TESTED, CODEX, CODEX_TESTED, GITHUB_OUTPUT } = process.env;
+            const lines = [];
+            for (const [key, name, latest, through] of [["claude", "Claude Code", CLAUDE_CODE, CLAUDE_TESTED], ["codex", "Codex", CODEX, CODEX_TESTED]]) {
+              const newer = compareVersions(latest, through) > 0;
+              lines.push(key + "_status=" + (newer ? "drift" : "ok"));
+              lines.push(key + "_detail=" + name + " " + latest + (newer
+                ? " is newer than testedThrough " + through + "; check it, then update agentVersionContracts." + key + ".testedThrough"
+                : " is within testedThrough " + through));
+            }
+            appendFileSync(GITHUB_OUTPUT, lines.join("\n") + "\n");
+          '
+
+      - name: Write the report
+        id: report
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
+        env:
+          CODEX: ${{ steps.versions.outputs.codex }}
+          CODEX_VENDORED: ${{ steps.versions.outputs.codex_vendored }}
+          CODEX_TESTED: ${{ steps.versions.outputs.codex_tested }}
+          SDK: ${{ steps.versions.outputs.sdk }}
+          SDK_PIN: ${{ steps.versions.outputs.sdk_pin }}
+          CLAUDE_CODE: ${{ steps.versions.outputs.claude_code }}
+          CLAUDE_TESTED: ${{ steps.versions.outputs.claude_tested }}
+          BUILT_AGAINST: ${{ steps.versions.outputs.built_against }}
+          CODEX_SCHEMA_STATUS: ${{ steps.codex-schema.outputs.status }}
+          CODEX_SCHEMA_DETAIL: ${{ steps.codex-schema.outputs.detail }}
+          CODEX_TESTS_STATUS: ${{ steps.codex-tests.outputs.status }}
+          CODEX_TESTS_DETAIL: ${{ steps.codex-tests.outputs.detail }}
+          CODEX_TESTS_OUTCOME: ${{ steps.codex-tests.outcome }}
+          CLAUDE_SDK_STATUS: ${{ steps.claude-sdk.outputs.status }}
+          CLAUDE_SDK_DETAIL: ${{ steps.claude-sdk.outputs.detail }}
+          TRIPWIRE_STATUS: ${{ steps.tripwire.outputs.status }}
+          TRIPWIRE_DETAIL: ${{ steps.tripwire.outputs.detail }}
+          CLAUDE_CLI_STATUS: ${{ steps.clis.outputs.claude_status }}
+          CLAUDE_CLI_DETAIL: ${{ steps.clis.outputs.claude_detail }}
+          CODEX_CLI_STATUS: ${{ steps.clis.outputs.codex_status }}
+          CODEX_CLI_DETAIL: ${{ steps.clis.outputs.codex_detail }}
+        run: |
+          report="$RUNNER_TEMP/report.md"
+          attention=false
+          broken=false
+          # A check whose step did not finish has no status and counts as broken.
+          row() {
+            local status="${2:-broken}" detail="${3:-the step did not finish; see the run log}"
+            case "$status" in
+              drift) attention=true ;;
+              broken) attention=true; broken=true ;;
+            esac
+            echo "| $1 | $status | $detail |" >> "$report"
+          }
+          {
+            echo "# Agent drift report"
+            echo
+            echo "[Run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) on \`$GITHUB_REF_NAME\`, $(date -u +%Y-%m-%d)."
+            echo
+            echo "| Package | Latest | MultiCode |"
+            echo "| --- | --- | --- |"
+            echo "| @openai/codex | $CODEX | vendored schema $CODEX_VENDORED, testedThrough $CODEX_TESTED |"
+            echo "| @anthropic-ai/claude-agent-sdk | $SDK | pinned $SDK_PIN |"
+            echo "| @anthropic-ai/claude-code | $CLAUDE_CODE | builtAgainst $BUILT_AGAINST, testedThrough $CLAUDE_TESTED |"
+            echo
+            echo "| Check | Status | Detail |"
+            echo "| --- | --- | --- |"
+          } > "$report"
+          row "Codex schema" "$CODEX_SCHEMA_STATUS" "$CODEX_SCHEMA_DETAIL"
+          if [ "$CODEX_TESTS_OUTCOME" = "skipped" ]; then
+            row "Codex type-check and tests" "skipped" "runs only when the schema drifts"
+          else
+            row "Codex type-check and tests" "$CODEX_TESTS_STATUS" "$CODEX_TESTS_DETAIL"
+          fi
+          row "Agent SDK type-check and tests" "$CLAUDE_SDK_STATUS" "$CLAUDE_SDK_DETAIL"
+          row "builtAgainst tripwire" "$TRIPWIRE_STATUS" "$TRIPWIRE_DETAIL"
+          row "Claude Code CLI" "$CLAUDE_CLI_STATUS" "$CLAUDE_CLI_DETAIL"
+          row "Codex CLI" "$CODEX_CLI_STATUS" "$CODEX_CLI_DETAIL"
+          # The schema diff lists method changes first; test logs end with the
+          # failures. Lines are clipped so the issue body stays under GitHub's
+          # 65536-character limit.
+          for log in head:codex-schema tail:codex-tests tail:claude-sdk; do
+            end="${log%%:*}"
+            name="${log#*:}"
+            log="$RUNNER_TEMP/$name.txt"
+            [ -s "$log" ] || continue
+            {
+              echo
+              echo "<details><summary>$name log ($end, 80 lines)</summary>"
+              echo
+              echo '~~~text'
+              "$end" -n 80 "$log" | cut -c1-200
+              echo '~~~'
+              echo
+              echo "</details>"
+            } >> "$report"
+          done
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          { echo "attention=$attention"; echo "broken=$broken"; } >> "$GITHUB_OUTPUT"
+
+      # One rolling issue: updated while open, created when none is. Closing it
+      # is manual; a run with nothing to report leaves it alone.
+      - name: Update the rolling issue
+        if: ${{ !cancelled() && steps.report.outputs.attention == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          report="$RUNNER_TEMP/report.md"
+          gh label create agent-drift --force --color BFD4F2 --description "Weekly agent drift report"
+          number="$(gh issue list --label agent-drift --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$report"
+          else
+            gh issue create --title "Agent drift report" --label agent-drift --body-file "$report"
+          fi
+
+      # Drift alone keeps the run green; a check that fails turns it red.
+      - name: Fail on a broken check
+        if: ${{ !cancelled() && steps.report.outputs.broken == 'true' }}
+        run: |
+          echo "::error::At least one agent drift check is broken; see the run summary."
+          exit 1

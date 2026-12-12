@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { access, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { sessionEndpoint, sessionsRoot } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
 import { acquireDirectCheckoutLease, inspectDirectCheckout, releaseDirectCheckoutLease } from "./direct-host.js";
 import { git, inspectRepository, sanitizeRoomId } from "./git.js";
@@ -22,9 +22,7 @@ export async function createRoomWorktrees(options: {
 }): Promise<RoomWorktrees> {
   const repository = await inspectRepository(options.cwd);
   if (repository.operationInProgress) throw new Error("Cannot create a room while a Git operation is in progress");
-  const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const sessionDirectory = path.join(dataDirectory, roomId);
+  const { roomId, directory: sessionDirectory } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
   const sharedPath = path.join(sessionDirectory, "shared");
   const agentPath = path.join(sessionDirectory, "agent");
   try { await access(sessionDirectory); throw new Error(`Session directory already exists for ${roomId}`); } catch (error) {
@@ -56,8 +54,7 @@ export async function prepareParticipantWorkspace(options: {
 }): Promise<ParticipantWorkspaceState> {
   const repository = await inspectRepository(options.cwd);
   const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const roomDirectory = path.join(dataDirectory, "rooms", roomId);
+  const roomDirectory = path.join(options.dataDirectory ?? sessionsRoot(), "rooms", roomId);
   const workspacePath = path.join(roomDirectory, "workspace");
   const markerPath = path.join(roomDirectory, ".multicode-room.json");
   await mkdir(roomDirectory, { recursive: true, mode: 0o700 });
@@ -87,8 +84,7 @@ export async function prepareDirectParticipantWorkspace(options: {
 }): Promise<DirectParticipantWorkspaceState> {
   const repository = await inspectDirectCheckout({ cwd: options.cwd, expectedBaseCommit: options.baseCommit });
   const roomId = sanitizeRoomId(options.roomId);
-  const dataDirectory = options.dataDirectory ?? path.join(homedir(), ".multicode", "sessions");
-  const sessionDirectory = path.join(dataDirectory, "rooms", roomId);
+  const sessionDirectory = path.join(options.dataDirectory ?? sessionsRoot(), "rooms", roomId);
   const markerPath = path.join(sessionDirectory, ".multicode-room.json");
   await mkdir(sessionDirectory, { recursive: true, mode: 0o700 });
 
@@ -106,7 +102,7 @@ export async function prepareDirectParticipantWorkspace(options: {
       projectedCommit: repository.head,
       checkpointSequence: 0,
     };
-    await writeMarker(markerPath, JSON.stringify({
+    await writeFile(markerPath, JSON.stringify({
       version: 3,
       roomId,
       repositoryRoot: state.root,
@@ -116,22 +112,11 @@ export async function prepareDirectParticipantWorkspace(options: {
       projectedCommit: state.projectedCommit,
       checkpointSequence: state.checkpointSequence,
       lease,
-    }, null, 2));
+    }, null, 2), { mode: 0o600 });
     return state;
   } catch (error) {
     if (lease) await releaseDirectCheckoutLease(lease).catch(() => undefined);
     await rm(sessionDirectory, { recursive: true, force: true });
     throw error;
   }
-}
-
-async function writeMarker(markerPath: string, contents: string): Promise<void> {
-  const temporaryMarker = `${markerPath}.${randomBytes(12).toString("hex")}.tmp`;
-  const handle = await open(temporaryMarker, "wx", 0o600);
-  try {
-    await handle.writeFile(contents);
-  } finally {
-    await handle.close();
-  }
-  await rename(temporaryMarker, markerPath);
 }

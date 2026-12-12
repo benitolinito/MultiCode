@@ -1,0 +1,108 @@
+// The changes card: a turn's files with accept, revert, undo, review and pull request.
+import type { WebviewTimelineItem } from "../webview-protocol.js";
+import { actionButton, chevron, glyph, icon, node, rememberOpen, toggleDetailsInPlace, togglePreviewInPlace } from "./dom.js";
+import { plural } from "./format.js";
+import { state } from "./state.js";
+import { post } from "./vscode-api.js";
+const expandedChangeCards = new Set<string>();
+const collapsedChangeCards = new Set<string>();
+const expandedDiffFiles = new Set<string>();
+
+export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
+  const key = item.id;
+  const files = item.changes!.files;
+  // A div rather than <details>: the Review button cannot live inside a <summary>.
+  const details = node('div', 'changes');
+  const open = expandedChangeCards.has(key) || (latest && !collapsedChangeCards.has(key));
+  const head = node('div', 'changes-head');
+  const summary = node('button', 'changes-toggle');
+  summary.setAttribute('aria-expanded', String(open));
+  const totals = node('span', 'totals num');
+  totals.append(node('span', 'add', '+' + item.changes!.additions), node('span', 'del', '−' + item.changes!.deletions));
+  const review = actionButton('secondary review', 'eye', 'Review', 'Open Source Control', () => post('reviewChanges'), 'Review', 'action-label review-label');
+  summary.append(glyph('files'), node('span', 'changes-title', plural(files.length, 'file', 'files') + ' changed'), totals, node('span', 'spacer'), chevron());
+  // In a narrow sidebar the label folds away and the icon stays, so the "N files changed" title keeps its room.
+  const pullRequest = latest && state.mode === 'host' && state.connection === 'connected'
+    ? actionButton('secondary pull-request', 'pullRequest', 'Pull request', "Open a draft pull request with the room's changes, crediting everyone who prompted", () => post('openPullRequest'), 'Pull request')
+    : undefined;
+  summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes!.additions + ' additions, ' + item.changes!.deletions + ' deletions');
+  head.append(summary);
+  const turnUndone = Boolean(item.turnId && (state.undoneTurnIds || []).includes(item.turnId));
+  if (turnUndone) {
+    head.append(node('span', 'undone-label', 'Undone'));
+  } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove) {
+    head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed', () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
+  }
+  head.append(review);
+  if (pullRequest) head.append(pullRequest);
+  // Diffs are against HEAD, so per-file accept and revert only act on the newest card.
+  const fileActions = latest && !turnUndone && state.canApprove && state.connection === 'connected';
+  const accepted = new Set(state.acceptedFiles || []);
+
+  const list = node('div', 'change-files');
+  const template = node('div');
+  template.innerHTML = item.diffHtml || '';
+  const sections = new Map([...template.querySelectorAll('.diff-file-preview')].map(section => [section.querySelector('.diff-file-heading')?.textContent || '', section]));
+  for (const file of files) {
+    const entry = node('div', 'change-file-entry');
+    const line = node('div', 'change-file-row');
+    const row = node('button', 'change-file');
+    line.append(row);
+    if (fileActions) {
+      const actions = node('div', 'file-actions');
+      if (!accepted.has(file.path)) actions.append(actionButton('icon file-action', 'check', 'Accept ' + file.path, 'Accept (stage) ' + file.path, () => post('acceptFile', { file: file.path })));
+      actions.append(actionButton('icon file-action danger', 'discard', 'Discard changes to ' + file.path, 'Discard changes to ' + file.path, () => post('revertFile', { file: file.path })));
+      line.append(actions);
+    }
+    const section = sections.get(file.path);
+    const separator = file.path.lastIndexOf('/');
+    const path = node('span', 'change-path');
+    if (separator >= 0) path.append(node('span', 'change-file-dir', file.path.slice(0, separator + 1)));
+    path.append(node('span', 'change-file-name', file.path.slice(separator + 1)));
+    path.title = file.path;
+    row.append(section ? chevron() : node('span'), path);
+    if (accepted.has(file.path)) {
+      // Its own grid column, so the counts stay aligned with the other rows.
+      const badge = node('span', 'file-accepted');
+      badge.append(icon('check'), node('span', '', 'Staged'));
+      row.classList.add('staged');
+      row.append(badge);
+    }
+    if (file.binary) row.append(node('span', 'change-binary', 'Binary'));
+    else row.append(node('span', 'change-count add num', file.additions ? '+' + file.additions : ''), node('span', 'change-count del num', file.deletions ? '−' + file.deletions : ''));
+    if (section) {
+      const previewKey = key + ':' + file.path;
+      const preview = node('div', 'diff-preview');
+      preview.append(section.cloneNode(true));
+      const isOpen = expandedDiffFiles.has(previewKey);
+      preview.hidden = !isOpen;
+      row.setAttribute('aria-expanded', String(isOpen));
+      row.title = 'Show changes in ' + file.path;
+      row.addEventListener('click', event => {
+        event.preventDefault(); event.stopPropagation();
+        if (togglePreviewInPlace(preview, row)) expandedDiffFiles.add(previewKey); else expandedDiffFiles.delete(previewKey);
+        row.focus({ preventScroll: true });
+      });
+      entry.append(line, preview);
+    } else {
+      row.title = 'Open ' + file.path;
+      row.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); post('openChangedFile', { file: file.path }); });
+      entry.append(line);
+    }
+    list.append(entry);
+  }
+  const truncated = template.querySelector('.diff-preview-truncated');
+  if (truncated) list.append(truncated.cloneNode(true));
+  list.hidden = !open;
+  summary.addEventListener('click', () => rememberOpen(expandedChangeCards, collapsedChangeCards, key, togglePreviewInPlace(list, summary, 4000)));
+  details.append(head, list);
+  return details;
+}
+
+export function renderPlainDiff(item: WebviewTimelineItem) {
+  const details = node('details', 'plain');
+  const summary = node('summary', '', (item.title || 'Workspace changes') + (item.status && item.status !== 'completed' ? ' · ' + item.status : ''));
+  summary.addEventListener('click', event => toggleDetailsInPlace(event, details, summary));
+  details.append(summary, node('pre', '', item.text));
+  return details;
+}

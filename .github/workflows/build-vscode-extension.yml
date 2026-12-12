@@ -6,52 +6,89 @@ on:
     branches:
       - main
     paths:
-      - ".github/workflows/build-vscode-extension.yml"
+      - ".github/workflows/**"
       - "apps/vscode/**"
       - "packages/**"
       - "apps/relay-worker/**"
       - "website/**"
       - "package.json"
       - "package-lock.json"
+      - ".oxlintrc.json"
       - "tsconfig.json"
       - "tsconfig.base.json"
       - "vitest.config.ts"
+      - "scripts/**"
   pull_request:
     paths:
-      - ".github/workflows/build-vscode-extension.yml"
+      - ".github/workflows/**"
       - "apps/vscode/**"
       - "packages/**"
       - "apps/relay-worker/**"
       - "website/**"
       - "package.json"
       - "package-lock.json"
+      - ".oxlintrc.json"
       - "tsconfig.json"
       - "tsconfig.base.json"
       - "vitest.config.ts"
+      - "scripts/**"
 
 permissions:
   contents: read
 
+# Superseded pull request runs are cancelled. A run on main is never cancelled,
+# since it may be part-way through publishing a release; later pushes queue.
 concurrency:
   group: vscode-extension-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  workflow-lint:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      # sha256 of actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz, from the
+      # release's published checksums file. Update both together.
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tarball is downloaded and checked against a pinned checksum rather
+      # than running the remote download script.
+      - name: Install actionlint
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+
+      # Checks every file in .github/workflows, and runs the runner's
+      # preinstalled shellcheck on each `run:` script.
+      - name: Run actionlint
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
   build:
     name: Test and package VSIX
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     outputs:
       extension-version: ${{ steps.extension-version.outputs.version }}
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -68,30 +105,334 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
+      # Type-aware async-safety lint (no-floating-promises). It resolves
+      # @multicode/* imports through dist/*.d.ts, which Type-check's `tsc -b`
+      # has just emitted; the script's own `tsc -b` is then an incremental no-op.
+      - name: Lint
+        run: npm run lint
+
       - name: Run tests
         run: npm test
 
       - name: Verify build does not change the lockfile
         run: git diff --exit-code -- package-lock.json
 
+      # The package script smoke-tests the bundles (scripts/smoke-vsix.mjs)
+      # against the files allowlist before vsce packs them.
       - name: Package extension
         run: npm run package -w multicode-vscode
 
+      # Puts the packed file list in the log.
+      - name: List packed files
+        working-directory: apps/vscode
+        run: npx vsce ls --no-dependencies
+
+      # `Run tests` ran the e2e package against the tsc output; this runs it
+      # against the CLI bundle that ships in the VSIX.
+      - name: E2E tests against the bundled CLI
+        env:
+          MULTICODE_E2E_CLI: apps/vscode/dist/multicode-cli.mjs
+        run: npx vitest run packages/e2e
+
+      # Runs after packaging so the notes file can never be packed into the VSIX.
+      # Fails the build if CHANGELOG.md has no section for this version.
+      - name: Extract release notes
+        env:
+          EXTENSION_VERSION: ${{ steps.extension-version.outputs.version }}
+        run: node scripts/changelog.mjs section "$EXTENSION_VERSION" apps/vscode/CHANGELOG.md > apps/vscode/release-notes.md
+
+      # Both files share the apps/vscode ancestor, so they land at the artifact root.
       - name: Upload VSIX
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: multicode-vscode-${{ github.run_number }}
-          path: apps/vscode/multicode-vscode-*.vsix
+          path: |
+            apps/vscode/multicode-vscode-*.vsix
+            apps/vscode/release-notes.md
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
+  # Runs the bundles unpacked from the VSIX that release publishes, on the
+  # minimum supported Node (engines: >=22.5) and newer ones.
+  smoke:
+    name: Smoke-test VSIX (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22.5.0
+          - os: ubuntu-latest
+            node: lts/*
+          - os: ubuntu-latest
+            node: current
+          - os: macos-latest
+            node: 22
+
+    steps:
+      - name: Check out smoke script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Download packaged VSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multicode-vscode-${{ github.run_number }}
+          path: artifact
+
+      - name: Unpack VSIX
+        run: mkdir vsix && unzip -q artifact/*.vsix -d vsix
+
+      - name: Smoke-test VSIX
+        run: node scripts/smoke-vsix.mjs vsix/extension
+
+  # A separate job rather than a continue-on-error matrix leg, so it can never
+  # block a release. Add it to release.needs once it has been green for a while.
+  smoke-windows:
+    name: Smoke-test VSIX (windows-latest, Node 22)
+    needs: build
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out smoke script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download packaged VSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multicode-vscode-${{ github.run_number }}
+          path: artifact
+
+      # 7-Zip is preinstalled on Windows runners.
+      - name: Unpack VSIX
+        shell: bash
+        run: 7z x -ovsix artifact/*.vsix
+
+      - name: Smoke-test VSIX
+        run: node scripts/smoke-vsix.mjs vsix/extension
+
+  # Installs the packaged VSIX into real VS Code, on the engines floor and on
+  # stable, and checks it activates and registers every contributed command
+  # (apps/vscode/e2e/run.mjs). Non-gating at first: continue-on-error and not
+  # in release.needs. Add it to release.needs once it has been green for a while.
+  vscode-e2e:
+    name: VS Code e2e (${{ matrix.vscode }})
+    needs: build
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        vscode: [1.96.0, stable]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download packaged VSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multicode-vscode-${{ github.run_number }}
+          path: artifact
+
+      # A pinned version never changes, so its download is cached for good.
+      # Stable moves, so its cache entry is renewed every ISO week.
+      - name: VS Code cache key
+        id: vscode-cache
+        env:
+          VSCODE_VERSION: ${{ matrix.vscode }}
+        run: |
+          if [ "$VSCODE_VERSION" = "stable" ]; then
+            echo "suffix=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=pinned" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache VS Code download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/vscode/.vscode-test
+          key: vscode-test-${{ runner.os }}-${{ matrix.vscode }}-${{ steps.vscode-cache.outputs.suffix }}
+
+      # EXPECTED_VERSION makes the suite fail unless the extension it activates
+      # is the version this run packaged.
+      - name: Activate the VSIX in VS Code ${{ matrix.vscode }}
+        env:
+          VSCODE_VERSION: ${{ matrix.vscode }}
+          EXPECTED_VERSION: ${{ needs.build.outputs.extension-version }}
+        run: xvfb-run -a node apps/vscode/e2e/run.mjs "$VSCODE_VERSION" artifact/*.vsix
+
+  # Linux runs the full suite in `build`. These legs skip the relay-worker
+  # (wrangler) conformance suite, which is platform-independent.
+  test-macos:
+    name: Unit tests (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npx vitest run --exclude "apps/relay-worker/**"
+
+  # Not in release.needs and continue-on-error: a Windows failure never blocks a
+  # release. Add it to release.needs once it has been green for a while.
+  test-windows:
+    name: Unit tests (windows-latest)
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 25
+
+    steps:
+      # Before checkout, so fixtures keep their LF line endings.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npx vitest run --exclude "apps/relay-worker/**"
+
+  # This tree's host against the previous release's RoomClient, and the
+  # previous release's host against this tree's RoomClient, over the Node relay
+  # and the Worker (wrangler dev). Git-cloned hosts lag the auto-updated VSIX,
+  # so both directions happen in the field. Runs only when the room protocol
+  # code changed. Non-gating at first: continue-on-error and not in
+  # release.needs. Add it to release.needs once it has been green for a while.
+  compat-n-1:
+    name: Cross-version compatibility (N-1)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+
+    steps:
+      # Full history, for the release tags and the changed-paths check.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check for room protocol changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE_SHA" ;;
+            *) base="" ;;
+          esac
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "No base commit to compare with; running."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$base" HEAD -- \
+              packages/protocol packages/room-client packages/cli/src/room packages/relay \
+              apps/relay-worker packages/e2e scripts/compat-cross.mjs \
+              .github/workflows/build-vscode-extension.yml | grep -q .; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No room protocol changes since $base; skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.changes.outputs.run == 'true'
+        run: npm ci
+
+      # Only what the test imports: protocol, CLI, relay and room-client.
+      - name: Build
+        if: steps.changes.outputs.run == 'true'
+        run: npx tsc -b packages/e2e
+
+      # Extracts the newest earlier v* tag with git archive, builds only its
+      # CLI and RoomClient, and runs packages/e2e/src/compat/cross-version.test.ts.
+      - name: Run against the previous release
+        if: steps.changes.outputs.run == 'true'
+        run: npm run compat:cross
+
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, test-macos, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Never cancel a release part-way; a second release run waits for this one.
+    concurrency:
+      group: vscode-release
+      cancel-in-progress: false
     permissions:
       contents: write
       # Lets vsce exchange a GitHub OIDC token for a Marketplace token
@@ -100,12 +441,17 @@ jobs:
 
     steps:
       - name: Download packaged VSIX
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: multicode-vscode-${{ github.run_number }}
           path: release
 
-      - name: Check release version
+      # Order matters for re-runs: the stores publish first (each with
+      # --skip-duplicate, so a store that already has this version is a no-op)
+      # and the GitHub Release is created last, as the "fully shipped" marker.
+      # If a store fails, the release is not created, and "Re-run failed jobs"
+      # completes the partial release. Once the release exists, re-runs skip all.
+      - name: Check release state
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,13 +460,29 @@ jobs:
           release_tag="v$EXTENSION_VERSION"
           echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
           if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "shipped=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "shipped=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish release
-        if: steps.release.outputs.exists == 'false'
+      # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
+      # Open VSX is skipped until its token is added as a repository secret.
+      - name: Publish to Open VSX
+        if: steps.release.outputs.shipped == 'false'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set; skipping Open VSX."; exit 0; fi
+          npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT" --skip-duplicate
+
+      - name: Publish to the Visual Studio Marketplace
+        if: steps.release.outputs.shipped == 'false'
+        # Authenticates with the Trusted Publishing policy on the benitolinito1
+        # publisher (repository benitolinito/MultiCode, this workflow file).
+        run: npx --yes @vscode/vsce@4.1.1 publish --packagePath release/*.vsix --oidc --skip-duplicate
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.shipped == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -129,21 +491,5 @@ jobs:
           --repo "$GITHUB_REPOSITORY"
           --target "$GITHUB_SHA"
           --title "MultiCode $RELEASE_TAG"
-          --generate-notes
+          --notes-file release/release-notes.md
           --latest
-
-      # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
-      # Each store is skipped until its token is added as a repository secret.
-      - name: Publish to Open VSX
-        if: steps.release.outputs.exists == 'false'
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set; skipping Open VSX."; exit 0; fi
-          npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT"
-
-      - name: Publish to the Visual Studio Marketplace
-        if: steps.release.outputs.exists == 'false'
-        # Authenticates with the Trusted Publishing policy on the benitolinito1
-        # publisher (repository benitolinito/MultiCode, this workflow file).
-        run: npx --yes @vscode/vsce@4.1.1 publish --packagePath release/*.vsix --oidc

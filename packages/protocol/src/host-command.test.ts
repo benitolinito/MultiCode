@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  hostCommandSchema,
+  hostCommandTimeoutMs,
+  isApprovalDecision,
+  parseHostCommand,
+  roleChange,
+  pullRequestResultSchema,
+  unsupportedHostCommand,
+  usageReportSchema,
+  type HostCommand,
+  type HostCommandResult,
+  type HostCommandType,
+  type HostStatus,
+  type PullRequestResult,
+  type RoomParticipant,
+  type UsageReport,
+  type WorkspaceActionAppliedEvent,
+} from "./index.js";
+
+const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures", "host-commands-v1.json"), "utf8")) as { commands: Array<{ source: string; payload: Record<string, unknown> }> };
+
+describe("host commands", () => {
+  it.each(fixture.commands.map((entry) => [entry.source, entry.payload] as const))("parses %s without dropping anything", (_source, payload) => {
+    const parsed = parseHostCommand(payload);
+    expect(parsed).toEqual({ ok: true, command: payload });
+  });
+
+  it("covers every command type today's hosts accept", () => {
+    const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
+    const known = hostCommandSchema.options.map((option) => option.shape.type.value).filter((type) => type !== "role" && type !== "revoke-grants");
+    expect([...covered].sort()).toEqual([...known].sort());
+  });
+
+  it("strips unknown fields instead of rejecting them", () => {
+    expect(parseHostCommand({ type: "status", verbose: true })).toEqual({ ok: true, command: { type: "status" } });
+    expect(parseHostCommand({ type: "pr", draft: false, labels: ["x"] })).toEqual({ ok: true, command: { type: "pr", draft: false } });
+    expect(parseHostCommand({ type: "workspace.action", action: { action: "revert-file", path: "a.ts", force: true } })).toEqual({ ok: true, command: { type: "workspace.action", action: { action: "revert-file", path: "a.ts" } } });
+  });
+
+  it("answers an unknown or missing type exactly as old hosts do", () => {
+    for (const payload of [{ type: "teleport" }, {}, { text: "hi" }, null, "status", 3, { type: 7 }]) {
+      expect(parseHostCommand(payload)).toEqual({ ok: false, error: unsupportedHostCommand });
+    }
+    expect(unsupportedHostCommand).toBe("Unsupported session command");
+  });
+
+  it("names the command and the first problem for a malformed known command", () => {
+    const prompt = parseHostCommand({ type: "prompt", text: "" });
+    expect(prompt.ok).toBe(false);
+    expect(!prompt.ok && prompt.error).toMatch(/^Invalid prompt command: text: /);
+    const approval = parseHostCommand({ type: "approval.resolve", requestId: 1, decision: "maybe" });
+    expect(!approval.ok && approval.error).toMatch(/^Invalid approval\.resolve command: decision: /);
+  });
+
+  it("takes a session scope on approvals, and revoke-grants", () => {
+    expect(parseHostCommand({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" })).toEqual({ ok: true, command: { type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" } });
+    expect(parseHostCommand({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "forever" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "revoke-grants" })).toEqual({ ok: true, command: { type: "revoke-grants" } });
+  });
+
+  it("accepts role grants and revokes but never the host capability", () => {
+    expect(parseHostCommand({ type: "role", participant: "Grace", capability: "reviewer", grant: true })).toEqual({ ok: true, command: { type: "role", participant: "Grace", capability: "reviewer", grant: true } });
+    expect(parseHostCommand({ type: "role", participant: "p_1", capability: "prompter", grant: false }).ok).toBe(true);
+    const host = parseHostCommand({ type: "role", participant: "Grace", capability: "host", grant: true });
+    expect(!host.ok && host.error).toMatch(/^Invalid role command: capability: /);
+    expect(parseHostCommand({ type: "role", participant: "", capability: "viewer", grant: true }).ok).toBe(false);
+  });
+
+  it("keeps today's client timeouts", () => {
+    expect(hostCommandTimeoutMs("status")).toBe(5_000);
+    expect(hostCommandTimeoutMs("approval.resolve")).toBe(5_000);
+    expect(hostCommandTimeoutMs("workspace.action")).toBe(30_000);
+    expect(hostCommandTimeoutMs("end")).toBe(15_000);
+    expect(hostCommandTimeoutMs("pr")).toBe(120_000);
+  });
+
+  it("reads results from hosts leniently", () => {
+    expect(pullRequestResultSchema.parse({ branch: "multicode/fix-abc123" })).toEqual({ branch: "multicode/fix-abc123" });
+    expect(pullRequestResultSchema.safeParse({ base: "main" }).success).toBe(false);
+    const report = { usage: [{ name: "Grace", prompts: 2, tokens: 1_500, costUsd: 0.02 }, { name: "Ada", prompts: 1, tokens: 0 }], promptLimit: null };
+    expect(usageReportSchema.parse(report)).toEqual(report);
+    expectTypeOf(usageReportSchema.parse(report)).toEqualTypeOf<UsageReport>();
+  });
+
+  it("types each command's result", () => {
+    expectTypeOf<HostCommandType>().toEqualTypeOf<HostCommand["type"]>();
+    expectTypeOf<HostCommandResult<"status">>().toEqualTypeOf<HostStatus>();
+    expectTypeOf<HostCommandResult<"role">>().toEqualTypeOf<{ participant: RoomParticipant }>();
+    expectTypeOf<HostCommandResult<"usage">>().toEqualTypeOf<UsageReport>();
+    expectTypeOf<HostCommandResult<"limit">>().toEqualTypeOf<UsageReport>();
+    expectTypeOf<HostCommandResult<"pr">>().toEqualTypeOf<PullRequestResult>();
+    expectTypeOf<HostCommandResult<"workspace.action">>().toEqualTypeOf<WorkspaceActionAppliedEvent>();
+    expectTypeOf<HostCommandResult<"reviewer-invite">>().toEqualTypeOf<{ token: string; command: string }>();
+    expectTypeOf<Extract<HostCommand, { type: "role" }>["capability"]>().toEqualTypeOf<"viewer" | "prompter" | "reviewer">();
+    expectTypeOf<Extract<HostCommand, { type: "workspace.action" }>["action"]>().toEqualTypeOf<{ action: "undo-turn"; turnId?: string } | { action: "revert-file"; path: string } | { action: "accept-file"; path: string }>();
+  });
+});
+
+describe("roleChange", () => {
+  const ana = { id: "p1", name: "Ana", capabilities: ["viewer"] } as RoomParticipant;
+  const anaToo = { id: "p2", name: "Ana", capabilities: ["viewer", "prompter"] } as RoomParticipant;
+  const bo = { id: "p3", name: "Bo", capabilities: ["viewer", "reviewer"] } as RoomParticipant;
+
+  it("grants or revokes one capability of the participant named by id, then by exact name", () => {
+    expect(roleChange([ana, bo], { participant: "Ana", capability: "reviewer", grant: true })).toEqual({ ...ana, capabilities: ["viewer", "reviewer"] });
+    expect(roleChange([ana, bo], { participant: "p3", capability: "reviewer", grant: false })).toEqual({ ...bo, capabilities: ["viewer"] });
+    // An id wins even where a name is shared.
+    expect(roleChange([ana, anaToo], { participant: "p2", capability: "prompter", grant: false }).id).toBe("p2");
+  });
+
+  it("refuses a name that matches nobody or several people", () => {
+    expect(() => roleChange([ana], { participant: "Cy", capability: "prompter", grant: true })).toThrow("Participant not found");
+    expect(() => roleChange([ana, anaToo], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
+  });
+});
+
+it("isApprovalDecision accepts exactly the three decisions", () => {
+  for (const value of ["accept", "decline", "cancel"]) expect(isApprovalDecision(value)).toBe(true);
+  for (const value of ["accept-session", "Accept", "", undefined, 1]) expect(isApprovalDecision(value)).toBe(false);
+});

@@ -1,13 +1,38 @@
+/**
+ * The workspace handoff: what the extension stores in globalState under
+ * `workspaceHandoffsKey` so a window reload (or a newer extension version)
+ * can reconnect to, or resume, the room this workspace was in.
+ *
+ * Format rule: the record written by one extension version is read by the next
+ * one (and by the previous one after a downgrade). Only ever add OPTIONAL
+ * fields to `WorkspaceHandoff`. A breaking change needs a new `.v2` key and a
+ * one-time migration on read from `.v1`; never change what `.v1` holds.
+ * compat-fixtures/vscode-handoff/v1/ pins the records older versions wrote.
+ */
 import { createHash } from "node:crypto";
 import path from "node:path";
+
+/** globalState key holding `Record<workspaceHandoffId, WorkspaceHandoff>`. */
+export const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
+
+/** Longest display name a handoff keeps; a longer one falls back to the configured name. */
+export const maxHandoffNameLength = 64;
+
+/** How many workspaces keep a handoff; the least recently updated ones are dropped first. */
+const maxStoredHandoffs = 20;
+
+export type HandoffRole = "viewer" | "participant";
+export type HandoffMode = "host" | "join";
+export type HandoffProvider = "codex" | "claude";
 
 export interface WorkspaceHandoff {
   workspace: string;
   relay: string;
-  name: string;
-  role: "viewer" | "participant";
-  mode: "host" | "join";
-  provider?: "codex" | "claude";
+  /** Undefined when the stored name was unusable: callers use the configured or default name. */
+  name?: string;
+  role: HandoffRole;
+  mode: HandoffMode;
+  provider?: HandoffProvider;
   roomLabel: string;
   roomId?: string;
   updatedAt: number;
@@ -19,4 +44,141 @@ export function workspaceHandoffId(workspace: string): string {
 
 export function workspaceHandoffSecretKey(workspace: string): string {
   return `multicode.workspace-token.${workspaceHandoffId(workspace)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * Validates one stored handoff. Returns undefined only when a field needed to
+ * act on it is unusable (workspace, mode, updatedAt, and relay for a join);
+ * other fields fall back to safe defaults (role to the least privileged
+ * 'viewer') so a stray value never costs the user a resumable room. Fields this
+ * version does not know are kept, so a newer version's additions survive a
+ * downgrade and the write-back that follows.
+ */
+export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { workspace, relay, name, role, mode, provider, roomLabel, roomId, updatedAt, ...unknownFields } = raw;
+  if (!nonEmptyString(workspace)) return undefined;
+  if (mode !== "host" && mode !== "join") return undefined;
+  // A NaN age would read as neither stale nor recent and resume without asking.
+  if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) return undefined;
+  if (mode === "join" && !nonEmptyString(relay)) return undefined;
+  return {
+    ...unknownFields,
+    workspace,
+    relay: typeof relay === "string" ? relay : "",
+    ...(nonEmptyString(name) && name.length <= maxHandoffNameLength ? { name } : {}),
+    role: role === "participant" ? "participant" : "viewer",
+    mode,
+    ...(provider === "codex" || provider === "claude" ? { provider } : {}),
+    roomLabel: typeof roomLabel === "string" ? roomLabel : "",
+    ...(typeof roomId === "string" ? { roomId } : {}),
+    updatedAt,
+  };
+}
+
+/**
+ * Reads the globalState value under `workspaceHandoffsKey`. Anything that is
+ * not an object reads as no handoffs; invalid entries are dropped, which is
+ * what the extension does when a workspace has no handoff.
+ */
+export function readWorkspaceHandoffs(raw: unknown): Record<string, WorkspaceHandoff> {
+  if (!isRecord(raw)) return {};
+  // fromEntries defines own properties, so a stored "__proto__" key can't swap the result's prototype.
+  return Object.fromEntries(
+    Object.entries(raw).flatMap(([id, value]) => {
+      const handoff = parseWorkspaceHandoff(value);
+      return handoff ? [[id, handoff] as const] : [];
+    }),
+  );
+}
+
+/** Adds or replaces `handoff`, keeping the most recently updated workspaces only. */
+export function withWorkspaceHandoff(existing: Record<string, WorkspaceHandoff>, handoff: WorkspaceHandoff): Record<string, WorkspaceHandoff> {
+  return Object.fromEntries(
+    Object.entries({ ...existing, [workspaceHandoffId(handoff.workspace)]: handoff })
+      .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
+      .slice(0, maxStoredHandoffs),
+  );
+}
+
+export interface WorkspaceHandoffInput {
+  workspace: string;
+  connection: { relay: string; name: string; role: HandoffRole };
+  /** Join mode only: the room token, kept in SecretStorage. A host handoff keeps no secret. */
+  token?: string;
+  mode: HandoffMode | undefined;
+  provider: HandoffProvider;
+  roomLabel: string;
+  roomId: string | undefined;
+  now: number;
+}
+
+/** The record persisted when a session connects. Same fields, in the same order, as v0.4.18 wrote. */
+export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHandoff {
+  return {
+    workspace: input.workspace,
+    relay: input.connection.relay,
+    name: input.connection.name,
+    role: input.connection.role,
+    mode: input.mode ?? "join",
+    provider: input.provider,
+    roomLabel: input.roomLabel,
+    ...(input.roomId ? { roomId: input.roomId } : {}),
+    updatedAt: input.now,
+  };
+}
+
+/** The parts of vscode's Memento and SecretStorage the store uses, so it is tested without vscode. */
+interface HandoffState { get(key: string): unknown; update(key: string, value: unknown): PromiseLike<void> }
+interface HandoffSecrets { get(key: string): PromiseLike<string | undefined>; store(key: string, value: string): PromiseLike<void>; delete(key: string): PromiseLike<void> }
+
+/** Every read and write of the handoffs, validated on read whatever an older or newer extension wrote. */
+export class HandoffStore {
+  constructor(private readonly state: HandoffState, private readonly secrets: HandoffSecrets) {}
+
+  all(): Record<string, WorkspaceHandoff> {
+    return readWorkspaceHandoffs(this.state.get(workspaceHandoffsKey));
+  }
+
+  /** This workspace's handoff and, for a join, its token. Host mode never reads a secret: resuming needs only roomLabel. */
+  async get(workspace: string): Promise<{ handoff: WorkspaceHandoff; token?: string | undefined } | undefined> {
+    const handoff = this.all()[workspaceHandoffId(workspace)];
+    if (!handoff || path.resolve(handoff.workspace) !== path.resolve(workspace)) return undefined;
+    return handoff.mode === "host" ? { handoff } : { handoff, token: await this.secrets.get(workspaceHandoffSecretKey(workspace)) };
+  }
+
+  /** A join keeps its token; a host keeps none, and deletes the reviewer-granting one older versions stored and never read. */
+  async persist(input: WorkspaceHandoffInput): Promise<void> {
+    const handoff = buildWorkspaceHandoff(input);
+    const secretKey = workspaceHandoffSecretKey(input.workspace);
+    if (handoff.mode === "join" && input.token) await this.secrets.store(secretKey, input.token);
+    else await this.secrets.delete(secretKey);
+    await this.state.update(workspaceHandoffsKey, withWorkspaceHandoff(this.all(), handoff));
+  }
+
+  async forget(workspace: string): Promise<void> {
+    const { [workspaceHandoffId(workspace)]: removed, ...remaining } = this.all();
+    if (removed) await this.state.update(workspaceHandoffsKey, remaining);
+    await this.secrets.delete(workspaceHandoffSecretKey(workspace));
+  }
+
+  async setProvider(workspace: string, provider: HandoffProvider): Promise<void> {
+    if (this.all()[workspaceHandoffId(workspace)]?.provider !== provider) await this.touch(workspace, { provider });
+  }
+
+  /** Marks an existing handoff alive, so a reload can tell a room it just paused from an old one, applying `changes`. */
+  async touch(workspace: string, changes: Partial<WorkspaceHandoff> = {}): Promise<void> {
+    const id = workspaceHandoffId(workspace);
+    const existing = this.all();
+    const handoff = existing[id];
+    if (handoff) await this.state.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, ...changes, updatedAt: Date.now() } });
+  }
 }

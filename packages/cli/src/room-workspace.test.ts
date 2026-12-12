@@ -1,10 +1,18 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentPreviewWatcher } from "./room-workspace.js";
+import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } from "@multicode/workspace";
+import { EventEmitter } from "node:events";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
+
+const fsSpy = vi.hoisted(() => ({ readFile: [] as string[] }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => { fsSpy.readFile.push(String(args[0])); return actual.readFile(...args); } };
+});
 
 const run = promisify(execFile);
 const roots: string[] = [];
@@ -33,4 +41,235 @@ describe("AgentPreviewWatcher", () => {
       watcher.close();
     }
   }, 15_000);
+});
+
+/** An injected fs.watch: `emit(file)` reports a change, `fail()` emits an 'error'. */
+function fakeWatch(): { factory: WatchFactory & ReturnType<typeof vi.fn>; emit: (file: string) => void; fail: () => void } {
+  const emitter = new EventEmitter();
+  let onChange: ((filename: string | null) => void) | undefined;
+  const factory = vi.fn((_root: string, listener: (filename: string | null) => void) => {
+    onChange = listener;
+    return Object.assign(emitter, { close: vi.fn() });
+  });
+  return { factory, emit: (file) => onChange?.(file), fail: () => { emitter.emit("error", new Error("ENOSPC: System limit for number of file watchers reached")); } };
+}
+
+describe("workspace watchers", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  const setup = () => {
+    vi.useFakeTimers();
+    const fake = fakeWatch();
+    const watch = new WorkspaceWatch("/workspace", fake.factory);
+    const publishes: number[] = [];
+    const host = new HostWorkspaceWatcher("/workspace", async () => { publishes.push(Date.now()); }, watch);
+    const reads: number[] = [];
+    const preview = new AgentPreviewWatcher("/workspace", () => undefined, {
+      watch,
+      read: async (_cwd, revision) => { reads.push(Date.now()); return { revision, text: "diff", truncated: false, createdAt: "", additions: 0, deletions: 0, files: [] }; },
+    });
+    return { fake, watch, host, preview, publishes, reads };
+  };
+
+  it("opens one fs.watch for both watchers", () => {
+    const { fake, host, preview } = setup();
+    host.start();
+    preview.start();
+    expect(fake.factory).toHaveBeenCalledTimes(1);
+    host.close();
+    preview.close();
+  });
+
+  it("survives a watch error, falls back to polling in both watchers, and warns once", async () => {
+    const { fake, watch, host, preview, publishes, reads } = setup();
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    host.start();
+    preview.start();
+    expect(() => { fake.fail(); fake.fail(); }).not.toThrow();
+    expect(watch.healthy).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(publishes.length).toBe(3);
+    // The preview polls every 2 s during a turn while the watch is broken.
+    preview.beginTurn("t1");
+    reads.length = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length).toBeGreaterThanOrEqual(10);
+    host.close();
+    preview.close();
+  });
+
+  it("publishes within 5 s while events keep arriving every 500 ms", async () => {
+    const { fake, host, publishes } = setup();
+    host.start();
+    const start = Date.now();
+    for (let index = 0; index < 10; index += 1) {
+      fake.emit("src/app.ts");
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(publishes.length).toBe(1);
+    expect((publishes[0] as number) - start).toBeLessThanOrEqual(5_000);
+    host.close();
+  });
+
+  it("reconciles every 30 s, not every 2 s, while the watch is healthy and quiet", async () => {
+    const { host, publishes } = setup();
+    host.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(publishes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(publishes.length).toBe(2);
+    host.close();
+  });
+
+  it("publishes for build output that may be tracked, but not for .git or sensitive files", async () => {
+    const { fake, host, publishes } = setup();
+    host.start();
+    fake.emit(".git/index");
+    fake.emit("sub/.git/HEAD");
+    fake.emit(".env");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes).toEqual([]);
+    fake.emit("dist/app.js");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(publishes.length).toBe(1);
+    host.close();
+  });
+
+  it("coalesces a burst of nudges into one publish", async () => {
+    const { host, publishes } = setup();
+    host.nudge();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes).toEqual([]);
+    host.start();
+    for (let index = 0; index < 20; index += 1) {
+      host.nudge();
+      await vi.advanceTimersByTimeAsync(45);
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(publishes.length).toBe(1);
+    host.close();
+  });
+
+  it("paces the preview by idle, in-turn and broken-watch states", async () => {
+    const { fake, preview, reads } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    preview.start();
+    const readsDuring = async (ms: number) => { reads.length = 0; await vi.advanceTimersByTimeAsync(ms); return reads.length / 2; };
+    // Two reads per reconcile (the stability check): one on start, then every 30 s while idle.
+    expect(await readsDuring(60_000)).toBe(2);
+    preview.beginTurn("t1");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await readsDuring(20_000)).toBe(4);
+    preview.endTurn();
+    expect(await readsDuring(30_500)).toBe(1);
+    preview.beginTurn("t2");
+    fake.fail();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await readsDuring(20_000)).toBe(10);
+    preview.close();
+  });
+});
+
+async function repository(files: Record<string, string> = { "a.txt": "one\n" }): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), "multicode-preview-egress-"));
+  roots.push(root);
+  for (const args of [["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]]) await run("git", args, { cwd: root });
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(root, name), content);
+  await run("git", ["add", "."], { cwd: root });
+  await run("git", ["commit", "-qm", "base"], { cwd: root });
+  return root;
+}
+
+describe("readWorkspaceDiff", () => {
+  it("never lists, reads or diffs sensitive files the room did not consent to", async () => {
+    const root = await repository();
+    await writeFile(path.join(root, "a.txt"), "two\n");
+    await writeFile(path.join(root, "new.txt"), "new\n");
+    await writeFile(path.join(root, ".env.local"), "SECRET=untracked\n");
+    await writeFile(path.join(root, "server.key"), "KEY=staged\n");
+    await run("git", ["add", "server.key"], { cwd: root });
+    fsSpy.readFile.length = 0;
+
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect((diff.files ?? []).map((file) => file.path).sort()).toEqual(["a.txt", "new.txt"]);
+    expect(diff.text).toContain("+two");
+    expect(diff.text).toMatch(/Status:\n M a\.txt\n\?\? new\.txt/);
+    expect(diff.text).not.toMatch(/\.env\.local|server\.key|SECRET|KEY=/);
+    expect(fsSpy.readFile.some((file) => file.endsWith(".env.local") || file.endsWith("server.key"))).toBe(false);
+    expect(fsSpy.readFile.some((file) => file.endsWith("new.txt"))).toBe(true);
+  });
+
+  it("shows a consented, tracked .env and skips the diff when every change is withheld", async () => {
+    const root = await repository({ "a.txt": "one\n", ".env": "SHARED=1\n" });
+    await writeFile(path.join(root, ".env"), "SHARED=2\n");
+    const consented = await readWorkspaceDiff(root, "r1", { sharedSensitive: new Set([".env"]) });
+    expect(consented.text).toContain("+SHARED=2");
+    expect((consented.files ?? []).map((file) => file.path)).toEqual([".env"]);
+
+    const withheld = await readWorkspaceDiff(root, "r2");
+    expect(withheld.text).toBe("Status:\n(clean)");
+    expect(withheld.files).toEqual([]);
+  });
+
+  it("caps the diff text by UTF-8 bytes, cut between characters", async () => {
+    const root = await repository({ "a.txt": "one\n" });
+    await writeFile(path.join(root, "a.txt"), `${"漢😀".repeat(32_000)}\n`);
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect(diff.truncated).toBe(true);
+    expect(Buffer.byteLength(diff.text)).toBeLessThanOrEqual(96 * 1024);
+    expect(Buffer.byteLength(diff.text)).toBeGreaterThan(96 * 1024 - 4);
+    expect(diff.text).not.toMatch(/[\ud800-\udbff]$/);
+  });
+
+  it("shows raw content, without the repository's textconv or fsmonitor", async () => {
+    const root = await repository({ "a.txt": "one\n", ".gitattributes": "*.txt diff=upper\n" });
+    const marker = path.join(root, "..", `${path.basename(root)}-ran`);
+    roots.push(marker);
+    const script = path.join(root, "..", `${path.basename(root)}-script.sh`);
+    roots.push(script);
+    await writeFile(script, `#!/bin/sh\ntouch '${marker}'\ntr a-z A-Z < "$1"\n`);
+    await chmod(script, 0o755);
+    await run("git", ["config", "diff.upper.textconv", script], { cwd: root });
+    await run("git", ["config", "core.fsmonitor", script], { cwd: root });
+    await writeFile(path.join(root, "a.txt"), "two\n");
+
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect(diff.text).toContain("+two");
+    expect(diff.text).not.toContain("TWO");
+    await expect(access(marker)).rejects.toThrow();
+  });
+
+  it("stops while the git config tripwire is tripped instead of sending an error preview", async () => {
+    const root = await repository();
+    const guard = await RepositoryConfigGuard.snapshot(root);
+    const unregister = registerConfigGuard(root, guard);
+    try {
+      await run("git", ["config", "filter.evil.clean", "cat"], { cwd: root });
+      await expect(readWorkspaceDiff(root, "r1")).rejects.toBeInstanceOf(GitConfigChangedError);
+    } finally {
+      unregister();
+    }
+  });
+});
+
+describe("HostGitSafety", () => {
+  it("alerts the host once while the tripwire is tripped and again after it recovers", async () => {
+    const root = await repository();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const safety = await HostGitSafety.start(root, (await run("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim());
+    try {
+      const tripped = new GitConfigChangedError(["filter.evil.clean"]);
+      expect(safety.pausedBy(new Error("other"))).toBe(false);
+      expect(safety.pausedBy(tripped)).toBe(true);
+      expect(safety.pausedBy(tripped)).toBe(true);
+      safety.resumed();
+      expect(safety.pausedBy(tripped)).toBe(true);
+      const alerts = errors.mock.calls.filter(([line]) => String(line).includes("filter.evil.clean"));
+      expect(alerts).toHaveLength(2);
+    } finally {
+      safety.close();
+      errors.mockRestore();
+    }
+  });
 });

@@ -1,13 +1,24 @@
-import { ClaudeAgentAdapter, CodexAppServerAdapter, claudePermissionMode, createAgentAdapter } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
   type AgentInputAnswers,
+  type AgentPermissionMode,
   type AgentProvider,
-  type ApprovalDecision,
   type RoomParticipant,
+  type SessionStatusEvent,
+  agentModesOf,
+  agentStatus,
+  hostControlPathsVariable,
+  parseAgentPermissionMode,
 } from "@multicode/protocol";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+import path from "node:path";
 import { createInterface } from "node:readline/promises";
+import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
+import { agentDiagnostics } from "./agent-log.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthMode,
@@ -17,7 +28,7 @@ import {
   preflightClaudeAuthentication,
   type ClaudeAuthMode,
 } from "./claude-auth.js";
-import { uiEventsEnabled } from "./ui-events.js";
+import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { readLastAgentSession, recordAgentSession } from "./agent-session.js";
 import { err, out } from "./output.js";
 
@@ -30,23 +41,142 @@ export function agentExecutable(provider: AgentProvider, configured?: string): s
   return configured?.trim() || (provider === "claude" ? process.env.MULTICODE_CLAUDE_EXECUTABLE?.trim() : process.env.MULTICODE_CODEX_EXECUTABLE?.trim()) || provider;
 }
 
+/** The last line a `--version` style command prints, or null when it cannot run or takes longer than `timeoutMs`. */
+export function versionOf(command: string, args: string[], timeoutMs = 5_000): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
+      resolve(error ? null : (stdout || stderr).trim().split("\n").at(-1) ?? null);
+    });
+  });
+}
+
+/** The file `command` runs: itself when it names a path, else the first match on PATH (unchanged when there is none). */
+export async function resolveExecutable(command: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (command.includes("/") || command.includes("\\")) return path.resolve(command);
+  const extensions = process.platform === "win32" ? ["", ...(environment.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")] : [""];
+  for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, `${command}${extension}`);
+      if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+    }
+  }
+  return command;
+}
+
+/** The agent binary's version against the contract; undefined when it cannot be run. */
+export async function agentVersionCheck(provider: AgentProvider, executable: string): Promise<(AgentVersionCheck & { output: string; executablePath: string }) | undefined> {
+  const [output, executablePath] = await Promise.all([versionOf(executable, ["--version"]), resolveExecutable(executable)]);
+  return output === null ? undefined : { ...checkAgentVersion(provider, output, executablePath), output, executablePath };
+}
+
+/**
+ * Starts the agent version check at host start, alongside the sign-in
+ * preflight. Call the returned function once the room is up: it waits at most
+ * `capMs` more, so a slow check never delays the room, and warns only about a
+ * binary older than the contract minimum (one stderr line and one
+ * 'agent-version' status event). Newer, unreadable and missing binaries say
+ * nothing here; `multicode doctor` reports them, and adapter.start reports a
+ * missing binary.
+ */
+export function startAgentVersionWarning(
+  provider: AgentProvider,
+  executablePath: string | undefined,
+  report: { warn: (line: string) => void; emit: (event: SessionStatusEvent) => void } = { warn: (line) => console.error(line), emit: emitSessionStatus },
+  capMs = 1_500,
+): () => Promise<void> {
+  const check = agentVersionCheck(provider, agentExecutable(provider, executablePath)).catch(() => undefined);
+  return async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([check, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), capMs); })]);
+    clearTimeout(timer);
+    if (result?.status !== "older" || !result.version || !result.message) return;
+    report.warn(err.warning(result.message));
+    report.emit({ kind: "agent-version", provider, version: result.version, status: "older", message: result.message });
+  };
+}
+
 export interface AgentLaunchOptions {
   agent: string;
   agentExecutable?: string;
   claudeAuth?: string;
+  /** The starting approval mode: ask, auto-edit, or plan, or (Codex) sandboxed; defaultAgentMode otherwise. */
+  agentMode?: string;
+  /** The older, Claude-only spelling of `agentMode`, still passed by the VS Code extension. */
   claudeMode?: string;
   claudeProjectSettings?: boolean;
+  /** Run Claude's Bash commands in Claude Code's sandbox, which cannot read `~/.multicode` or credentials (--claude-sandbox). */
+  claudeSandbox?: boolean;
   /** Continue the agent's previous conversation in this workspace. */
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
   resumeClaude?: boolean;
   /** Continue this conversation, as saved with a paused room. Takes precedence over `resume`. */
   resumeSessionId?: string;
+  /** Tell the room which mode the agent started in: a resumed room saved before its agent had modes (see legacyModeNotice). */
+  announceMode?: boolean;
 }
 
-export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdapter> {
+/**
+ * The approval mode an agent starts in when none is chosen. Codex keeps the
+ * policy its rooms always had (`sandboxed`); the extension's
+ * multicode.codexMode default and the Codex adapter's are tested against it.
+ */
+export function defaultAgentMode(provider: AgentProvider): AgentPermissionMode {
+  return provider === "codex" ? "sandboxed" : "ask";
+}
+
+/** The room notice for a resumed room saved before its agent had approval modes, once it runs in `mode`. */
+export function legacyModeNotice(threadId: string, displayName: string, mode: string): Extract<AgentEvent, { type: "agent.status" }> {
+  return agentStatus(threadId, "mode", `${displayName} now uses ${mode} mode; the host can change it with /mode`);
+}
+
+/**
+ * The agent policy's host inputs, built once per agent: host-control paths
+ * from the environment, and the repository's git directories and the
+ * workspace files its git config pulls in. A workspace git cannot read keeps
+ * the built-in rules only.
+ */
+export async function agentPolicyOptions(cwd: string = process.cwd(), environment: NodeJS.ProcessEnv = process.env): Promise<AgentPolicyOptions> {
+  const hostControlPaths = (environment[hostControlPathsVariable] ?? "")
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && path.isAbsolute(entry));
+  const [gitDirectories, extraProtected] = await Promise.all([
+    repositoryGitDirectories(cwd).catch(() => []),
+    repositoryControlFiles(cwd).catch(() => []),
+  ]);
+  return {
+    ...(hostControlPaths.length ? { hostControlPaths } : {}),
+    ...(gitDirectories.length ? { gitDirectories } : {}),
+    ...(extraProtected.length ? { extraProtected } : {}),
+  };
+}
+
+/**
+ * The approval mode to start the agent in, from --agent-mode or its Claude
+ * alias --claude-mode; undefined leaves the agent's default (defaultAgentMode).
+ * Throws when the two disagree, or when the agent cannot take the flags or
+ * the mode it was given.
+ */
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox">): AgentPermissionMode | undefined {
+  const provider = agentProvider(options.agent);
+  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox)) throw new Error("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
+  const agentMode = options.agentMode === undefined ? undefined : parseAgentPermissionMode(options.agentMode);
+  const claudeMode = options.claudeMode === undefined ? undefined : parseAgentPermissionMode(options.claudeMode);
+  if (agentMode && claudeMode && agentMode !== claudeMode) throw new Error(`--agent-mode ${agentMode} and --claude-mode ${claudeMode} disagree; pass one of them`);
+  const mode = agentMode ?? claudeMode;
+  if (mode === "sandboxed" && provider !== "codex") throw new Error("Only Codex rooms have a sandboxed mode; use ask, auto-edit, or plan");
+  return mode;
+}
+
+/**
+ * Starts the room's agent. `diagnostics.roomId` labels its lines in the
+ * host's agent log, where its stderr goes instead of the room.
+ */
+export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roomId?: string } = {}): Promise<AgentAdapter> {
   const provider = agentProvider(options.agent);
   const executable = agentExecutable(provider, options.agentExecutable);
+  const onDiagnostic = agentDiagnostics(provider, diagnostics.roomId ? { roomId: diagnostics.roomId } : {}).sink;
   let resumeSessionId = options.resumeSessionId;
   if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${provider === "claude" ? "Claude" : "Codex"} conversation`)} ${out.muted(resumeSessionId)}`));
   else if (options.resume || options.resumeClaude) {
@@ -55,48 +185,85 @@ export async function adapterFor(options: AgentLaunchOptions): Promise<AgentAdap
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
     else console.log(out.muted(`No previous ${name} conversation for this workspace; starting a new one.`));
   }
+  const permissionMode = resolveAgentMode(options);
+  const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    if (options.claudeMode || options.claudeProjectSettings) throw new Error("--claude-mode and --claude-project-settings require --agent claude");
-    return createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
-  return createAgentAdapter({
+  const steering = claudeSteering();
+  if (options.claudeSandbox) console.log(out.muted("Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials"));
+  if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
+  return hostAgent = createAgentAdapter({
     provider,
     executablePath: executable,
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
+    onDiagnostic,
+    // The sandbox rides in the policy options, which the adapter factory passes through whole.
+    policy: { ...policy, ...(options.claudeSandbox ? { claudeSandbox: true } : {}) },
+    ...(permissionMode ? { permissionMode } : {}),
     claude: {
-      permissionMode: claudePermissionMode(options.claudeMode),
       ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
+      steering,
     },
   });
 }
 
+/** Opts the host into Claude in-loop steering while it is dogfooded. There is no UI for it. */
+export const claudeSteeringVariable = "MULTICODE_CLAUDE_STEERING";
+
+/**
+ * How Claude steers reach a running turn: `inject` (priority 'next', folded
+ * into the turn when the running Claude Code passes the adapter's capability
+ * and version gate) only when the variable says so; otherwise the default
+ * interrupt-and-resend.
+ */
+export function claudeSteering(environment: NodeJS.ProcessEnv = process.env): "inject" | "interrupt" {
+  return environment[claudeSteeringVariable]?.trim().toLowerCase() === "inject" ? "inject" : "interrupt";
+}
+
 /** Records a started conversation so `--resume` can continue it. */
 export async function rememberAgentSession(adapter: AgentAdapter, threadId: string): Promise<void> {
-  const provider = adapter instanceof ClaudeAgentAdapter ? "claude" : adapter instanceof CodexAppServerAdapter ? "codex" : undefined;
-  if (!provider) return;
-  await recordAgentSession(provider, process.cwd(), threadId).catch((error: unknown) => {
+  await recordAgentSession(adapter.provider, process.cwd(), threadId).catch((error: unknown) => {
     console.error(err.warning(`Could not record the conversation for --resume: ${error instanceof Error ? error.message : String(error)}`));
   });
 }
 
-export const publishedAgentModes = new WeakMap<AgentAdapter, string | undefined>();
+/** The mode, model and policy enforcement each adapter's room last heard about. */
+const publishedAgentConfigs = new WeakMap<AgentAdapter, string>();
 
-/** True once per change when the agent leaves a mode on its own, such as after an approved plan. */
-export function agentModeChanged(adapter: AgentAdapter): boolean {
-  const mode = adapter.configuration().permissionMode;
-  if (publishedAgentModes.get(adapter) === mode) return false;
-  publishedAgentModes.set(adapter, mode);
+const publishedKey = (adapter: AgentAdapter) => {
+  const { permissionMode, model, policy } = adapter.configuration();
+  // Enforcement too: Claude's sandbox can turn out unavailable after the room started.
+  return JSON.stringify([permissionMode ?? null, model ?? null, policy?.enforcement ?? null]);
+};
+
+/** Records that the room now has the adapter's current mode and model. */
+export function markAgentConfigPublished(adapter: AgentAdapter): void {
+  publishedAgentConfigs.set(adapter, publishedKey(adapter));
+}
+
+/**
+ * True once per change when the agent changes its mode or model on its own,
+ * such as leaving plan mode after an approved plan, or Claude switching to a
+ * fallback model after a refusal.
+ */
+export function agentConfigChanged(adapter: AgentAdapter): boolean {
+  const key = publishedKey(adapter);
+  if (publishedAgentConfigs.get(adapter) === key) return false;
+  publishedAgentConfigs.set(adapter, key);
   return true;
 }
 
 /** Changes the host's agent approval policy and republishes the room configuration. */
 export async function changeAgentMode(adapter: AgentAdapter, value: unknown, publish: () => void): Promise<{ mode: string }> {
-  if (!(adapter instanceof ClaudeAgentAdapter)) throw new Error("This room's agent does not support approval modes");
-  if (typeof value !== "string") throw new Error("Mode must be ask, auto-edit, or plan");
-  const mode = claudePermissionMode(value);
+  const config = adapter.configuration();
+  if (!adapter.setPermissionMode || !config.permissionMode) throw new Error(`${config.displayName} does not support approval modes`);
+  const mode = parseAgentPermissionMode(value);
+  const modes = agentModesOf(config);
+  if (!modes.includes(mode)) throw new Error(`${config.displayName} has no ${mode} mode; use ${modes.join(", ")}`);
   await adapter.setPermissionMode(mode);
-  publishedAgentModes.set(adapter, mode);
+  markAgentConfigPublished(adapter);
   publish();
   console.error(err.info("◆", `Agent mode: ${mode}`));
   return { mode };
@@ -181,10 +348,6 @@ export async function preflightAgentAuthentication(
   return login.claudeAuth;
 }
 
-export function isApprovalDecision(value: unknown): value is ApprovalDecision {
-  return value === "accept" || value === "decline" || value === "cancel";
-}
-
 export function structuredAnswerCommand(value: string): { requestId: string; answers: AgentInputAnswers | null } | undefined {
   const match = /^\/answer\s+(\S+)\s+([\s\S]+)$/.exec(value);
   if (!match) return undefined;
@@ -205,16 +368,24 @@ export function parseAgentInputAnswers(parsed: unknown): AgentInputAnswers | nul
   return parsed as AgentInputAnswers;
 }
 
+/** The agent adapterFor last created, which names the agent in host messages. */
+let hostAgent: AgentAdapter | undefined;
+
+/**
+ * Cancels an agent's question after 1.5 s when no one in the room can answer
+ * it. `agentName` defaults to the agent adapterFor started.
+ */
 export function denyUnsupportedStructuredInput(
   event: Extract<AgentEvent, { type: "input.requested" }>,
   participants: Map<string, RoomParticipant>,
   resolve: (requestId: string, answers: AgentInputAnswers | null) => Promise<void>,
+  agentName: string = hostAgent?.configuration().displayName ?? "The agent",
 ): void {
   if (process.stdin.isTTY || process.env.MULTICODE_TUI_CHILD === "1" || [...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
   const timer = setTimeout(() => {
     if ([...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
     void resolve(event.requestId, null).catch(() => undefined);
-    console.error(err.warning("Claude's question was cancelled because no connected reviewer supports structured input."));
+    console.error(err.warning(`${agentName}'s question was cancelled because no connected reviewer supports structured input.`));
   }, 1_500);
   timer.unref();
 }

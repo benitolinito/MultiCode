@@ -1,0 +1,195 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parseHostCommand, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
+import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
+import { afterEach, describe, expect, it } from "vitest";
+import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
+
+const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
+const usage = { usage: [], promptLimit: null };
+
+/** A fake engine that records every call it gets. */
+function fakeEngine(people: RoomParticipant[] = []) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const record = <T>(name: string, result: T) => (...args: unknown[]) => { calls.push([name, ...args]); return result; };
+  const engine: HostEngine = {
+    room: {
+      submitHostPrompt: record("submitHostPrompt", "prompt-1"),
+      setParticipantCapabilities: record("setParticipantCapabilities", undefined),
+      participants: record("participants", people),
+      usageReport: record("usageReport", usage),
+      setPromptLimit: record("setPromptLimit", undefined),
+    },
+    status: record("status", { roomId: "R", mode: "local", workspacePath: "/w", participants: people }),
+    interrupt: record("interrupt", Promise.resolve()),
+    applyWorkspaceAction: record("applyWorkspaceAction", Promise.resolve({ type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", paths: [], skipped: [] } as never)),
+    changeMode: record("changeMode", Promise.resolve({ mode: "plan" })),
+    resolveApproval: record("resolveApproval", Promise.resolve()),
+    revokeGrants: record("revokeGrants", 2),
+    resolveInput: record("resolveInput", Promise.resolve()),
+    reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
+    end: record("end", undefined),
+    openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
+  };
+  return { engine, calls };
+}
+
+describe("parseSlashCommand", () => {
+  it.each<[string, ReturnType<typeof parseSlashCommand>]>([
+    ["/interrupt", { command: { type: "interrupt" } }],
+    ["/stop", { command: { type: "interrupt" } }],
+    ["/undo", { command: { type: "workspace.action", action: { action: "undo-turn" } } }],
+    ["/undo t1", { command: { type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } } }],
+    ["/undo is a word", { prompt: "/undo is a word" }],
+    ["/end", { command: { type: "end" } }],
+    ["/reviewer-invite", { command: { type: "reviewer-invite", rotate: false } }],
+    ["/reviewer-invite new", { command: { type: "reviewer-invite", rotate: true } }],
+    ["/mode plan", { command: { type: "mode", mode: "plan" } }],
+    ["/approve 12 accept", { command: { type: "approval.resolve", requestId: 12, decision: "accept" } }],
+    ["/approve toolu_01 decline", { command: { type: "approval.resolve", requestId: "toolu_01", decision: "decline" } }],
+    ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
+    ["/revoke-grants", { command: { type: "revoke-grants" } }],
+    ["/answer q1 cancel", { command: { type: "input.resolve", requestId: "q1", answers: null } }],
+    ['/answer q1 {"color":"blue"}', { command: { type: "input.resolve", requestId: "q1", answers: { color: "blue" } } }],
+    ["/usage", { command: { type: "usage" } }],
+    ["/limit 3", { command: { type: "limit", limit: "3" } }],
+    ["/limit off", { command: { type: "limit", limit: "off" } }],
+    ["/limit", { command: { type: "usage" }, view: "limit" }],
+    ["/pr", { command: { type: "pr" } }],
+    ["/pr Fix the parser\n\nAnd its tests", { command: { type: "pr", title: "Fix the parser\n\nAnd its tests" } }],
+    ["/participants", { command: { type: "status" }, view: "participants" }],
+    ["/grant bob reviewer", { command: { type: "role", participant: "bob", capability: "reviewer", grant: true } }],
+    ["/revoke p1 prompter", { command: { type: "role", participant: "p1", capability: "prompter", grant: false } }],
+    ["/grant bob host", { prompt: "/grant bob host" }],
+    ["/compact", { prompt: "/compact" }],
+    ["/unknown words", { prompt: "/unknown words" }],
+    ["/mode", { prompt: "/mode" }],
+    ["/approve 12 maybe", { prompt: "/approve 12 maybe" }],
+    ["Fix the parser", { prompt: "Fix the parser" }],
+  ])("reads %j", (text, expected) => {
+    expect(parseSlashCommand(text)).toEqual(expected);
+  });
+
+  it("turns a bad /answer into an error instead of a prompt", () => {
+    expect(parseSlashCommand("/answer q1 {bad json")).toEqual({ error: expect.any(String) });
+    expect(parseSlashCommand("/answer q1")).toEqual({ error: expect.stringMatching(/^Usage: \/answer/) });
+  });
+
+  it("parses only commands the IPC schema accepts", () => {
+    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
+      const parsed = parseSlashCommand(text);
+      if (!("command" in parsed)) throw new Error(text);
+      expect(parseHostCommand(parsed.command)).toEqual({ ok: true, command: parsed.command });
+    }
+  });
+});
+
+describe("executeHostCommand", () => {
+  it.each<[HostCommand, string, unknown[]]>([
+    [{ type: "status" }, "status", []],
+    [{ type: "prompt", text: "hi", model: "m1" }, "submitHostPrompt", ["hi", { model: "m1" }]],
+    [{ type: "interrupt" }, "interrupt", []],
+    [{ type: "workspace.action", action: { action: "undo-turn" } }, "applyWorkspaceAction", [{ action: "undo-turn" }]],
+    [{ type: "mode", mode: "plan" }, "changeMode", ["plan"]],
+    [{ type: "approval.resolve", requestId: 7, decision: "accept" }, "resolveApproval", [7, "accept"]],
+    [{ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" }, "resolveApproval", [7, "accept", "session"]],
+    [{ type: "revoke-grants" }, "revokeGrants", []],
+    [{ type: "input.resolve", requestId: "q1" }, "resolveInput", ["q1", null]],
+    [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],
+    [{ type: "usage" }, "usageReport", []],
+    [{ type: "reviewer-invite" }, "reviewerInvite", [false]],
+    [{ type: "pr", title: "T" }, "openPullRequest", [{ title: "T", draft: true }]],
+    [{ type: "pr", draft: false }, "openPullRequest", [{ draft: false }]],
+    [{ type: "end" }, "end", []],
+  ])("runs %j with one engine call", async (command, name, args) => {
+    const { engine, calls } = fakeEngine();
+    await executeHostCommand(engine, command);
+    expect(calls).toEqual([[name, ...args]]);
+  });
+
+  it("sets a limit, then reports usage", async () => {
+    const { engine, calls } = fakeEngine();
+    await expect(executeHostCommand(engine, { type: "limit", limit: "off" })).resolves.toEqual(usage);
+    await executeHostCommand(engine, { type: "limit", limit: 3 });
+    expect(calls).toEqual([["setPromptLimit", null], ["usageReport"], ["setPromptLimit", 3], ["usageReport"]]);
+    await expect(executeHostCommand(engine, { type: "limit", limit: "lots" })).rejects.toThrow(/whole number/);
+  });
+
+  it("resolves a role by id first, then by exact name", async () => {
+    const people = [participant("p1", "ada"), participant("ada", "bob", ["viewer", "prompter"]), participant("p3", "cy"), participant("p4", "cy")];
+    const { engine, calls } = fakeEngine(people);
+    await expect(executeHostCommand(engine, { type: "role", participant: "ada", capability: "reviewer", grant: true }))
+      .resolves.toEqual({ participant: participant("ada", "bob", ["viewer", "prompter", "reviewer"]) });
+    await expect(executeHostCommand(engine, { type: "role", participant: "bob", capability: "prompter", grant: false }))
+      .resolves.toEqual({ participant: participant("ada", "bob", ["viewer"]) });
+    expect(calls.filter(([name]) => name === "setParticipantCapabilities")).toEqual([["setParticipantCapabilities", "ada", ["viewer", "prompter", "reviewer"]], ["setParticipantCapabilities", "ada", ["viewer"]]]);
+    await expect(executeHostCommand(engine, { type: "role", participant: "cy", capability: "viewer", grant: true })).rejects.toThrow("Several participants are named cy; use the id from /participants");
+    await expect(executeHostCommand(engine, { type: "role", participant: "p4", capability: "reviewer", grant: true })).resolves.toMatchObject({ participant: { id: "p4" } });
+    await expect(executeHostCommand(engine, { type: "role", participant: "nobody", capability: "viewer", grant: true })).rejects.toThrow("Participant not found");
+  });
+
+  it("never lets a role command grant host", () => {
+    expect(parseHostCommand({ type: "role", participant: "p1", capability: "host", grant: true })).toMatchObject({ ok: false, error: expect.stringContaining("Invalid role command") });
+  });
+});
+
+describe("renderForTerminal", () => {
+  it("says when there were no session grants to revoke, and leaves a real revoke to the room's announcement", () => {
+    expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 0 }).join("")).toContain("no session grants");
+    expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
+  });
+
+  it("prints the lines the host's terminal always printed", () => {
+    const people = [participant("p1", "Grace", ["viewer", "prompter"])];
+    expect(renderForTerminal({ type: "status" }, { participants: people }, "participants")).toEqual(["p1  Grace  [viewer, prompter]"]);
+    expect(renderForTerminal({ type: "usage" }, usage, "limit")).toEqual(["No prompt limit. Set one with /limit <number>."]);
+    expect(renderForTerminal({ type: "usage" }, { usage: [], promptLimit: 3 }, "limit")).toEqual(["Limit: 3 prompts per participant"]);
+    expect(renderForTerminal({ type: "usage" }, usage)).toEqual(["No prompts have run yet."]);
+    expect(renderForTerminal({ type: "reviewer-invite", rotate: true }, { token: "t", command: "multicode join t" })).toHaveLength(2);
+    expect(renderForTerminal({ type: "reviewer-invite", rotate: false }, { token: "t", command: "multicode join t" })[0]).toContain("multicode join t");
+    expect(renderForTerminal({ type: "pr" }, { branch: "b", base: "main", files: 1, additions: 2, deletions: 0, url: "https://x/pr/1" })[0]).toContain("Opened a draft pull request (1 file, +2 −0): https://x/pr/1");
+    expect(renderForTerminal({ type: "limit", limit: "3" }, usage)).toEqual([]);
+  });
+});
+
+describe("the host's IPC socket", () => {
+  const cleanups: Array<() => Promise<unknown>> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  async function serve(engine: HostEngine): Promise<HostControlClient> {
+    const root = await mkdtemp(path.join(tmpdir(), "multicode-hx-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const at = sessionEndpoint(`r${randomUUID().slice(0, 8)}`, { root });
+    const server = new LocalIpcServer(await writeSessionToken(at.tokenPath), async (payload) => {
+      const parsed = parseHostCommand(payload);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return executeHostCommand(engine, parsed.command);
+    });
+    await server.listen(at.socketPath);
+    cleanups.push(() => server.close());
+    return new HostControlClient(at);
+  }
+
+  const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../protocol/src/fixtures/host-commands-v1.json"), "utf8")) as { commands: Array<{ source: string; payload: HostCommand }> };
+
+  it("accepts every payload earlier clients sent, with one engine call each", async () => {
+    const { engine, calls } = fakeEngine([participant("p_7f3a", "Grace")]);
+    const client = await serve(engine);
+    for (const { source, payload } of fixture.commands) {
+      calls.length = 0;
+      await expect(client.request(payload), source).resolves.toBeDefined();
+      expect(calls.length, source).toBe(payload.type === "limit" ? 2 : 1);
+    }
+  });
+
+  it("answers an unknown command as before, a malformed known one specifically, and resolves roles", async () => {
+    const { engine } = fakeEngine([participant("p1", "Grace")]);
+    const client = await serve(engine);
+    await expect(client.request({ type: "nope" } as unknown as HostCommand)).rejects.toThrow(unsupportedHostCommand);
+    await expect(client.request({ type: "approval.resolve", requestId: 7, decision: "maybe" } as unknown as HostCommand)).rejects.toThrow(/^Invalid approval.resolve command: decision/);
+    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual(participant("p1", "Grace", ["viewer", "prompter"]));
+  });
+});

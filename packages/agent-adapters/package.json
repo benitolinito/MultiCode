@@ -1,12 +1,16 @@
 {
   "name": "@multicode/agent-adapters",
   "version": "0.1.0",
+  "private": true,
   "license": "MIT",
-  "files": ["dist", "!dist/**/*.test.*", "!dist/**/*.tsbuildinfo"],
-  "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "type": "module",
-  "scripts": { "prepack": "tsc -b" },
+  "scripts": {
+    "codex:types": "node scripts/codex-types.mjs",
+    "fixtures:record": "tsc -b && node dist/testing/record.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

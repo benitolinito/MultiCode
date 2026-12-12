@@ -30,7 +30,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 - A reconnect keeps your participant ID and roles: each client signs the handshake with a key pair it keeps for the session, so the host recognises it without anyone else being able to claim it.
 - If the host's connection drops (a closed laptop lid, a network change), the relay keeps the room open for up to 10 minutes and participants wait for the host to come back.
 - **A host restart doesn't end the room.** Reloading the VS Code window, closing the host's terminal, `systemctl restart`, or a crash pauses the room instead: the host saves it (invite, conversation, roles, queue, undo history) to `~/.multicode`, readable only by you, and the relay keeps it open for 10 minutes. VS Code resumes it by itself after a reload; elsewhere run `multicode host --resume` in the same checkout. Participants reconnect on their own and keep their roles. A turn that was running is marked interrupted, and the agent continues the same conversation. Stopping the host (<kbd>Ctrl</kbd>+<kbd>C</kbd>, **Stop**, or `multicode end`) ends the room at once and deletes what was saved.
-- **Reviewer invites.** Besides the ordinary invite, the host has a reviewer invite: whoever joins with it can also approve commands and undo turns. A reviewer's messages travel on a channel sealed with the reviewer invite's own secret, and each approval carries a fingerprint of the request the reviewer saw, so not even another invitee who can see the traffic can approve in their name or show them a doctored request.
+- **Reviewer invites.** Besides the ordinary invite, the host has a reviewer invite: whoever joins with it can also approve commands and undo turns. A reviewer's messages travel on a channel sealed with a key only the reviewer invite can derive, and each approval carries a fingerprint of the request the reviewer saw, so not even another invitee who can see the traffic can approve in their name or show them a doctored request. The host keeps only the invite's public keys, so a copy of its saved room state cannot make anyone a reviewer.
 
 ## Requirements
 
@@ -55,7 +55,13 @@ build and install it from this checkout:
 npm install
 npm run build
 npm run package -w multicode-vscode
-code --install-extension apps/vscode/multicode-vscode-0.4.14.vsix
+code --install-extension "apps/vscode/multicode-vscode-$(node -p "require('./apps/vscode/package.json').version").vsix"
+```
+
+In PowerShell, the last line is:
+
+```powershell
+code --install-extension "apps/vscode/multicode-vscode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -66,7 +72,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
 - **MultiCode: Check Setup** — check Node.js, Git, the configured agent, authentication, and the current repository.
 - **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan.
-- **MultiCode: Select Claude Approval Mode** — choose Ask before changes, Auto-edit, or Plan only. During a room the host can also switch modes from the chat composer.
+- **MultiCode: Select Agent Approval Mode** — choose the approval mode: Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default). Outside a room it sets `multicode.codexMode` or `multicode.claudeMode` for new rooms of your default agent; during a room it changes the room's mode, which the host can also do from the chat composer. The older **Select Claude Approval Mode** command id still works.
 - **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
@@ -107,14 +113,55 @@ Before a room starts, MultiCode checks how the agent CLI is signed in, because t
 
 Your answer is remembered per agent in `~/.multicode/plan-consent.json`. **MultiCode: Select Claude Authentication** (or `multicode.claudeAuthentication`) overrides detection with a fixed choice. A key saved with **MultiCode: Configure Claude API Key** is kept in VS Code SecretStorage and always wins. Keys are passed only to the local host subprocess and never stored in settings, handoff state, or relay messages.
 
+**Approval modes.** Only the host chooses the mode (`--agent-mode`, `/mode`, `multicode mode`, or the composer), and it applies to everyone's prompts:
+
+- **Ask before changes** — every edit and command needs a room approval. Claude's default.
+- **Auto-edit** — file edits inside the workspace run without approval, except edits to protected paths such as `.git` and `.vscode`; commands still ask.
+- **Plan only** — read-only. Claude plans until a reviewer approves its plan, which returns the room to Ask; Codex plans, and any file change or command it asks for is declined with a notice until the host picks another mode, including approvals still waiting when the host switches to Plan.
+- **Sandboxed** (Codex only, and Codex's default) — what Codex rooms have always done: Codex edits files and runs commands inside its sandbox (the workspace, no network) without approval, and asks the room before going outside it.
+
+Codex's limits: in every mode, read-only commands Codex treats as known-safe (such as `ls`, `cat`, `grep` or `git status`) may run without asking (Codex 0.157 asks for these too), and Codex's sandbox limits writes, not reads, so commands can read files outside the workspace (MultiCode's permission profile still keeps them from its room secrets and your credentials, where Codex supports it). In Ask before changes and Auto-edit, a command the room approves runs outside Codex's sandbox as the host user, as Claude's do; in Sandboxed, commands run inside the sandbox without asking. MCP tool calls may run without asking. A mode change applies to Codex's checks at once, but Codex's own approval policy changes at its next turn, so switching away from Sandboxed mid-turn tells the room the running turn keeps working without asking. MultiCode refuses to start Codex when its own configuration forces full access, an external sandbox or another approval policy, because no mode could then be kept; the error says what to remove.
+
+Codex rooms paused by an older MultiCode resume in Sandboxed mode, which keeps the policy they had, and the room is told once that it can now be changed with `/mode`.
+
+**Allow for this session.** For a plain shell command, the host or a reviewer can pick **Allow for this session** (`/approve <request> accept-session` in a terminal) instead of **Allow**. MultiCode then allows that exact command, with the same text in the same directory, every time the agent asks again, without asking the room. It is never a prefix or a pattern: `npm test -- -u` or the same command in another directory still asks. The grant is MultiCode's own and is never written into the agent's settings, so Codex's "accept for session" is never used. Everyone in the room is told when a grant is made and when grants are revoked. A request that a grant answers isn't shown to the room as a question, only as a line naming whose grant allowed it.
+
+- **Offered only for plain commands.** It is never offered for file changes, plans, extra permissions, network access, input to a running command, anything the room's file policy flags (protected paths, credential-like files), or commands that run code from the repository: package managers and their scripts (`npm`, `yarn`, `pnpm` and the like), `make`, test runners (`pytest`, `cargo test`, `go test`), build tools and tools that load the repository's config as code (`gradle`, `mvn`, `vite`, `eslint`, `docker`), interpreters, scripts in the workspace, and git commands that run hooks. The agent could change what those do between runs.
+- **Revoked** when the host runs `/revoke-grants`, when the agent's mode changes, and when the agent restarts. Grants are never saved, so a resumed room starts without any.
+- **A grant trusts whatever the command does each time it runs.** Only grant commands whose effect can't change between runs.
+
 Claude rooms:
 
-- **Approval modes** — Ask before changes (default), Auto-edit (file edits inside the workspace run without approval; commands still ask), and Plan only (read-only until a reviewer approves Claude's plan, which returns the room to Ask). Only the host can change the mode.
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
 - **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
+- **Shell sandbox (opt-in)** — `--claude-sandbox` (or `multicode.claudeSandbox` in VS Code, off by default) runs Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and one Claude wants to run outside the sandbox says so. It works on macOS, Linux and WSL2 (Linux needs `bubblewrap` and `socat`); elsewhere commands run without it and the room is told. Network access inside the sandbox follows Claude Code's own sandbox defaults.
 - **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
 
-Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [`apps/vscode`](apps/vscode) for extension development details.
+**What the agent may do without approval.** When a room starts, the host prints what its agent runs without approval, what asks the room first and what is refused. Everyone in the room sees the same statement: in VS Code it is in the People panel, and its warnings stay next to the agent's name. The table below is generated from that statement.
+
+<!-- policy-statement:start (generated from agentPolicySummary in packages/agent-adapters/src/policy.ts; policy-readme.test.ts checks it) -->
+| Room | Runs without approval | Asks the room first | Never allowed |
+|---|---|---|---|
+| Claude, Ask before changes | Reading and searching workspace files (not credential-like files or .git/config) | File edits; Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Claude, Auto-edit | Reading and searching workspace files (not credential-like files or .git/config); File edits inside the workspace (not protected paths) | Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Claude, Plan only | Reading and searching workspace files (not credential-like files or .git/config) | Leaving plan mode; File edits; Shell commands (approved ones run as the host user without a sandbox); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Reading credential-like files | File tools outside the workspace; File tools on MultiCode's room secrets |
+| Codex, Sandboxed (default) | File edits inside the workspace (not protected paths); Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets | Commands that need network or files outside the sandbox (approved ones get that access); Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows | Sandboxed commands reading MultiCode's room secrets or the host's credentials; Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+| Codex, Ask before changes | Read-only commands Codex treats as known-safe, such as ls, cat or git status, when it runs them without asking (they can read files outside the workspace except credentials and room secrets) | File edits; Other commands (approved ones run as the host user without a sandbox) | Sandboxed commands reading MultiCode's room secrets or the host's credentials; Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+| Codex, Auto-edit | File edits inside the workspace (not protected paths); Read-only commands Codex treats as known-safe, such as ls, cat or git status, when it runs them without asking (they can read files outside the workspace except credentials and room secrets) | Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .github/workflows; Other commands (approved ones run as the host user without a sandbox) | Sandboxed commands reading MultiCode's room secrets or the host's credentials; Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+| Codex, Plan only | Read-only commands Codex treats as known-safe, such as ls, cat or git status, when it runs them without asking (they can read files outside the workspace except credentials and room secrets) | Nothing | File edits (plan mode is read-only); Commands other than known-safe reads; Sandboxed commands reading MultiCode's room secrets or the host's credentials; Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+| Codex, Sandboxed, without MultiCode's sandbox profile (older Codex) | File edits inside the workspace, including tool settings such as .vscode and .claude; Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets | Commands that need network or files outside the sandbox (approved ones get that access) | Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking) |
+<!-- policy-statement:end -->
+
+Codex runs without MultiCode's sandbox profile when it is too old to have permission profiles, rejects the profile, or fails its self-test. The room then shows a warning. Hosts from before this statement send none, and the room shows nothing rather than guessing.
+
+**Workspace Trust.** MultiCode supports VS Code's Restricted Mode in a limited way:
+
+- **Joining and viewing work in Restricted Mode.** The shared workspace a participant receives is code someone else wrote, and you don't need to trust it. When VS Code asks whether you trust the authors of the mirror folder, you can say no: prompts, approvals, previews and diffs still work. In Restricted Mode MultiCode ignores the workspace's values for `multicode.claudeProjectSettings`, `multicode.claudeMode`, `multicode.codexMode`, `multicode.relayUrl`, `multicode.defaultAgent` and `multicode.promptLimit`, and uses your User settings instead.
+- **Hosting needs a trusted folder**, because the agent runs with that folder's code. In an untrusted folder, **MultiCode: Host Room** stops and offers **Manage Workspace Trust**. If you used to host from untrusted folders, trust them first.
+- **Warnings for a trusted mirror.** If you chose to trust the mirror, MultiCode warns you whenever a checkpoint changes files that can run code or change your tools there: `.vscode/`, `.idea/`, `.devcontainer/`, `.envrc`, `.husky/`, `.mcp.json`, `.claude/`, `.codex/`, `.agents/`, or `.github/workflows/`. **Review Changes** opens them as a diff between the previous checkpoint and the new one. In an untrusted mirror these files have no effect, so the change is only noted in the status bar tooltip.
+- Virtual workspaces aren't supported, because hosting and the mirror need a real folder on disk.
+
+Settings are available for the default agent, agent executable paths, participant display name, relay URL, and an optional custom MultiCode executable. See [Development](#development) for working on the extension.
 
 ## CLI setup
 
@@ -164,11 +211,12 @@ multicode
 # Or start a room directly:
 multicode host
 ANTHROPIC_API_KEY=... multicode host --agent claude
-multicode host --agent claude --claude-mode plan     # start read-only until a plan is approved
+multicode host --agent claude --agent-mode plan     # start read-only until a plan is approved
+multicode host --agent-mode ask                     # Codex, asking before every edit and command
 multicode host --agent claude --resume              # continue this workspace's previous Claude or Codex conversation
 ```
 
-Without `--claude-auth`, MultiCode detects how Claude is signed in, as described above; in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` or run `multicode mode <mode>` from another terminal.
+Without `--claude-auth`, MultiCode detects how Claude is signed in, as described above; in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.
 
 MultiCode leases the clean checkout, starts the selected agent there, connects outbound to the untrusted relay, and prints one complete invite token:
 
@@ -198,7 +246,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/reviewer-invite [new]`, `/end`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/reviewer-invite [new]`, `/end`, `/interrupt`, `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
@@ -213,6 +261,8 @@ multicode revert <path> --session <room-id>    # discard one file's uncommitted 
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
+multicode approve <request> accept-session --session <room-id>   # allow this exact command for the session
+multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
 multicode usage --session <room-id>            # prompts, tokens, and cost per person
 multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
@@ -244,6 +294,10 @@ A room lasts as long as its host process. To keep one up while people come and g
    ```
 
    Whoever joins with it can approve commands and undo turns. To take that away from everyone who has it (say it leaked), run `multicode reviewer-invite --new` and send the new one to the people who should keep it. `multicode grant <name-or-id> reviewer` still works for one person, but only the reviewer invite's private channel protects their approvals from other invitees who can see the traffic.
+
+   The host never saves a reviewer invite's secret half, only its public keys, so it can print the same invite again only while the process that made it is running. After a restart, `multicode reviewer-invite` makes an additional invite; the ones you handed out before keep working until `--new` replaces them all. A restarted host that shows a reviewer invite (on a terminal, or to VS Code after a window reload) makes one too, and a room keeps only its 32 newest, so after many restarts the oldest stop working: send a current one with `multicode reviewer-invite`.
+
+   Reviewer invites from this version need a MultiCode newer than 0.4.18 on the reviewer's side: an older CLI or extension joins with one as an ordinary participant and says the invite wasn't accepted. If a reviewer can't update yet, start the room with `multicode host --legacy-reviewer-invite`, which makes the older kind of invite for that room. A room resumed from an older host keeps its older invite until `--new`. Going back to an older CLI and resuming a room this version saved makes a new older-kind invite; the ones made by this version stop working.
 5. After a restart (or a crash), `multicode host --resume` carries on the same room within 10 minutes; after that, it continues the agent's previous conversation in a new room.
 
 The same thin-client commands (`status`, `undo`, `usage`, `pr`, `reviewer-invite`, `end`, `leave`) work from any shell on the host machine, without `--session` when you run them in the room's checkout.
@@ -259,8 +313,11 @@ The relay only forwards encrypted frames, so it is small and cheap to run. There
 ```bash
 npx wrangler login          # once; a free Cloudflare account, no card needed
 npm install
-npm run relay:deploy
+npm run relay:deploy -- --dry-run --relay-url wss://multicode-relay.<your-subdomain>.workers.dev   # every check, nothing uploaded
+npm run relay:deploy -- --relay-url wss://multicode-relay.<your-subdomain>.workers.dev
 ```
+
+`relay:deploy` is guarded. It refuses uncommitted changes to the relay's inputs (`apps/relay-worker`, `packages/protocol`, `package.json`, `package-lock.json`) and a commit that is not on `main`'s upstream (`--allow-unmerged` deploys a fork's branch anyway). It builds the relay packages and runs the relay tests (`--skip-tests`), then reads the live relay's `/health` and refuses a build that no longer accepts a pipe protocol the live relay accepts (`--allow-protocol-change`), and warns when the commit is older than the live one. The live relay defaults to the public one: pass `--relay-url` (or set `MULTICODE_RELAY_URL`) to compare against yours; on a first deploy, when there is nothing to read yet, it only warns. The deployed commit is recorded in the Worker's version message and on `/health` as `build`. A raw `npx wrangler deploy` in `apps/relay-worker` skips every check and leaves `build` off `/health`.
 
 Wrangler prints the relay's address, such as `https://multicode-relay.<your-subdomain>.workers.dev`. Use it as `wss://multicode-relay.<your-subdomain>.workers.dev`. To use your own domain, add a custom domain to the Worker in the Cloudflare dashboard.
 
@@ -282,10 +339,22 @@ MULTICODE_RELAY_HOST=127.0.0.1 MULTICODE_RELAY_PORT=7337 npx multicode relay ser
 curl http://127.0.0.1:7337/health
 ```
 
-Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32). Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing; behind Cloudflare it uses the `CF-Connecting-IP` header for the per-IP limit.
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy so clients cannot fake it to get around the per-IP limit:
+
+| `MULTICODE_TRUST_PROXY` | Use when |
+| --- | --- |
+| `1` | One reverse proxy (nginx, Caddy, Traefik) sets or appends `X-Forwarded-For` |
+| `2` | Cloudflare's proxy sits in front of that reverse proxy (use the number of proxies in the chain, up to 10) |
+| `cloudflare` | The relay is reachable only through Cloudflare or a Cloudflare Tunnel (`cloudflared`), and trusts `CF-Connecting-IP` |
+| `none` | No proxy: use the connection's own address |
+| unset or `legacy` | The old behaviour: trusts the client-sent `CF-Connecting-IP`, then the leftmost `X-Forwarded-For` entry, which anyone can fake |
+
+Every mode except `none` assumes clients can reach the relay only through those proxies, so keep it listening on `127.0.0.1` (the default) or firewalled.
+
+Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting, plus a one-time warning when an address comes from an untrusted or malformed header; they never include addresses. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing.
 
 > [!IMPORTANT]
-> Room protocol v3 changed the relay. Update hosts, VS Code clients, and the relay together: older clients are told to update MultiCode.
+> Self-hosted relays: update the relay before or together with clients; see [RELEASING.md](RELEASING.md#3-compatibility-rules) for the compatibility policy.
 
 The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
 
@@ -311,32 +380,47 @@ VS Code participants receive encrypted, self-contained workspace checkpoints in 
 ## Development
 
 ```bash
-npm run build      # Compile every package
-npm run typecheck  # Run TypeScript project checks
+npm install
+npm run build      # Compile every package and bundle the webview
+npm run typecheck  # Run TypeScript project checks, including the relay Worker and webview
+npm run lint       # Build, then check for unhandled promises (oxlint, type-aware)
 npm test           # Build and run the Vitest suite
 npm run clean      # Remove TypeScript build outputs
 ```
 
-Build and package the VS Code extension:
+Run a single test file with `npx vitest run <file>` after a build.
+
+The packages import each other through their compiled `dist/` output, so an
+edit in one package is invisible to the others until it is rebuilt. For live
+development, keep TypeScript watching in one terminal:
 
 ```bash
-npm run build
+npx tsc -b -w
+```
+
+Then, in another:
+
+- **CLI:** `npm run dev -- <command>` runs the CLI from source with `tsx`, for
+  example `npm run dev -- doctor`. In VS Code, the **Debug CLI** launch
+  configuration runs `multicode doctor` from `packages/cli/dist` under the
+  debugger.
+- **VS Code extension:** press <kbd>F5</kbd> (**Run MultiCode extension**). It
+  bundles the extension with sourcemaps
+  (`npm run bundle:dev -w multicode-vscode`) and opens an Extension Development Host in which the
+  development build takes precedence over an installed MultiCode. The extension
+  runs its bundled CLI, `apps/vscode/dist/multicode-cli.mjs`, when it exists, so
+  re-run the dev bundle (or <kbd>F5</kbd> again) after changing CLI code.
+- **Relay:** `npm run relay:dev` runs the Cloudflare relay locally (see
+  [Run the relay](#run-the-relay)).
+
+Package the extension as a VSIX in `apps/vscode`:
+
+```bash
 npm run package -w multicode-vscode
 ```
 
-Publish a downloadable GitHub Release by updating the extension version and
-pushing it to `main`:
-
-```bash
-npm version 0.4.0 --workspace multicode-vscode --no-git-tag-version
-git add apps/vscode/package.json package-lock.json
-git commit -m "release: v0.4.0"
-git push
-```
-
-The workflow runs all checks and publishes the packaged VSIX when that version
-does not already exist on the repository's Releases page. Further commits at
-the same version only produce temporary Actions artifacts.
+Releases, relay deploys and the compatibility rules for protocol and saved-state
+changes are in [RELEASING.md](RELEASING.md).
 
 | Package                     | Responsibility                                                                                       |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -345,7 +429,9 @@ the same version only produce temporary Actions artifacts.
 | `@multicode/session-core`   | The host's room secret and the authenticated local socket for CLI and VS Code control                |
 | `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
 | `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
+| `@multicode/room-client`    | Participant connection to a room for the CLI and VS Code: the sealed session and reconnects          |
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
+| `@multicode/e2e`            | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`)                      |
 | `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
 | `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
 

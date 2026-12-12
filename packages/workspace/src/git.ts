@@ -1,24 +1,106 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { sanitizeSessionId } from "@multicode/session-core";
 import { type ManagedRoomWorktree, type RepositoryInfo } from "./types.js";
 
 export const execFileAsync = promisify(execFile);
-export async function git(cwd: string, args: string[]): Promise<string> {
+/** The session directory name for a room id; the definition lives in session-core. */
+export const sanitizeRoomId = sanitizeSessionId;
+
+/**
+ * Prepended to every git call MultiCode makes: no fsmonitor program and no
+ * hooks, so a repository's own config cannot run code through MultiCode's
+ * git work. An empty fsmonitor reads as false on git 2.36+ and as "no hook"
+ * before; `=false` would make old git run a program called `false`.
+ */
+export const hardenedGitArgs: readonly string[] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"];
+
+/** The same overrides as environment variables, for programs such as `gh` that run git themselves (git 2.31+; older git ignores them). */
+export function hardenedGitEnv(): NodeJS.ProcessEnv {
+  return { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null" };
+}
+
+/** `git diff` arguments that never run external diff programs or textconv filters from the repository's config. */
+export function gitDiffArgs(args: string[]): string[] { return ["diff", "--no-ext-diff", "--no-textconv", ...args]; }
+
+/** Something that can tell whether a repository's local git config changed since the room started; see config-guard.ts. */
+export interface GitConfigCheck {
+  check(): Promise<{ ok: true } | { ok: false; changed: string[] }>;
+}
+
+/** Thrown by the git helpers while a registered repository's local git config differs from its baseline. */
+export class GitConfigChangedError extends Error {
+  readonly keys: string[];
+  constructor(keys: string[]) {
+    super(`The repository's git configuration changed during the room (${keys.slice(0, 5).join(", ") || "unknown keys"}). MultiCode paused workspace sharing, previews and pull requests until it is restored. Review .git/config; restart the room to accept the change.`);
+    this.name = "GitConfigChangedError";
+    this.keys = keys;
+  }
+}
+
+const configGuards = new Map<string, GitConfigCheck>();
+
+/**
+ * Gate every git call under `root` on `guard`: while it reports a change, the
+ * git helpers throw GitConfigChangedError instead of running git. Returns the
+ * function that removes the gate.
+ */
+export function registerConfigGuard(root: string, guard: GitConfigCheck): () => void {
+  const roots = [...new Set([path.resolve(root), safeRealpath(root)])];
+  for (const entry of roots) configGuards.set(entry, guard);
+  return () => { for (const entry of roots) if (configGuards.get(entry) === guard) configGuards.delete(entry); };
+}
+
+function safeRealpath(target: string): string {
+  try { return realpathSync(target); } catch { return path.resolve(target); }
+}
+
+async function assertConfigUnchanged(cwd: string): Promise<void> {
+  if (!configGuards.size) return;
+  const target = path.resolve(cwd);
+  for (const [root, guard] of configGuards) {
+    const relative = path.relative(root, target);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    const result = await guard.check();
+    if (!result.ok) throw new GitConfigChangedError(result.changed);
+  }
+}
+
+interface GitOptions { env?: NodeJS.ProcessEnv; maxBuffer?: number }
+
+async function runGit(cwd: string, args: string[], options: GitOptions & { guarded: boolean; retry: boolean }): Promise<string> {
+  if (options.guarded) await assertConfigUnchanged(cwd);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const { stdout } = await execFileAsync("git", args, {
+      const { stdout } = await execFileAsync("git", [...hardenedGitArgs, ...args], {
         cwd,
+        ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         encoding: "utf8",
-        maxBuffer: 10 * 1024 * 1024,
+        maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
       });
-      return stdout.trim();
+      return stdout;
     } catch (error) {
-      if (attempt >= 7 || !isGitLockContention(error)) throw error;
+      if (!options.retry || attempt >= 7 || !isGitLockContention(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(25 * (2 ** attempt), 1_000)));
     }
   }
+}
+
+export async function git(cwd: string, args: string[]): Promise<string> {
+  return (await gitRaw(cwd, args)).trim();
+}
+
+/** Like `git`, but returns stdout untouched; use it for `-z` output, where paths may begin with whitespace. */
+export function gitRaw(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
+  return runGit(cwd, args, { ...options, guarded: true, retry: true });
+}
+
+/** For the config guard's own reads only: skips the guard, which would otherwise check itself. */
+export function gitRawUnguarded(cwd: string, args: string[]): Promise<string> {
+  return runGit(cwd, args, { guarded: false, retry: true });
 }
 
 export function isGitLockContention(error: unknown): boolean {
@@ -28,34 +110,15 @@ export function isGitLockContention(error: unknown): boolean {
 }
 
 export async function gitWithEnv(cwd: string, args: string[], environment: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, {
-    cwd,
-    env: { ...process.env, ...environment },
-    encoding: "utf8",
-    maxBuffer: 40 * 1024 * 1024,
-  });
-  return stdout.trim();
-}
-
-export function sanitizeRoomId(roomId: string): string {
-  const sanitized = roomId
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-
-  if (!sanitized) {
-    throw new Error("Room ID must contain at least one letter or number");
-  }
-
-  return sanitized;
+  return (await runGit(cwd, args, { env: environment, maxBuffer: 40 * 1024 * 1024, guarded: true, retry: false })).trim();
 }
 
 export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
   let root: string;
   try {
     root = await git(cwd, ["rev-parse", "--show-toplevel"]);
-  } catch {
+  } catch (error) {
+    if (error instanceof GitConfigChangedError) throw error;
     throw new Error(`${cwd} is not inside a Git repository`);
   }
 

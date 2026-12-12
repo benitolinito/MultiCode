@@ -1,0 +1,453 @@
+{
+ "source": "Hand-written once from the RoomServerMessage and AgentEvent type definitions in packages/protocol/src/index.ts at 4550694 (the first pipe-v3 host). Every field the types require is present and no optional field is; arrays hold one element and nullable fields hold a value, so nested requirements are reachable. Do not edit: a guard must never require a field missing here.",
+ "commit": "45506946371c67c90b06e06dbf4a052fbd257dcd",
+ "messages": [
+  {
+   "type": "room.welcome",
+   "roomId": "K7MNP-4XQ2R",
+   "selfId": "p1",
+   "participants": [
+    {
+     "id": "p1",
+     "name": "Ada",
+     "joinedAt": "2026-12-07T10:00:00.000Z",
+     "host": true,
+     "synced": true,
+     "capabilities": [
+      "host"
+     ]
+    }
+   ],
+   "activePrompt": {
+    "promptId": "q1",
+    "participantId": "p1",
+    "participantName": "Ada",
+    "text": "fix it",
+    "submittedAt": "2026-12-07T10:00:00.000Z"
+   },
+   "queue": [
+    {
+     "promptId": "q1",
+     "participantId": "p1",
+     "participantName": "Ada",
+     "text": "fix it",
+     "submittedAt": "2026-12-07T10:00:00.000Z"
+    }
+   ],
+   "latestDiff": {
+    "revision": "t1:1",
+    "text": "diff --git a/a b/a\n",
+    "truncated": false,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   },
+   "latestCheckpoint": {
+    "sequence": 1,
+    "baseCommit": "b",
+    "commit": "c",
+    "ref": "refs/multicode/1",
+    "bundleBytes": 10,
+    "bundleHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chunkCount": 1,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   },
+   "collabHistory": [
+    {
+     "id": "e1",
+     "kind": "agent.preview",
+     "payload": "e30"
+    }
+   ]
+  },
+  {
+   "type": "participant.joined",
+   "participant": {
+    "id": "p1",
+    "name": "Ada",
+    "joinedAt": "2026-12-07T10:00:00.000Z",
+    "host": true,
+    "synced": true,
+    "capabilities": [
+     "host"
+    ]
+   }
+  },
+  {
+   "type": "participant.left",
+   "participantId": "p1",
+   "name": "Ada"
+  },
+  {
+   "type": "participant.capabilities",
+   "participantId": "p1",
+   "capabilities": [
+    "prompter"
+   ]
+  },
+  {
+   "type": "participant.syncing",
+   "participantId": "p1",
+   "sequence": 1
+  },
+  {
+   "type": "prompt.queued",
+   "prompt": {
+    "promptId": "q1",
+    "participantId": "p1",
+    "participantName": "Ada",
+    "text": "fix it",
+    "submittedAt": "2026-12-07T10:00:00.000Z"
+   },
+   "position": 1
+  },
+  {
+   "type": "prompt.updated",
+   "prompt": {
+    "promptId": "q1",
+    "participantId": "p1",
+    "participantName": "Ada",
+    "text": "fix it",
+    "submittedAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "prompt.removed",
+   "promptId": "q1"
+  },
+  {
+   "type": "prompt.steered",
+   "prompt": {
+    "promptId": "q1",
+    "participantId": "p1",
+    "participantName": "Ada",
+    "text": "fix it",
+    "submittedAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "prompt.started",
+   "prompt": {
+    "promptId": "q1",
+    "participantId": "p1",
+    "participantName": "Ada",
+    "text": "fix it",
+    "submittedAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "agent.config",
+   "config": {
+    "provider": "codex",
+    "displayName": "Codex",
+    "models": [
+     {
+      "id": "m",
+      "model": "m",
+      "displayName": "M",
+      "description": "d",
+      "isDefault": true,
+      "defaultReasoningEffort": "medium",
+      "supportedReasoningEfforts": [
+       {
+        "reasoningEffort": "medium",
+        "description": "d"
+       }
+      ]
+     }
+    ],
+    "capabilities": {
+     "modelSelection": true,
+     "effortSelection": true,
+     "steering": true,
+     "interruption": true,
+     "approvals": true,
+     "structuredQuestions": true
+    }
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.started",
+    "threadId": "th"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "turn.started",
+    "threadId": "th",
+    "turnId": "t1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "turn.completed",
+    "threadId": "th",
+    "turnId": "t1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.message.delta",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "hi"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.message.completed",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "hi"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.reasoning.delta",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "hm"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.reasoning.completed",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "hm"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.started",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "command": "ls"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.output",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "out"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "command.exited",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "exitCode": 0
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.started",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "toolName": "Read",
+    "displayName": "Read",
+    "summary": "a.ts"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.output",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "text": "out"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "tool.completed",
+    "threadId": "th",
+    "turnId": "t1",
+    "itemId": "i1",
+    "toolName": "Read",
+    "displayName": "Read",
+    "status": "completed"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "approval.requested",
+    "requestId": 1,
+    "approvalKind": "command",
+    "details": {
+     "command": "ls"
+    }
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "approval.resolved",
+    "requestId": 1,
+    "decision": "accept"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.requested",
+    "requestId": "r1",
+    "toolUseId": "u1",
+    "questions": [
+     {
+      "id": "q",
+      "header": "H",
+      "question": "Which?",
+      "options": [
+       {
+        "label": "A",
+        "description": "a"
+       }
+      ],
+      "multiSelect": false,
+      "allowFreeform": true
+     }
+    ]
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.answered",
+    "requestId": "r1",
+    "answers": {
+     "q": "A"
+    }
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "input.cancelled",
+    "requestId": "r1"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.error",
+    "message": "boom"
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "agent.exited",
+    "exitCode": 0,
+    "signal": null
+   }
+  },
+  {
+   "type": "agent.event",
+   "event": {
+    "type": "workspace.action.applied",
+    "action": "undo-turn",
+    "actorName": "Ada",
+    "paths": [
+     "a.ts"
+    ],
+    "skipped": [
+     "b.ts"
+    ]
+   }
+  },
+  {
+   "type": "workspace.diff",
+   "diff": {
+    "revision": "t1:1",
+    "text": "diff --git a/a b/a\n",
+    "truncated": false,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.available",
+   "checkpoint": {
+    "sequence": 1,
+    "baseCommit": "b",
+    "commit": "c",
+    "ref": "refs/multicode/1",
+    "bundleBytes": 10,
+    "bundleHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chunkCount": 1,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.start",
+   "checkpoint": {
+    "sequence": 1,
+    "baseCommit": "b",
+    "commit": "c",
+    "ref": "refs/multicode/1",
+    "bundleBytes": 10,
+    "bundleHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "chunkCount": 1,
+    "createdAt": "2026-12-07T10:00:00.000Z"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.chunk",
+   "chunk": {
+    "sequence": 1,
+    "index": 0,
+    "data": "AAAA"
+   }
+  },
+  {
+   "type": "workspace.checkpoint.complete",
+   "sequence": 1
+  },
+  {
+   "type": "agent.interrupt.requested",
+   "participantId": "p1",
+   "name": "Ada"
+  },
+  {
+   "type": "collab.event",
+   "event": {
+    "id": "e1",
+    "kind": "agent.preview",
+    "payload": "e30"
+   }
+  },
+  {
+   "type": "participant.synced",
+   "participantId": "p1",
+   "sequence": 1,
+   "commit": "c"
+  },
+  {
+   "type": "room.error",
+   "message": "Room error"
+  }
+ ]
+}

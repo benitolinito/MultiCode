@@ -1,4 +1,7 @@
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import path from "node:path";
+import { AgentPolicy, resolveRealTarget } from "@multicode/agent-adapters";
 import {
   assertRepositoryPath,
   captureWorkspaceTree,
@@ -8,12 +11,31 @@ import {
   stageFile,
   treeEntries,
 } from "@multicode/workspace";
-import { isSensitiveWorkspacePath, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
+import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
+import { err } from "./output.js";
 import { safeRoomFile } from "./room-workspace.js";
+
+const noConsent: EgressConsent = { sharedSensitive: new Set() };
+
+/**
+ * Resolve a workspace-relative path for a room member's request through the
+ * agent policy, so a symlink cannot lead the host outside the workspace or into
+ * MultiCode's own data. Returns the real path, or why the path is refused.
+ */
+async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string, point: EgressPoint): Promise<{ target: string } | { refused: string }> {
+  const { target: requested } = safeRoomFile(cwd, file);
+  const verdict = await policy.evaluate({ operation: "read", path: file });
+  if (verdict.decision === "deny") return { refused: verdict.message ?? "path escapes the room workspace" };
+  const target = await resolveRealTarget(requested);
+  const real = path.relative(policy.workspace, target).split(path.sep).join("/");
+  // Both the name used and the file it leads to must be allowed out: a link named notes.txt may point at .env.
+  if (verdict.decision === "ask" || !mayLeaveHost(point, file, noConsent) || !mayLeaveHost(point, real, noConsent)) return { refused: "it is a sensitive file or git data" };
+  return { target };
+}
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
 
-interface TurnRecord {
+export interface TurnRecord {
   before: string;
   after?: string;
   /** Whether the turn changed any files; only those can be undone. */
@@ -46,11 +68,25 @@ export class TurnHistory {
   /** Completed turns with snapshots, oldest first. */
   private readonly completed: string[] = [];
 
-  constructor(private readonly cwd: string, private readonly lock: WorkspaceLock = (operation) => operation()) {}
+  private policy: Promise<AgentPolicy> | undefined;
+
+  /**
+   * `capture` writes the workspace as a tree; the host passes its persistent
+   * WorkspaceSnapshotter, which must serialize its own calls (beforePrompt
+   * and turnCompleted run outside `lock`).
+   */
+  constructor(
+    private readonly cwd: string,
+    private readonly lock: WorkspaceLock = (operation) => operation(),
+    policy?: Promise<AgentPolicy>,
+    private readonly capture: () => Promise<string> = () => captureWorkspaceTree(cwd),
+  ) {
+    this.policy = policy;
+  }
 
   /** Call right before a prompt is handed to the agent. */
   async beforePrompt(author?: string): Promise<void> {
-    this.pendingBefore = await captureWorkspaceTree(this.cwd).catch(() => undefined);
+    this.pendingBefore = await this.capture().catch(() => undefined);
     this.pendingAuthor = author;
   }
 
@@ -81,9 +117,6 @@ export class TurnHistory {
     for (const turnId of snapshot.active ?? []) if (this.turns.has(turnId) && !this.completed.includes(turnId)) await this.turnCompleted(turnId);
   }
 
-  /** The turn an undo would revert next, if any. */
-  get lastTurnId(): string | undefined { return this.undoTarget()?.turnId; }
-
   /**
    * The newest turn that changed files and is not yet undone. Turns that
    * changed nothing are skipped, so undoing again walks back past them.
@@ -112,7 +145,7 @@ export class TurnHistory {
     this.activeTurns.delete(turnId);
     const record = this.turns.get(turnId);
     if (!record) return;
-    const after = await captureWorkspaceTree(this.cwd).catch(() => undefined);
+    const after = await this.capture().catch(() => undefined);
     if (after) {
       record.after = after;
       record.changed = (await changedPathsBetween(this.cwd, record.before, after).catch(() => [])).length > 0;
@@ -125,8 +158,9 @@ export class TurnHistory {
     return this.lock(async () => {
       if (action.action === "undo-turn") return this.undo(action.turnId, actorName);
       const file = assertRepositoryPath(action.path);
-      safeRoomFile(this.cwd, file);
-      if (isSensitiveWorkspacePath(file)) throw new Error(`${file} is a sensitive file; change it on the host directly.`);
+      this.policy ??= AgentPolicy.create({ workspace: this.cwd });
+      const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
+      if ("refused" in resolved) throw new Error(`Not changing ${file}: ${resolved.refused}. Change it on the host directly.`);
       if (action.action === "revert-file") await discardFileChanges(this.cwd, file);
       else await stageFile(this.cwd, file);
       return { type: "workspace.action.applied", action: action.action, actorName, paths: [file], skipped: [] };
@@ -142,7 +176,7 @@ export class TurnHistory {
     const changed = await changedPathsBetween(this.cwd, record.before, record.after);
     if (!changed.length) throw new Error("This turn didn't change any files.");
     // Leave alone any file someone edited after the turn ended.
-    const current = await captureWorkspaceTree(this.cwd);
+    const current = await this.capture();
     const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after, changed), treeEntries(this.cwd, current, changed)]);
     const restorable = changed.filter((file) => afterEntries.get(file) === currentEntries.get(file));
     const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));
@@ -162,7 +196,7 @@ const maxTotalMentionBytes = 400 * 1024;
  * those lines, as in Claude Code. Mentions that are not readable text files
  * inside the workspace are left as plain text.
  */
-export async function expandFileMentions(cwd: string, text: string): Promise<string> {
+export async function expandFileMentions(cwd: string, text: string, policy?: AgentPolicy): Promise<string> {
   const pattern = /(?:^|\s)@([\w.\-/]+[\w\-/])(?:#L(\d+)(?:-L?(\d+))?)?/g;
   const seen = new Set<string>();
   const mentions: Array<{ file: string; from?: number; to?: number }> = [];
@@ -174,16 +208,29 @@ export async function expandFileMentions(cwd: string, text: string): Promise<str
     seen.add(key);
     mentions.push({ file: match[1] as string, ...(from !== undefined && to !== undefined ? { from: Math.min(from, to), to: Math.max(from, to) } : {}) });
   }
+  if (!mentions.length) return text;
+  const access = policy ?? await AgentPolicy.create({ workspace: cwd }).catch(() => undefined);
+  if (!access) return text;
   const attachments: string[] = [];
   let total = 0;
   for (const mention of mentions.slice(0, maxMentionedFiles)) {
     try {
       const file = assertRepositoryPath(mention.file);
-      if (isSensitiveWorkspacePath(file)) continue;
-      const { target } = safeRoomFile(cwd, file);
-      const info = await stat(target);
-      if (!info.isFile() || (mention.from === undefined && info.size > maxMentionBytes)) continue;
-      const contents = await readFile(target);
+      const resolved = await resolveRoomTarget(access, cwd, file, "mention");
+      if ("refused" in resolved) {
+        console.error(err.info("@", `Not attaching @${file}: ${resolved.refused}.`));
+        continue;
+      }
+      // The resolved path, opened without following a link swapped in since.
+      const handle = await open(resolved.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      let contents: Buffer;
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || (mention.from === undefined && info.size > maxMentionBytes)) continue;
+        contents = await handle.readFile();
+      } finally {
+        await handle.close();
+      }
       if (contents.includes(0)) continue;
       let decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
       let lines = "";

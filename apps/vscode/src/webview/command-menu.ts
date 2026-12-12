@@ -1,0 +1,86 @@
+// The / menu: the room's features (usage, limits, pull requests…) without leaving the composer, as in Claude Code.
+import type { RoomCommandId, RoomCommandRole } from "@multicode/protocol";
+import { elements, icon, node } from "./dom.js";
+import { openPeople } from "./people.js";
+import { closePopover, registerPopover } from "./popovers.js";
+import { clearPrompt, highlightOption, menuKeydown, menuOption, showMenu } from "./prompt.js";
+import { canInterrupt, state } from "./state.js";
+import { openUsage } from "./usage.js";
+import { post } from "./vscode-api.js";
+interface RoomCommand { id: string; label: string; detail: string; icon: string; run: () => void }
+const commandMenu = { open: false, typed: false, query: '', items: [] as RoomCommand[], active: 0 };
+/**
+ * Whether you hold the role protocol's room-command table gives `command`. The webview cannot import the table, so each
+ * call states the role and is typechecked against it: when the table changes, this menu fails to build until it follows.
+ * The roles come from the snapshot, which ChatModel derives with the reducer's can().
+ */
+function allowed<Id extends RoomCommandId>(_command: Id, role: RoomCommandRole<Id>): boolean {
+  if (role === 'viewer' || state.mode === 'host') return true;
+  return role === 'prompter' ? state.canManageQueue : role === 'reviewer' && state.canApprove;
+}
+function roomCommands(): RoomCommand[] {
+  const host = state.mode === 'host';
+  return [
+    { id: 'usage', label: 'Usage', detail: 'Prompts, tokens, and cost per person', icon: 'gauge', run: () => openUsage() },
+    { id: 'people', label: host ? 'People and roles' : 'People', detail: host ? 'Choose who can prompt and review' : 'Who is here and what they can do', icon: 'people', run: () => openPeople() },
+    allowed('limit', 'host') && { id: 'limit', label: 'Limit prompts', detail: state.promptLimit ? 'Now ' + state.promptLimit + ' per participant' : 'Cap prompts per participant', icon: 'limit', run: () => post('setPromptLimit') },
+    allowed('pr', 'host') && { id: 'pr', label: 'Open pull request', detail: 'A draft with the room’s changes', icon: 'pullRequest', run: () => post('openPullRequest') },
+    { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
+    allowed('undo', 'reviewer') && state.undoableTurnId && { id: 'undo', label: 'Undo turn', detail: 'Put back the files the latest turn changed; undo again to go further back', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
+    canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
+    state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
+    { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
+    allowed('invite', 'host') && { id: 'invite', label: 'Copy invite', detail: 'Share the room', icon: 'link', run: () => post('copyInvite') },
+    { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
+  ].filter((item): item is RoomCommand => Boolean(item));
+}
+function closeCommands() {
+  if (!commandMenu.open && elements.commands.hidden) return;
+  commandMenu.open = false;
+  showMenu(elements.commands, false);
+  elements.commandsButton.setAttribute('aria-expanded', 'false');
+}
+function renderCommands() {
+  const query = commandMenu.query.toLowerCase();
+  // Commands whose name starts with what was typed come first, so /pr is the pull request, not "Limit prompts".
+  commandMenu.items = roomCommands()
+    .filter(item => !query || item.id.startsWith(query) || item.label.toLowerCase().split(' ').some(word => word.startsWith(query)))
+    .sort((a, b) => Number(Boolean(query) && b.id.startsWith(query)) - Number(Boolean(query) && a.id.startsWith(query)));
+  // A prompt that merely starts with "/" (a path, say) isn't swallowed by the menu.
+  if (commandMenu.typed && !commandMenu.items.length) { closeCommands(); return; }
+  commandMenu.active = Math.min(commandMenu.active, Math.max(0, commandMenu.items.length - 1));
+  elements.commands.replaceChildren();
+  commandMenu.items.forEach((item, index) => {
+    const option = menuOption(commandMenu, elements.commands, 'command-', index, 'mention-option command-option', () => runCommand(item));
+    option.append(icon(item.icon), node('span', 'mention-name', item.label), node('span', 'mention-dir', item.detail));
+    elements.commands.append(option);
+  });
+  commandMenu.open = true;
+  showMenu(elements.commands, true);
+  elements.commandsButton.setAttribute('aria-expanded', 'true');
+  highlightOption(elements.commands, 'command-', commandMenu.active);
+}
+function openCommands(typed: boolean) {
+  if (state.connection !== 'connected') return;
+  closePopover('mentions', 'usage');
+  commandMenu.typed = typed; commandMenu.active = 0;
+  commandMenu.query = typed ? elements.prompt.value.slice(1) : '';
+  renderCommands();
+}
+function runCommand(item: RoomCommand) {
+  if (commandMenu.typed) clearPrompt();
+  closeCommands();
+  elements.prompt.focus();
+  item.run();
+}
+export function updateTypedCommand() {
+  const value = elements.prompt.value;
+  if (/^\/[a-z-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
+  else if (commandMenu.typed) closeCommands();
+}
+export const commandKeydown = (event: KeyboardEvent) => menuKeydown(event, commandMenu, commandMenu.items.length, elements.commands, 'command-', () => { const item = commandMenu.items[commandMenu.active]; if (item) runCommand(item); }, closeCommands);
+registerPopover('commands', closeCommands);
+export function installCommandMenuListeners() {
+  elements.commandsButton.addEventListener('mousedown', event => event.preventDefault());
+  elements.commandsButton.addEventListener('click', () => { if (commandMenu.open) closeCommands(); else { elements.prompt.focus(); openCommands(false); } });
+}

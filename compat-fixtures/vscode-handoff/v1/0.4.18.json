@@ -1,0 +1,40 @@
+{
+  "description": "VS Code workspace handoffs as the 0.4.18 extension (persistWorkspaceHandoff) wrote them to globalState. Field list taken from the v0.4.18 builder, identical to HEAD's buildWorkspaceHandoff. Values are throwaway.",
+  "appVersion": "0.4.18",
+  "gitSha": "a7aacab9d5718fcfda6a9e4bcd527fad39a96f7d",
+  "storageKey": "multicode.workspace-handoffs.v1",
+  "value": {
+    "a563614e074e29916568b5d6edcd8b6d34111ccbee4fb8e173c33f9a866b7511": {
+      "workspace": "/home/dev/projects/demo-app",
+      "relay": "wss://relay.example.test",
+      "name": "Ada",
+      "role": "participant",
+      "mode": "host",
+      "provider": "claude",
+      "roomLabel": "Hq7vR2mXk9P",
+      "roomId": "4f3c2a1b-7d6e-4c5b-9a8f-0e1d2c3b4a59",
+      "updatedAt": 1767225600000
+    },
+    "4d6d209cd431968494f1a77641a99421a8e698cb2834a7f4c0d5c26d3303a61b": {
+      "workspace": "/home/dev/.multicode/rooms/k3Xq9TtWbR/shared",
+      "relay": "wss://relay.example.test",
+      "name": "Grace",
+      "role": "participant",
+      "mode": "join",
+      "provider": "codex",
+      "roomLabel": "k3Xq9TtWbR.",
+      "roomId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "updatedAt": 1767225630000
+    },
+    "1ddb609d6cfeb64673551a3904b90973eae55fc81986f9a48b50728da207ce3d": {
+      "workspace": "/home/dev/.multicode/rooms/Zp4mQ2vNcL/shared",
+      "relay": "wss://relay.example.test",
+      "name": "Linus",
+      "role": "viewer",
+      "mode": "join",
+      "provider": "codex",
+      "roomLabel": "Zp4mQ2vNcL.",
+      "updatedAt": 1767225660000
+    }
+  }
+}

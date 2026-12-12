@@ -1,0 +1,169 @@
+import { z } from "zod";
+import type { Capability, RoomParticipant, WorkspaceActionAppliedEvent } from "./index.js";
+import type { UsageReport } from "./usage.js";
+
+/*
+ * The commands a room's host accepts over its local, token-gated IPC socket
+ * (`multicode status`, `multicode pr` and the other session subcommands).
+ * The union describes exactly what hosts already accept, so a new client works
+ * with every existing host and no version negotiation is needed: a command a
+ * host does not know (only `role` so far) is answered with
+ * `unsupportedHostCommand`, which is the feature probe.
+ *
+ * The approval, answer and workspace-action schemas live here, not in
+ * index.ts, because the room messages in index.ts reuse them and index.ts
+ * re-exports this module (a value import the other way would be circular).
+ */
+
+/** A room member's request to change the host's workspace, sent end-to-end encrypted. */
+export const workspaceActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
+  z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
+  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
+]);
+export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
+
+export const approvalRequestIdSchema = z.union([z.string().min(1).max(128), z.number().int()]);
+export const approvalDecisionSchema = z.enum(["accept", "decline", "cancel"]);
+/**
+ * How far an accept reaches. "session": this exact command in this directory is allowed again, without asking, until
+ * the host revokes it, changes mode or restarts the agent. Offered only when the request lists the `accept-session` option.
+ */
+export const approvalScopeSchema = z.enum(["session"]);
+export type ApprovalScope = z.infer<typeof approvalScopeSchema>;
+export const agentInputAnswersSchema = z.record(z.string().min(1).max(512), z.union([
+  z.string().max(10_000),
+  z.array(z.string().max(1_000)).max(20),
+]));
+/** The capabilities a host may grant or revoke; `host` is never one of them. */
+export const grantableCapabilitySchema = z.enum(["viewer", "prompter", "reviewer"]);
+export type GrantableCapability = z.infer<typeof grantableCapabilitySchema>;
+
+/** A host fills a missing undo-turn id with its most recent turn. */
+const hostWorkspaceActionSchema = z.discriminatedUnion("action", [
+  workspaceActionSchema.options[0].extend({ turnId: workspaceActionSchema.options[0].shape.turnId.exactOptional() }),
+  workspaceActionSchema.options[1],
+  workspaceActionSchema.options[2],
+]);
+
+/** Every variant strips unknown keys, as the untyped IPC handler always ignored them. */
+export const hostCommandSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("status") }),
+  z.object({ type: z.literal("prompt"), text: z.string().min(1), model: z.string().exactOptional(), effort: z.string().exactOptional() }),
+  z.object({ type: z.literal("interrupt") }),
+  z.object({ type: z.literal("workspace.action"), action: hostWorkspaceActionSchema }),
+  /** The host validates the mode itself, against what its agent supports. */
+  z.object({ type: z.literal("mode"), mode: z.string() }),
+  /** `scope` makes an accept a session grant; hosts before it strip it and do a plain accept. */
+  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional() }),
+  z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional() }),
+  /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
+  z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),
+  /** Grant or revoke one capability, resolved on the host by exact id, then exact name. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("role"), participant: z.string().min(1), capability: grantableCapabilitySchema, grant: z.boolean() }),
+  z.object({ type: z.literal("usage") }),
+  z.object({ type: z.literal("limit"), limit: z.union([z.string(), z.number(), z.null()]).exactOptional() }),
+  z.object({ type: z.literal("reviewer-invite"), rotate: z.boolean().exactOptional() }),
+  /** An absent `draft` opens a draft. */
+  z.object({ type: z.literal("pr"), title: z.string().exactOptional(), draft: z.boolean().exactOptional() }),
+  z.object({ type: z.literal("end") }),
+  /** Drop every session grant. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("revoke-grants") }),
+]);
+export type HostCommand = z.infer<typeof hostCommandSchema>;
+export type HostCommandType = HostCommand["type"];
+
+const hostCommandTypes = new Set<string>(hostCommandSchema.options.map((option) => option.shape.type.value));
+
+export interface HostStatus {
+  roomId: string;
+  mode: "remote" | "local";
+  workspacePath: string;
+  participants: RoomParticipant[];
+  /** Present for relay rooms. */
+  relayConnected?: boolean;
+  /** The commands allowed for the session (see `approvalScopeSchema`); hosts before session grants omit it. */
+  sessionGrants?: SessionGrant[];
+}
+
+/** One command a session grant allows without asking: exact text, in exactly this directory. */
+export interface SessionGrant { command: string; cwd?: string; actorName: string }
+
+export interface PullRequestResult {
+  branch: string;
+  base: string;
+  files: number;
+  additions: number;
+  deletions: number;
+  /** The pull request, when the GitHub CLI created it. */
+  url?: string;
+  /** Where to open one by hand when the GitHub CLI is missing or failed. */
+  compareUrl?: string;
+  /** Why the pull request was not created automatically. */
+  note?: string;
+}
+
+/** Lenient, so a result from an older or newer host still reads: only the branch is certain. */
+export const pullRequestResultSchema = z.object({
+  branch: z.string(),
+  base: z.string().exactOptional(),
+  files: z.number().exactOptional(),
+  additions: z.number().exactOptional(),
+  deletions: z.number().exactOptional(),
+  url: z.string().exactOptional(),
+  compareUrl: z.string().exactOptional(),
+  note: z.string().exactOptional(),
+});
+
+/** What the host replies to each command. */
+export interface HostCommandResults {
+  status: HostStatus;
+  prompt: { queued: true };
+  interrupt: { interrupted: true };
+  "workspace.action": WorkspaceActionAppliedEvent;
+  mode: { mode: string };
+  "approval.resolve": { resolved: true };
+  "input.resolve": { resolved: true };
+  capabilities: { updated: true };
+  role: { participant: RoomParticipant };
+  usage: UsageReport;
+  limit: UsageReport;
+  "reviewer-invite": { token: string; command: string };
+  pr: PullRequestResult;
+  end: { ending: true };
+  "revoke-grants": { revoked: number };
+}
+export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
+
+/** How long a client waits for each command; the slow ones touch git, the network or a shutdown. */
+export function hostCommandTimeoutMs(type: HostCommandType): number {
+  if (type === "workspace.action") return 30_000;
+  if (type === "end") return 15_000;
+  if (type === "pr") return 120_000;
+  return 5_000;
+}
+
+/** A `role` command applied to the room's participants: whom it names (by exact id, then exact name) with their capabilities after it.
+ * Hosts run it; clients run it against an older host's `status`, then send the whole set as `capabilities`. */
+export function roleChange(participants: readonly RoomParticipant[], command: Pick<Extract<HostCommand, { type: "role" }>, "participant" | "capability" | "grant">): RoomParticipant {
+  const named = participants.filter((candidate) => candidate.name === command.participant);
+  const match = participants.find((candidate) => candidate.id === command.participant) ?? named[0];
+  if (!match) throw new Error("Participant not found");
+  if (match.id !== command.participant && named.length > 1) throw new Error(`Several participants are named ${command.participant}; use the id from /participants`);
+  const capabilities = new Set<Capability>(match.capabilities);
+  if (command.grant) capabilities.add(command.capability); else capabilities.delete(command.capability);
+  return { ...match, capabilities: [...capabilities] };
+}
+
+/** What every host replies to a command it does not know. */
+export const unsupportedHostCommand = "Unsupported session command";
+
+export function parseHostCommand(payload: unknown): { ok: true; command: HostCommand } | { ok: false; error: string } {
+  const type = payload && typeof payload === "object" ? (payload as { type?: unknown }).type : undefined;
+  if (typeof type !== "string" || !hostCommandTypes.has(type)) return { ok: false, error: unsupportedHostCommand };
+  const parsed = hostCommandSchema.safeParse(payload);
+  if (parsed.success) return { ok: true, command: parsed.data };
+  const issue = parsed.error.issues[0];
+  const where = issue?.path.length ? `${issue.path.join(".")}: ` : "";
+  return { ok: false, error: `Invalid ${type} command: ${where}${issue?.message ?? "malformed"}` };
+}

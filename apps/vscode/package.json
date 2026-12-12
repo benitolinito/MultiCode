@@ -43,7 +43,31 @@
     "code review",
     "workspace sharing"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Joining and viewing rooms works in Restricted Mode. Hosting a room requires a trusted folder.",
+      "restrictedConfigurations": [
+        "multicode.claudeProjectSettings",
+        "multicode.claudeMode",
+        "multicode.codexMode",
+        "multicode.relayUrl",
+        "multicode.defaultAgent",
+        "multicode.promptLimit"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
   "main": "./dist/extension.js",
+  "files": [
+    "dist/extension.js",
+    "dist/multicode-cli.mjs",
+    "dist/webview/chat.js",
+    "media/**",
+    "LICENSE",
+    "SUPPORT.md",
+    "CHANGELOG.md"
+  ],
   "icon": "media/multicode-square.png",
   "galleryBanner": {
     "color": "#0B1220",
@@ -64,6 +88,7 @@
   "dependencies": {
     "@multicode/protocol": "0.1.0",
     "@multicode/room-client": "0.1.0",
+    "@multicode/session-core": "0.1.0",
     "@multicode/workspace": "0.1.0",
     "markdown-it": "^14.3.0",
     "ws": "^8.18.0"
@@ -78,6 +103,7 @@
     "onCommand:multicode.selectClaudeAuthentication",
     "onCommand:multicode.configureClaudeApiKey",
     "onCommand:multicode.forgetClaudeApiKey",
+    "onCommand:multicode.selectAgentMode",
     "onCommand:multicode.selectClaudeMode",
     "onCommand:multicode.stop",
     "onCommand:multicode.openPreview",
@@ -143,8 +169,8 @@
         "title": "MultiCode: Forget Claude API Key"
       },
       {
-        "command": "multicode.selectClaudeMode",
-        "title": "MultiCode: Select Claude Approval Mode"
+        "command": "multicode.selectAgentMode",
+        "title": "MultiCode: Select Agent Approval Mode"
       },
       {
         "command": "multicode.openPullRequest",
@@ -243,11 +269,13 @@
       "properties": {
         "multicode.executable": {
           "type": "string",
+          "scope": "machine",
           "default": "multicode",
           "description": "Path to the MultiCode CLI executable. The development checkout is detected automatically."
         },
         "multicode.codexExecutable": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "Optional absolute path to the Codex executable. Leave blank to detect the official Codex extension automatically."
         },
@@ -290,13 +318,37 @@
           "default": "ask",
           "description": "Approval mode for new Claude rooms. The host can change it during a room from the chat composer."
         },
+        "multicode.codexMode": {
+          "type": "string",
+          "enum": [
+            "sandboxed",
+            "ask",
+            "auto-edit",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "Codex edits files and runs commands inside its sandbox (the workspace, no network) without approval, and asks the room before going outside it.",
+            "Every edit and command needs a room approval, and an approved command runs outside Codex's sandbox. Read-only commands Codex treats as safe, such as ls or git status, may run without asking.",
+            "File edits inside the workspace run without approval, except protected paths such as .git; commands still ask, and an approved command runs outside Codex's sandbox.",
+            "Codex stays read-only and plans; file changes and commands are declined."
+          ],
+          "default": "sandboxed",
+          "markdownDescription": "Approval mode for new Codex rooms. The host can change it during a room from the chat composer. In every mode, read-only commands Codex knows are safe (`ls`, `cat`, `git status`…) run without asking, and Codex's sandbox limits writes, not reads: commands can read files outside the workspace."
+        },
         "multicode.claudeProjectSettings": {
           "type": "boolean",
           "default": false,
           "description": "Load the repository's .claude/settings.json in Claude rooms. Its allow rules and hooks take effect without room approval, so enable this only for repositories you trust. CLAUDE.md is always included."
         },
+        "multicode.claudeSandbox": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+        },
         "multicode.claudeExecutable": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "Optional absolute path to the Claude executable used by the Agent SDK."
         },
@@ -331,14 +383,16 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "build:webview": "esbuild src/webview/chat.ts --bundle --format=iife --target=es2022 --outfile=dist/webview/chat.js",
-    "bundle": "npm run build:webview && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js && esbuild ../../packages/cli/src/index.ts --bundle --platform=node --format=esm --alias:react-devtools-core=./src/ink-devtools-shim.ts --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/multicode-cli.mjs",
-    "package": "npm run bundle && vsce package --no-dependencies",
-    "clean": "tsc -b --clean"
+    "build:webview": "node scripts/bundle.mjs --only webview",
+    "bundle": "node scripts/bundle.mjs",
+    "bundle:dev": "node scripts/bundle.mjs --dev",
+    "package": "npm run bundle && node ../../scripts/smoke-vsix.mjs . && vsce package --no-dependencies",
+    "clean": "tsc -b --clean && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@types/vscode": "^1.96.0",
+    "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "^3.6.2",
     "esbuild": "^0.25.0"
   }

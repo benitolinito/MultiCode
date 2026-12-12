@@ -1,0 +1,67 @@
+import stripAnsi from "strip-ansi";
+import type { RoomAlert } from "@multicode/protocol";
+import { sanitizeTerminalText } from "../terminal-text.js";
+
+export const personColors = ["cyan", "magenta", "yellow", "green", "blue", "redBright"] as const;
+export const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/**
+ * Rings the terminal bell, or posts a desktop notification in terminals that
+ * support OSC 9 (iTerm2, WezTerm, Ghostty). MULTICODE_NOTIFY=off silences it.
+ */
+export function terminalAlert(alert: RoomAlert, output: NodeJS.WriteStream = process.stdout, environment: NodeJS.ProcessEnv = process.env): void {
+  if (/^(0|off|false|no)$/i.test(environment.MULTICODE_NOTIFY?.trim() ?? "") || !output.isTTY) return;
+  const osc9 = /^(iTerm\.app|WezTerm|ghostty)$/i.test(environment.TERM_PROGRAM ?? "");
+  const text = `MultiCode: ${alert.text}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 200);
+  output.write(osc9 ? `\u001B]9;${text}\u0007` : "\u0007");
+}
+
+export function sanitizeTerminalOutput(value: string): string {
+  return sanitizeTerminalText(stripAnsi(value));
+}
+
+export const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+export const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+
+/** The cursor position one character to the left, keeping surrogate pairs (emoji) whole. */
+export function previousCursor(text: string, cursor: number): number {
+  if (cursor <= 0) return 0;
+  return cursor >= 2 && isLowSurrogate(text.charCodeAt(cursor - 1)) && isHighSurrogate(text.charCodeAt(cursor - 2)) ? cursor - 2 : cursor - 1;
+}
+
+/** The cursor position one character to the right, keeping surrogate pairs (emoji) whole. */
+export function nextCursor(text: string, cursor: number): number {
+  if (cursor >= text.length) return text.length;
+  return isHighSurrogate(text.charCodeAt(cursor)) && isLowSurrogate(text.charCodeAt(cursor + 1)) ? cursor + 2 : cursor + 1;
+}
+
+export function maskRoomToken(value: string): string {
+  const [code, secret] = value.split(".", 2);
+  if (!secret) return value ? "•".repeat(Math.min(value.length, 48)) : "";
+  return `${code}.${"•".repeat(Math.min(secret.length, 24))}`;
+}
+
+export function colorFor(name: string): (typeof personColors)[number] {
+  let hash = 0;
+  for (const character of name) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return personColors[hash % personColors.length] as (typeof personColors)[number];
+}
+
+export function formatDuration(ms: number): string {
+  if (ms < 1_000) return `${(ms / 1_000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1_000);
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function truncate(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, Math.max(1, max - 1))}…` : value;
+}
+
+/** The first or last few lines of tool output, with a count of what was left out. */
+export function outputPreview(output: string, fromEnd: boolean, limit = 3): { lines: string[]; hidden: number } {
+  const lines = sanitizeTerminalOutput(output).replace(/\s+$/, "").split("\n").filter((line, index, all) => line.trim() || (index > 0 && index < all.length - 1));
+  if (!lines.length || (lines.length === 1 && !lines[0]?.trim())) return { lines: [], hidden: 0 };
+  const shown = fromEnd ? lines.slice(-limit) : lines.slice(0, limit);
+  return { lines: shown, hidden: lines.length - shown.length };
+}

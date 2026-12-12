@@ -1,3 +1,4 @@
+import { approvalView, trackDecisions, type DecisionKey } from "./approval-view.js";
 import type { QueuedPrompt, RoomServerMessage } from "./index.js";
 
 /** Something in the room that needs this person, worth a notification. */
@@ -51,14 +52,14 @@ export function roomAlert(message: RoomServerMessage, context: AlertContext, now
   if (message.type !== "agent.event") return undefined;
   const event = message.event;
   if (event.type === "approval.requested" && context.canReview) {
-    const input = event.details.input && typeof event.details.input === "object" ? event.details.input as Record<string, unknown> : {};
-    const command = typeof event.details.command === "string" ? event.details.command : typeof input.command === "string" ? input.command : undefined;
-    return { kind: "approval", text: command ? `Approval needed to run: ${preview(command)}` : "The agent is waiting for an approval" };
+    const view = approvalView(event);
+    const cut = view.truncated ? " (too large to show in full)" : "";
+    return { kind: "approval", text: `${view.command ? `Approval needed to run: ${preview(view.command)}` : "The agent is waiting for an approval"}${cut}` };
   }
   if (event.type === "input.requested" && (mine(context.activePrompt) || context.canReview)) {
     return { kind: "question", text: `The agent has a question: ${preview(event.questions[0]?.question ?? "")}` };
   }
-  if (event.type === "turn.completed" && mine(context.activePrompt) && event.status !== "pending-conflict") {
+  if (event.type === "turn.completed" && mine(context.activePrompt)) {
     if (context.activeStartedAt === undefined || now - context.activeStartedAt < alertDelayMs) return undefined;
     const stopped = event.status === "interrupted";
     const failed = event.status && !["completed", "interrupted"].includes(event.status);
@@ -76,16 +77,10 @@ function openDecisionAlert(message: Extract<RoomServerMessage, { type: "room.his
   // A decision still open belongs to the running turn, which is at the end: look only at the last part,
   // so a request answered in a later part is never mistaken for an open one.
   if (!message.done) return undefined;
-  const open = new Map<string, RoomServerMessage>();
+  const open = new Map<DecisionKey, RoomServerMessage>();
   for (const { message: entry } of message.entries) {
     if (entry.type !== "agent.event") continue;
-    const event = entry.event;
-    if (event.type === "approval.requested") open.set(`a:${String(event.requestId)}`, entry);
-    else if (event.type === "approval.resolved") open.delete(`a:${String(event.requestId)}`);
-    else if (event.type === "input.requested") open.set(`i:${event.requestId}`, entry);
-    else if (event.type === "input.answered" || event.type === "input.cancelled") open.delete(`i:${event.requestId}`);
-    // A turn that ends (stopped, steered, failed) takes its unanswered requests with it.
-    else if (event.type === "turn.completed" || event.type === "agent.exited") open.clear();
+    trackDecisions(open, entry.event, () => entry);
   }
   let alert: RoomAlert | undefined;
   for (const entry of open.values()) alert = roomAlert(entry, context, now) ?? alert;

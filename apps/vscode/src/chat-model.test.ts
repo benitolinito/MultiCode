@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { QueuedPrompt, RoomParticipant, RoomServerMessage } from "@multicode/protocol";
+import { approvalView, type AgentConfig, type AgentEvent, type AgentPolicySummary, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: new Date(0).toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
@@ -31,6 +33,21 @@ describe("ChatModel", () => {
     expect(timeline[1]?.text).toBe("Earlier conversation not shown");
     expect(timeline.find((item) => item.kind === "assistant")?.timestamp).toBe(new Date(at + 9_000).toISOString());
     expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
+  });
+
+  it("times a replayed command from its history entries, not from when the replay arrived", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), epoch: "epoch-1", history: true } as RoomServerMessage);
+    const at = Date.parse("2026-12-09T10:00:00.000Z");
+    const event = (seq: number, offset: number, value: object) => ({ seq, at: at + offset, message: { type: "agent.event", event: value } as RoomServerMessage });
+    model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+      event(1, 0, { type: "turn.started", threadId: "t", turnId: "turn" }),
+      event(2, 2_000, { type: "command.started", threadId: "t", turnId: "turn", itemId: "c", command: "npm test" }),
+      event(3, 3_500, { type: "command.exited", threadId: "t", turnId: "turn", itemId: "c", exitCode: 0, output: "ok" }),
+    ] });
+    const command = model.snapshot().timeline.find((item) => item.kind === "command");
+    expect(command).toMatchObject({ timestamp: new Date(at + 2_000).toISOString(), startedAt: new Date(at).toISOString(), finishedAt: new Date(at + 3_500).toISOString(), durationMs: 1_500 });
   });
 
   it("trusts the welcome over a replayed turn that never finished", () => {
@@ -84,6 +101,68 @@ describe("ChatModel", () => {
     expect(model.snapshot().context).toBeUndefined();
   });
 
+  it("shows a transient agent status on the working line, clears it, and keeps a persistent one in the timeline", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const agent = (event: AgentEvent) => model.handle({ type: "agent.event", event });
+    agent({ type: "turn.started", threadId: "t", turnId: "u" });
+    agent({ type: "agent.status", threadId: "t", turnId: "u", kind: "retrying", text: "Claude API 529 error", transient: true, until: 5_000 });
+    expect(model.snapshot().agentStatus).toEqual({ kind: "retrying", text: "Claude API 529 error", until: 5_000 });
+    const items = model.snapshot().timeline.length;
+    agent({ type: "agent.status", threadId: "t", turnId: "u", kind: "retrying", text: "", transient: true });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    expect(model.snapshot().timeline).toHaveLength(items);
+
+    agent({ type: "agent.status", threadId: "t", kind: "warning", text: "Plan near its limit", tone: "warning" });
+    agent({ type: "agent.status", threadId: "t", kind: "some-future-kind", text: "Heads up" });
+    expect(model.snapshot().timeline.slice(-2)).toMatchObject([{ kind: "system", text: "Plan near its limit", status: "warning" }, { kind: "system", text: "Heads up" }]);
+    expect(model.snapshot().timeline.at(-1)?.status).toBeUndefined();
+
+    agent({ type: "agent.status", threadId: "t", kind: "rate-limited", text: "Claude usage limit reached", transient: true, tone: "warning" });
+    agent({ type: "turn.completed", threadId: "t", turnId: "u" });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    agent({ type: "agent.status", threadId: "t", kind: "retrying", text: "Again", transient: true });
+    agent({ type: "agent.exited", exitCode: 1, signal: null });
+    expect(model.snapshot().agentStatus).toBeUndefined();
+    agent({ type: "agent.status", threadId: "t", kind: "retrying", text: "Once more", transient: true });
+    model.handle(welcome());
+    expect(model.snapshot().agentStatus).toBeUndefined();
+  });
+
+  it("formats the context it reports the way the CLI does", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    expect(model.snapshot().contextSummary).toBeUndefined();
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 1_500, windowTokens: 200_000 } });
+    expect(model.snapshot().contextSummary).toBe("1.5k of 200k tokens (1%)");
+    model.handle({ type: "agent.event", event: { type: "context.usage", threadId: "t", usedTokens: 12_500_000, windowTokens: 10_000_000 } });
+    expect(model.snapshot().contextSummary).toBe("12.5M of 10M tokens (100%)");
+    model.stopped();
+    expect(model.snapshot().contextSummary).toBeUndefined();
+  });
+
+  it("offers /compact to whoever can manage the queue, when the agent can compact", () => {
+    const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: false, effortSelection: false, steering: false, interruption: true, approvals: true, structuredQuestions: true } };
+    const codex: AgentConfig = { ...claude, provider: "codex", displayName: "Codex" };
+    const viewer: RoomParticipant = { ...participant, capabilities: ["viewer"] };
+    const canCompact = (mode: "host" | "join", self: RoomParticipant, config?: AgentConfig) => {
+      const model = new ChatModel();
+      model.start(mode);
+      model.handle({ ...welcome(), selfId: self.id, participants: self.host ? [self] : [host, self] } as RoomServerMessage);
+      if (config) model.handle({ type: "agent.config", config });
+      return model.snapshot().canCompact;
+    };
+    expect(canCompact("host", host, claude)).toBe(true);
+    expect(canCompact("join", participant, claude)).toBe(true);
+    expect(canCompact("join", viewer, claude)).toBe(false);
+    expect(canCompact("host", host, codex)).toBe(false);
+    expect(canCompact("host", host, { ...codex, capabilities: { ...codex.capabilities, compaction: true } })).toBe(true);
+    expect(canCompact("host", host, { ...claude, capabilities: { ...claude.capabilities, compaction: false } })).toBe(false);
+    expect(canCompact("host", host)).toBe(false);
+  });
+
   it("gives the host each person's connections and roles so it can change them", () => {
     const model = new ChatModel();
     model.start("host");
@@ -125,7 +204,10 @@ describe("ChatModel", () => {
     expect(snapshot.participants.find((person) => !person.host)?.usage).toBe("1/4 prompts · 2k tokens · ≈$0.02");
     expect(snapshot.usageSummary).toBe("4 prompts · 52k tokens · ≈$0.42");
     expect(snapshot.timeline.some((item) => item.text === "Each participant can run 4 prompts in this room")).toBe(true);
+    // What a participant's "Show Room Usage" reads, with no host process to ask.
+    expect(model.usageReport()).toEqual({ usage: [{ name: host.name, prompts: 3, tokens: 50_000, costUsd: 0.4 }, { name: grace.name, prompts: 1, tokens: 2_000, costUsd: 0.02 }], promptLimit: 4 });
     model.handle({ type: "room.usage", usage: [], promptLimit: null });
+    expect(model.usageReport()).toEqual({ usage: [], promptLimit: null });
     expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Prompt limit removed" });
   });
 
@@ -300,6 +382,36 @@ describe("ChatModel", () => {
     ]));
   });
 
+  it("settles every running item when a turn is interrupted", () => {
+    const model = new ChatModel();
+    model.handle(welcome());
+    const event = (value: object) => model.handle({ type: "agent.event", event: { threadId: "t", turnId: "turn", ...value } as AgentEvent });
+    event({ type: "turn.started" });
+    event({ type: "agent.reasoning.delta", itemId: "r", text: "Inspecting" });
+    event({ type: "agent.message.delta", itemId: "m", text: "Half" });
+    event({ type: "command.started", itemId: "c", command: "npm test" });
+    event({ type: "command.output", itemId: "c", text: "1 passed" });
+    event({ type: "tool.started", itemId: "x", toolName: "Read", displayName: "Read file", summary: "Read file: a.md" });
+    expect(model.snapshot().timeline.filter((item) => item.status === "running").map((item) => item.id)).toEqual(["reasoning:turn", "command:c", "tool:x"]);
+    event({ type: "turn.completed", status: "interrupted" });
+
+    const timeline = model.snapshot().timeline;
+    expect(timeline.filter((item) => item.status === "running")).toEqual([]);
+    expect(timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "command:c", status: "interrupted", text: "1 passed", command: "npm test", finishedAt: expect.any(String) }),
+      expect.objectContaining({ id: "tool:x", status: "interrupted", title: "Read file" }),
+      expect.objectContaining({ id: "message:m", text: "Half" }),
+      expect.objectContaining({ id: "reasoning:turn", status: "completed" }),
+    ]));
+    // Late output does not set a settled command spinning again.
+    event({ type: "command.output", itemId: "c", text: "\nlate" });
+    expect(model.snapshot().timeline.find((item) => item.id === "command:c")?.status).toBe("interrupted");
+    // A command whose exit the agent did not report still reads "exit unknown".
+    event({ type: "command.started", itemId: "c2", command: "npm test" });
+    event({ type: "command.exited", itemId: "c2", exitCode: null });
+    expect(model.snapshot().timeline.find((item) => item.id === "command:c2")?.status).toBe("exit unknown");
+  });
+
   it("uses provider-neutral labels and tracks generic tools and structured questions", () => {
     const model = new ChatModel();
     model.start("host");
@@ -413,6 +525,181 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("resolving");
     model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 91, decision: "accept" } });
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
+    // A send that fails after the approval was resolved elsewhere does not reopen it.
+    model.approvalFailed(91, "relay closed");
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
+  });
+
+  it("marks a card allowed for the session, and shows a grant's answer to an unseen request as one line", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "x", details: { command: "ls -la" } } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" } });
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:1")).toMatchObject({ status: "approved", approval: { actorName: "Ana", session: true } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" } });
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:2")).toBeUndefined();
+    expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Ana's session grant allowed `ls -la`" });
+  });
+
+  it("carries a typed request's files to the timeline, and who decided to the settled card", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    const files = [{ path: "a.ts", change: "edit" as const, edits: [{ oldText: "a", newText: "b" }] }, { path: "x.bin", change: "future" }];
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Edit", details: { toolName: "Edit", summary: "Edit file: a.ts" }, request: { kind: "file-change", title: "Edit a.ts?", files: files as never } } });
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "x", details: { command: "ls" } } });
+    const approval = (id: number) => model.snapshot().timeline.find((item) => item.id === `approval:${id}`)?.approval;
+    expect(approval(1)).toMatchObject({ kind: "file-change", heading: "Edit a.ts?", files: [files[0], { path: "x.bin", change: "unknown" }] });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "decline" } });
+    expect(approval(1)).toMatchObject({ actorName: "Ana", files: [files[0], { path: "x.bin", change: "unknown" }] });
+    // An older host names nobody, and the card reads as it always did.
+    expect(approval(2)?.actorName).toBeUndefined();
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:2")?.status).toBe("declined");
+  });
+
+  it("marks an approval the host had to cut, with roughly how much is missing", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 92, approvalKind: "claude.tool", details: { toolName: "Write", title: "Write file" }, truncated: true, omittedBytes: 700 * 1024 } });
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 93, approvalKind: "x", details: { command: "ls" } } });
+    const approval = (id: number) => model.snapshot().timeline.find((item) => item.id === `approval:${id}`)?.approval;
+    expect(approval(92)).toMatchObject({ requestId: 92, truncated: true, omittedBytes: 700 * 1024 });
+    expect(approval(93)).toMatchObject({ requestId: 93, truncated: false });
+  });
+
+  describe("settles decisions nobody made as expired", () => {
+    const requested = (requestId: number): RoomServerMessage => ({ type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } } });
+    const question: RoomServerMessage = { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] } };
+    const turnCompleted = (status?: string): RoomServerMessage => ({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "turn", ...(status ? { status } : {}) } });
+    const exited: RoomServerMessage = { type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } };
+    const open = () => { const model = new ChatModel(); model.start("host"); model.handle(welcome()); return model; };
+    const item = (model: ChatModel, id: string) => model.snapshot().timeline.find((entry) => entry.id === id) as (ReturnType<ChatModel["snapshot"]>["timeline"][number] & { expiredReason?: string }) | undefined;
+
+    it("on turn.completed, naming a stopped turn", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Turn ended" });
+      model.handle(requested(2));
+      model.handle(turnCompleted("interrupted"));
+      expect(item(model, "approval:2")).toMatchObject({ status: "expired", expiredReason: "Turn stopped" });
+    });
+
+    it("on agent.exited, approvals and questions alike", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(question);
+      model.handle(exited);
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Agent exited" });
+      expect(item(model, "input:q1")).toMatchObject({ status: "expired", expiredReason: "Agent exited" });
+    });
+
+    it("while sending, and a failed send afterwards does not reopen it", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.approvalSubmitting(1);
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")?.status).toBe("expired");
+      model.approvalFailed(1, "relay closed");
+      model.approvalSubmitting(1);
+      expect(item(model, "approval:1")?.status).toBe("expired");
+    });
+
+    it("when the agent withdraws a request, but a person's stop is still 'cancelled'", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true, reason: "Codex resolved it" } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Codex resolved it" });
+      // A late resolved for an already-expired item just re-sets it.
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", withdrawn: true } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "expired", expiredReason: "Withdrawn" });
+      model.handle(requested(2));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "cancel" } });
+      expect(item(model, "approval:2")?.status).toBe("cancelled");
+      model.handle(question);
+      model.handle({ type: "agent.event", event: { type: "input.cancelled", requestId: "q1", withdrawn: true } });
+      expect(item(model, "input:q1")).toMatchObject({ status: "expired", expiredReason: "Withdrawn" });
+    });
+
+    it("after replaying a history where the request was never resolved", () => {
+      const model = new ChatModel();
+      model.start("join");
+      model.handle({ ...welcome(), epoch: "epoch-1", history: true } as RoomServerMessage);
+      model.handle({ type: "room.history", epoch: "epoch-1", done: true, entries: [
+        { seq: 1, at: 1_000, message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } } },
+        { seq: 2, at: 1_100, message: requested(7) },
+        { seq: 3, at: 1_200, message: turnCompleted() },
+      ] });
+      expect(item(model, "approval:7")?.status).toBe("expired");
+    });
+
+    it("corrects the guess when a fixed host's cancel arrives after the turn ended", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle(turnCompleted());
+      model.approvalFailed(1, "relay closed");
+      expect(item(model, "approval:1")?.status).toBe("expired");
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "cancel", actorName: "Ana" } });
+      expect(item(model, "approval:1")).toMatchObject({ status: "cancelled", approval: { actorName: "Ana" } });
+    });
+
+    it("places a question in the one running turn", () => {
+      const model = open();
+      model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+      model.handle(question);
+      expect(item(model, "input:q1")).toMatchObject({ status: "pending", turnId: "turn" });
+    });
+
+    it("leaves decided ones alone", () => {
+      const model = open();
+      model.handle(requested(1));
+      model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept" } });
+      model.handle(turnCompleted());
+      expect(item(model, "approval:1")).toMatchObject({ status: "approved" });
+      expect(item(model, "approval:1")?.expiredReason).toBeUndefined();
+    });
+  });
+
+  it("reads approvals with the shared approvalView, as the CLI does", () => {
+    const events: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [
+      { type: "approval.requested", requestId: 1, approvalKind: "execCommandApproval", details: { command: ["npm", "test"], cwd: " /repo " } },
+      { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } },
+      { type: "approval.requested", requestId: 3, approvalKind: "claude.tool.Write", details: { toolName: "Write", summary: "Write file: x", truncated: true } },
+    ];
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    for (const event of events) model.handle({ type: "agent.event", event });
+    const approvals = model.snapshot().timeline.filter((item) => item.kind === "approval");
+    expect(approvals[0]?.text).toBe("Command: npm test\nWorking directory: /repo");
+    expect(approvals.map((item) => item.approval)).toMatchObject([
+      { command: "npm test", isPlan: false, kind: "command" },
+      { plan: "1. Fix", isPlan: true, kind: "plan" },
+      { summary: "Write file: x", isPlan: false, kind: "file-change", truncated: true },
+    ]);
+    for (const [index, event] of events.entries()) {
+      const view = approvalView(event);
+      expect(approvals[index]?.approval).toMatchObject({ isPlan: view.isPlan, kind: view.kind, ...(view.command ? { command: view.command } : {}), ...(view.plan ? { plan: view.plan } : {}) });
+    }
+  });
+
+  it("stops showing a turn as running when the agent exits mid-turn", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle({ ...welcome(), selfId: "host" } as RoomServerMessage);
+    model.handle({ type: "prompt.started", prompt });
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+    model.handle({ type: "agent.event", event: { type: "agent.reasoning.delta", threadId: "t", turnId: "turn", itemId: "r", text: "Reading" } });
+    expect(model.snapshot().activeTurnIds).toEqual(["turn"]);
+    model.handle({ type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } });
+
+    const snapshot = model.snapshot();
+    expect(snapshot.activeTurnIds).toEqual([]);
+    expect(snapshot.activePrompt).toBeUndefined();
+    expect(snapshot.timeline.find((item) => item.id === "reasoning:turn")?.status).toBe("completed");
   });
 
   it("only exposes participant approval controls after reviewer capability is granted", () => {
@@ -478,5 +765,63 @@ describe("ChatModel", () => {
     model.handle({ type: "room.error", message: "Invalid room token", fatal: true });
 
     expect(model.snapshot()).toMatchObject({ connection: "error" });
+  });
+});
+
+describe("chat-snapshot.ts", () => {
+  // The webview type program compiles chat-snapshot.ts through webview-protocol.ts, so it must stay
+  // a type-only leaf: no runtime code and no imports other than type imports.
+  it("stays a type-only module", () => {
+    const source = readFileSync(path.resolve(__dirname, "chat-snapshot.ts"), "utf8");
+    const imports = source.split("\n").filter((line) => /^\s*import\b|^\s*export\b.*\bfrom\b/.test(line));
+    expect(imports.length).toBeGreaterThan(0);
+    for (const line of imports) expect(line).toMatch(/^import type \{[^}]*\} from "@multicode\/protocol";$/);
+    expect(source).not.toMatch(/^\s*(export\s+)?(const|let|var|function|class|enum)\b/m);
+  });
+});
+
+describe("ChatModel agent policy statement", () => {
+  const capabilities = { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true };
+  const policy = (enforcement: "full" | "partial", mode = "ask"): AgentPolicySummary => ({
+    version: 1,
+    enforcement,
+    withoutApproval: [mode === "auto-edit" ? "File edits inside the workspace (not protected paths)" : "Reading workspace files"],
+    alwaysAsks: ["Shell commands"],
+    neverAllowed: [],
+    ...(enforcement === "partial" ? { warnings: ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] } : {}),
+  });
+  const config = (statement?: AgentPolicySummary, permissionMode?: "ask" | "auto-edit"): AgentConfig => ({
+    provider: "claude", displayName: "Claude", models: [], capabilities, ...(permissionMode ? { permissionMode } : {}), ...(statement ? { policy: statement } : {}),
+  });
+  const warnings = (model: ChatModel) => model.snapshot().timeline.filter((item) => item.kind === "system" && item.status === "warning").map((item) => item.text);
+
+  it("keeps policy warnings as a notice and says them in the conversation once", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config(policy("partial")) } as RoomServerMessage);
+    expect(model.snapshot().agentConfig?.policy?.warnings).toEqual([expect.stringContaining("update Codex")]);
+    expect(warnings(model)).toHaveLength(1);
+    model.handle({ type: "agent.config", config: config(policy("partial")) });
+    expect(warnings(model)).toHaveLength(1);
+    // The snapshot is a copy.
+    model.snapshot().agentConfig?.policy?.warnings?.push("x");
+    expect(model.snapshot().agentConfig?.policy?.warnings).toHaveLength(1);
+  });
+
+  it("shows no notice when the host sends no policy", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config() } as RoomServerMessage);
+    expect(model.snapshot().agentConfig?.policy).toBeUndefined();
+    expect(warnings(model)).toEqual([]);
+  });
+
+  it("updates the statement when the mode changes", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle({ ...welcome(), agentConfig: config(policy("full"), "ask") } as RoomServerMessage);
+    model.handle({ type: "agent.config", config: config(policy("full", "auto-edit"), "auto-edit") });
+    expect(model.snapshot().agentConfig?.policy?.withoutApproval).toEqual(["File edits inside the workspace (not protected paths)"]);
+    expect(warnings(model)).toEqual([]);
   });
 });

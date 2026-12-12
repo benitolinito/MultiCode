@@ -1,0 +1,16 @@
+{
+  "appVersion": "0.4.18",
+  "writerSha": "a52f9216e89ab2a6c5bec1dc4dee91be5dc4272b",
+  "dirty": true,
+  "scenario": "local-public-url",
+  "mode": "process",
+  "rejoinIdentities": [
+    {
+      "participant": "Alice",
+      "pkcs8": "MC4CAQAwBQYDK2VwBCIEIE8piGKBdKmNBCmOuqZep4XXbkfb3V9RQoXDJoV5ehEY"
+    }
+  ],
+  "expect": {
+    "undoTarget": null
+  }
+}
