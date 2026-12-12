@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, resolveWindowsCommand } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseSandboxDomains, resolveWindowsCommand } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -108,6 +108,8 @@ export interface AgentLaunchOptions {
   claudeProjectSettings?: boolean;
   /** Run Claude's Bash commands in Claude Code's sandbox, which cannot read `~/.multicode` or credentials (--claude-sandbox). */
   claudeSandbox?: boolean;
+  /** The only domains sandboxed commands may reach (--claude-sandbox-allow-domain, repeatable); none by default. Needs claudeSandbox. */
+  claudeSandboxAllowDomain?: string[];
   /** Continue the agent's previous conversation in this workspace. */
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
@@ -160,9 +162,12 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
  * Throws when the two disagree, or when the agent cannot take the flags or
  * the mode it was given.
  */
-export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox">): AgentPermissionMode | undefined {
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox" | "claudeSandboxAllowDomain">): AgentPermissionMode | undefined {
   const provider = agentProvider(options.agent);
-  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox)) throw new Error("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
+  const allowDomains = options.claudeSandboxAllowDomain?.length;
+  if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox || allowDomains)) throw new Error("--claude-mode, --claude-project-settings, --claude-sandbox and --claude-sandbox-allow-domain require --agent claude");
+  if (allowDomains && !options.claudeSandbox) throw new Error("--claude-sandbox-allow-domain requires --claude-sandbox");
+  if (allowDomains) parseSandboxDomains(options.claudeSandboxAllowDomain ?? []);
   const agentMode = options.agentMode === undefined ? undefined : parseAgentPermissionMode(options.agentMode);
   const claudeMode = options.claudeMode === undefined ? undefined : parseAgentPermissionMode(options.claudeMode);
   if (agentMode && claudeMode && agentMode !== claudeMode) throw new Error(`--agent-mode ${agentMode} and --claude-mode ${claudeMode} disagree; pass one of them`);
@@ -193,7 +198,8 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   const steering = claudeSteering();
-  if (options.claudeSandbox) console.log(out.muted("Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials"));
+  const allowedDomains = options.claudeSandbox ? parseSandboxDomains(options.claudeSandboxAllowDomain ?? []) : [];
+  if (options.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
   return hostAgent = createAgentAdapter({
     provider,
@@ -201,7 +207,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
     onDiagnostic,
     // The sandbox rides in the policy options, which the adapter factory passes through whole.
-    policy: { ...policy, ...(options.claudeSandbox ? { claudeSandbox: true } : {}) },
+    policy: { ...policy, ...(options.claudeSandbox ? { claudeSandbox: true, ...(allowedDomains.length ? { claudeSandboxAllowedDomains: allowedDomains } : {}) } : {}) },
     ...(permissionMode ? { permissionMode } : {}),
     claude: {
       ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),

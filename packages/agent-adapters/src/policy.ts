@@ -37,6 +37,49 @@ export interface AgentPolicyOptions {
    * paths or the credential paths. The host's --claude-sandbox; off by default.
    */
   claudeSandbox?: boolean;
+  /**
+   * With `claudeSandbox`: the only domains sandboxed commands may reach
+   * (--claude-sandbox-allow-domain), in parseSandboxDomain's syntax. None by
+   * default, so sandboxed commands have no network.
+   */
+  claudeSandboxAllowedDomains?: readonly string[];
+}
+
+/** The most domains a host may allow, so the room's policy statement stays readable. */
+export const maxSandboxAllowedDomains = 50;
+
+const hostLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const exactHost = new RegExp(`^${hostLabel}(?:\\.${hostLabel})*$`);
+const wildcardHost = new RegExp(`^\\*\\.${hostLabel}(?:\\.${hostLabel})+$`);
+
+/**
+ * One domain for Claude's sandbox allowlist, lowercased: an exact host such
+ * as `registry.npmjs.org` or a leading wildcard such as `*.example.com`
+ * (subdomains only), as Claude Code's sandbox.network.allowedDomains takes
+ * them. Throws a message naming the problem for anything else: a URL, a
+ * port, a path, a bare or top-level wildcard, or nothing. This check is the
+ * only one: Claude Code 2.1 takes `*` or `*.com` from --settings and then
+ * lets sandboxed commands reach every host.
+ */
+export function parseSandboxDomain(value: string): string {
+  const domain = value.trim().toLowerCase();
+  const fail = (why: string) => new Error(`Invalid sandbox domain ${JSON.stringify(value)}: ${why}. Use a host name such as example.com, or *.example.com for its subdomains.`);
+  if (!domain) throw fail("it is empty");
+  if (domain.includes("://")) throw fail("give the host name, not a URL");
+  if (domain.includes("/")) throw fail("paths are not allowed");
+  if (domain.includes(":") || domain.startsWith("[")) throw fail("ports and IPv6 addresses are not allowed");
+  if (domain === "*" || domain === "*.") throw fail("allowing every domain would give sandboxed commands the whole network");
+  if (domain.startsWith("*.") && !wildcardHost.test(domain)) throw fail(domain.slice(2).includes(".") ? "it is not a valid host name" : "a wildcard must sit under a domain, such as *.example.com, not a top-level domain");
+  if (domain.includes("*") && !domain.startsWith("*.")) throw fail("a wildcard may only lead, as in *.example.com");
+  if (domain.length > 253 || (!domain.startsWith("*.") && !exactHost.test(domain))) throw fail("it is not a valid host name");
+  return domain;
+}
+
+/** The host's sandbox allowlist, checked, lowercased and without repeats; throws as parseSandboxDomain does, or when there are too many. */
+export function parseSandboxDomains(values: readonly string[]): string[] {
+  const domains = [...new Set(values.map(parseSandboxDomain))];
+  if (domains.length > maxSandboxAllowedDomains) throw new Error(`Too many sandbox domains (${domains.length}); allow at most ${maxSandboxAllowedDomains}.`);
+  return domains;
 }
 
 export type PolicyOperation = "read" | "write" | "search" | "list";
@@ -363,9 +406,11 @@ export class AgentPolicy {
 
 /**
  * Where Claude's approved shell commands run: `sandboxed` once the host opted
- * into Claude Code's Bash sandbox (--claude-sandbox) and it is available.
+ * into Claude Code's Bash sandbox (--claude-sandbox) and it is available, with
+ * no network; `{ allowedDomains }` when the host also allowed some domains
+ * (--claude-sandbox-allow-domain), which the statement lists for the room.
  */
-export type ClaudeShell = "unsandboxed" | "sandboxed";
+export type ClaudeShell = "unsandboxed" | "sandboxed" | { allowedDomains: readonly string[] };
 
 /** The policy-statement warning for a host that asked for Claude's sandbox and cannot have it. */
 export const claudeSandboxUnavailableWarning = "Claude's sandbox is not available on the host, so approved shell commands run without it and can read MultiCode's room secrets";
@@ -428,7 +473,8 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   }
   const reading = "Reading and searching workspace files (not credential-like files or .git/config)";
   const autoEdit = mode === "auto-edit";
-  const sandboxed = claudeShell === "sandboxed";
+  const sandboxed = claudeShell !== "unsandboxed";
+  const domains = typeof claudeShell === "object" && claudeShell.allowedDomains.length ? claudeShell.allowedDomains.join(", ") : undefined;
   return {
     version: 1,
     enforcement,
@@ -437,12 +483,17 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),
       ...(sandboxed
-        ? ["Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)", "Shell commands outside the sandbox (approved ones run as the host user)"]
+        ? [
+          domains
+            ? `Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials and can reach only ${domains})`
+            : "Shell commands (approved ones run in a sandbox with no network that cannot read MultiCode's room secrets or the host's credentials)",
+          `Shell commands outside the sandbox, such as ones that need ${domains ? "other " : ""}network access (approved ones run as the host user)`,
+        ]
         : ["Shell commands (approved ones run as the host user without a sandbox)"]),
       protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials"] : [])],
+    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
 }
@@ -473,8 +524,10 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
 const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
-const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial" }> = [
+const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell }> = [
   { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
+  { label: "Claude, Ask before changes, with the shell sandbox (opt-in)", provider: "claude", mode: "ask", claudeShell: "sandboxed" },
+  { label: "Claude, Ask before changes, with the shell sandbox allowing registry.npmjs.org (opt-in, an example allowlist)", provider: "claude", mode: "ask", claudeShell: { allowedDomains: ["registry.npmjs.org"] } },
   { label: "Claude, Auto-edit", provider: "claude", mode: "auto-edit" },
   { label: "Claude, Plan only", provider: "claude", mode: "plan" },
   { label: "Codex, Sandboxed (default)", provider: "codex", mode: "sandboxed" },
@@ -491,8 +544,8 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
  */
 export function agentPolicyMarkdown(): string {
   const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";
-  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement }) => {
-    const summary = agentPolicySummary(provider, mode, enforcement);
+  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement, claudeShell }) => {
+    const summary = agentPolicySummary(provider, mode, enforcement, [], claudeShell);
     return `| ${label} | ${cell(summary.withoutApproval)} | ${cell(summary.alwaysAsks)} | ${cell(summary.neverAllowed)} |`;
   });
   return ["| Room | Runs without approval | Asks the room first | Never allowed |", "|---|---|---|---|", ...rows].join("\n");

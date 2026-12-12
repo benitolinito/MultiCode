@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -119,5 +119,31 @@ describe("codexModeArguments", () => {
 
   it("offers every Codex mode in the setting", () => {
     expect(setting?.enum).toEqual(["sandboxed", "ask", "auto-edit", "plan"]);
+  });
+});
+
+describe("claudeSandboxArguments", () => {
+  const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string; items?: { pattern?: string } }> } } };
+  const setting = manifest.contributes.configuration.properties["multicode.claudeSandboxAllowedDomains"];
+
+  it("passes nothing with the sandbox off, even with domains listed", () => {
+    expect(claudeSandboxArguments(false, ["example.com"])).toEqual([]);
+    expect(claudeSandboxArguments(undefined, ["example.com"])).toEqual([]);
+  });
+
+  it("passes the sandbox, then one flag per allowed domain for the CLI to check", () => {
+    expect(claudeSandboxArguments(true, [])).toEqual(["--claude-sandbox"]);
+    expect(claudeSandboxArguments(true, undefined)).toEqual(["--claude-sandbox"]);
+    expect(claudeSandboxArguments(true, "example.com")).toEqual(["--claude-sandbox"]);
+    expect(claudeSandboxArguments(true, [" registry.npmjs.org ", "", 7, "*.example.com", "https://bad.example"])).toEqual([
+      "--claude-sandbox", "--claude-sandbox-allow-domain", "registry.npmjs.org", "--claude-sandbox-allow-domain", "*.example.com", "--claude-sandbox-allow-domain", "https://bad.example",
+    ]);
+  });
+
+  it("is a machine setting, empty by default, whose pattern flags what the CLI refuses", () => {
+    expect(setting).toMatchObject({ scope: "machine", default: [] });
+    const pattern = new RegExp(setting?.items?.pattern ?? "^$");
+    for (const domain of ["registry.npmjs.org", "*.example.com", "localhost"]) expect(pattern.test(domain)).toBe(true);
+    for (const domain of ["https://example.com", "example.com:443", "example.com/path", "*", "", "a.*.example.com"]) expect(pattern.test(domain)).toBe(false);
   });
 });

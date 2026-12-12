@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -349,8 +349,15 @@ describe("agentPolicySummary", () => {
     for (const mode of ["ask", "auto-edit", "plan"]) {
       const sandboxed = agentPolicySummary("claude", mode, "full", [], "sandboxed");
       expect(sandboxed.enforcement).toBe("full");
-      expect(sandboxed.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
-      expect(sandboxed.alwaysAsks).toContain("Shell commands outside the sandbox (approved ones run as the host user)");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox with no network that cannot read MultiCode's room secrets or the host's credentials)");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands outside the sandbox, such as ones that need network access (approved ones run as the host user)");
+      expect(sandboxed.neverAllowed).toContain("Sandboxed commands reaching the network");
+      // An empty allowlist is the same statement; a non-empty one is listed for the room.
+      expect(agentPolicySummary("claude", mode, "full", [], { allowedDomains: [] })).toEqual(sandboxed);
+      const allowing = agentPolicySummary("claude", mode, "full", [], { allowedDomains: ["registry.npmjs.org", "*.example.com"] });
+      expect(allowing.alwaysAsks.find((item) => item.startsWith("Shell commands ("))).toMatch(/can reach only registry\.npmjs\.org, \*\.example\.com\)$/);
+      expect(allowing.alwaysAsks).toContain("Shell commands outside the sandbox, such as ones that need other network access (approved ones run as the host user)");
+      expect(allowing.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org, *.example.com");
       expect(sandboxed.alwaysAsks.join(" ")).not.toContain("without a sandbox");
       expect(sandboxed.neverAllowed).toContain("Sandboxed commands reading MultiCode's room secrets or the host's credentials");
       // The default and the unavailable case are the unsandboxed statement, the latter marked partial.
@@ -518,5 +525,43 @@ describe("AgentPolicy.sandboxDenyRead", () => {
     ]));
     expect(new Set(denied).size).toBe(denied.length);
     expect(denied.some((entry) => entry.startsWith(paths.workspace))).toBe(false);
+  });
+});
+
+describe("parseSandboxDomain", () => {
+  it("takes exact hosts and leading wildcards, lowercased", () => {
+    expect(parseSandboxDomain("registry.npmjs.org")).toBe("registry.npmjs.org");
+    expect(parseSandboxDomain(" GitHub.com ")).toBe("github.com");
+    expect(parseSandboxDomain("*.example.com")).toBe("*.example.com");
+    expect(parseSandboxDomain("localhost")).toBe("localhost");
+    expect(parseSandboxDomain("xn--bcher-kva.example")).toBe("xn--bcher-kva.example");
+  });
+
+  it.each([
+    ["", /empty/],
+    ["   ", /empty/],
+    ["https://example.com", /not a URL/],
+    ["example.com/path", /paths/],
+    ["example.com:443", /ports/],
+    ["[::1]", /IPv6/],
+    ["*", /every domain/],
+    ["*.com", /top-level/],
+    ["foo.*.com", /may only lead/],
+    ["*example.com", /may only lead/],
+    ["**.example.com", /may only lead/],
+    ["-bad.example.com", /not a valid host name/],
+    ["exa mple.com", /not a valid host name/],
+    ["example.com.", /not a valid host name/],
+    ["user@example.com", /not a valid host name/],
+  ])("refuses %j", (value, why) => {
+    expect(() => parseSandboxDomain(value)).toThrow(why);
+    expect(() => parseSandboxDomain(value)).toThrow(/Use a host name such as example\.com/);
+  });
+
+  it("drops repeats and caps the list", () => {
+    expect(parseSandboxDomains(["a.example.com", "A.example.com", "b.example.com"])).toEqual(["a.example.com", "b.example.com"]);
+    const many = Array.from({ length: maxSandboxAllowedDomains + 1 }, (_, index) => `host${index}.example.com`);
+    expect(() => parseSandboxDomains(many)).toThrow(/Too many sandbox domains/);
+    expect(parseSandboxDomains(many.slice(1))).toHaveLength(maxSandboxAllowedDomains);
   });
 });
