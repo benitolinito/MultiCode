@@ -715,24 +715,33 @@ describe("Claude permission mode answers", () => {
     const signal = new AbortController().signal;
     const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
     let edits = 0;
-    /** Resolves once the room is asked about `requestId`; gives up after a while, for a call that was refused. */
-    const roomAsked = async (requestId: string) => {
-      for (let tick = 0; tick < 100; tick += 1) {
+    /**
+     * Resolves once the room is asked about `requestId`. It waits by the clock,
+     * not by event-loop turns: canUseTool resolves paths on disk first, which
+     * takes many turns on a slow CI machine. A refused call settles the race
+     * first, and `settled` then stops the wait.
+     */
+    const roomAsked = async (requestId: string, settled: { done: boolean }) => {
+      const deadline = Date.now() + 5_000;
+      while (!settled.done && Date.now() < deadline) {
         if (events.some((event) => event.type === "approval.requested" && event.requestId === requestId)) return "asks the room";
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
       return "never asked";
     };
     /** The PreToolUse hook's and canUseTool's rulings on an edit inside the workspace. */
     const rulings = async () => {
       const requestId = `edit-${edits += 1}`;
-      return {
-        hook: await guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal }),
-        canUseTool: await Promise.race([fake.options().canUseTool?.("Write", { file_path: "inside.txt", content: "x" }, { signal, toolUseID: requestId, requestId }), roomAsked(requestId)]),
-      };
+      const hook = await guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal });
+      const settled = { done: false };
+      const canUseTool = await Promise.race([fake.options().canUseTool?.("Write", { file_path: "inside.txt", content: "x" }, { signal, toolUseID: requestId, requestId }), roomAsked(requestId, settled)]);
+      settled.done = true;
+      return { hook, canUseTool };
     };
     const finish = async () => { await adapter.stop(); await listening; return events; };
-    return { adapter, fake, diagnostics, rulings, finish };
+    /** Waits until the room is asked about `requestId`. */
+    const asked = (requestId: string) => roomAsked(requestId, { done: false });
+    return { adapter, fake, diagnostics, rulings, asked, finish };
   }
   const modeStatuses = (events: AgentEvent[]) => events.filter((event) => event.type === "agent.status" && event.kind === "mode");
 
@@ -806,10 +815,10 @@ describe("Claude permission mode answers", () => {
 
   it("follows Claude Code's answer when an approved plan leaves plan mode", async () => {
     for (const [answer, recorded, refusesTools] of [[{ mode: "plan" }, "plan", false], [{ mode: "acceptEdits" }, "plan", true], [undefined, "ask", false]] as const) {
-      const { adapter, fake, rulings, finish } = await answering(async () => answer, "plan");
+      const { adapter, fake, rulings, asked, finish } = await answering(async () => answer, "plan");
       const signal = new AbortController().signal;
       const plan = fake.options().canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
-      await new Promise((resolve) => setImmediate(resolve));
+      expect(await asked("plan-request")).toBe("asks the room");
       await adapter.resolveApproval("plan-request", "accept");
       // The room approved the plan, so it goes ahead whatever Claude Code answered.
       await expect(plan).resolves.toMatchObject({ behavior: "allow" });
