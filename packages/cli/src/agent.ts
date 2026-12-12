@@ -106,7 +106,12 @@ export interface AgentLaunchOptions {
   /** The older, Claude-only spelling of `agentMode`, still passed by the VS Code extension. */
   claudeMode?: string;
   claudeProjectSettings?: boolean;
-  /** Run Claude's Bash commands in Claude Code's sandbox, which cannot read `~/.multicode` or credentials (--claude-sandbox). */
+  /**
+   * Run Claude's Bash commands in Claude Code's sandbox, which cannot read
+   * `~/.multicode` or credentials (--claude-sandbox). False is
+   * --no-claude-sandbox, which turns off a resumed room's saved sandbox;
+   * undefined (neither flag) keeps it.
+   */
   claudeSandbox?: boolean;
   /** The only domains sandboxed commands may reach (--claude-sandbox-allow-domain, repeatable); none by default. Needs claudeSandbox. */
   claudeSandboxAllowDomain?: string[];
@@ -166,6 +171,8 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
   const provider = agentProvider(options.agent);
   const allowDomains = options.claudeSandboxAllowDomain?.length;
   if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox || allowDomains)) throw new Error("--claude-mode, --claude-project-settings, --claude-sandbox and --claude-sandbox-allow-domain require --agent claude");
+  // claudeSandbox false is --no-claude-sandbox: not asking for the sandbox, so Codex may take it.
+  if (allowDomains && options.claudeSandbox === false) throw new Error("--no-claude-sandbox turns the sandbox off, so it can't take --claude-sandbox-allow-domain; pass one or the other");
   if (allowDomains && !options.claudeSandbox) throw new Error("--claude-sandbox-allow-domain requires --claude-sandbox");
   if (allowDomains) parseSandboxDomains(options.claudeSandboxAllowDomain ?? []);
   const agentMode = options.agentMode === undefined ? undefined : parseAgentPermissionMode(options.agentMode);

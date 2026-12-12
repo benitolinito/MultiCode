@@ -2,13 +2,22 @@
  * The format of a saved room (room-state.json), and how a file is read back.
  *
  * Rules for changing it:
- * - An additive optional field needs no version bump. Declare it with
- *   `.exactOptional()` (see `optional`), so older v1 readers, which ignore it,
+ * - An additive optional field needs no version bump when an older reader
+ *   that ignores it still resumes the room safely. Declare it with
+ *   `.exactOptional()` (see `optional`), so older readers, which ignore it,
  *   and this reader agree.
+ * - A field an older reader must not ignore (one that keeps a protection on,
+ *   such as the Claude sandbox) bumps the version, and a room that holds it is
+ *   written with that version, so an older build refuses the room ("saved by
+ *   a newer MultiCode") instead of resuming it without the protection.
+ * - Write the lowest version that can represent the room
+ *   (`roomStateFileVersion`): a room without the newer field keeps the older
+ *   version, so older builds still resume ordinary rooms. Every version this
+ *   build writes reads back through `migrations`.
  * - A rename, a removal or a change of meaning bumps `currentRoomStateVersion`
  *   and adds a step to `migrations` from the old version.
  * - Widening an enum in a critical field (a new agent provider or transport
- *   kind) also bumps the version, because v1 readers reject the new value.
+ *   kind) also bumps the version, because older readers reject the new value.
  * - Never reuse a version number.
  * - The envelope (`savedRoomEnvelopeSchema`) never changes: it is how any
  *   build, older or newer, finds out enough about a file it cannot fully read
@@ -18,13 +27,29 @@
  *   upgrade.
  */
 import { z } from "zod";
+import { parseSandboxDomains } from "@multicode/agent-adapters";
 import { canonicalRoomCode, type RoomServerMessage } from "@multicode/protocol";
 import type { TurnHistorySnapshot, TurnRecord } from "../workspace-actions.js";
 import type { PromptRecord, Remembered, RoomHostSnapshot } from "./room-host.js";
 import type { SavedRoom } from "./room-state.js";
 
-/** The version this build writes. */
-export const currentRoomStateVersion = 1;
+/**
+ * The newest version this build writes, and the one every file is migrated
+ * to when read. v2 adds `agent.claudeSandbox`; v1 builds ignore unknown
+ * fields, so only a sandboxed room is written as v2 (see
+ * `roomStateFileVersion`).
+ */
+export const currentRoomStateVersion = 2;
+
+/**
+ * The version to write `room` as: the lowest that represents it. A sandboxed
+ * Claude room needs v2, so a build that predates the saved sandbox refuses it
+ * rather than resuming Claude unsandboxed; any other room stays v1, which
+ * those builds still resume.
+ */
+export function roomStateFileVersion(room: Pick<SavedRoom, "agent">): 1 | 2 {
+  return room.agent.claudeSandbox ? 2 : 1;
+}
 
 const roomIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 /** A Git object ID: SHA-1 or SHA-256. These reach git as arguments, so a tampered file can't smuggle an option in. */
@@ -56,8 +81,11 @@ export type SavedRoomEnvelope = z.output<typeof savedRoomEnvelopeSchema>;
 /** Applies to a raw file of one version and returns it in the next version's format. */
 export type RoomStateMigration = (raw: Record<string, unknown>) => Record<string, unknown>;
 
-/** Migration steps by the version they read. None yet: version 1 is the first. */
-export const migrations: Readonly<Record<number, RoomStateMigration>> = {};
+/** Migration steps by the version they read. */
+export const migrations: Readonly<Record<number, RoomStateMigration>> = {
+  // v2 only added the optional `agent.claudeSandbox`, so a v1 file is a v2 file without it.
+  1: (raw) => ({ ...raw, version: 2 }),
+};
 
 /** Bring a raw file up to `target`, one step at a time. */
 export function migrate(raw: Record<string, unknown>, registry: Readonly<Record<number, RoomStateMigration>> = migrations, target = currentRoomStateVersion): { ok: true; raw: Record<string, unknown> } | { ok: false; reason: string } {
@@ -79,6 +107,16 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** Enough of a message for the transcript to restore it: a type, and for an agent event an event with a type. */
 const transcriptMessage = z.custom<RoomServerMessage>((message) =>
   isObject(message) && typeof message.type === "string" && (message.type !== "agent.event" || (isObject(message.event) && typeof message.event.type === "string")));
+
+/** An allowlist as the CLI saves it: parseSandboxDomains' checked, lowercased list, without repeats. */
+function isCheckedDomainList(domains: string[]): boolean {
+  try {
+    const checked = parseSandboxDomains(domains);
+    return checked.length === domains.length && checked.every((domain, index) => domain === domains[index]);
+  } catch {
+    return false;
+  }
+}
 
 /** Builds the schema for one parse, recording what had to be repaired in `warnings`. */
 function savedRoomSchema(warnings: string[]) {
@@ -152,6 +190,15 @@ function savedRoomSchema(warnings: string[]) {
     promptRecords: tolerantArray(promptRecord, "prompt records"),
     promptLimit: recoverable(z.number().int().positive().nullable(), null, "prompt limit"),
   });
+  /**
+   * The Claude sandbox the room was started with (--claude-sandbox). Damage
+   * fails closed: the room keeps the sandbox, with no allowed domains, and a
+   * warning says so. A Codex room has no such sandbox, so the field is
+   * ignored there (a tampered file can't turn a Claude-only option on).
+   */
+  const damagedSandbox = { allowedDomains: [] as string[] };
+  const claudeSandbox = z.object({ allowedDomains: z.array(z.string()).refine(isCheckedDomainList) }).exactOptional()
+    .catch((context) => (context.value === undefined ? undefined as never : damagedSandbox));
   const turns = z.object({
     turns: tolerantArray(z.tuple([z.string(), turnRecord]), "turn records"),
     completed: tolerantArray(z.string(), "completed turns"),
@@ -166,6 +213,7 @@ function savedRoomSchema(warnings: string[]) {
     baseCommit: z.string().regex(objectIdPattern),
     agent: z.object({
       provider: z.enum(["codex", "claude"]),
+      claudeSandbox,
       threadId: optional(z.string(), "agent thread"),
       model: optional(z.string(), "agent model"),
       effort: optional(z.string(), "agent effort"),
@@ -175,6 +223,16 @@ function savedRoomSchema(warnings: string[]) {
         if (context.value !== undefined) warnings.push(`ignored the saved approval mode ${JSON.stringify(context.value)}, which this version does not know`);
         return undefined as never;
       }),
+    }).transform((agent) => {
+      if (agent.claudeSandbox === undefined) return agent;
+      if (agent.provider !== "claude") {
+        warnings.push("ignored a Claude sandbox saved with a Codex room");
+        delete agent.claudeSandbox;
+      } else if (agent.claudeSandbox === damagedSandbox) {
+        warnings.push("kept the Claude sandbox with no allowed domains: its saved settings were damaged");
+        agent.claudeSandbox = { allowedDomains: [] };
+      }
+      return agent;
     }),
     // Any string: the CLI's --name has no limits, and a stricter check would end rooms it saved.
     hostName: z.string(),

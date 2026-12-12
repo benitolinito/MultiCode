@@ -12,7 +12,7 @@ import { HostControlClient } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
-import { launchOptions } from "./resume.js";
+import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
 
@@ -200,6 +200,34 @@ describe("HostedRoom", () => {
     const again = await open(scriptedAgent(Promise.resolve(), sandboxed), await savedRoom());
     await again.start();
     expect(notices(again)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
+  });
+
+  it("(sandbox) saves a Claude room's sandbox as v2, and a resume without the flag keeps it and its domains", async () => {
+    await freshRepo();
+    const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: relayUrl, agent: "claude" };
+    const launched: HostedRoomOptions[] = [];
+    const openClaude = async (options: HostedRoomOptions, saved?: SavedRoom) => {
+      const room = await HostedRoom.open(saved, options, { store, reporter, createAdapter: async (launch) => { launched.push(launch); return scriptedAgent().adapter; } });
+      rooms.push(room);
+      return room;
+    };
+    const first = await openClaude({ ...requested, agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+    await first.start();
+    await first.pause();
+    expect(await first.done).toBe("paused");
+    const saved = await savedRoom();
+    expect(saved.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
+    const file = path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId, "room-state.json");
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(2);
+
+    const resumed = await openClaude(launchOptions(requested, "claude", saved, { info: () => undefined, warn: () => undefined }), saved);
+    await resumed.start();
+    expect(launched[1]).toMatchObject({ claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+    await resumed.pause();
+    const again = await savedRoom();
+    expect(again.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
+    // End it on the relay, which counts paused rooms against this address's limit. Its saved pid is this test's.
+    await expect(endPausedRoom(store, again, () => false)).resolves.toBe(true);
   });
 
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {

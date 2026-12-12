@@ -6,10 +6,12 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { readLastAgentSession } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
+import { launchOptions } from "./room/resume.js";
+import type { SavedRoom } from "./room/room-state.js";
 
 const previousHome = process.env.HOME;
 afterEach(() => {
@@ -173,6 +175,10 @@ describe("resolveAgentMode", () => {
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
     expect(() => resolveAgentMode({ agent: "codex", claudeSandboxAllowDomain: ["example.com"] })).toThrow(/require --agent claude/);
     expect(() => resolveAgentMode({ agent: "claude", claudeSandboxAllowDomain: ["example.com"] })).toThrow("--claude-sandbox-allow-domain requires --claude-sandbox");
+    // --no-claude-sandbox is not asking for the sandbox, so any agent takes it, but never with an allowlist.
+    expect(resolveAgentMode({ agent: "codex", claudeSandbox: false })).toBeUndefined();
+    expect(resolveAgentMode({ agent: "claude", claudeSandbox: false })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "claude", claudeSandbox: false, claudeSandboxAllowDomain: ["example.com"] })).toThrow("--no-claude-sandbox turns the sandbox off, so it can't take --claude-sandbox-allow-domain; pass one or the other");
     expect(() => resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["https://example.com"] })).toThrow(/Invalid sandbox domain "https:\/\/example\.com": give the host name, not a URL/);
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["example.com"] })).toBeUndefined();
     // An empty list (commander's default for a repeatable flag) is no flag.
@@ -202,18 +208,21 @@ describe("claudeSteering", () => {
       else process.env[claudeSteeringVariable] = previous;
     });
 
-    /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
-    async function claudeArguments(launch: { claudeSandbox?: boolean; claudeSandboxAllowDomain?: string[] } = {}): Promise<string> {
+    /** Starts Claude through a stand-in binary that records its arguments and exits; returns them, and the adapter's configuration after the start. */
+    async function claudeStart(launch: Partial<AgentLaunchOptions> = {}): Promise<{ args: string; config: AgentConfig }> {
       const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
       process.env.HOME = home;
       const executable = path.join(home, "claude");
       await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
       await chmod(executable, 0o755);
-      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key", ...launch });
+      const adapter = await adapterFor({ ...launch, agent: "claude", agentExecutable: executable, claudeAuth: "api-key" });
       await expect(adapter.start({ cwd: home })).rejects.toThrow();
+      const config = adapter.configuration();
       await adapter.stop();
-      return readFile(path.join(home, "arguments"), "utf8");
+      return { args: await readFile(path.join(home, "arguments"), "utf8"), config };
     }
+
+    const claudeArguments = async (launch: Partial<AgentLaunchOptions> = {}) => (await claudeStart(launch)).args;
 
     it("passes MULTICODE_CLAUDE_STEERING=inject to the Claude adapter", async () => {
       process.env[claudeSteeringVariable] = "inject";
@@ -240,6 +249,19 @@ describe("claudeSteering", () => {
       delete process.env[claudeSteeringVariable];
       const args = await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["Registry.npmjs.org", "*.example.com"] });
       expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\",\"*.example.com\"],\"strictAllowlist\":true");
+    });
+
+    it("runs a resumed room in its saved sandbox, and the room's policy statement says so", async () => {
+      delete process.env[claudeSteeringVariable];
+      const saved = { agent: { provider: "claude", claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } } } as unknown as SavedRoom;
+      // The resume command line names no sandbox flag, as VS Code's does with multicode.claudeSandbox off.
+      const options = launchOptions({ name: "Ada", listen: "127.0.0.1", port: "0" }, "claude", saved, { info: () => undefined, warn: () => undefined });
+      const { args, config } = await claudeStart(options);
+      expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\"],\"strictAllowlist\":true");
+      // Where Claude Code's sandbox can't run (Linux without bubblewrap), the statement warns of partial enforcement instead.
+      if (config.policy?.enforcement === "partial") { expect(config.policy.warnings?.join("\n")).toContain("sandbox is not available"); return; }
+      expect(config.policy?.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org");
+      expect(config.policy?.alwaysAsks.join("\n")).not.toContain("without a sandbox");
     });
 
     it("prints a warning after the Claude sandbox line for a wildcard over shared hosting", async () => {

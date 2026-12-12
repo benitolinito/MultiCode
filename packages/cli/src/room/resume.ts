@@ -147,15 +147,43 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
   return { kind: "new", ...(wantsResume && notResumed ? { notResumed } : {}) };
 }
 
+/** Where launchOptions reports what it carried on or dropped: the host's terminal (stderr) by default. */
+export interface LaunchNotices { info(line: string): void; warn(line: string): void }
+
+const terminalNotices: LaunchNotices = {
+  info: (line) => console.error(err.info("◆", line)),
+  warn: (line) => console.error(err.warning(line)),
+};
+
+/**
+ * The Claude sandbox a resumed room runs with, as launch options to add.
+ * Like the model and mode, the flags choose otherwise: --claude-sandbox
+ * replaces the saved sandbox and its domains (already in `requested`), and
+ * --no-claude-sandbox turns it off. With neither, the saved sandbox and its
+ * domains carry on, so a host who resumes without retyping the flag never
+ * gets Claude unsandboxed by accident. Codex rooms never have one.
+ */
+function resumedClaudeSandbox(requested: HostRoomOptions, provider: AgentProvider, agent: SavedRoom["agent"] | undefined, notices: LaunchNotices): Pick<HostedRoomOptions, "claudeSandbox" | "claudeSandboxAllowDomain"> {
+  const saved = provider === "claude" && agent?.provider === "claude" ? agent.claudeSandbox : undefined;
+  if (!saved || requested.claudeSandbox === true) return {};
+  if (requested.claudeSandbox === false) {
+    notices.warn("Turned off the Claude sandbox the paused room was started with (--no-claude-sandbox): approved shell commands run without it.");
+    return {};
+  }
+  const domains = saved.allowedDomains.length ? ` (allowed domains: ${saved.allowedDomains.join(", ")})` : "";
+  notices.info(`Kept the Claude sandbox from the paused room${domains}. To turn it off, start a new room or pass --no-claude-sandbox.`);
+  return { claudeSandbox: true, claudeSandboxAllowDomain: [...saved.allowedDomains] };
+}
+
 /**
  * The agent launch options for a room: a resumed room's agent carries on its
- * thread, model, effort and approval mode unless the flags choose otherwise,
- * and drops the initial prompt (the queue was saved with the room; it would
- * run again on every restart). A Codex room saved before Codex had modes
- * starts in Codex's default, and the room is told so once (`announceMode`):
- * its next save records the mode.
+ * thread, model, effort, approval mode and Claude sandbox unless the flags
+ * choose otherwise, and drops the initial prompt (the queue was saved with
+ * the room; it would run again on every restart). A Codex room saved before
+ * Codex had modes starts in Codex's default, and the room is told so once
+ * (`announceMode`): its next save records the mode.
  */
-export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom): HostedRoomOptions {
+export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom, notices: LaunchNotices = terminalNotices): HostedRoomOptions {
   const agent = saved?.agent;
   const flagged = Boolean(requested.agentMode || requested.claudeMode);
   const mode = agent && !flagged ? resumableAgentMode(provider, agent) : undefined;
@@ -168,6 +196,7 @@ export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOption
     ...(agent?.effort && !requested.effort ? { effort: agent.effort } : {}),
     ...(mode ? { agentMode: mode } : {}),
     ...(legacy ? { announceMode: true } : {}),
+    ...resumedClaudeSandbox(requested, provider, agent, notices),
   };
   if (saved) delete options.prompt;
   return options;
