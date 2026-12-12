@@ -60,6 +60,20 @@ export function claudeAuthStatus(report: Pick<AgentLoginReport, "claudeStatus" |
   throw new Error("the MultiCode CLI set in multicode.executable is too old to report it. Update that CLI, or clear the setting to use the one built into the extension.");
 }
 
+/** The advice the CLI gives when it cannot run the agent, which names a flag only terminal users can pass. */
+const terminalRunAdvice = "Install it or pass --agent-executable.";
+
+/**
+ * An agent-login failure as VS Code shows it. When the CLI could not run the
+ * agent, its advice names --agent-executable; here the agent's executable
+ * setting takes that place. The CLI's own words stay as they are for the
+ * terminal (and in older CLIs), so this rewords the known sentence.
+ */
+export function agentLoginFailure(provider: AgentProvider, message: string): string {
+  const [name, setting] = provider === "claude" ? ["Claude Code", "multicode.claudeExecutable"] : ["Codex", "multicode.codexExecutable"];
+  return message.replace(terminalRunAdvice, `Install ${name}, or set ${setting} in your User settings to the full path of its executable.`);
+}
+
 /** API-key mode: the Claude CLI is signed in with an Anthropic Console account, so it has API-billed credentials and there is no key to pass. */
 export function claudeHasConsoleLogin(status: ClaudeAuthStatus | undefined): boolean {
   return status?.loggedIn === true && status.authMethod === "api_key";
@@ -227,7 +241,7 @@ export class AgentSignIn {
           const report = JSON.parse(line) as AgentLoginReport;
           if (code === 0 && typeof report.kind === "string" && typeof report.label === "string") { resolve(report); return; }
         } catch { /* Report the CLI's error below. */ }
-        reject(new Error(stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim() || `MultiCode exited with code ${code ?? "unknown"}`));
+        reject(new Error(agentLoginFailure(provider, stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || `MultiCode exited with code ${code ?? "unknown"}`));
       }));
     });
   }

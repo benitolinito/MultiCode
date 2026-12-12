@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, OutputChannel } from "vscode";
-import { AgentSignIn, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
+import { AgentSignIn, agentLoginFailure, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
 import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 
 const { settings, showWarningMessage, showErrorMessage, createTerminal } = vi.hoisted(() => ({
@@ -64,13 +64,27 @@ describe("Claude status from `multicode agent-login`", () => {
   });
 });
 
+describe("agent-login failures in VS Code", () => {
+  it("names the executable setting where the CLI names --agent-executable", () => {
+    expect(agentLoginFailure("claude", "Could not run claude (ENOENT). Install it or pass --agent-executable."))
+      .toBe("Could not run claude (ENOENT). Install Claude Code, or set multicode.claudeExecutable in your User settings to the full path of its executable.");
+    expect(agentLoginFailure("codex", "Could not run C:\\tools\\codex.cmd (EINVAL). Install it or pass --agent-executable."))
+      .toBe("Could not run C:\\tools\\codex.cmd (EINVAL). Install Codex, or set multicode.codexExecutable in your User settings to the full path of its executable.");
+  });
+
+  it("leaves other failures as the CLI wrote them", () => {
+    expect(agentLoginFailure("claude", "claude did not answer within 10s")).toBe("claude did not answer within 10s");
+    expect(agentLoginFailure("claude", "")).toBe("");
+  });
+});
+
 describe("fixed Claude authentication checks", () => {
   let directory: string;
   let config: string;
   let environment: ReturnType<typeof vi.fn<(credentials?: AgentCredentials) => NodeJS.ProcessEnv>>;
 
-  /** A stand-in MultiCode CLI: records its arguments and pid, then prints `report` or never answers. */
-  async function fakeCli(behaviour: { report?: unknown; hang?: boolean }) {
+  /** A stand-in MultiCode CLI: records its arguments and pid, then prints `report`, fails as the CLI does with `fail`, or never answers. */
+  async function fakeCli(behaviour: { report?: unknown; hang?: boolean; fail?: string }) {
     await writeFile(config, JSON.stringify(behaviour));
     environment = vi.fn((_credentials?: AgentCredentials) => ({ ...process.env }));
     const cli = { command: () => ({ executable: process.execPath, prefixArgs: [path.join(directory, "cli.cjs"), config] }), environment } as unknown as MultiCodeCli;
@@ -89,7 +103,9 @@ describe("fixed Claude authentication checks", () => {
       "const [config, ...args] = process.argv.slice(2);",
       "fs.appendFileSync(`${config}.calls`, JSON.stringify({ args, pid: process.pid }) + '\\n');",
       "const behaviour = JSON.parse(fs.readFileSync(config, 'utf8'));",
-      "if (behaviour.hang) setInterval(() => undefined, 1000); else process.stdout.write(JSON.stringify(behaviour.report) + '\\n');",
+      "if (behaviour.hang) setInterval(() => undefined, 1000);",
+      "else if (behaviour.fail) { process.stderr.write(`\\u001b[31m✗ Error\\u001b[39m ${behaviour.fail}\\n`); process.exitCode = 1; }",
+      "else process.stdout.write(JSON.stringify(behaviour.report) + '\\n');",
     ].join("\n"));
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     settings.clear();
@@ -155,6 +171,15 @@ describe("fixed Claude authentication checks", () => {
       const signIn = await fakeCli({ report: report() });
       await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {} });
       expect(showWarningMessage).toHaveBeenNthCalledWith(1, expect.stringMatching(/^MultiCode could not verify the local Claude login: .*too old/), expect.anything(), "Continue", "Open Sign-In Terminal");
+    });
+
+    it("names multicode.claudeExecutable, not --agent-executable, when Claude is not installed", async () => {
+      const signIn = await fakeCli({ fail: "Could not run claude (ENOENT). Install it or pass --agent-executable." });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toBeUndefined();
+      expect(showWarningMessage).toHaveBeenCalledWith(
+        "MultiCode could not verify the local Claude login: Could not run claude (ENOENT). Install Claude Code, or set multicode.claudeExecutable in your User settings to the full path of its executable.",
+        expect.anything(), "Continue", "Open Sign-In Terminal",
+      );
     });
 
     it("stops a CLI that never answers and reports it as unverified", async () => {

@@ -89,6 +89,9 @@ describe("Claude status facts for the VS Code extension", () => {
   });
 
   it("adds them to `multicode agent-login --agent claude` and leaves Codex's report as it was", async () => {
+    // The plan consent is read from ~/.multicode: a temporary home, never the real one. os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("USERPROFILE", directory);
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const report = async (agent: string, executable: string): Promise<Record<string, unknown>> => {
       write.mockClear();
@@ -99,10 +102,12 @@ describe("Claude status facts for the VS Code extension", () => {
     const signedOut = await fakeCli("claude", JSON.stringify({ loggedIn: false, authMethod: "none" }), 1);
     const claude = await report("claude", signedOut);
     expect(Object.keys(claude).sort()).toEqual(["claudeStatus", "consented", "kind", "label", "provider"]);
-    expect(claude).toMatchObject({ provider: "claude", kind: "signed-out", label: "not signed in", claudeStatus: { loggedIn: false, authMethod: "none" } });
+    expect(claude).toMatchObject({ provider: "claude", kind: "signed-out", label: "not signed in", consented: false, claudeStatus: { loggedIn: false, authMethod: "none" } });
 
     const plan = await fakeCli("claude-plan", JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro" }));
-    expect(await report("claude", plan)).toMatchObject({ kind: "plan", claudeAuth: "subscription", consent: expect.any(Object), claudeStatus: { loggedIn: true, authMethod: "claude.ai" } });
+    expect(await report("claude", plan)).toMatchObject({ kind: "plan", claudeAuth: "subscription", consented: false, consent: expect.any(Object), claudeStatus: { loggedIn: true, authMethod: "claude.ai" } });
+    await rememberPlanConsent("claude", path.join(directory, ".multicode"));
+    expect(await report("claude", plan)).toMatchObject({ kind: "plan", consented: true });
 
     const unreadable = await fakeCli("claude-old", "Unknown command: auth\n", 1);
     expect(await report("claude", unreadable)).toMatchObject({ kind: "signed-out", claudeStatusError: "Unknown command: auth" });
