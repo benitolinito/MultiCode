@@ -150,11 +150,15 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
  * The agent launch options for a room: a resumed room's agent carries on its
  * thread, model, effort and approval mode unless the flags choose otherwise,
  * and drops the initial prompt (the queue was saved with the room; it would
- * run again on every restart).
+ * run again on every restart). A Codex room saved before Codex had modes
+ * starts in Codex's default, and the room is told so once (`announceMode`):
+ * its next save records the mode.
  */
 export function launchOptions(requested: HostRoomOptions, provider: AgentProvider, saved?: SavedRoom): HostRoomOptions & { agent: AgentProvider } {
   const agent = saved?.agent;
-  const mode = agent && !requested.agentMode && !requested.claudeMode ? resumableAgentMode(provider, agent) : undefined;
+  const flagged = Boolean(requested.agentMode || requested.claudeMode);
+  const mode = agent && !flagged ? resumableAgentMode(provider, agent) : undefined;
+  const legacy = provider === "codex" && agent !== undefined && !flagged && agent.permissionMode === undefined && agent.mode === undefined;
   const options: HostRoomOptions & { agent: AgentProvider } = {
     ...requested,
     agent: provider,
@@ -162,6 +166,7 @@ export function launchOptions(requested: HostRoomOptions, provider: AgentProvide
     ...(agent?.model && !requested.model ? { model: agent.model } : {}),
     ...(agent?.effort && !requested.effort ? { effort: agent.effort } : {}),
     ...(mode ? { agentMode: mode } : {}),
+    ...(legacy ? { announceMode: true } : {}),
   };
   if (saved) delete options.prompt;
   return options;

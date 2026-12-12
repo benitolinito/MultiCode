@@ -238,4 +238,25 @@ describe("launchOptions", () => {
     expect(options.prompt).toBeUndefined();
     expect(launchOptions(flags, "codex")).toEqual({ ...flags, agent: "codex" });
   });
+
+  it("resumes the saved mode, and announces Codex's default to a room saved before Codex had modes", async () => {
+    const { room } = await pausedLocalRoom();
+    const codex = (agent: Record<string, unknown>) => ({ ...room, agent: { provider: "codex" as const, threadId: "thread-1", ...agent } });
+    // Saved before Codex had modes: Codex starts in its default, and the room hears so once.
+    const legacy = launchOptions(flags, "codex", codex({}));
+    expect(legacy.agentMode).toBeUndefined();
+    expect(legacy.announceMode).toBe(true);
+    // Saved with a mode: carried on, nothing to announce.
+    for (const permissionMode of ["sandboxed", "plan"]) {
+      const options = launchOptions(flags, "codex", codex({ permissionMode }));
+      expect(options).toMatchObject({ agentMode: permissionMode });
+      expect(options.announceMode).toBeUndefined();
+    }
+    // A mode flag wins, and the host chose it: nothing to announce.
+    expect(launchOptions({ ...flags, agentMode: "ask" }, "codex", codex({ permissionMode: "plan" }))).toMatchObject({ agentMode: "ask" });
+    expect(launchOptions({ ...flags, agentMode: "ask" }, "codex", codex({})).announceMode).toBeUndefined();
+    // Claude rooms always had modes, and a new room has nothing to resume.
+    expect(launchOptions(flags, "claude", { ...room, agent: { provider: "claude" as const } }).announceMode).toBeUndefined();
+    expect(launchOptions(flags, "codex").announceMode).toBeUndefined();
+  });
 });

@@ -21,9 +21,13 @@ export type AgentProvider = "codex" | "claude";
  * Host-selected approval policy: `ask` needs a room decision for every edit
  * and command, `auto-edit` lets the agent edit workspace files without asking,
  * and `plan` keeps the agent read-only until its plan is approved.
+ * `sandboxed` is Codex only (its default): Codex works inside its sandbox
+ * without asking and asks the room before stepping outside it. Clients that
+ * predate it show no label for it; hosts list what their agent takes in
+ * AgentConfig.permissionModes.
  */
-export type AgentPermissionMode = "ask" | "auto-edit" | "plan";
-export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan"];
+export type AgentPermissionMode = "ask" | "auto-edit" | "plan" | "sandboxed";
+export const agentPermissionModes: readonly AgentPermissionMode[] = ["ask", "auto-edit", "plan", "sandboxed"];
 
 export interface AgentCapabilities {
   modelSelection: boolean;
@@ -49,6 +53,11 @@ export interface AgentConfig {
   effort?: string;
   /** Present only for agents whose approval policy the host can change. */
   permissionMode?: AgentPermissionMode;
+  /**
+   * The modes this agent takes, for pickers. Additive: absent from older hosts
+   * and from agents that take only ask, auto-edit and plan.
+   */
+  permissionModes?: AgentPermissionMode[];
   capabilities: AgentCapabilities;
   /**
    * What the agent may do without approval, rendered by the host (see

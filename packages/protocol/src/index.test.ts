@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointChunkBytes, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointChunkBytes, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -83,10 +83,17 @@ describe("productVersion", () => {
 
 describe("parseAgentPermissionMode", () => {
   it("accepts each mode and rejects anything else", () => {
-    for (const mode of ["ask", "auto-edit", "plan"]) expect(parseAgentPermissionMode(mode)).toBe(mode);
+    for (const mode of ["ask", "auto-edit", "plan", "sandboxed"]) expect(parseAgentPermissionMode(mode)).toBe(mode);
     for (const value of [undefined, null, "", "Ask", "default", 1]) expect(() => parseAgentPermissionMode(value)).toThrow("Mode must be ask, auto-edit, or plan");
     expect(isAgentPermissionMode("plan")).toBe(true);
     expect(isAgentPermissionMode("bogus")).toBe(false);
+  });
+
+  it("lists an agent's modes from its config, else the three every agent takes", () => {
+    expect(agentModesOf(undefined)).toEqual(["ask", "auto-edit", "plan"]);
+    expect(agentModesOf({})).toEqual(["ask", "auto-edit", "plan"]);
+    expect(agentModesOf({ permissionModes: [] })).toEqual(["ask", "auto-edit", "plan"]);
+    expect(agentModesOf({ permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] })).toEqual(["sandboxed", "ask", "auto-edit", "plan"]);
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  agentModesOf,
   approvalOutcome,
   describeAgentPolicy,
   reasoningHeadline,
@@ -103,11 +104,12 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
   ];
 }
 
+/** The commands this participant can use now; /mode lists the modes the room's agent takes. */
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
     if (command.requires && !can(room, command.requires)) return false;
     return command.name === "/mode" ? Boolean(room.agentConfig?.permissionMode) : command.name !== "/compact" || canCompact(room);
-  });
+  }).map((command) => command.name === "/mode" ? { ...command, args: agentModesOf(room.agentConfig).join("|") } : command);
 }
 
 export function initialSession(banner?: { title: string; cwd?: string }): SessionState {

@@ -1,9 +1,9 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type AgentEvent, productVersion } from "@multicode/protocol";
-import { describe, expect, it } from "vitest";
-import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
+import { describe, expect, it, vi } from "vitest";
+import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
@@ -629,7 +629,7 @@ describe("CodexAppServerAdapter process seam", () => {
     const fake = scriptedCodex();
     const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, environment: { CODEX_HOME: codexHome } });
     expect(adapter.provider).toBe("codex");
-    expect("setPermissionMode" in adapter).toBe(false);
+    expect("setPermissionMode" in adapter).toBe(true);
     const started = adapter.start({ cwd: codexHome });
     fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
     await fake.nextWrite();
@@ -797,7 +797,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     }
   }
 
-  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number } = {}) {
+  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode } = {}) {
     const fake = options.fake ?? scriptedCodex();
     const diagnostics: AgentDiagnostic[] = [];
     const adapter = new CodexAppServerAdapter({
@@ -806,6 +806,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       onDiagnostic: (entry) => diagnostics.push(entry),
       ...(options.probeTimeoutMs ? { sandboxProbeTimeoutMs: options.probeTimeoutMs } : {}),
       ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}),
+      ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     });
     const started = adapter.start({ cwd: paths.workspace });
     await answer(fake, options.handlers ?? {}, options.threads);
@@ -1058,6 +1059,258 @@ describe("CodexAppServerAdapter permission profile", () => {
       details: { title: "Allow Codex to change files?", paths: [path.join(paths.workspace, ".vscode", "settings.json")], policy: { decision: "ask", rule: "protected-write" } },
     });
     await adapter.stop();
+  });
+
+  describe("approval modes", () => {
+    /** The legacy sandbox: a Codex with no permission profiles. */
+    const legacy: Handlers = { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) };
+
+    /** Starts a turn, answering what the adapter asks first (collaborationMode/list); returns turn/start's params. */
+    async function startTurn(adapter: CodexAppServerAdapter, fake: ScriptedCodex, handlers: Handlers = {}, turnId = "turn_1"): Promise<Record<string, unknown>> {
+      const sending = adapter.sendPrompt({ promptId: `prompt_${turnId}`, text: "Go" });
+      for (;;) {
+        const message = await fake.nextWrite();
+        if (message.id === undefined || !message.method) continue;
+        const handler = handlers[message.method];
+        const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : message.method === "turn/start" ? { result: { turn: { id: turnId } } } : { result: {} };
+        if (reply) fake.send({ id: message.id, ...reply });
+        if (message.method !== "turn/start") continue;
+        await sending;
+        return (message.params ?? {}) as Record<string, unknown>;
+      }
+    }
+
+    const patch = (fake: ScriptedCodex, itemId: string, files: Array<string | { path: string; move: string }>, turnId = "turn_1") => fake.send({
+      method: "item/started",
+      params: { threadId: "thr_p", turnId, item: { type: "fileChange", id: itemId, status: "inProgress", changes: files.map((file) => typeof file === "string" ? { path: file, kind: { type: "add" }, diff: "+x" } : { path: file.path, kind: { type: "update", move_path: file.move }, diff: "" }) } },
+    });
+    const askToPatch = (fake: ScriptedCodex, id: number, itemId: string, extra: Record<string, unknown> = {}, turnId = "turn_1") => fake.send({ id, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId, itemId, startedAtMs: 0, reason: null, grantRoot: null, ...extra } });
+    const reply = (fake: ScriptedCodex, id: number) => fake.written().find((message) => message.id === id && !message.method);
+    const asked = (events: AgentEvent[]) => events.flatMap((event) => event.type === "approval.requested" ? [event.requestId] : []);
+
+    it("gives each mode its turn policy, never looser than the mode", () => {
+      const workspaceSandbox = { type: "workspaceWrite" as const, writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+      const legacyContext = { profileActive: false, workspaceSandbox, supportsPlanMode: false };
+      expect(codexTurnPolicy("sandboxed", legacyContext)).toEqual({ approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
+      expect(codexTurnPolicy("ask", legacyContext)).toEqual({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
+      expect(codexTurnPolicy("auto-edit", legacyContext)).toEqual(codexTurnPolicy("ask", legacyContext));
+      expect(codexTurnPolicy("plan", legacyContext)).toEqual({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly", networkAccess: false } });
+      // Under the profile its kernel read denies stay, even in plan.
+      for (const mode of ["sandboxed", "ask", "auto-edit", "plan"] as const) {
+        expect(codexTurnPolicy(mode, { ...legacyContext, profileActive: true })).toEqual({ approvalPolicy: mode === "sandboxed" ? "on-request" : "untrusted", approvalsReviewer: "user", permissions: "multicode-room" });
+      }
+      // A collaboration mode needs a model; an older Codex without one gets none.
+      expect(codexTurnPolicy("plan", { ...legacyContext, supportsPlanMode: true, model: "gpt-test", effort: "high" }).collaborationMode).toEqual({ mode: "plan", settings: { model: "gpt-test", reasoning_effort: "high", developer_instructions: null } });
+      expect(codexTurnPolicy("ask", { ...legacyContext, supportsPlanMode: true, model: "gpt-test" }).collaborationMode).toEqual({ mode: "default", settings: { model: "gpt-test", reasoning_effort: null, developer_instructions: null } });
+      expect(codexTurnPolicy("plan", { ...legacyContext, supportsPlanMode: true })).not.toHaveProperty("collaborationMode");
+    });
+
+    it("refuses a thread Codex runs with full access or another approval policy", () => {
+      expect(refusedThreadPolicy({ sandbox: { type: "workspaceWrite" }, approvalPolicy: "untrusted" }, "untrusted", false)).toBeUndefined();
+      // An older Codex reports neither.
+      expect(refusedThreadPolicy({}, "on-request", false)).toBeUndefined();
+      expect(refusedThreadPolicy({ sandbox: { type: "dangerFullAccess" } }, "on-request", false)).toMatch(/sandbox dangerFullAccess.*start the room again/);
+      expect(refusedThreadPolicy({ sandbox: { type: "externalSandbox", networkAccess: "enabled" } }, "on-request", false)).toMatch(/externalSandbox/);
+      expect(refusedThreadPolicy({ approvalPolicy: "never" }, "untrusted", false)).toMatch(/approval policy "never" instead of "untrusted".*approval_policy/);
+      expect(refusedThreadPolicy({ approvalPolicy: { granular: {} } }, "on-request", true)).toMatch(/approval policy/);
+      // Under the profile the legacy sandbox field is only its translation.
+      expect(refusedThreadPolicy({ sandbox: { type: "externalSandbox" }, approvalPolicy: "on-request" }, "on-request", true)).toBeUndefined();
+    });
+
+    it("fails start closed on full access, an external sandbox or an overridden approval policy", async () => {
+      for (const result of [{ sandbox: { type: "dangerFullAccess" } }, { sandbox: { type: "externalSandbox", networkAccess: "restricted" } }, { approvalPolicy: "never", sandbox: { type: "workspaceWrite" } }]) {
+        const paths = await profileFixture();
+        const fake = scriptedCodex();
+        const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: paths.policy, permissionMode: "ask", onDiagnostic: () => undefined });
+        const started = adapter.start({ cwd: paths.workspace });
+        started.catch(() => undefined);
+        await answer(fake, { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_x" }, model: "gpt-test", ...result } }) });
+        await expect(started).rejects.toThrow(/Codex's own configuration/);
+        expect(adapter.configuration().policy).toBeUndefined();
+        await adapter.stop();
+      }
+      // The same thread under the profile, with the profile's own approval policy, starts.
+      const { adapter } = await startProfiled(await profileFixture(), { handlers: { "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", approvalPolicy: "on-request", activePermissionProfile: applied } }) } });
+      expect(adapter.configuration().permissionMode).toBe("sandboxed");
+      await adapter.stop();
+    });
+
+    it("starts the thread in its mode and reports the mode, its choices and its statement", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: legacy, permissionMode: "plan" });
+      expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" });
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", []) });
+      await adapter.setPermissionMode("auto-edit");
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "auto-edit", policy: { withoutApproval: expect.arrayContaining(["File edits inside the workspace (not protected paths)"]) } });
+      await expect(adapter.setPermissionMode("bypass" as AgentPermissionMode)).rejects.toThrow("Mode must be ask, auto-edit, or plan");
+      await adapter.stop();
+    });
+
+    it("sends a changed mode's policy with the next turn, and nothing when it is unchanged", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-thread", approvalPolicy: "on-request", sandbox: { type: "workspaceWrite", writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } } }) } });
+      const first = await startTurn(adapter, fake, {}, "turn_1");
+      for (const key of ["approvalPolicy", "sandboxPolicy", "permissions", "collaborationMode"]) expect(first).not.toHaveProperty(key);
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
+      await fake.flush();
+
+      await adapter.setPermissionMode("plan");
+      const plan = await startTurn(adapter, fake, { "collaborationMode/list": () => ({ result: { data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] } }) }, "turn_2");
+      // The thread's model stands in for the room's, which named none.
+      expect(plan).toMatchObject({
+        approvalPolicy: "untrusted",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+        collaborationMode: { mode: "plan", settings: { model: "gpt-thread", developer_instructions: null } },
+      });
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_2", status: "completed" } } });
+      await fake.flush();
+
+      await adapter.setPermissionMode("ask");
+      const ask = await startTurn(adapter, fake, {}, "turn_3");
+      // Back to the thread's own workspace sandbox, out of plan's collaboration mode; Codex is asked about plan only once.
+      expect(ask).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/extra"] }, collaborationMode: { mode: "default" } });
+      expect(sent(fake, "collaborationMode/list")).toHaveLength(1);
+      fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_3", status: "completed" } } });
+      await fake.flush();
+      const again = await startTurn(adapter, fake, {}, "turn_4");
+      for (const key of ["approvalPolicy", "sandboxPolicy", "collaborationMode"]) expect(again).not.toHaveProperty(key);
+      await adapter.stop();
+    });
+
+    it("leaves out the collaboration mode on a Codex without one", async () => {
+      const { adapter, fake } = await startProfiled(await profileFixture(), { permissionMode: "plan" });
+      const params = await startTurn(adapter, fake, { "collaborationMode/list": () => ({ error: { code: -32601, message: "Method not found" } }) });
+      expect(params).not.toHaveProperty("collaborationMode");
+      await adapter.stop();
+    });
+
+    it("auto-edit accepts an in-workspace patch itself and puts anything else to the room", async () => {
+      const paths = await profileFixture();
+      await symlink(paths.home, path.join(paths.workspace, "outside-link"));
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      const inside = path.join(paths.workspace, "src", "new.ts");
+      patch(fake, "fc_in", [inside, { path: path.join(paths.workspace, "a.ts"), move: path.join(paths.workspace, "b.ts") }]);
+      askToPatch(fake, 100, "fc_in");
+      await vi.waitFor(() => expect(reply(fake, 100)).toEqual({ id: 100, result: { decision: "accept" } }));
+
+      patch(fake, "fc_out", [path.join(paths.home, "notes.txt")]);
+      askToPatch(fake, 101, "fc_out");
+      patch(fake, "fc_link", [path.join(paths.workspace, "outside-link", "notes.txt")]);
+      askToPatch(fake, 102, "fc_link");
+      patch(fake, "fc_git", [path.join(paths.workspace, ".git", "hooks", "pre-commit")]);
+      askToPatch(fake, 103, "fc_git");
+      patch(fake, "fc_vscode", [path.join(paths.workspace, ".vscode", "tasks.json")]);
+      askToPatch(fake, 104, "fc_vscode");
+      patch(fake, "fc_root", [inside]);
+      askToPatch(fake, 105, "fc_root", { grantRoot: paths.workspace });
+      askToPatch(fake, 106, "fc_unknown");
+      patch(fake, "fc_move", [{ path: path.join(paths.workspace, "c.ts"), move: path.join(paths.home, "c.ts") }]);
+      askToPatch(fake, 107, "fc_move");
+      // patchUpdated replaces the files the approval is judged by.
+      patch(fake, "fc_updated", [inside]);
+      fake.send({ method: "item/fileChange/patchUpdated", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_updated", changes: [{ path: inside, kind: { type: "add" }, diff: "" }, { path: path.join(paths.home, "late.txt"), kind: { type: "add" }, diff: "" }] } });
+      askToPatch(fake, 108, "fc_updated");
+      await fake.flush();
+      await vi.waitFor(() => expect([...adapter["pendingApprovals"].keys()].sort()).toEqual([101, 102, 103, 104, 105, 106, 107, 108]));
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(asked(events).sort()).toEqual([101, 102, 103, 104, 105, 106, 107, 108]);
+      for (const id of [101, 102, 103, 104, 105, 106, 107, 108]) expect(reply(fake, id)).toBeUndefined();
+    });
+
+    it("switches between ask and auto-edit for the next approval in the same turn", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
+      const inside = path.join(paths.workspace, "one.ts");
+      patch(fake, "fc_1", [inside]);
+      askToPatch(fake, 110, "fc_1");
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(110)).toBe(true));
+      await adapter.setPermissionMode("auto-edit");
+      patch(fake, "fc_2", [inside]);
+      askToPatch(fake, 111, "fc_2");
+      await vi.waitFor(() => expect(reply(fake, 111)).toEqual({ id: 111, result: { decision: "accept" } }));
+      await adapter.setPermissionMode("ask");
+      patch(fake, "fc_3", [inside]);
+      askToPatch(fake, 112, "fc_3");
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(112)).toBe(true));
+      await adapter.stop();
+    });
+
+    it("plan declines patches, permission requests and, under the profile, commands, telling the room once a turn", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "plan" });
+      patch(fake, "fc_1", [path.join(paths.workspace, "a.ts")]);
+      askToPatch(fake, 120, "fc_1");
+      fake.send({ id: 121, method: "item/permissions/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "p_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null, permissions: { network: null, fileSystem: { read: null, write: [path.join(paths.workspace, "out")] } } } });
+      fake.send({ id: 122, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "touch x", cwd: paths.workspace } });
+      fake.send({ id: 123, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_2", itemId: "fc_9", startedAtMs: 0, reason: null, grantRoot: null } });
+      // An approval kind a newer Codex adds is declined too, not put to the room.
+      fake.send({ id: 124, method: "item/futureTool/requestApproval", params: { threadId: "thr_p", turnId: "turn_2", itemId: "ft_1" } });
+      await fake.flush();
+      expect([120, 121, 122, 123, 124].map((id) => reply(fake, id)?.result)).toEqual([{ decision: "decline" }, { permissions: {} }, { decision: "decline" }, { decision: "decline" }, { decision: "decline" }]);
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(asked(events)).toEqual([]);
+      const notices = events.filter((event) => event.type === "agent.status" && event.kind === "plan-mode");
+      expect(notices).toEqual([
+        { type: "agent.status", threadId: "thr_p", kind: "plan-mode", text: "Plan mode is read-only; Codex was not allowed to change files or run commands", turnId: "turn_1", tone: "warning" },
+        { type: "agent.status", threadId: "thr_p", kind: "plan-mode", text: "Plan mode is read-only; Codex was not allowed to change files or run commands", turnId: "turn_2", tone: "warning" },
+      ]);
+    });
+
+    it("plan declines commands even on a read-only turn, since Codex runs approved commands outside its sandbox", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { handlers: legacy, permissionMode: "plan" });
+      const params = await startTurn(adapter, fake, {}, "turn_1");
+      expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "read-only" });
+      expect(params).not.toHaveProperty("sandboxPolicy");
+      fake.send({ id: 130, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "npm test", cwd: paths.workspace } });
+      await fake.flush();
+      expect(reply(fake, 130)?.result).toEqual({ decision: "decline" });
+      await adapter.stop();
+      expect(asked(await drain(adapter))).toEqual([]);
+    });
+
+    it("declines a command after a mid-turn switch to plan, and says when Codex's own policy lags", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { handlers: legacy });
+      await startTurn(adapter, fake, {}, "turn_1");
+      await adapter.setPermissionMode("plan");
+      fake.send({ id: 140, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "curl example.com", cwd: paths.workspace } });
+      await fake.flush();
+      expect(reply(fake, 140)?.result).toEqual({ decision: "decline" });
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(events).toContainEqual({ type: "agent.status", threadId: "thr_p", kind: "mode", text: "Codex keeps working in its sandbox without asking until this turn ends; plan mode applies from its next turn", turnId: "turn_1", tone: "warning" });
+      expect(asked(events)).toEqual([]);
+    });
+
+    it("declines what the room was already asked when the host switches to plan", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
+      await startTurn(adapter, fake, {}, "turn_1");
+      fake.send({ id: 145, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 0, environmentId: null, command: "touch x", cwd: paths.workspace } });
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(145)).toBe(true));
+      await adapter.setPermissionMode("plan");
+      await vi.waitFor(() => expect(reply(fake, 145)?.result).toEqual({ decision: "decline" }));
+      // Approving it afterwards can't run the command.
+      await expect(adapter.resolveApproval(145, "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(events).toContainEqual({ type: "approval.resolved", requestId: 145, decision: "decline", reason: "Plan mode is read-only; Codex was not allowed to change files or run commands" });
+      expect(events.filter((event) => event.type === "agent.status" && event.kind === "plan-mode")).toHaveLength(1);
+    });
+
+    it("drops an auto-edit approval withdrawn while its files were checked", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      patch(fake, "fc_1", [path.join(paths.home, "x.txt")]);
+      askToPatch(fake, 150, "fc_1");
+      fake.send({ method: "serverRequest/resolved", params: { threadId: "thr_p", requestId: 150 } });
+      await fake.flush();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(adapter["pendingApprovals"].has(150)).toBe(false);
+      await adapter.stop();
+      expect(asked(await drain(adapter))).toEqual([]);
+    });
   });
 
   it("reports the sandbox without starting a thread", async () => {

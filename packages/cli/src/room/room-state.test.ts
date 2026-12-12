@@ -255,9 +255,9 @@ describe("RoomStateStore", () => {
   it("resumes a room whose saved mode this version does not know, with a warning", async () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);
-    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", mode: "bypass", permissionMode: "sandboxed" }; });
+    await writeRaw(file, (raw) => { raw.agent = { provider: "claude", mode: "bypass", permissionMode: "careful" }; });
     const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
-    expect(loaded.warnings).toEqual(['ignored the saved approval mode "sandboxed", which this version does not know']);
+    expect(loaded.warnings).toEqual(['ignored the saved approval mode "careful", which this version does not know']);
     expect(loaded.room.agent).toEqual({ provider: "claude", mode: "bypass" });
     expect(savedAgentMode(loaded.room.agent)).toEqual({ ignored: "bypass" });
     // A known legacy mode still applies when only the new field is unknown.

@@ -20,7 +20,9 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.selectClaudeAuthentication": () => c.signIn.selectClaudeAuthentication(),
     "multicode.configureClaudeApiKey": () => c.signIn.configureClaudeApiKey(),
     "multicode.forgetClaudeApiKey": () => c.signIn.forgetClaudeApiKey(),
-    "multicode.selectClaudeMode": () => selectClaudeMode(c),
+    "multicode.selectAgentMode": () => selectAgentMode(c),
+    // The command's name before Codex had modes, kept for keybindings: Claude's modes, as it always offered.
+    "multicode.selectClaudeMode": () => selectAgentMode(c, "claude"),
     "multicode.stop": () => c.stop(),
     "multicode.copyReviewerInvite": () => copyReviewerInvite(c),
     "multicode.openPullRequest": () => openPullRequest(c),
@@ -145,16 +147,35 @@ async function showUsage(c: MultiCodeController): Promise<void> {
   ], { title: promptLimit ? `Usage in this room · limit ${promptCount(promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
 }
 
-async function selectClaudeMode(c: MultiCodeController): Promise<void> {
-  const options: Array<vscode.QuickPickItem & { value: AgentPermissionMode }> = [
+/** Each provider's modes as the picker offers them, its default first. */
+const agentModeChoices: Record<AgentProvider, Array<vscode.QuickPickItem & { value: AgentPermissionMode }>> = {
+  codex: [
+    { label: "Sandboxed", description: "Edits and commands inside Codex's sandbox run without approval; going outside it asks", value: "sandboxed" },
+    { label: "Ask before changes", description: "Every edit and command needs approval; approved commands run outside the sandbox", value: "ask" },
+    { label: "Auto-edit", description: "Workspace file edits run without approval; commands still ask", value: "auto-edit" },
+    { label: "Plan only", description: "Read-only: Codex plans, and file changes and commands are declined", value: "plan" },
+  ],
+  claude: [
     { label: "Ask before changes", description: "Every edit and command needs approval", value: "ask" },
     { label: "Auto-edit", description: "Workspace file edits run without approval; commands still ask", value: "auto-edit" },
     { label: "Plan only", description: "Read-only until a reviewer approves the plan", value: "plan" },
-  ];
-  const selected = await vscode.window.showQuickPick(options, { placeHolder: "Claude approval mode", ignoreFocusOut: true });
+  ],
+};
+
+/**
+ * Picks an approval mode: for the room this window hosts, or else the
+ * setting new rooms start with (multicode.codexMode or multicode.claudeMode)
+ * for the default agent, or for `provider` when given.
+ */
+async function selectAgentMode(c: MultiCodeController, provider?: AgentProvider): Promise<void> {
+  const config = vscode.workspace.getConfiguration("multicode");
+  const hosting = c.state.mode === "host" && Boolean(c.state.sessionId) && (!provider || provider === c.agentProvider);
+  const agent = hosting ? c.agentProvider : provider ?? config.get<AgentProvider>("defaultAgent", "codex");
+  const name = agent === "claude" ? "Claude" : "Codex";
+  const selected = await vscode.window.showQuickPick(agentModeChoices[agent], { title: "MultiCode: Select Agent Approval Mode", placeHolder: hosting ? `${name} approval mode for this room` : `${name} approval mode for new rooms`, ignoreFocusOut: true });
   if (!selected) return;
-  if (c.state.mode === "host" && c.state.sessionId && c.agentProvider === "claude") await c.chatAction(c.actions.mode(selected.value));
-  else await vscode.workspace.getConfiguration("multicode").update("claudeMode", selected.value, vscode.ConfigurationTarget.Global);
+  if (hosting) await c.chatAction(c.actions.mode(selected.value));
+  else await config.update(agent === "claude" ? "claudeMode" : "codexMode", selected.value, vscode.ConfigurationTarget.Global);
 }
 
 export async function copyInvite(c: MultiCodeController): Promise<void> {

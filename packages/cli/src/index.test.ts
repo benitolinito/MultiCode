@@ -54,12 +54,15 @@ describe("--agent-mode", () => {
       .rejects.toMatchObject({ stderr: expect.stringContaining("Mode must be ask, auto-edit, or plan") });
   });
 
-  it("refuses a mode for Codex and a conflicting pair before signing in", async () => {
+  it("refuses Codex's sandboxed mode for Claude and a conflicting pair before signing in, and takes Codex's modes", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "multicode-agent-mode-"));
     const run = (args: string[]) => execFileAsync(process.execPath, [cli, ...args], { cwd: home, env: { ...process.env, HOME: home } });
     for (const command of commands) {
-      await expect(run([...command, "--agent", "codex", "--agent-mode", "plan", "--agent-executable", "/nonexistent/codex"]))
-        .rejects.toMatchObject({ stderr: expect.stringContaining("Codex approval modes are not available in this version") });
+      // Codex takes the mode, so the room gets as far as the missing checkout.
+      await expect(run([...command, "--agent", "codex", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/codex"]))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("is not inside a Git repository") });
+      await expect(run([...command, "--agent", "claude", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/claude"]))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("Only Codex rooms have a sandboxed mode") });
       await expect(run([...command, "--agent", "claude", "--agent-mode", "plan", "--claude-mode", "ask", "--agent-executable", "/nonexistent/claude"]))
         .rejects.toMatchObject({ stderr: expect.stringContaining("disagree") });
     }

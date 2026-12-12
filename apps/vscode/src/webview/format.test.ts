@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
-import { activitySummary, agentStatusLabel, clock, messageTime, policyLines, shortCommand, shortDuration, stepPresentation } from "./format.js";
+import { activitySummary, agentStatusLabel, clock, messageTime, modeOptions, modeTitle, policyLines, shortCommand, shortDuration, stepPresentation } from "./format.js";
 
 const step = (id: string, fields: Partial<WebviewTimelineItem> = {}): WebviewTimelineItem => ({ id, kind: "command", text: "", timestamp: "2026-01-01T00:00:00Z", ...fields });
 const tool = (id: string, title: string, value: string) => step(`tool:${id}`, { title, command: `${title}: ${value}` });
@@ -142,5 +142,24 @@ describe("policyLines", () => {
       { version: 1 as const, enforcement: "full" as const, withoutApproval: ["Reading files"], alwaysAsks: ["File edits", "Shell commands"], neverAllowed: ["File tools outside the workspace"] },
       { version: 1 as const, enforcement: "partial" as const, withoutApproval: [], alwaysAsks: ["Commands"], neverAllowed: [], warnings: ["Update Codex"] },
     ]) expect(policyLines(policy, "Codex")).toEqual(describeAgentPolicy(policy, "Codex"));
+  });
+});
+
+describe("modeOptions", () => {
+  it("offers ask, auto-edit and plan when the host lists no modes", () => {
+    expect(modeOptions(undefined).map(([value]) => value)).toEqual(["ask", "auto-edit", "plan"]);
+    expect(modeOptions({ permissionMode: "plan" }).map(([value, label]) => `${value}:${label}`)).toEqual(["ask:Ask first", "auto-edit:Auto-edit", "plan:Plan"]);
+  });
+
+  it("offers the modes the host's agent lists, labelling sandboxed honestly", () => {
+    const options = modeOptions({ permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] });
+    expect(options.map(([value]) => value)).toEqual(["sandboxed", "ask", "auto-edit", "plan"]);
+    expect(options[0]).toEqual(["sandboxed", "Sandboxed", modeTitle("sandboxed")]);
+    expect(modeTitle("sandboxed")).toContain("asks before going outside it");
+  });
+
+  it("shows a mode this build does not know by name rather than a blank picker", () => {
+    expect(modeOptions({ permissionMode: "careful" }).at(-1)).toEqual(["careful", "careful", ""]);
+    expect(modeOptions({ permissionMode: "careful", permissionModes: ["careful", "ask"] })).toEqual([["careful", "careful", ""], ["ask", "Ask first", "Ask before every edit and command"]]);
   });
 });

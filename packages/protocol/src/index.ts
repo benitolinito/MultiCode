@@ -229,10 +229,18 @@ export function isAgentPermissionMode(value: unknown): value is AgentPermissionM
   return typeof value === "string" && (agentPermissionModes as readonly string[]).includes(value);
 }
 
-/** The approval mode named by `value`; throws on anything else. */
+/** The approval mode named by `value`; throws on anything else. Whether the room's agent takes it is checked against agentModesOf. */
 export function parseAgentPermissionMode(value: unknown): AgentPermissionMode {
   if (isAgentPermissionMode(value)) return value;
-  throw new Error("Mode must be ask, auto-edit, or plan");
+  throw new Error("Mode must be ask, auto-edit, or plan (or sandboxed, for Codex)");
+}
+
+/**
+ * The modes an agent takes: the list its host publishes, else ask, auto-edit
+ * and plan (hosts before `sandboxed` list none, and Claude takes only those).
+ */
+export function agentModesOf(config: Pick<AgentConfig, "permissionModes"> | undefined): readonly AgentPermissionMode[] {
+  return config?.permissionModes?.length ? config.permissionModes : agentPermissionModes.filter((mode) => mode !== "sandboxed");
 }
 
 export interface AgentAdapter {

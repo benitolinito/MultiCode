@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, codexModeArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -102,5 +102,22 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
     await child.until(() => child.output().includes("got SIGTERM"));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(child.exits).toEqual([]);
+  });
+});
+
+describe("codexModeArguments", () => {
+  const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; enum?: string[] }> } } };
+  const setting = manifest.contributes.configuration.properties["multicode.codexMode"];
+
+  it("passes --agent-mode only for a mode other than the setting's default", () => {
+    const defaultMode = setting?.default as string;
+    expect(defaultMode).toBe("sandboxed");
+    expect(codexModeArguments(defaultMode, defaultMode)).toEqual([]);
+    expect(codexModeArguments(undefined, defaultMode)).toEqual([]);
+    for (const mode of (setting?.enum ?? []).filter((value) => value !== defaultMode)) expect(codexModeArguments(mode, defaultMode)).toEqual(["--agent-mode", mode]);
+  });
+
+  it("offers every Codex mode in the setting", () => {
+    expect(setting?.enum).toEqual(["sandboxed", "ask", "auto-edit", "plan"]);
   });
 });

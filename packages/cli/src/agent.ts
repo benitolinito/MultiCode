@@ -8,6 +8,8 @@ import {
   type ApprovalDecision,
   type RoomParticipant,
   type SessionStatusEvent,
+  agentModesOf,
+  agentStatus,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
 import { execFile } from "node:child_process";
@@ -97,7 +99,7 @@ export interface AgentLaunchOptions {
   agent: string;
   agentExecutable?: string;
   claudeAuth?: string;
-  /** The starting approval mode: ask, auto-edit, or plan. */
+  /** The starting approval mode: ask, auto-edit, or plan, or (Codex) sandboxed; defaultAgentMode otherwise. */
   agentMode?: string;
   /** The older, Claude-only spelling of `agentMode`, still passed by the VS Code extension. */
   claudeMode?: string;
@@ -110,6 +112,22 @@ export interface AgentLaunchOptions {
   resumeClaude?: boolean;
   /** Continue this conversation, as saved with a paused room. Takes precedence over `resume`. */
   resumeSessionId?: string;
+  /** Tell the room which mode the agent started in: a resumed room saved before its agent had modes (see legacyModeNotice). */
+  announceMode?: boolean;
+}
+
+/**
+ * The approval mode an agent starts in when none is chosen. Codex keeps the
+ * policy its rooms always had (`sandboxed`); the extension's
+ * multicode.codexMode default and the Codex adapter's are tested against it.
+ */
+export function defaultAgentMode(provider: AgentProvider): AgentPermissionMode {
+  return provider === "codex" ? "sandboxed" : "ask";
+}
+
+/** The room notice for a resumed room saved before its agent had approval modes, once it runs in `mode`. */
+export function legacyModeNotice(threadId: string, displayName: string, mode: string): Extract<AgentEvent, { type: "agent.status" }> {
+  return agentStatus(threadId, "mode", `${displayName} now uses ${mode} mode; the host can change it with /mode`);
 }
 
 /** Directories the agent must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited). */
@@ -139,8 +157,9 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
 
 /**
  * The approval mode to start the agent in, from --agent-mode or its Claude
- * alias --claude-mode; undefined leaves the agent's default. Throws when the
- * two disagree, or when the agent cannot take the flags it was given.
+ * alias --claude-mode; undefined leaves the agent's default (defaultAgentMode).
+ * Throws when the two disagree, or when the agent cannot take the flags or
+ * the mode it was given.
  */
 export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox">): AgentPermissionMode | undefined {
   const provider = agentProvider(options.agent);
@@ -149,8 +168,7 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
   const claudeMode = options.claudeMode === undefined ? undefined : parseAgentPermissionMode(options.claudeMode);
   if (agentMode && claudeMode && agentMode !== claudeMode) throw new Error(`--agent-mode ${agentMode} and --claude-mode ${claudeMode} disagree; pass one of them`);
   const mode = agentMode ?? claudeMode;
-  // Until Codex takes approval modes, a mode for it fails rather than being ignored.
-  if (mode && provider === "codex") throw new Error("Codex approval modes are not available in this version");
+  if (mode === "sandboxed" && provider !== "codex") throw new Error("Only Codex rooms have a sandboxed mode; use ask, auto-edit, or plan");
   return mode;
 }
 
@@ -173,7 +191,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const permissionMode = resolveAgentMode(options);
   const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
   }
   const steering = claudeSteering();
   if (options.claudeSandbox) console.log(out.muted("Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials"));
@@ -242,8 +260,11 @@ export function agentConfigChanged(adapter: AgentAdapter): boolean {
 
 /** Changes the host's agent approval policy and republishes the room configuration. */
 export async function changeAgentMode(adapter: AgentAdapter, value: unknown, publish: () => void): Promise<{ mode: string }> {
-  if (!adapter.setPermissionMode || !adapter.configuration().permissionMode) throw new Error(`${adapter.configuration().displayName} does not support approval modes`);
+  const config = adapter.configuration();
+  if (!adapter.setPermissionMode || !config.permissionMode) throw new Error(`${config.displayName} does not support approval modes`);
   const mode = parseAgentPermissionMode(value);
+  const modes = agentModesOf(config);
+  if (!modes.includes(mode)) throw new Error(`${config.displayName} has no ${mode} mode; use ${modes.join(", ")}`);
   await adapter.setPermissionMode(mode);
   markAgentConfigPublished(adapter);
   publish();

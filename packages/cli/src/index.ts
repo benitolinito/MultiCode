@@ -37,7 +37,7 @@ const hostOptions = (command: Command) => command
   .option("--agent <agent>", "agent adapter: codex (the default) or claude")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
@@ -83,7 +83,7 @@ room
   .option("--agent <agent>", "agent adapter", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
-  .option("--agent-mode <mode>", "approval mode: ask (default), auto-edit, or plan", agentModeArgument)
+  .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
   .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
@@ -138,7 +138,7 @@ program.command("status").description("Show a live room's daemon status").argume
   console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
 });
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
-program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, or plan", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
+program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, plan, or (Codex) sandboxed", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
   const report = await control(options).request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }

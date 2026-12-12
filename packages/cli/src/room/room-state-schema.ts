@@ -170,7 +170,7 @@ function savedRoomSchema(warnings: string[]) {
       effort: optional(z.string(), "agent effort"),
       mode: optional(z.string(), "agent mode"),
       // An approval mode this build does not know (one a newer build added) is dropped; the agent starts in its default.
-      permissionMode: z.enum(["ask", "auto-edit", "plan"]).exactOptional().catch((context) => {
+      permissionMode: z.enum(["ask", "auto-edit", "plan", "sandboxed"]).exactOptional().catch((context) => {
         if (context.value !== undefined) warnings.push(`ignored the saved approval mode ${JSON.stringify(context.value)}, which this version does not know`);
         return undefined as never;
       }),

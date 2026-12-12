@@ -30,7 +30,7 @@ const config: AgentConfig = {
 };
 
 /** An agent that records what reached it, starts a turn per prompt and never finishes one; `gate` holds `start` until released. */
-function scriptedAgent(gate: Promise<void> = Promise.resolve()) {
+function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: AgentConfig = config) {
   const log: string[] = [];
   const pending: AgentEvent[] = [];
   let wake: () => void = () => undefined;
@@ -40,7 +40,7 @@ function scriptedAgent(gate: Promise<void> = Promise.resolve()) {
   const adapter: AgentAdapter = {
     provider: "codex",
     start: async () => { await gate; log.push("start"); return { threadId: "thread-1" }; },
-    configuration: () => config,
+    configuration: () => agentConfig,
     sendPrompt: async (prompt) => {
       log.push(`prompt:${prompt.text}`);
       const turnId = `turn-${++turns}`;
@@ -173,6 +173,32 @@ describe("HostedRoom", () => {
     expect(second.log).toEqual([]);
     await resumed.start();
     await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]));
+  });
+
+  it("(b2) tells a room saved before Codex had modes which mode Codex now uses, once", async () => {
+    await freshRepo();
+    const sandboxed: AgentConfig = { ...config, permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] };
+    const notices = (room: HostedRoom) => room.room.snapshot().transcript.entries.flatMap((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.status" && entry.message.event.kind === "mode" ? [entry.message.event.text] : []);
+    const first = await open(scriptedAgent(Promise.resolve(), sandboxed));
+    await first.start();
+    expect(notices(first)).toEqual([]);
+    await first.pause();
+    expect(await first.done).toBe("paused");
+    // As an older CLI saved it: no approval mode for Codex.
+    const legacy = await savedRoom();
+    expect(legacy.agent.permissionMode).toBe("sandboxed");
+    delete legacy.agent.permissionMode;
+
+    const resumed = await open(scriptedAgent(Promise.resolve(), sandboxed), legacy);
+    await resumed.start();
+    expect(notices(resumed)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
+    await resumed.pause();
+    expect(await resumed.done).toBe("paused");
+    // Saved with its mode now, so the next resume says nothing new.
+    expect((await savedRoom()).agent.permissionMode).toBe("sandboxed");
+    const again = await open(scriptedAgent(Promise.resolve(), sandboxed), await savedRoom());
+    await again.start();
+    expect(notices(again)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
   });
 
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {

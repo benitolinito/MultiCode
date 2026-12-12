@@ -5,7 +5,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, denyUnsupportedStructuredInput, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { createAgentAdapter } from "@multicode/agent-adapters";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { readLastAgentSession } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
@@ -104,6 +105,40 @@ describe("changeAgentMode", () => {
     expect(adapter.modes).toEqual(["plan"]);
     expect(publish).toHaveBeenCalledOnce();
     expect(agentConfigChanged(adapter)).toBe(false);
+    // An agent that lists no modes takes ask, auto-edit and plan only.
+    await expect(changeAgentMode(adapter, "sandboxed", publish)).rejects.toThrow("Claude has no sandboxed mode; use ask, auto-edit, plan");
+    expect(adapter.modes).toEqual(["plan"]);
+  });
+
+  it("changes a Codex room's mode, sandboxed included", async () => {
+    const adapter = createAgentAdapter({ provider: "codex" });
+    const publish = vi.fn();
+    expect(adapter.configuration().permissionMode).toBe("sandboxed");
+    await expect(changeAgentMode(adapter, "auto-edit", publish)).resolves.toEqual({ mode: "auto-edit" });
+    expect(adapter.configuration().permissionMode).toBe("auto-edit");
+    await expect(changeAgentMode(adapter, "sandboxed", publish)).resolves.toEqual({ mode: "sandboxed" });
+    expect(adapter.configuration()).toMatchObject({ permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("defaultAgentMode", () => {
+  it("is ask for Claude and sandboxed for Codex, as each adapter and the extension's setting start", () => {
+    expect(defaultAgentMode("claude")).toBe("ask");
+    expect(defaultAgentMode("codex")).toBe("sandboxed");
+    expect(createAgentAdapter({ provider: "codex" }).configuration().permissionMode).toBe(defaultAgentMode("codex"));
+    expect(createAgentAdapter({ provider: "codex", permissionMode: "plan" }).configuration().permissionMode).toBe("plan");
+    expect(() => createAgentAdapter({ provider: "claude", permissionMode: "sandboxed" })).toThrow("Claude has no sandboxed mode");
+  });
+
+  it("matches the multicode.codexMode and multicode.claudeMode defaults in the VS Code extension", async () => {
+    const manifest = JSON.parse(await readFile(path.resolve(import.meta.dirname, "../../../apps/vscode/package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } };
+    expect(manifest.contributes.configuration.properties["multicode.codexMode"]?.default).toBe(defaultAgentMode("codex"));
+    expect(manifest.contributes.configuration.properties["multicode.claudeMode"]?.default).toBe(defaultAgentMode("claude"));
+  });
+
+  it("names the mode a resumed room now runs in, once, as a persistent notice", () => {
+    expect(legacyModeNotice("thr_1", "Codex", "sandboxed")).toEqual({ type: "agent.status", threadId: "thr_1", kind: "mode", text: "Codex now uses sandboxed mode; the host can change it with /mode" });
   });
 });
 
@@ -133,7 +168,12 @@ describe("resolveAgentMode", () => {
     expect(() => resolveAgentMode({ agent: "codex", claudeProjectSettings: true })).toThrow(/require --agent claude/);
     expect(() => resolveAgentMode({ agent: "codex", claudeSandbox: true })).toThrow(/require --agent claude/);
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
-    expect(() => resolveAgentMode({ agent: "codex", agentMode: "ask" })).toThrow("Codex approval modes are not available in this version");
+    expect(() => resolveAgentMode({ agent: "claude", agentMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
+    expect(() => resolveAgentMode({ agent: "claude", claudeMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
+  });
+
+  it("takes every Codex mode, sandboxed included", () => {
+    for (const mode of ["sandboxed", "ask", "auto-edit", "plan"]) expect(resolveAgentMode({ agent: "codex", agentMode: mode })).toBe(mode);
   });
 });
 

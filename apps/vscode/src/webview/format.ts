@@ -46,6 +46,26 @@ export const policyLines = (policy: { withoutApproval: string[]; alwaysAsks: str
   const line = (label: string, items: string[]) => items.length ? [label + ': ' + items.join('; ') + '.'] : [];
   return [...line(agentName + ' runs without approval', policy.withoutApproval), ...line(agentName + ' asks the room first for', policy.alwaysAsks), ...line('Never allowed', policy.neverAllowed)];
 };
+const modeLabels: Record<string, string> = { ask: 'Ask first', 'auto-edit': 'Auto-edit', plan: 'Plan', sandboxed: 'Sandboxed' };
+const modeTitles: Record<string, string> = {
+  ask: 'Ask before every edit and command',
+  'auto-edit': 'Edit workspace files without asking; commands still ask',
+  plan: 'Read-only until someone approves the plan',
+  sandboxed: 'Codex edits and runs commands inside its sandbox without asking (no network), and asks before going outside it',
+};
+/** An approval mode's tooltip; empty for a mode this build does not know. */
+export const modeTitle = (mode: string | undefined) => (mode && modeTitles[mode]) || '';
+/**
+ * The approval-mode picker's options as [value, label, title]: the modes the
+ * host lists (hosts before Codex's `sandboxed` list none, so ask, auto-edit
+ * and plan), plus the current mode if missing. A mode this build has no label
+ * for shows by name.
+ */
+export const modeOptions = (config: { permissionMode?: string; permissionModes?: readonly string[] } | undefined): Array<[string, string, string]> => {
+  const modes = config?.permissionModes?.length ? [...config.permissionModes] : ['ask', 'auto-edit', 'plan'];
+  if (config?.permissionMode && !modes.includes(config.permissionMode)) modes.push(config.permissionMode);
+  return modes.map(mode => [mode, modeLabels[mode] ?? mode, modeTitle(mode)]);
+};
 export const effortLabel = (effort: string) => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' } as Record<string, string>)[effort] || effort;
 
 // How a step reads in an activity: its glyph, its summary category, and its label.

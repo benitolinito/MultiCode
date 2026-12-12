@@ -50,6 +50,7 @@
       "restrictedConfigurations": [
         "multicode.claudeProjectSettings",
         "multicode.claudeMode",
+        "multicode.codexMode",
         "multicode.relayUrl",
         "multicode.defaultAgent",
         "multicode.promptLimit"
@@ -102,6 +103,7 @@
     "onCommand:multicode.selectClaudeAuthentication",
     "onCommand:multicode.configureClaudeApiKey",
     "onCommand:multicode.forgetClaudeApiKey",
+    "onCommand:multicode.selectAgentMode",
     "onCommand:multicode.selectClaudeMode",
     "onCommand:multicode.stop",
     "onCommand:multicode.openPreview",
@@ -167,8 +169,8 @@
         "title": "MultiCode: Forget Claude API Key"
       },
       {
-        "command": "multicode.selectClaudeMode",
-        "title": "MultiCode: Select Claude Approval Mode"
+        "command": "multicode.selectAgentMode",
+        "title": "MultiCode: Select Agent Approval Mode"
       },
       {
         "command": "multicode.openPullRequest",
@@ -315,6 +317,23 @@
           ],
           "default": "ask",
           "description": "Approval mode for new Claude rooms. The host can change it during a room from the chat composer."
+        },
+        "multicode.codexMode": {
+          "type": "string",
+          "enum": [
+            "sandboxed",
+            "ask",
+            "auto-edit",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "Codex edits files and runs commands inside its sandbox (the workspace, no network) without approval, and asks the room before going outside it.",
+            "Every edit and command needs a room approval, and an approved command runs outside Codex's sandbox. Read-only commands Codex treats as safe, such as ls or git status, may run without asking.",
+            "File edits inside the workspace run without approval, except protected paths such as .git; commands still ask, and an approved command runs outside Codex's sandbox.",
+            "Codex stays read-only and plans; file changes and commands are declined."
+          ],
+          "default": "sandboxed",
+          "markdownDescription": "Approval mode for new Codex rooms. The host can change it during a room from the chat composer. In every mode, read-only commands Codex knows are safe (`ls`, `cat`, `git status`…) run without asking, and Codex's sandbox limits writes, not reads: commands can read files outside the workspace."
         },
         "multicode.claudeProjectSettings": {
           "type": "boolean",

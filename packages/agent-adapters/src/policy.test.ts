@@ -192,6 +192,27 @@ describe("agentPolicySummary", () => {
     expect(agentPolicySummary("claude", "auto-edit").alwaysAsks).not.toContain("File edits");
   });
 
+  it("describes Codex's modes: sandboxed is the statement it always had, the others ask before more", () => {
+    for (const enforcement of ["full", "partial"] as const) {
+      expect(agentPolicySummary("codex", "sandboxed", enforcement)).toEqual(agentPolicySummary("codex", undefined, enforcement));
+      for (const mode of ["ask", "auto-edit", "plan"]) {
+        const summary = agentPolicySummary("codex", mode, enforcement);
+        // Codex's known-safe reads may run without asking in every mode, and reads are not sandboxed.
+        expect(summary.withoutApproval.join(" ")).toContain("known-safe");
+        expect(summary.withoutApproval.join(" ")).not.toContain("Commands inside the sandbox");
+        expect(summary.warnings?.length ?? 0).toBe(enforcement === "partial" ? 1 : 0);
+      }
+    }
+    // Under untrusted, Codex runs a room-approved command outside its sandbox (codex.binary.test.ts).
+    expect(agentPolicySummary("codex", "ask").alwaysAsks).toEqual(["File edits", "Other commands (approved ones run as the host user without a sandbox)"]);
+    expect(agentPolicySummary("codex", "auto-edit").withoutApproval).toContain("File edits inside the workspace (not protected paths)");
+    expect(agentPolicySummary("codex", "auto-edit").alwaysAsks.some((item) => item.startsWith("Edits to "))).toBe(true);
+    for (const enforcement of ["full", "partial"] as const) {
+      expect(agentPolicySummary("codex", "plan", enforcement).alwaysAsks).toEqual([]);
+      expect(agentPolicySummary("codex", "plan", enforcement).neverAllowed).toEqual(expect.arrayContaining(["File edits (plan mode is read-only)", "Commands other than known-safe reads"]));
+    }
+  });
+
   it("warns when Codex enforcement is partial", () => {
     expect(agentPolicySummary("codex", undefined, "full").warnings).toBeUndefined();
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);

@@ -4,9 +4,15 @@
  * MULTICODE_BINARY_TESTS=1. Skipped when the binary cannot be run.
  * MULTICODE_TEST_CODEX picks the binary.
  */
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { AgentPermissionMode } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { binaryTestsEnabled, type Cleanup, codexAdapterAgainst, codexBinary, createTempWorkspace } from "./test-support/binary-agents.js";
-import { requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
+import { type CodexSpawn, defaultCodexSpawn } from "./codex.js";
+import { binaryTestsEnabled, type Cleanup, type CodexLaunchOptions, codexAdapterAgainst, codexBinary, createTempWorkspace } from "./test-support/binary-agents.js";
+import { type OpenAIScriptEntry, offeredToolNames, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
 const cleanups: Cleanup[] = [];
@@ -45,5 +51,124 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     } catch (error) {
       throw new Error(`${error instanceof Error ? error.message : String(error)}${failure()}`);
     }
+  }, timeout);
+
+  /**
+   * Codex in an approval mode against a scripted model, with Codex's raw
+   * output kept: these gate shipping the modes on the binary range.
+   */
+  async function inMode(permissionMode: AgentPermissionMode, script: OpenAIScriptEntry[], extraConfig?: string) {
+    const server = await startFakeModelServer({ openai: script, cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    const raw: string[] = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      const child = defaultCodexSpawn(command, args, options);
+      child.stdout.on("data", (chunk: Buffer) => raw.push(chunk.toString()));
+      return child;
+    };
+    // spawnProcess is left out of CodexLaunchOptions; the launcher passes adapter options through.
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode, ...(extraConfig ? { extraConfig } : {}), ...{ spawnProcess } } as CodexLaunchOptions);
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    const approvals = () => agent.events.all.flatMap((event) => event.type === "approval.requested" ? [event] : []);
+    const completed = () => agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    return { server, workspace, agent, raw, failure, approvals, completed };
+  }
+
+  const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
+
+  it("asks before apply_patch in ask mode (untrusted, workspace sandbox)", async () => {
+    const run = await inMode("ask", [{ output: [{ type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Add File: made.txt\n+hello\n*** End Patch\n" }] }]);
+    const approval = await run.agent.events.waitFor("approval.requested");
+    expect(approval.approvalKind, run.failure()).toBe("item/fileChange/requestApproval");
+    await run.agent.adapter.resolveApproval(approval.requestId, "decline");
+    await run.completed();
+    expect(existsSync(path.join(run.workspace.cwd, "made.txt"))).toBe(false);
+  }, timeout);
+
+  it("asks before touch in ask mode, and records whether ls asks", async () => {
+    const run = await inMode("ask", [exec("ls"), exec("touch touched.txt")]);
+    const asked: string[] = [];
+    for (;;) {
+      const pending = await Promise.race([
+        run.agent.events.waitFor("approval.requested", (event) => !asked.includes(String(event.requestId))),
+        run.completed().then(() => undefined),
+      ]);
+      if (!pending) break;
+      asked.push(String(pending.requestId));
+      // ls may run; touch must not.
+      await run.agent.adapter.resolveApproval(pending.requestId, String(pending.details.command).includes("touch") ? "decline" : "accept");
+    }
+    const commands = run.approvals().map((event) => String(event.details.command));
+    expect(commands.some((command) => command.includes("touch touched.txt")), run.failure()).toBe(true);
+    // Codex 0.157 asks for ls as well (every command under untrusted): the README says known-safe reads *may* run without asking.
+    expect(commands.length, run.failure()).toBeGreaterThanOrEqual(1);
+    expect(existsSync(path.join(run.workspace.cwd, "touched.txt"))).toBe(false);
+  }, timeout);
+
+  it("runs a command the room approves outside the sandbox under untrusted, so plan declines commands", async () => {
+    // The workspace sandbox keeps .git read-only: an approved write there proves the command ran unsandboxed.
+    const ask = await inMode("ask", [exec("touch .git/approved-probe")]);
+    const approval = await ask.agent.events.waitFor("approval.requested");
+    await ask.agent.adapter.resolveApproval(approval.requestId, "accept");
+    await ask.completed();
+    expect(existsSync(path.join(ask.workspace.cwd, ".git", "approved-probe")), ask.failure()).toBe(true);
+    // Sandboxed (on-request) runs it in the sandbox without asking, where .git stays read-only.
+    const sandboxed = await inMode("sandboxed", [exec("touch .git/sandboxed-probe")]);
+    await sandboxed.completed();
+    expect(existsSync(path.join(sandboxed.workspace.cwd, ".git", "sandboxed-probe")), sandboxed.failure()).toBe(false);
+    // Plan declines the command itself, so nothing reaches the room and nothing is written.
+    const plan = await inMode("plan", [exec("touch planned.txt")]);
+    await plan.completed();
+    expect(plan.approvals(), plan.failure()).toEqual([]);
+    expect(plan.agent.events.all).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "plan-mode" }));
+    expect(existsSync(path.join(plan.workspace.cwd, "planned.txt")), plan.failure()).toBe(false);
+  }, timeout);
+
+  it("accepts the plan collaboration mode and produces a plan item", async () => {
+    const run = await inMode("plan", [{ output: [{ type: "text", text: "Here is the plan.\n<proposed_plan>\n1. Add the test\n</proposed_plan>" }] }]);
+    const completed = await run.completed();
+    expect(completed.status, run.failure()).toBe("completed");
+    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+    // Codex's built-in plan instructions (developer_instructions: null) reached the model, and its plan came back as a plan item.
+    expect(requestMentions(run.server.openai.mainRequests()[0]!, "Plan Mode"), run.failure()).toBe(true);
+    expect(run.raw.join(""), run.failure()).toMatch(/"type":"plan"/);
+  }, timeout);
+
+  it("records whether an MCP tool call asks in ask mode", async () => {
+    // A one-tool MCP server on stdio, enough for Codex to list and call it.
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const server = path.join(directory, "echo.mjs");
+    await writeFile(server, [
+      `import { createInterface } from "node:readline";`,
+      `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
+      `createInterface({ input: process.stdin }).on("line", (line) => {`,
+      `  const message = JSON.parse(line);`,
+      `  if (message.id === undefined) return;`,
+      `  if (message.method === "initialize") send(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1.0.0" } });`,
+      `  else if (message.method === "tools/list") send(message.id, { tools: [{ name: "echo", description: "Echoes its text", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] });`,
+      `  else if (message.method === "tools/call") send(message.id, { content: [{ type: "text", text: "echoed " + message.params.arguments.text }] });`,
+      `  else send(message.id, {});`,
+      `});`,
+    ].join("\n"));
+    const run = await inMode("ask", [(request) => {
+      const name = offeredToolNames(request).find((tool) => tool.includes("echo"));
+      return name ? { output: [{ type: "function_call", name, arguments: { text: "hi" } }] } : { output: [{ type: "text", text: "No MCP tool was offered." }] };
+    }], `[mcp_servers.echo]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(server)}]\n`);
+    const outcome = await Promise.race([
+      run.agent.events.waitFor("approval.requested").then((event) => `asks (${event.approvalKind})`),
+      run.completed().then(() => "runs without asking"),
+    ]);
+    const offered = offeredToolNames(run.server.openai.mainRequests()[0]!).some((tool) => tool.includes("echo"));
+    // Recorded, not required: the README says MCP tool calls may run without asking. Codex
+    // 0.157 offers the model no MCP tool directly (only list/read_mcp_resource), so it records "not offered".
+    console.info(`Codex ${codex?.version}: an MCP tool call in ask mode ${offered ? outcome : "was not offered to the model"}`);
+    if (!offered) await run.completed();
+    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 });

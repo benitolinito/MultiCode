@@ -1,5 +1,5 @@
 import type { AgentAdapter, AgentPermissionMode, AgentProvider } from "@multicode/protocol";
-import { ClaudeAgentAdapter, type ClaudeAgentAdapterOptions } from "./claude.js";
+import { ClaudeAgentAdapter, type ClaudeAgentAdapterOptions, claudePermissionMode } from "./claude.js";
 import { CodexAppServerAdapter, type CodexAppServerAdapterOptions } from "./codex.js";
 import type { AgentDiagnosticSink } from "./diagnostics.js";
 import type { AgentPolicyOptions } from "./policy.js";
@@ -17,7 +17,7 @@ export interface CreateAgentAdapterOptions {
    * permission profile built from them and screens approvals with them.
    */
   policy?: AgentPolicyOptions;
-  /** The starting approval mode, for any provider. Wins over `claude.permissionMode`. */
+  /** The starting approval mode, for any provider (`sandboxed` is Codex only). Wins over `claude.permissionMode`. */
   permissionMode?: AgentPermissionMode;
   claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId" | "steering">;
   codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion" | "sensitiveFiles" | "nestedProtected" | "sandboxSelfTest">;
@@ -29,12 +29,12 @@ export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAda
     ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
   };
   if (options.provider === "codex") {
-    if (options.permissionMode) throw new Error("Codex approval modes are not available in this version");
     return new CodexAppServerAdapter({
       executable: options.executablePath ?? "codex",
       ...shared,
       ...(options.policy ? { policy: options.policy } : {}),
       ...options.codex,
+      ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     });
   }
   if (options.provider === "claude") return new ClaudeAgentAdapter({
@@ -42,7 +42,8 @@ export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAda
     ...shared,
     ...(options.policy ? { policy: options.policy } : {}),
     ...options.claude,
-    ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+    // Refuses Codex's `sandboxed`, which Claude has no equivalent for.
+    ...(options.permissionMode ? { permissionMode: claudePermissionMode(options.permissionMode) } : {}),
   });
   throw new Error(`Unsupported agent provider: ${String(options.provider)}`);
 }

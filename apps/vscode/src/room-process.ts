@@ -7,6 +7,15 @@ import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
 const unknownOption = /unknown option '(--[a-z0-9-]+)'/;
 
+/**
+ * `multicode host` flags for multicode.codexMode: none for the default mode
+ * (`defaultMode`, the setting's package.json default), so a custom
+ * multicode.executable from before Codex had modes still starts a room.
+ */
+export function codexModeArguments(mode: string | undefined, defaultMode: string | undefined): string[] {
+  return mode && mode !== defaultMode ? ["--agent-mode", mode] : [];
+}
+
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
 /** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */

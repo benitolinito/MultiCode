@@ -388,6 +388,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   if (provider === "codex") {
     const partial = enforcement === "partial";
     const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
+    if (mode === "ask" || mode === "auto-edit" || mode === "plan") return codexModeSummary(mode, enforcement, warnings);
     return {
       version: 1,
       enforcement,
@@ -423,6 +424,28 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   };
 }
 
+/**
+ * Codex under ask, auto-edit or plan: its `untrusted` approval policy asks
+ * before everything but the read-only commands it treats as known-safe
+ * (Codex 0.157 asks for those too), and runs a command the room approves
+ * outside its sandbox, as the host user. Plan declines every change and
+ * command that asks, so nothing is left to approve.
+ */
+function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full" | "partial", warnings: readonly string[]): AgentPolicySummary {
+  const partial = enforcement === "partial";
+  const reads = partial ? "they can read any file this user can, including MultiCode's room secrets" : "they can read files outside the workspace except credentials and room secrets";
+  const safeReads = `Read-only commands Codex treats as known-safe, such as ls, cat or git status, when it runs them without asking (${reads})`;
+  const secrets = partial ? [secretApprovals] : ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", secretApprovals];
+  return {
+    version: 1,
+    enforcement,
+    withoutApproval: mode === "auto-edit" ? [workspaceEdits, safeReads] : [safeReads],
+    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(), "Other commands (approved ones run as the host user without a sandbox)"],
+    neverAllowed: [...(mode === "plan" ? ["File edits (plan mode is read-only)", "Commands other than known-safe reads"] : []), ...secrets],
+    ...(warnings.length ? { warnings: [...warnings] } : {}),
+  };
+}
+
 /** The protected paths: the same set for Claude's hook (protectedWorkspaceRules) and the Codex profile. */
 const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
 
@@ -431,8 +454,11 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
   { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
   { label: "Claude, Auto-edit", provider: "claude", mode: "auto-edit" },
   { label: "Claude, Plan only", provider: "claude", mode: "plan" },
-  { label: "Codex", provider: "codex" },
-  { label: "Codex without MultiCode's sandbox profile (older Codex)", provider: "codex", enforcement: "partial" },
+  { label: "Codex, Sandboxed (default)", provider: "codex", mode: "sandboxed" },
+  { label: "Codex, Ask before changes", provider: "codex", mode: "ask" },
+  { label: "Codex, Auto-edit", provider: "codex", mode: "auto-edit" },
+  { label: "Codex, Plan only", provider: "codex", mode: "plan" },
+  { label: "Codex, Sandboxed, without MultiCode's sandbox profile (older Codex)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
 ];
 
 /**

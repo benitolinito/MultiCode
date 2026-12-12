@@ -280,6 +280,8 @@ describe("ClaudeAgentAdapter", () => {
     expect(fake.query.permissionModes).toEqual(["plan"]);
     expect(adapter.configuration().permissionMode).toBe("plan");
     expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "plan"));
+    await expect(adapter.setPermissionMode("sandboxed")).rejects.toThrow("Claude has no sandboxed mode");
+    expect(adapter.configuration().permissionMode).toBe("plan");
 
     const canUseTool = sdkOptions.canUseTool;
     const events = adapter.events()[Symbol.asyncIterator](); await events.next();
@@ -305,6 +307,7 @@ describe("ClaudeAgentAdapter", () => {
     expect(claudePermissionMode(undefined)).toBe("ask");
     expect(claudePermissionMode("auto-edit")).toBe("auto-edit");
     expect(() => claudePermissionMode("bypass")).toThrow("Mode must be ask, auto-edit, or plan");
+    expect(() => claudePermissionMode("sandboxed")).toThrow("Claude has no sandboxed mode");
     expect(adapter.provider).toBe("claude");
   });
 
@@ -956,7 +959,8 @@ describe("Claude adapter security and factory", () => {
     expect(() => createAgentAdapter({ provider: "unknown" as "claude" })).toThrow(/Unsupported/);
     expect(createAgentAdapter({ provider: "claude", permissionMode: "plan", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("plan");
     expect(createAgentAdapter({ provider: "claude", claude: { permissionMode: "auto-edit" } }).configuration().permissionMode).toBe("auto-edit");
-    expect(() => createAgentAdapter({ provider: "codex", permissionMode: "ask" })).toThrow("Codex approval modes are not available in this version");
+    expect(createAgentAdapter({ provider: "codex", permissionMode: "ask" }).configuration().permissionMode).toBe("ask");
+    expect(() => createAgentAdapter({ provider: "claude", permissionMode: "sandboxed" })).toThrow("Claude has no sandboxed mode");
   });
 });
 

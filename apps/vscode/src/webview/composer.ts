@@ -1,7 +1,7 @@
 // The composer: model, effort and approval-mode pickers, the prompt's state, and sending.
 import { commandKeydown, updateTypedCommand } from "./command-menu.js";
 import { elements, icon, node, renderSignature } from "./dom.js";
-import { effortLabel } from "./format.js";
+import { effortLabel, modeOptions, modeTitle } from "./format.js";
 import { mentionKeydown, updateMentions } from "./mentions.js";
 import { closePopover } from "./popovers.js";
 import { clearPrompt, currentSendMode, updateSendButton } from "./prompt.js";
@@ -36,7 +36,7 @@ export function renderModelControls() {
   }
   const enabled = state.connection === 'connected';
   const isHost = state.mode === 'host';
-  const signature = renderSignature([models, efforts, selectedModel, selectedEffort, config?.permissionMode, config?.capabilities, enabled, isHost]);
+  const signature = renderSignature([models, efforts, selectedModel, selectedEffort, config?.permissionMode, config?.permissionModes, config?.capabilities, enabled, isHost]);
   if (signature === modelControlsSignature) return;
   modelControlsSignature = signature;
   // Rebuilding options closes an open dropdown, so only do it when something changed.
@@ -52,21 +52,20 @@ export function renderModelControls() {
   elements.modelGroup.classList.toggle('hidden', elements.modelPicker.classList.contains('hidden') && elements.effortPicker.classList.contains('hidden'));
   elements.model.disabled = !enabled;
   elements.effort.disabled = !enabled || !efforts.length;
-  const modeLabels: Record<string, string> = { ask: 'Ask first', 'auto-edit': 'Auto-edit', plan: 'Plan' };
-  const modeTitles: Record<string, string> = { ask: 'Ask before every edit and command', 'auto-edit': 'Edit workspace files without asking; commands still ask', plan: 'Read-only until someone approves the plan' };
-  fillSelect(elements.agentMode, Object.keys(modeLabels).map(mode => [mode, modeLabels[mode], modeTitles[mode] ?? '']));
+  fillSelect(elements.agentMode, modeOptions(config));
   elements.modePicker.classList.toggle('hidden', !config?.permissionMode);
   elements.agentMode.value = config?.permissionMode || 'ask';
-  elements.agentMode.title = ((config?.permissionMode ? modeTitles[config.permissionMode] : undefined) || 'Approval mode') + (isHost ? '' : ' (the host sets this)');
+  elements.agentMode.title = (modeTitle(config?.permissionMode) || 'Approval mode') + (isHost ? '' : ' (the host sets this)');
   elements.agentMode.disabled = !enabled || !isHost;
   // The mode applies to everyone, so it leads the row with its own icon, and the riskier modes are tinted.
   const mode = config?.permissionMode || 'ask';
   elements.modePicker.dataset.mode = mode;
-  elements.modeIcon.replaceChildren(icon({ ask: 'shield', 'auto-edit': 'autoEdit', plan: 'plan' }[mode] || 'shield'));
+  elements.modeIcon.replaceChildren(icon(({ ask: 'shield', 'auto-edit': 'autoEdit', plan: 'plan' } as Record<string, string>)[mode] || 'shield'));
   // Participants see the host's mode as a plain label rather than a menu they can't open.
   elements.modePicker.classList.toggle('readonly', enabled && !isHost);
   rememberComposer();
 }
+
 /** Rebuilds the pickers even if nothing changed, e.g. to put back a mode the host refused. */
 export function refreshModelControls() { modelControlsSignature = ''; renderModelControls(); }
 export function renderComposer() {

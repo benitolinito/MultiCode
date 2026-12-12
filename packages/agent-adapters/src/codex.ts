@@ -11,6 +11,7 @@ import type {
   AgentConfig,
   AgentInputAnswers,
   AgentModel,
+  AgentPermissionMode,
   AgentPrompt,
   AgentQuestion,
   AgentStartOptions,
@@ -18,7 +19,7 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
+import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { redactSecrets, stripAnsi } from "./redact.js";
@@ -47,6 +48,7 @@ import type { FileUpdateChange } from "./generated/codex/v2/FileUpdateChange.js"
 import type { McpToolCallError } from "./generated/codex/v2/McpToolCallError.js";
 import type { McpToolCallResult } from "./generated/codex/v2/McpToolCallResult.js";
 import type { PatchChangeKind } from "./generated/codex/v2/PatchChangeKind.js";
+import type { SandboxPolicy } from "./generated/codex/v2/SandboxPolicy.js";
 import type { ThreadItem } from "./generated/codex/v2/ThreadItem.js";
 import type { ThreadTokenUsage } from "./generated/codex/v2/ThreadTokenUsage.js";
 import type { ToolRequestUserInputParams } from "./generated/codex/v2/ToolRequestUserInputParams.js";
@@ -742,20 +744,92 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
   return [];
 }
 
-/**
- * Prompts come from every room participant, not only the host, so the thread
- * never inherits the host's own approval or sandbox settings: Codex works in
- * the workspace sandbox and asks the room before stepping outside it.
- */
-// Checked here because keys added through a spread escape the excess-property check at the call sites.
-const roomThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
+/** The modes Codex takes, its default first. */
+export const codexPermissionModes: readonly AgentPermissionMode[] = ["sandboxed", "ask", "auto-edit", "plan"];
 
 /**
- * The room policy under MultiCode's permission profile, which replaces the
- * `sandbox` setting: the profile is the workspace sandbox plus kernel-enforced
- * read denies and read-only protected paths.
+ * Codex's default mode: the policy Codex rooms have always had, so rooms
+ * saved before Codex had modes behave as they did. The CLI's defaultAgentMode
+ * and the extension's multicode.codexMode default are kept equal to it by tests.
  */
-const profileThreadPolicy = { approvalPolicy: "on-request", approvalsReviewer: "user", permissions: codexRoomProfileId } as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
+export const defaultCodexPermissionMode: AgentPermissionMode = "sandboxed";
+
+/**
+ * Prompts come from every room participant, not only the host, so the thread
+ * never inherits the host's own approval or sandbox settings. `sandboxed`
+ * keeps `on-request`: Codex works in the workspace sandbox without asking and
+ * asks the room before stepping outside it. The other modes use `untrusted`,
+ * where only Codex's known-safe read-only commands (ls, cat, git status…) run
+ * without asking; the adapter then accepts or declines per mode.
+ */
+function codexApprovalPolicy(mode: AgentPermissionMode): "on-request" | "untrusted" {
+  return mode === "sandboxed" ? "on-request" : "untrusted";
+}
+
+/** The workspace sandbox an older Codex leaves out of its thread response. */
+const defaultWorkspaceSandbox: SandboxPolicy = { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+const readOnlySandbox: SandboxPolicy = { type: "readOnly", networkAccess: false };
+
+/** What the turn policy for a mode depends on besides the mode. */
+export interface CodexPolicyContext {
+  /** Threads run under MultiCode's permission profile, which replaces the sandbox setting. */
+  profileActive: boolean;
+  /** The workspace sandbox the thread reported (without the profile). */
+  workspaceSandbox: SandboxPolicy;
+  /** Codex lists a `plan` collaboration mode (collaborationMode/list). */
+  supportsPlanMode: boolean;
+  /** The model and effort a collaboration mode must name; without a model none is sent. */
+  model?: string | undefined;
+  effort?: string | undefined;
+}
+
+/** The policy Codex holds for a thread, as the adapter tracks it; `key` compares policies. */
+interface CodexAdapterPolicyState { key: string; approval: "on-request" | "untrusted"; collaboration: string | undefined }
+
+export type CodexTurnPolicy = Pick<TurnStartParams, "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions" | "collaborationMode">;
+
+/**
+ * The turn/start policy for a mode; Codex keeps each field for later turns.
+ * Plan runs read-only, except under the profile, whose kernel read denies
+ * matter more; either way the adapter declines every change and command
+ * that asks. `developer_instructions: null` asks Codex for its built-in
+ * instructions.
+ */
+export function codexTurnPolicy(mode: AgentPermissionMode, context: CodexPolicyContext): CodexTurnPolicy {
+  const plan = mode === "plan";
+  return {
+    approvalPolicy: codexApprovalPolicy(mode),
+    approvalsReviewer: "user",
+    ...(context.profileActive ? { permissions: codexRoomProfileId } : { sandboxPolicy: plan ? readOnlySandbox : context.workspaceSandbox }),
+    ...(context.supportsPlanMode && context.model
+      ? { collaborationMode: { mode: plan ? "plan" : "default", settings: { model: context.model, reasoning_effort: context.effort ?? null, developer_instructions: null } } }
+      : {}),
+  };
+}
+
+/**
+ * Why a thread's effective policy can't carry the room's mode, from Codex's
+ * thread/start or thread/resume response; undefined when it can. A thread
+ * under MultiCode's profile reports the profile's legacy translation as its
+ * sandbox, so only the approval policy is checked there.
+ */
+export function refusedThreadPolicy(result: Record<string, unknown>, requested: "on-request" | "untrusted", profileApplied: boolean): string | undefined {
+  const sandbox = string(object(result.sandbox)?.type);
+  if (!profileApplied && (sandbox === "dangerFullAccess" || sandbox === "externalSandbox")) {
+    return `Codex's own configuration runs this conversation with sandbox ${sandbox}, so anyone who can prompt the room could run any command on this computer. Remove the sandbox_mode setting (or the managed requirement) that sets it from Codex's config, then start the room again`;
+  }
+  const approval = result.approvalPolicy;
+  if (approval !== undefined && approval !== null && approval !== requested) {
+    return `Codex's own configuration (config.toml or a managed requirements file) sets approval policy ${JSON.stringify(approval)} instead of "${requested}", so MultiCode can't keep the room's approval mode. Remove that approval_policy override, then start the room again`;
+  }
+  return undefined;
+}
+
+/** collaborationMode/list, which the vendored schema leaves out (EXPERIMENTAL). */
+interface CollaborationModeListParams { cursor?: string | null }
+
+/** What the room is told when plan mode turns a change away. */
+const planDeclinedNotice = "Plan mode is read-only; Codex was not allowed to change files or run commands";
 
 /**
  * `permissionProfile/list` and `command/exec`, which the vendored schema
@@ -938,6 +1012,8 @@ export interface CodexAppServerAdapterOptions {
   nestedProtected?: string[];
   /** Checks after start that the profile really denies reads and protects `.git`. On by default except on Windows. */
   sandboxSelfTest?: boolean;
+  /** The starting approval mode; `sandboxed` (defaultCodexPermissionMode) by default. */
+  permissionMode?: AgentPermissionMode;
   /**
    * How long the profile probe and each self-test command may take before
    * start() gives up on them and runs with partial enforcement, so a Codex
@@ -983,6 +1059,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly tokenTotals = new Map<string, number>();
   /** Each patch's files, for its steps and its approval. */
   private readonly normalization = createCodexNormalizationState();
+  private permissionMode: AgentPermissionMode;
+  /** The thread's workspace sandbox, sent back when a mode leaves plan without the profile. */
+  private workspaceSandbox: SandboxPolicy = defaultWorkspaceSandbox;
+  /** The model Codex chose for the thread, for collaboration modes when the room named none. */
+  private threadModel: string | undefined;
+  /** Whether Codex lists a plan collaboration mode; asked once, the first time plan needs it. */
+  private supportsPlanMode: boolean | undefined;
+  /**
+   * The policy Codex holds now (it keeps each turn's for the next): the
+   * running turn's, since only turn/start changes it. `key` compares policies.
+   */
+  private applied: CodexAdapterPolicyState = { key: "", approval: "on-request", collaboration: undefined };
+  /** Auto-edit patch approvals being checked, by request id, with their turn; one withdrawn meanwhile is dropped. */
+  private readonly screening = new Map<string | number, string | undefined>();
+  /** The turn plan mode last told the room about, so it says so once per turn. */
+  private planNoticeTurn: string | undefined;
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
@@ -990,7 +1082,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
   };
 
-  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {}
+  constructor(private readonly options: CodexAppServerAdapterOptions = {}) {
+    this.permissionMode = parseAgentPermissionMode(options.permissionMode ?? defaultCodexPermissionMode);
+  }
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
@@ -1236,7 +1330,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // A thread started or resumed under the profile must report it; a Codex
     // that ignored `permissions` gets the thread again with the legacy policy.
     const applied = (result: JsonObject) => string(object(result.activePermissionProfile)?.id) === codexRoomProfileId;
-    const threadPolicy = () => this.profileActive ? profileThreadPolicy : roomThreadPolicy;
+    const mode = this.permissionMode;
+    // Checked here because keys added through a spread escape the excess-property check at the call sites.
+    const threadPolicy = () => ({
+      approvalPolicy: codexApprovalPolicy(mode),
+      approvalsReviewer: "user",
+      ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
+    }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
     const resume = (threadId: string) => this.request("thread/resume", {
       threadId,
       cwd: options.cwd,
@@ -1276,6 +1376,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
+    // Fail closed: a room whose mode Codex would not keep must not open.
+    const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
+    if (refused) throw new Error(refused);
+    const sandbox = object(result.sandbox);
+    if (sandbox?.type === "workspaceWrite") this.workspaceSandbox = sandbox as SandboxPolicy;
+    this.threadModel = string(result.model) ?? string(thread?.model);
+    this.applied = { ...this.policyState(mode), collaboration: string(object(result.collaborationMode)?.mode) };
 
     this.threadId = threadId;
     // Codex reports the thread's model and effort beside the thread; older versions put them on it.
@@ -1297,9 +1404,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   configuration(): AgentConfig {
     return {
       ...this.config,
+      permissionMode: this.permissionMode,
+      permissionModes: [...codexPermissionModes],
       // Settled by start(): the profile probe and self-test run before the thread opens.
       // Without a policy nothing screens approvals, so there is no statement to make.
-      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", undefined, this.sandbox.enforcement, this.sandbox.warnings) } : {}),
+      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings) } : {}),
       models: this.config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
@@ -1312,6 +1421,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (this.activeTurnId) throw new Error("A Codex turn is already active; queue or interrupt it first");
     if (prompt.text.trim() === "/compact") return this.compact(this.threadId);
 
+    const mode = this.permissionMode;
+    const { policy, state } = await this.turnPolicy(mode, prompt);
     const result = await this.request("turn/start", {
       threadId: this.threadId,
       clientUserMessageId: prompt.promptId,
@@ -1320,12 +1431,59 @@ export class CodexAppServerAdapter implements AgentAdapter {
       ...(prompt.model ? { model: prompt.model } : {}),
       // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
       ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
+      ...policy,
     } satisfies CodexTurnStartParams);
+    this.applied = state;
     const turn = object(result.turn);
     const turnId = string(turn?.id);
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
     if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
     return { turnId };
+  }
+
+  /**
+   * Changes the approval mode. The adapter's own checks (auto-edit's accepts,
+   * plan's declines) apply at once, even mid-turn; Codex's approval policy,
+   * sandbox and collaboration mode change from the next turn/start.
+   */
+  async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
+    const next = parseAgentPermissionMode(mode);
+    this.permissionMode = next;
+    // A turn under `on-request` still edits and runs sandboxed commands without asking; say so rather than imply otherwise.
+    if (this.activeTurnId && this.applied.approval === "on-request" && next !== "sandboxed") {
+      this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
+    }
+    // Plan allows nothing, so what the room was asked before the switch is declined, not left to approve.
+    if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) this.declineForPlan(requestId, approval);
+  }
+
+  /** The policy Codex holds after a turn starts in `mode`, without its collaboration mode. */
+  private policyState(mode: AgentPermissionMode): Omit<CodexAdapterPolicyState, "collaboration"> {
+    const policy = codexTurnPolicy(mode, { profileActive: this.profileActive, workspaceSandbox: this.workspaceSandbox, supportsPlanMode: false });
+    return { key: JSON.stringify(policy), approval: codexApprovalPolicy(mode) };
+  }
+
+  /**
+   * The policy fields a turn/start needs for `mode`: only what differs from
+   * what Codex holds, so a room that keeps its mode sends what it always did.
+   * The collaboration mode goes only into and out of plan, asking Codex once
+   * whether it has one.
+   */
+  private async turnPolicy(mode: AgentPermissionMode, prompt: AgentPrompt): Promise<{ policy: CodexTurnPolicy; state: CodexAdapterPolicyState }> {
+    const collaborate = mode === "plan" || this.applied.collaboration === "plan";
+    if (collaborate && this.supportsPlanMode === undefined) {
+      this.supportsPlanMode = await this.probe("collaborationMode/list", {} satisfies CollaborationModeListParams)
+        .then((result) => (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.mode === "plan"), () => false);
+    }
+    const { collaborationMode, ...policy } = codexTurnPolicy(mode, {
+      profileActive: this.profileActive,
+      workspaceSandbox: this.workspaceSandbox,
+      supportsPlanMode: collaborate && this.supportsPlanMode === true,
+      model: prompt.model ?? this.config.model ?? this.threadModel,
+      effort: prompt.effort ?? this.config.effort,
+    });
+    const state = { ...this.policyState(mode), collaboration: collaborationMode?.mode ?? this.applied.collaboration };
+    return { policy: { ...(state.key === this.applied.key ? {} : policy), ...(collaborationMode ? { collaborationMode } : {}) }, state };
   }
 
   /** Codex compacts in a turn of its own, which then runs through the room like any other. */
@@ -1485,6 +1643,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (message.method === "serverRequest/resolved") {
       // Codex no longer needs an answer. When the id is gone, resolveApproval already settled it.
       const requestId = object(message.params)?.requestId;
+      if (typeof requestId === "string" || typeof requestId === "number") this.screening.delete(requestId);
       if ((typeof requestId === "string" || typeof requestId === "number") && this.pendingApprovals.has(requestId)) {
         this.withdrawApprovals("Codex withdrew the request", (id) => id === requestId);
       }
@@ -1496,6 +1655,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // Backstop for Codex builds that do not send serverRequest/resolved.
       const completedTurnId = string(object(object(message.params)?.turn)?.id);
       this.lastCompletedTurnId = completedTurnId;
+      for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => !approval.params.turnId || String(approval.params.turnId) === completedTurnId);
       this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
     }
@@ -1544,8 +1704,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return;
       }
       if (verdict?.decision === "ask") approval = { ...approval, details: { ...approval.details, policy: verdict } };
-      this.pendingApprovals.set(approval.requestId, { kind: approval.approvalKind, params: approval.details });
-      this.eventQueue.push(approval);
+      this.routeApproval(approval);
       return;
     }
     for (const event of events) {
@@ -1555,6 +1714,59 @@ export class CodexAppServerAdapter implements AgentAdapter {
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
       else this.eventQueue.push(event);
     }
+  }
+
+  /**
+   * Applies the mode to an approval the policy let through, then puts what is
+   * left to the room. Plan declines every approval (patches, permission
+   * requests, commands, and kinds a newer Codex adds) with a notice: under
+   * `untrusted` Codex runs a command the room approves outside its sandbox
+   * (codex.binary.test.ts), so no approval could keep plan read-only.
+   * Auto-edit accepts a patch itself when its every file, after links, is
+   * an unprotected file in the workspace;
+   * `checked` once that check said no. Ask and sandboxed ask the room.
+   */
+  private routeApproval(approval: Extract<AgentEvent, { type: "approval.requested" }>, checked = false): void {
+    const kind = approval.approvalKind;
+    if (this.permissionMode === "plan") { this.declineForPlan(approval.requestId, { kind, params: approval.details }); return; }
+    if (this.permissionMode === "auto-edit" && kind === "item/fileChange/requestApproval" && !checked && !approval.details.policy) {
+      const requestId = approval.requestId;
+      this.screening.set(requestId, string(approval.details.turnId));
+      void this.inWorkspacePatch(approval.details).then((accepted) => {
+        // Withdrawn, or its turn ended, while the files were checked.
+        if (!this.screening.delete(requestId)) return;
+        if (!accepted || this.permissionMode !== "auto-edit") { this.routeApproval(approval, true); return; }
+        try { this.write({ id: requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { /* Codex is gone; its exit tells the room. */ }
+      });
+      return;
+    }
+    this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
+    this.eventQueue.push(approval);
+  }
+
+  /**
+   * Whether auto-edit may accept this patch without the room: Codex named it
+   * (so its files are known, latest after patchUpdated), it asks for no
+   * write root, and the policy allows writing every path and move target
+   * (inside the workspace once links are resolved, and not protected).
+   */
+  private async inWorkspacePatch(params: JsonObject): Promise<boolean> {
+    const policy = this.policy;
+    const changes = this.normalization.fileChanges.get(string(params.itemId) ?? "");
+    if (!policy || !changes?.length || string(params.grantRoot)) return false;
+    const paths = changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]);
+    const verdicts = await Promise.all(paths.map((file) => policy.evaluate({ path: file, operation: "write" }).catch(() => undefined)));
+    return verdicts.every((verdict) => verdict?.decision === "allow");
+  }
+
+  /** Declines what plan mode does not allow (resolving it if the room was asked), telling the room once per turn. */
+  private declineForPlan(requestId: string | number, approval: PendingApproval): void {
+    try { this.write({ id: requestId, result: approvalResponse(approval, "decline") }); } catch { return; }
+    if (this.pendingApprovals.delete(requestId)) this.eventQueue.push({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
+    const turnId = string(approval.params.turnId) ?? this.activeTurnId;
+    if (this.planNoticeTurn !== undefined && this.planNoticeTurn === (turnId ?? "")) return;
+    this.planNoticeTurn = turnId ?? "";
+    this.eventQueue.push(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" }));
   }
 
   /**
@@ -1621,6 +1833,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private fail(error: Error): void {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    this.screening.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
   }

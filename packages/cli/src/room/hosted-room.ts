@@ -5,7 +5,7 @@ import { canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessio
 import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, HostCommand, HostStatus } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
@@ -262,6 +262,8 @@ export class HostedRoom implements HostEngine {
     // Stopped meanwhile (another host took the room over, say): the agent may have started after stopping stopped it.
     if (this.stopping) { await this.adapter.stop(); return; }
     this.publishConfig();
+    const { displayName, permissionMode } = this.adapter.configuration();
+    if (this.options.announceMode && permissionMode) room.publishAgentEvent(legacyModeNotice(this.threadId, displayName, permissionMode));
     if (saved) this.publishUndoTarget();
     this.previewWatcher.start();
     await this.publishUnlessPaused(true);

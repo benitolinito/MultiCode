@@ -109,13 +109,15 @@ const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
  * reviewer approves its plan. Bypassing permissions is deliberately absent:
  * prompts come from every room participant, not only the host.
  */
-export type ClaudePermissionMode = AgentPermissionMode;
+export type ClaudePermissionMode = Exclude<AgentPermissionMode, "sandboxed">;
 
 const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
 
-/** The mode named by `value`, `ask` when there is none; throws on an unknown mode. */
+/** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */
 export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
-  return value === undefined ? "ask" : parseAgentPermissionMode(value);
+  const mode = value === undefined ? "ask" : parseAgentPermissionMode(value);
+  if (mode === "sandboxed") throw new Error("Claude has no sandboxed mode; use ask, auto-edit, or plan");
+  return mode;
 }
 
 /**
@@ -972,10 +974,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /** Changes the approval policy for later tool calls, including mid-turn. */
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
+  async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
     if (!this.query) throw new Error("Claude adapter is not started");
-    await this.query.setPermissionMode(sdkPermissionModes[claudePermissionMode(mode)]);
-    this.permissionMode = mode;
+    const next = claudePermissionMode(mode);
+    await this.query.setPermissionMode(sdkPermissionModes[next]);
+    this.permissionMode = next;
   }
 
   configuration(): AgentConfig {
