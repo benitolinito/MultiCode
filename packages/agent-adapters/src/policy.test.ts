@@ -418,14 +418,18 @@ describe("codexRoomProfile", () => {
 
   it("escapes awkward paths in the flag and never denies a directory holding the workspace", async () => {
     const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-policy-toml-")));
-    const workspace = path.join(base, "data \"dir\" \\ café", "rooms", "w");
+    // Windows forbids `"` in a name and `\` is its separator, so there every path's separators are the backslashes to escape.
+    const name = process.platform === "win32" ? "data 'dir' café" : "data \"dir\" \\ café";
+    const workspace = path.join(base, name, "rooms", "w");
     await mkdir(workspace, { recursive: true });
-    const policy = await AgentPolicy.create({ workspace, home: path.join(base, "home"), dataDirectory: path.join(base, "data \"dir\" \\ café"), platform: "linux" });
+    const policy = await AgentPolicy.create({ workspace, home: path.join(base, "home"), dataDirectory: path.join(base, name), platform: "linux" });
     const profile = await codexRoomProfile({ policy, mode: "ask" });
-    expect(profile.filesystem.some(([target]) => target === path.join(base, "data \"dir\" \\ café"))).toBe(false);
+    expect(profile.filesystem.some(([target]) => target === path.join(base, name))).toBe(false);
     expect(profile.extends).toBe(":read-only");
     const filesystem = profile.flags[5] ?? "";
-    expect(filesystem).toContain(`"${base.replaceAll("\\", "\\\\")}/data \\"dir\\" \\\\ café/rooms/w/.git" = "read"`);
+    const escaped = path.join(workspace, ".git").replaceAll("\\", "\\\\").replaceAll("\"", "\\\"");
+    expect(filesystem).toContain(`"${escaped}" = "read"`);
+    if (process.platform !== "win32") expect(filesystem).toContain(`/data \\"dir\\" \\\\ café/rooms/w/.git" = "read"`);
   });
 });
 

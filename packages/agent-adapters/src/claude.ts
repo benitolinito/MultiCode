@@ -38,7 +38,7 @@ import type {
 import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
-import { mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
 
 type JsonObject = Record<string, unknown>;
@@ -308,12 +308,6 @@ const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_sou
 /** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
 const maxDetailsSummaryBytes = 1024;
 
-/** A path as the room sees it: lexically relative to the workspace when inside it (the policy already checked containment). */
-function workspacePath(cwd: string, filePath: string): string {
-  const relative = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
-  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
-}
-
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
  * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
@@ -323,7 +317,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
   const file = text(input.file_path) ?? text(input.notebook_path);
-  const shown = file ? workspacePath(cwd, file) : undefined;
+  // Lexically relative to the workspace when inside it (the policy already checked containment).
+  const shown = file ? roomPath(cwd, file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
   const command = text(input.command);

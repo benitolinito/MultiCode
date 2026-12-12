@@ -22,7 +22,8 @@ import type {
 import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
-import { compactPreview, mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
+import { windowsEnvironmentValue, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
 // these imports must stay `import type` so no bundle ever includes them.
 import type {
@@ -338,12 +339,8 @@ function parseChanges(raw: unknown): CodexFileChange[] {
   });
 }
 
-/** A path as the room sees it: relative to the workspace when it is inside it. */
-function shownPath(filePath: string, cwd: string | undefined): string {
-  if (!cwd || !path.isAbsolute(filePath)) return filePath;
-  const relative = path.relative(cwd, filePath);
-  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
-}
+/** A path as the room sees it: relative to the workspace, with `/` separators, when it is inside it (see roomPath). */
+const shownPath = (filePath: string, cwd: string | undefined): string => roomPath(cwd, filePath);
 
 function fileChangeSummary(change: CodexFileChange, cwd: string | undefined): string {
   const move = change.movePath ? ` → ${shownPath(change.movePath, cwd)}` : "";
@@ -873,7 +870,7 @@ const configErrorPattern = /invalid type|unknown (field|variant)|missing field|i
 class CodexEarlyExit extends Error {}
 
 /** Why Codex runs without the full MultiCode profile. */
-export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "thread-mismatch" | "self-test";
+export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "thread-mismatch" | "self-test" | "unverified";
 
 /**
  * How much of MultiCode's policy Codex enforces in this process. Host-local:
@@ -895,6 +892,7 @@ const sandboxReasons: Record<CodexSandboxCause, string> = {
   rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Update Codex to restore the read sandbox",
   "thread-mismatch": "Codex did not apply MultiCode's permission profile to the conversation and runs with its older sandbox, so its commands can read MultiCode's room secrets",
   "self-test": "Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system",
+  unverified: "MultiCode can't check Codex's sandbox on Windows, so Codex's commands may be able to read MultiCode's room secrets or change protected files",
 };
 
 const scanTruncatedWarning = "The workspace has too many files to check them all, so some credential-like files may not be protected from Codex's commands";
@@ -937,8 +935,11 @@ function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" 
   return { error: { code: -32601, message: `MultiCode does not support ${method}` } };
 }
 
-/** The paths a Codex file-system permission overlay asks for, with the access each needs. */
-function requestedPaths(fileSystem: JsonObject | undefined): Array<{ path: string; operation: "read" | "write" }> {
+/**
+ * The paths a Codex file-system permission overlay asks for, with the access each needs. The special `root`
+ * entry means the whole file system: each of `roots`, which on Windows is one per drive that matters.
+ */
+function requestedPaths(fileSystem: JsonObject | undefined, roots: readonly string[]): Array<{ path: string; operation: "read" | "write" }> {
   if (!fileSystem) return [];
   const paths: Array<{ path: string; operation: "read" | "write" }> = [];
   for (const operation of ["read", "write"] as const) {
@@ -961,7 +962,7 @@ function requestedPaths(fileSystem: JsonObject | undefined): Array<{ path: strin
     } else if (kind === "special") {
       const special = object(target?.value);
       const which = string(special?.kind);
-      if (which === "root") paths.push({ path: path.parse(process.cwd()).root, operation: access });
+      if (which === "root") for (const root of roots) paths.push({ path: root, operation: access });
       else if (which === "unknown" && string(special?.path)) paths.push({ path: string(special?.path) as string, operation: access });
     }
   }
@@ -997,17 +998,33 @@ export interface CodexProcess {
 
 export type CodexSpawn = (command: string, args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => CodexProcess;
 
+/**
+ * Starts Codex. On Windows it finds `codex.cmd` (npm's shim) as well as `codex.exe`, runs a batch file through
+ * cmd.exe (see windowsLaunch), hides the console window a GUI host would otherwise flash, and stops the whole
+ * process tree: killing only cmd.exe or npm's node wrapper would leave Codex running.
+ */
 export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
-  const child = spawn(command, [...args], {
+  const windows = process.platform === "win32";
+  const launch = windows ? windowsLaunch(command, args, options.env ?? process.env) : { file: command, args: [...args], windowsVerbatimArguments: false };
+  const child = spawn(launch.file, launch.args, {
     cwd: options.cwd,
     ...(options.env ? { env: options.env } : {}),
     stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
+  const kill = (signal?: NodeJS.Signals) => {
+    if (!windows || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) { child.kill(signal); return; }
+    const systemRoot = windowsEnvironmentValue(process.env, "SystemRoot");
+    const taskkill = spawn(systemRoot ? path.win32.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    taskkill.on("error", () => { child.kill(signal); });
+    taskkill.on("exit", (code) => { if (code !== 0) child.kill(signal); });
+  };
   return {
     stdin: child.stdin,
     stdout: child.stdout,
     stderr: child.stderr,
-    kill: (signal) => { child.kill(signal); },
+    kill,
     onExit: (listener) => { child.on("exit", listener); },
     onError: (listener) => { child.on("error", listener); },
   };
@@ -1039,7 +1056,12 @@ export interface CodexAppServerAdapterOptions {
   sensitiveFiles?: string[];
   /** Nested protected paths (a submodule's `.git`, `pkg/.vscode`), when the caller has scanned already. */
   nestedProtected?: string[];
-  /** Checks after start that the profile really denies reads and protects `.git`. On by default except on Windows. */
+  /**
+   * Checks after start that the profile really denies reads and protects `.git`. On by default except on
+   * Windows (policy.platform, else process.platform), where its POSIX commands (`cat`, `sh`) do not run: there
+   * the profile is still applied, but enforcement is reported partial (cause `unverified`), since nothing shows
+   * it holds. `false` skips the check and trusts the profile.
+   */
   sandboxSelfTest?: boolean;
   /** The starting approval mode; `sandboxed` (defaultCodexPermissionMode) by default. */
   permissionMode?: AgentPermissionMode;
@@ -1283,7 +1305,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * refuse a new file. The canary and any probe file are always removed.
    */
   private async selfTest(cwd: string): Promise<void> {
-    if (this.options.sandboxSelfTest === false || (this.options.sandboxSelfTest === undefined && process.platform === "win32")) return;
+    if (this.options.sandboxSelfTest === false) return;
+    if (this.options.sandboxSelfTest === undefined && (this.options.policy?.platform ?? process.platform) === "win32") {
+      // The profile stays on the thread for what it does enforce; the statement just must not promise it all.
+      this.degrade("unverified", undefined, { keepProfile: true });
+      return;
+    }
     const failures: string[] = [];
     const dataDirectory = this.options.policy?.dataDirectory ?? path.join(this.options.policy?.home ?? homedir(), ".multicode");
     // A name of its own, so a second host self-testing at the same time cannot delete it mid-check and pass a broken sandbox.
@@ -1341,9 +1368,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
-  /** Marks enforcement partial and tells the host. */
-  private degrade(cause: CodexSandboxCause, detail?: string): void {
-    this.profileActive = false;
+  /** Marks enforcement partial and tells the host. The thread falls back to Codex's older sandbox unless `keepProfile`. */
+  private degrade(cause: CodexSandboxCause, detail?: string, options: { keepProfile?: boolean } = {}): void {
+    if (!options.keepProfile) this.profileActive = false;
     const reason = detail ? `${sandboxReasons[cause]} (${detail})` : sandboxReasons[cause];
     this.sandbox = { enforcement: "partial", cause, reason, warnings: this.sandbox.warnings };
     this.diagnose({ level: "notice", text: `Sandbox partial: ${reason}.` });
@@ -1999,8 +2026,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!policy) return undefined;
     const cwd = string(params.cwd) ?? this.cwd ?? policy.workspace;
     const verdicts: PolicyVerdict[] = [];
+    // "/" on POSIX. On Windows a drive root each: the workspace's and those holding MultiCode's data and the credentials.
+    const roots = [...new Set([cwd, policy.workspace, policy.home, ...policy.hostControlPaths(), ...policy.credentialPaths()].map((entry) => path.parse(path.resolve(entry)).root))];
     const screen = (fileSystem: unknown) => {
-      for (const entry of requestedPaths(object(fileSystem))) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
+      for (const entry of requestedPaths(object(fileSystem), roots)) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
     };
     if (kind === "item/permissions/requestApproval") screen(object(params.permissions)?.fileSystem);
     if (kind === "item/commandExecution/requestApproval") {
