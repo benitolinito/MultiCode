@@ -114,6 +114,16 @@ describe("changeAgentMode", () => {
     expect(adapter.modes).toEqual(["plan"]);
   });
 
+  it("reports the mode the agent says is in effect, not the one asked for", async () => {
+    const adapter = fakeAdapter("claude", true);
+    // As when Claude Code keeps plan mode after auto-edit is asked for.
+    adapter.setPermissionMode = async (mode) => { adapter.modes.push(mode); };
+    const config = adapter.configuration();
+    adapter.configuration = () => ({ ...config, permissionMode: "plan" });
+    await expect(changeAgentMode(adapter, "auto-edit", vi.fn())).resolves.toEqual({ mode: "plan" });
+    expect(adapter.modes).toEqual(["auto-edit"]);
+  });
+
   it("changes a Codex room's mode, sandboxed included", async () => {
     const adapter = createAgentAdapter({ provider: "codex" });
     const publish = vi.fn();
