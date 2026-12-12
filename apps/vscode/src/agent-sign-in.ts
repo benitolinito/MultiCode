@@ -20,17 +20,75 @@ export interface HostLaunch {
 }
 
 /** `multicode agent-login` output: how the agent CLI is signed in. */
-interface AgentLoginReport {
+export interface AgentLoginReport {
   kind: "api-key" | "cloud" | "gateway" | "plan" | "signed-out" | "unknown";
   label: string;
   claudeAuth?: ClaudeAuthArgument;
   consented: boolean;
   consent?: { title: string; detail: string };
+  /** Claude only, from CLIs after 0.4.18: what `claude auth status` itself said, or why it could not be read. */
+  claudeStatus?: unknown;
+  claudeStatusError?: unknown;
+}
+
+/** What `claude auth status --json` said: whether Claude is signed in, and how. */
+export interface ClaudeAuthStatus {
+  loggedIn?: boolean;
+  authMethod?: string;
 }
 
 const claudeApiKeySecret = "multicode.claude-api-key";
 const claudeAuthenticationMigrationKey = "multicode.claude-authentication-migrated.v1";
 const claudeSubscriptionWarning = "Teammates' prompts will run on your Claude account and count against its usage limits. Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval, so check this is allowed for your account. An Anthropic API key avoids both.";
+
+/**
+ * The Claude status relayed in an agent-login report, keeping only fields of
+ * the right type. Throws, so the caller treats the sign-in as unverified, when
+ * the CLI could not read it, or when the CLI predates the field (a
+ * `multicode.executable` older than this extension).
+ */
+export function claudeAuthStatus(report: Pick<AgentLoginReport, "claudeStatus" | "claudeStatusError">): ClaudeAuthStatus {
+  const status = report.claudeStatus;
+  if (status && typeof status === "object" && !Array.isArray(status)) {
+    const record = status as Record<string, unknown>;
+    return {
+      ...(typeof record.loggedIn === "boolean" ? { loggedIn: record.loggedIn } : {}),
+      ...(typeof record.authMethod === "string" ? { authMethod: record.authMethod } : {}),
+    };
+  }
+  if (typeof report.claudeStatusError === "string" && report.claudeStatusError.trim()) throw new Error(report.claudeStatusError.trim());
+  throw new Error("the MultiCode CLI set in multicode.executable is too old to report it. Update that CLI, or clear the setting to use the one built into the extension.");
+}
+
+/** The advice the CLI gives when it cannot run the agent, which names a flag only terminal users can pass. */
+const terminalRunAdvice = "Install it or pass --agent-executable.";
+
+/**
+ * An agent-login failure as VS Code shows it. When the CLI could not run the
+ * agent, its advice names --agent-executable; here the agent's executable
+ * setting takes that place. The CLI's own words stay as they are for the
+ * terminal (and in older CLIs), so this rewords the known sentence.
+ */
+export function agentLoginFailure(provider: AgentProvider, message: string): string {
+  const [name, setting] = provider === "claude" ? ["Claude Code", "multicode.claudeExecutable"] : ["Codex", "multicode.codexExecutable"];
+  return message.replace(terminalRunAdvice, `Install ${name}, or set ${setting} in your User settings to the full path of its executable.`);
+}
+
+/** API-key mode: the Claude CLI is signed in with an Anthropic Console account, so it has API-billed credentials and there is no key to pass. */
+export function claudeHasConsoleLogin(status: ClaudeAuthStatus | undefined): boolean {
+  return status?.loggedIn === true && status.authMethod === "api_key";
+}
+
+/**
+ * Subscription mode: why a status rules out hosting with a Claude.ai plan, if
+ * it does. Undefined status means it could not be verified and the host chose
+ * to continue anyway, leaving the Agent SDK to check the sign-in.
+ */
+export function claudeSubscriptionProblem(status: ClaudeAuthStatus | undefined): "signed-out" | "api-key" | undefined {
+  if (!status) return undefined;
+  if (status.loggedIn !== true) return "signed-out";
+  return status.authMethod === "api_key" ? "api-key" : undefined;
+}
 
 /** How the status bar describes a Claude host's billing. */
 export function claudeAuthLabel(claudeAuth: ClaudeAuthArgument | undefined): string {
@@ -43,6 +101,8 @@ export class AgentSignIn {
     private readonly cli: MultiCodeCli,
     private readonly output: vscode.OutputChannel,
     private readonly workspaceDirectory: () => string,
+    /** How long `multicode agent-login` may take; tests shorten it. */
+    private readonly agentLoginTimeoutMs = 20_000,
   ) {}
 
   /** Checks the agent's sign-in before hosting. Undefined means the host backed out or must sign in first. */
@@ -144,28 +204,51 @@ export class AgentSignIn {
     return key ? { claudeAuth: "api-key", credentials: { claudeApiKey: key } } : undefined;
   }
 
-  /** Asks the MultiCode CLI how the agent CLI is signed in; with acceptPlan, also records the host's consent. */
-  private agentLogin(provider: AgentProvider, executable: string | undefined, acceptPlan = false): Promise<AgentLoginReport> {
+  /**
+   * Asks the MultiCode CLI how the agent CLI is signed in; with acceptPlan,
+   * also records the host's consent. The CLI runs the agent (on Windows,
+   * through its npm `.cmd` shim, and stopping the whole process tree on a
+   * timeout), so the extension never spawns the agent itself.
+   *
+   * By default the agent sees VS Code's whole environment, as detect mode's
+   * host does. passThrough false gives it the environment a fixed API-key or
+   * Claude.ai host runs with: the CLI removes ANTHROPIC_API_KEY,
+   * ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in those modes too.
+   */
+  private agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
     const command = this.cli.command();
-    const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(acceptPlan ? ["--accept-plan"] : [])];
+    const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
     return new Promise((resolve, reject) => {
-      const child = spawn(command.executable, args, { cwd: this.workspaceDirectory(), env: this.cli.environment({ passThrough: true }) });
+      const child = spawn(command.executable, args, { cwd: this.workspaceDirectory(), env: this.cli.environment({ passThrough: options.passThrough ?? true }) });
       let stdout = "";
       let stderr = "";
-      const timer = setTimeout(() => child.kill("SIGTERM"), 20_000);
+      let settled = false;
+      const finish = (callback: () => void): void => { if (settled) return; settled = true; clearTimeout(timer); callback(); };
+      const timer = setTimeout(() => finish(() => {
+        // Close the pipes too, so nothing the CLI started can keep them open, and make sure it stops.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.kill("SIGTERM");
+        setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, 2_000).unref();
+        reject(new Error(`MultiCode did not answer within ${Math.round(this.agentLoginTimeoutMs / 1000)}s`));
+      }), this.agentLoginTimeoutMs);
       child.stdout.on("data", (data: Buffer) => { if (stdout.length < 64 * 1024) stdout += data.toString(); });
       child.stderr.on("data", (data: Buffer) => { if (stderr.length < 8 * 1024) stderr += data.toString(); });
-      child.once("error", (error) => { clearTimeout(timer); reject(error); });
-      child.once("close", (code) => {
-        clearTimeout(timer);
+      child.once("error", (error) => finish(() => reject(error)));
+      child.once("close", (code) => finish(() => {
         const line = stdout.trim().split("\n").at(-1) ?? "";
         try {
           const report = JSON.parse(line) as AgentLoginReport;
           if (code === 0 && typeof report.kind === "string" && typeof report.label === "string") { resolve(report); return; }
         } catch { /* Report the CLI's error below. */ }
-        reject(new Error(stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim() || `MultiCode exited with code ${code ?? "unknown"}`));
-      });
+        reject(new Error(agentLoginFailure(provider, stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || `MultiCode exited with code ${code ?? "unknown"}`));
+      }));
     });
+  }
+
+  /** Claude's own sign-in status, read with the environment a fixed API-key or Claude.ai host runs with. */
+  private async readClaudeStatus(configuredExecutable: string | undefined): Promise<ClaudeAuthStatus> {
+    return claudeAuthStatus(await this.agentLogin("claude", configuredExecutable, { passThrough: false }));
   }
 
   /**
@@ -174,13 +257,12 @@ export class AgentSignIn {
    * host's one-time agreement. A fixed choice in settings skips detection.
    */
   private async prepareClaude(configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
-    const executable = configuredExecutable || "claude";
     const authentication = this.configuredAuthentication();
     if (authentication === "apiKey") {
-      const key = await this.prepareClaudeApiKey(executable);
+      const key = await this.prepareClaudeApiKey(configuredExecutable);
       return key ? { claudeAuth: "api-key", credentials: this.withKey(key.key) } : undefined;
     }
-    if (authentication === "subscription") return await this.prepareClaudeSubscription(executable) ? { claudeAuth: "subscription", credentials: {} } : undefined;
+    if (authentication === "subscription") return await this.prepareClaudeSubscription(configuredExecutable) ? { claudeAuth: "subscription", credentials: {} } : undefined;
 
     const storedKey = await this.storedClaudeApiKey();
     if (storedKey) return { claudeAuth: "api-key", credentials: { claudeApiKey: storedKey } };
@@ -201,7 +283,7 @@ export class AgentSignIn {
         "Sign In to Claude CLI",
         "Enter API Key",
       );
-      if (choice === "Sign In to Claude CLI") this.openClaudeSignInTerminal(executable);
+      if (choice === "Sign In to Claude CLI") this.openClaudeSignInTerminal(configuredExecutable);
       return choice === "Enter API Key" ? this.enterApiKey() : undefined;
     }
 
@@ -214,7 +296,7 @@ export class AgentSignIn {
       );
       if (choice === "Use an API Key") return this.enterApiKey();
       if (choice !== "Host with My Plan") return undefined;
-      await this.agentLogin("claude", configuredExecutable, true).catch(() => undefined);
+      await this.agentLogin("claude", configuredExecutable, { acceptPlan: true }).catch(() => undefined);
     }
 
     const claudeAuth = login.claudeAuth ?? "auto";
@@ -253,7 +335,7 @@ export class AgentSignIn {
         "Host with My Plan",
       );
       if (choice !== "Host with My Plan") return false;
-      await this.agentLogin("codex", configuredExecutable, true).catch(() => undefined);
+      await this.agentLogin("codex", configuredExecutable, { acceptPlan: true }).catch(() => undefined);
     }
     return true;
   }
@@ -264,27 +346,27 @@ export class AgentSignIn {
    * account (no key to pass, then). The user is asked for a key only when none
    * of those exist. Undefined means hosting should not start.
    */
-  private async prepareClaudeApiKey(executable: string): Promise<{ key?: string } | undefined> {
+  private async prepareClaudeApiKey(configuredExecutable: string | undefined): Promise<{ key?: string } | undefined> {
     const existing = await this.existingClaudeApiKey();
     if (existing) return { key: existing };
-    const status = await this.readClaudeAuthStatus(executable).catch(() => undefined);
-    if (status?.loggedIn === true && status.authMethod === "api_key") return {};
+    const status = await this.readClaudeStatus(configuredExecutable).catch(() => undefined);
+    if (claudeHasConsoleLogin(status)) return {};
     const choice = await vscode.window.showWarningMessage(
       "MultiCode needs an Anthropic API key to host Claude.",
       { modal: true, detail: "Sign the Claude CLI in with an Anthropic Console account, start VS Code with ANTHROPIC_API_KEY set, or enter a key for MultiCode to keep in VS Code SecretStorage." },
       "Sign In to Claude CLI",
       "Enter API Key",
     );
-    if (choice === "Sign In to Claude CLI") { this.openClaudeSignInTerminal(executable); return undefined; }
+    if (choice === "Sign In to Claude CLI") { this.openClaudeSignInTerminal(configuredExecutable); return undefined; }
     if (choice !== "Enter API Key" || !await this.configureClaudeApiKey()) return undefined;
     const key = await this.storedClaudeApiKey();
     return key ? { key } : undefined;
   }
 
-  private async prepareClaudeSubscription(executable: string): Promise<boolean> {
-    let status: { loggedIn?: boolean; authMethod?: string } | undefined;
+  private async prepareClaudeSubscription(configuredExecutable: string | undefined): Promise<boolean> {
+    let status: ClaudeAuthStatus | undefined;
     try {
-      status = await this.readClaudeAuthStatus(executable);
+      status = await this.readClaudeStatus(configuredExecutable);
     } catch (error) {
       const selection = await vscode.window.showWarningMessage(
         `MultiCode could not verify the local Claude login: ${error instanceof Error ? error.message : String(error)}`,
@@ -292,18 +374,19 @@ export class AgentSignIn {
         "Continue",
         "Open Sign-In Terminal",
       );
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(executable);
+      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       if (selection !== "Continue") return false;
     }
 
-    if (status && status.loggedIn !== true) {
+    const problem = claudeSubscriptionProblem(status);
+    if (problem === "signed-out") {
       const selection = await vscode.window.showErrorMessage("Claude is not signed in on this machine. Sign in before hosting with your subscription.", "Open Sign-In Terminal");
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(executable);
+      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       return false;
     }
-    if (status?.authMethod === "api_key") {
+    if (problem === "api-key") {
       const selection = await vscode.window.showErrorMessage("Claude resolved an API key instead of a subscription login. Sign in with your Claude account, or select API-key authentication explicitly.", "Open Sign-In Terminal", "Select Authentication");
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(executable);
+      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       if (selection === "Select Authentication") await this.selectClaudeAuthentication();
       return false;
     }
@@ -316,33 +399,12 @@ export class AgentSignIn {
     return accepted === "Host Room";
   }
 
-  private readClaudeAuthStatus(executable: string): Promise<{ loggedIn?: boolean; authMethod?: string }> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(executable, ["auth", "status", "--json"], { env: this.cli.environment() });
-      let stdout = "";
-      let stderr = "";
-      let settled = false;
-      const finish = (callback: () => void): void => { if (settled) return; settled = true; clearTimeout(timer); callback(); };
-      const timer = setTimeout(() => { child.kill("SIGTERM"); finish(() => reject(new Error("authentication check timed out"))); }, 5_000);
-      child.stdout.on("data", (data: Buffer) => { if (stdout.length < 64 * 1024) stdout += data.toString(); });
-      child.stderr.on("data", (data: Buffer) => { if (stderr.length < 4 * 1024) stderr += data.toString(); });
-      child.once("error", (error) => finish(() => reject(error)));
-      child.once("close", (code) => finish(() => {
-        try {
-          const parsed = JSON.parse(stdout) as Record<string, unknown>;
-          resolve({
-            ...(typeof parsed.loggedIn === "boolean" ? { loggedIn: parsed.loggedIn } : {}),
-            ...(typeof parsed.authMethod === "string" ? { authMethod: parsed.authMethod } : {}),
-          });
-        } catch {
-          reject(new Error(code !== 0 ? (stderr || `Claude exited with code ${code ?? "unknown"}`).trim() : "Claude returned an unreadable authentication status"));
-        }
-      }));
-    });
-  }
-
-  private openClaudeSignInTerminal(executable: string): void {
-    const terminal = vscode.window.createTerminal({ name: "Claude Sign In", shellPath: executable, shellArgs: ["auth", "login"], env: this.cli.environment() });
+  /**
+   * VS Code finds shellPath through PATH and, on Windows, PATHEXT (before the
+   * extensionless name), so npm's `claude.cmd` starts here without a shell.
+   */
+  private openClaudeSignInTerminal(configuredExecutable: string | undefined): void {
+    const terminal = vscode.window.createTerminal({ name: "Claude Sign In", shellPath: configuredExecutable || "claude", shellArgs: ["auth", "login"], env: this.cli.environment() });
     terminal.show();
   }
 }

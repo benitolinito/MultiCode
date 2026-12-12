@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, realpath } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { RoomStateStore, type LoadedRoom, type SavedRoom } from "./room-state.js";
+import { currentRoomStateVersion } from "./room-state-schema.js";
 import { endPausedRoom, launchOptions, loadAfterPausingHost, planResume, resumeConflict, restoringPausedRoom, waitForExit } from "./resume.js";
 
 /** A fake clock: sleeping advances it, so a timeout is reached without waiting. */
@@ -101,7 +102,7 @@ async function pausedLocalRoom(pid?: number, transport: SavedRoom["transport"] =
   const data = await mkdtemp(path.join(tmpdir(), "multicode-host-state-"));
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-host-checkout-")));
   const room: SavedRoom = {
-    version: 1,
+    version: currentRoomStateVersion,
     roomId: "K7MNP4XQ2R",
     code: "K7MNP-4XQ2R",
     secret: "s".repeat(43),
@@ -205,6 +206,20 @@ describe("planResume", () => {
     await expect(readFile(file)).rejects.toThrow();
   });
 
+  it("refuses a room a newer build saved when a resume is asked for, and leaves it for that build", async () => {
+    // As a build that predates the saved Claude sandbox sees a sandboxed room: it must not resume it unsandboxed.
+    const { store, file, room } = await pausedLocalRoom();
+    const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    await writeFile(file, JSON.stringify({ ...raw, version: currentRoomStateVersion + 1, writer: { version: "9.9.9" } }));
+    const warned: string[] = [];
+    for (const requested of [{ ...flags, resume: true }, { ...flags, resume: true, resumeRoomOnly: true }]) {
+      await expect(planResume(store, requested, (line) => warned.push(line), room.workspace))
+        .resolves.toEqual({ kind: "refuse", reason: "the paused room was saved by a newer MultiCode (version 9.9.9); update MultiCode or run `multicode end`" });
+    }
+    expect(warned).toEqual([]);
+    await expect(readFile(file, "utf8")).resolves.toContain("9.9.9");
+  });
+
   it("leaves a paused room alone while its host is still running, even when a new room is asked for", async () => {
     const { store, file, room } = await pausedLocalRoom(process.pid);
     await expect(planResume(store, flags, () => undefined, room.workspace)).resolves.toEqual({ kind: "new" });
@@ -258,5 +273,62 @@ describe("launchOptions", () => {
     // Claude rooms always had modes, and a new room has nothing to resume.
     expect(launchOptions(flags, "claude", { ...room, agent: { provider: "claude" as const } }).announceMode).toBeUndefined();
     expect(launchOptions(flags, "codex").announceMode).toBeUndefined();
+  });
+
+  describe("the Claude sandbox", () => {
+    const sandboxed = async (allowedDomains: string[] = ["registry.npmjs.org"]) => {
+      const { room } = await pausedLocalRoom();
+      return { ...room, agent: { provider: "claude" as const, threadId: "thread-1", claudeSandbox: { allowedDomains } } };
+    };
+    const notices = () => {
+      const lines: { info: string[]; warn: string[] } = { info: [], warn: [] };
+      return { lines, notices: { info: (line: string) => lines.info.push(line), warn: (line: string) => lines.warn.push(line) } };
+    };
+
+    it("keeps the paused room's sandbox and domains when no sandbox flag is given, and says so", async () => {
+      const { lines, notices: report } = notices();
+      const options = launchOptions(flags, "claude", await sandboxed(), report);
+      expect(options).toMatchObject({ claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+      expect(lines.info).toEqual(["Kept the Claude sandbox from the paused room (allowed domains: registry.npmjs.org). To turn it off, start a new room or pass --no-claude-sandbox."]);
+      expect(lines.warn).toEqual([]);
+      // With no allowed domains, it stays a sandbox with no network.
+      const { lines: none, notices: quiet } = notices();
+      expect(launchOptions(flags, "claude", await sandboxed([]), quiet)).toMatchObject({ claudeSandbox: true, claudeSandboxAllowDomain: [] });
+      expect(none.info).toEqual(["Kept the Claude sandbox from the paused room. To turn it off, start a new room or pass --no-claude-sandbox."]);
+    });
+
+    it("takes the command line's sandbox and domains, an empty list included, over the saved ones", async () => {
+      const { lines, notices: report } = notices();
+      expect(launchOptions({ ...flags, claudeSandbox: true, claudeSandboxAllowDomain: ["*.example.com"] }, "claude", await sandboxed(), report))
+        .toMatchObject({ claudeSandbox: true, claudeSandboxAllowDomain: ["*.example.com"] });
+      const replaced = launchOptions({ ...flags, claudeSandbox: true }, "claude", await sandboxed(), report);
+      expect(replaced.claudeSandbox).toBe(true);
+      expect(replaced.claudeSandboxAllowDomain).toBeUndefined();
+      expect(lines).toEqual({ info: [], warn: [] });
+    });
+
+    it("turns a saved sandbox off with --no-claude-sandbox, with a warning", async () => {
+      const { lines, notices: report } = notices();
+      const options = launchOptions({ ...flags, claudeSandbox: false }, "claude", await sandboxed(), report);
+      expect(options.claudeSandbox).toBe(false);
+      expect(options.claudeSandboxAllowDomain).toBeUndefined();
+      expect(lines.warn).toEqual(["Turned off the Claude sandbox the paused room was started with (--no-claude-sandbox): approved shell commands run without it."]);
+      // Nothing to turn off: no warning.
+      const { lines: quiet, notices: silent } = notices();
+      const { room } = await pausedLocalRoom();
+      launchOptions({ ...flags, claudeSandbox: false }, "claude", { ...room, agent: { provider: "claude" } }, silent);
+      launchOptions({ ...flags, claudeSandbox: false }, "claude", undefined, silent);
+      expect(quiet).toEqual({ info: [], warn: [] });
+    });
+
+    it("never gives Codex a sandbox from the saved room", async () => {
+      const { lines, notices: report } = notices();
+      const saved = await sandboxed();
+      const tampered = { ...saved, agent: { ...saved.agent, provider: "codex" as const } };
+      const options = launchOptions(flags, "codex", tampered, report);
+      expect(options.claudeSandbox).toBeUndefined();
+      expect(options.claudeSandboxAllowDomain).toBeUndefined();
+      expect(lines).toEqual({ info: [], warn: [] });
+    });
   });
 });

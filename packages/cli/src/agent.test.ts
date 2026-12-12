@@ -1,15 +1,18 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
-import { readLastAgentSession } from "./agent-session.js";
+import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { type LastAgentSession, readLastAgentConversation, readLastAgentSession } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
+import { launchOptions } from "./room/resume.js";
+import type { SavedRoom } from "./room/room-state.js";
 
 const previousHome = process.env.HOME;
 afterEach(() => {
@@ -183,6 +186,10 @@ describe("resolveAgentMode", () => {
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
     expect(() => resolveAgentMode({ agent: "codex", claudeSandboxAllowDomain: ["example.com"] })).toThrow(/require --agent claude/);
     expect(() => resolveAgentMode({ agent: "claude", claudeSandboxAllowDomain: ["example.com"] })).toThrow("--claude-sandbox-allow-domain requires --claude-sandbox");
+    // --no-claude-sandbox is not asking for the sandbox, so any agent takes it, but never with an allowlist.
+    expect(resolveAgentMode({ agent: "codex", claudeSandbox: false })).toBeUndefined();
+    expect(resolveAgentMode({ agent: "claude", claudeSandbox: false })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "claude", claudeSandbox: false, claudeSandboxAllowDomain: ["example.com"] })).toThrow("--no-claude-sandbox turns the sandbox off, so it can't take --claude-sandbox-allow-domain; pass one or the other");
     expect(() => resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["https://example.com"] })).toThrow(/Invalid sandbox domain "https:\/\/example\.com": give the host name, not a URL/);
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["example.com"] })).toBeUndefined();
     // An empty list (commander's default for a repeatable flag) is no flag.
@@ -212,18 +219,44 @@ describe("claudeSteering", () => {
       else process.env[claudeSteeringVariable] = previous;
     });
 
-    /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
-    async function claudeArguments(launch: { claudeSandbox?: boolean; claudeSandboxAllowDomain?: string[] } = {}): Promise<string> {
+    /**
+     * Starts Claude through a stand-in binary that records its arguments and
+     * exits; returns them, the adapter's configuration after the start, and
+     * the sandbox notices. `record` is this workspace's conversation record
+     * beforehand, as written; `remember` records a conversation with the
+     * adapter afterwards, returned as `recorded`.
+     */
+    async function claudeStart(launch: Partial<AgentLaunchOptions> = {}, setup: { record?: unknown; remember?: string } = {}): Promise<{ args: string; config: AgentConfig; notices: { info: string[]; warn: string[] }; launched: Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain">; recorded?: LastAgentSession }> {
       const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
       process.env.HOME = home;
+      const data = path.join(home, ".multicode");
+      if (setup.record !== undefined) {
+        const directory = path.join(data, "claude-sessions");
+        await mkdir(directory, { recursive: true });
+        await writeFile(path.join(directory, `${createHash("sha256").update(await realpath(process.cwd())).digest("hex")}.json`), JSON.stringify(setup.record));
+      }
       const executable = path.join(home, "claude");
       await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
       await chmod(executable, 0o755);
-      const adapter = await adapterFor({ agent: "claude", agentExecutable: executable, claudeAuth: "api-key", ...launch });
+      const notices = { info: [] as string[], warn: [] as string[] };
+      const sink: LaunchNotices = { info: (line) => notices.info.push(line), warn: (line) => notices.warn.push(line) };
+      const adapter = await adapterFor({ ...launch, agent: "claude", agentExecutable: executable, claudeAuth: "api-key" }, {}, sink);
       await expect(adapter.start({ cwd: home })).rejects.toThrow();
+      const config = adapter.configuration();
+      let recorded: LastAgentSession | undefined;
+      if (setup.remember) {
+        await rememberAgentSession(adapter, setup.remember);
+        recorded = await readLastAgentConversation("claude", process.cwd(), data);
+      }
       await adapter.stop();
-      return readFile(path.join(home, "arguments"), "utf8");
+      // What a paused room saves; `launch` is what a stand-in adapter would fall back to.
+      const launched = launchedClaudeSandbox(adapter, { claudeSandbox: true, claudeSandboxAllowDomain: ["stand-in.example"] });
+      return { args: await readFile(path.join(home, "arguments"), "utf8"), config, notices, launched, ...(recorded ? { recorded } : {}) };
     }
+
+    const resumedId = "00000000-0000-4000-8000-0000000000aa";
+    const pausedId = "00000000-0000-4000-8000-0000000000bb";
+    const claudeArguments = async (launch: Partial<AgentLaunchOptions> = {}) => (await claudeStart(launch)).args;
 
     it("passes MULTICODE_CLAUDE_STEERING=inject to the Claude adapter", async () => {
       process.env[claudeSteeringVariable] = "inject";
@@ -250,6 +283,99 @@ describe("claudeSteering", () => {
       delete process.env[claudeSteeringVariable];
       const args = await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["Registry.npmjs.org", "*.example.com"] });
       expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\",\"*.example.com\"],\"strictAllowlist\":true");
+    });
+
+    it("runs a resumed room in its saved sandbox, and the room's policy statement says so", async () => {
+      delete process.env[claudeSteeringVariable];
+      const saved = { agent: { provider: "claude", claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } } } as unknown as SavedRoom;
+      // The resume command line names no sandbox flag, as VS Code's does with multicode.claudeSandbox off.
+      const options = launchOptions({ name: "Ada", listen: "127.0.0.1", port: "0" }, "claude", saved, { info: () => undefined, warn: () => undefined });
+      const { args, config, recorded } = await claudeStart(options, { remember: resumedId });
+      expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\"],\"strictAllowlist\":true");
+      // The conversation record keeps it too, for a --resume after the paused room is gone.
+      expect(recorded).toEqual({ sessionId: resumedId, claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } });
+      // Where Claude Code's sandbox can't run (Linux without bubblewrap), the statement warns of partial enforcement instead.
+      if (config.policy?.enforcement === "partial") { expect(config.policy.warnings?.join("\n")).toContain("sandbox is not available"); return; }
+      expect(config.policy?.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org");
+      expect(config.policy?.alwaysAsks.join("\n")).not.toContain("without a sandbox");
+    });
+
+    describe("--resume in a new room", () => {
+      const sandboxedRecord = { sessionId: resumedId, updatedAt: 1, claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } };
+      const network = (domains: string) => `"network":{"allowedDomains":[${domains}],"strictAllowlist":true`;
+      beforeEach(() => { delete process.env[claudeSteeringVariable]; });
+
+      it("continues the recorded conversation in its sandbox, says so, and the room's policy statement has it", async () => {
+        const { args, config, notices, recorded, launched } = await claudeStart({ resume: true }, { record: sandboxedRecord, remember: resumedId });
+        expect(args).toContain(`--resume=${resumedId}`);
+        expect(args).toContain(network("\"registry.npmjs.org\""));
+        expect(notices).toEqual({ info: ["Kept the Claude sandbox from the previous conversation (allowed domains: registry.npmjs.org). To turn it off, start a new conversation (without --resume) or pass --no-claude-sandbox."], warn: [] });
+        // It follows the conversation on: into the room's saved state if it pauses, and to the next --resume.
+        expect(launched).toEqual({ claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+        expect(recorded).toEqual({ sessionId: resumedId, claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } });
+        if (config.policy?.enforcement === "partial") { expect(config.policy.warnings?.join("\n")).toContain("sandbox is not available"); return; }
+        expect(config.policy?.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org");
+      });
+
+      it("keeps a sandbox with no domains through the older --resume-claude spelling", async () => {
+        const { args, notices } = await claudeStart({ resumeClaude: true }, { record: { ...sandboxedRecord, claudeSandbox: { allowedDomains: [] } } });
+        expect(args).toContain(network(""));
+        expect(notices.info).toEqual(["Kept the Claude sandbox from the previous conversation. To turn it off, start a new conversation (without --resume) or pass --no-claude-sandbox."]);
+      });
+
+      it("takes --claude-sandbox's domains instead of the recorded ones", async () => {
+        const { args, notices, recorded } = await claudeStart({ resume: true, claudeSandbox: true, claudeSandboxAllowDomain: ["example.com"] }, { record: sandboxedRecord, remember: resumedId });
+        expect(args).toContain(network("\"example.com\""));
+        expect(notices).toEqual({ info: [], warn: [] });
+        expect(recorded?.claudeSandbox).toEqual({ allowedDomains: ["example.com"] });
+      });
+
+      it("drops the recorded sandbox with --no-claude-sandbox, warns, and records none", async () => {
+        const { args, notices, recorded } = await claudeStart({ resume: true, claudeSandbox: false }, { record: sandboxedRecord, remember: resumedId });
+        expect(args).toContain(`--resume=${resumedId}`);
+        expect(args).not.toContain("sandbox");
+        expect(notices).toEqual({ info: [], warn: ["Turned off the Claude sandbox the previous conversation was started with (--no-claude-sandbox): approved shell commands run without it."] });
+        expect(recorded).toEqual({ sessionId: resumedId });
+      });
+
+      it("keeps a damaged recorded sandbox on with no domains, and warns", async () => {
+        const { args, notices } = await claudeStart({ resume: true }, { record: { ...sandboxedRecord, claudeSandbox: { allowedDomains: ["*.com"] } } });
+        expect(args).toContain(network(""));
+        expect(notices).toEqual({ info: [], warn: ["Kept the Claude sandbox from the previous conversation with no allowed domains: its recorded settings were damaged. To turn it off, start a new conversation (without --resume) or pass --no-claude-sandbox."] });
+      });
+
+      it("never takes the recorded sandbox without --resume, or when a paused room carries on its own conversation", async () => {
+        const plain = await claudeStart({}, { record: sandboxedRecord, remember: resumedId });
+        expect(plain.args).not.toContain("--resume");
+        expect(plain.args).not.toContain("sandbox");
+        expect(plain.notices).toEqual({ info: [], warn: [] });
+        expect(plain.recorded).toEqual({ sessionId: resumedId });
+        expect(plain.launched).toEqual({});
+
+        // A paused room saved without a sandbox: launchOptions decided, and the record is not read.
+        const paused = await claudeStart({ resume: true, resumeSessionId: pausedId }, { record: sandboxedRecord });
+        expect(paused.args).toContain(`--resume=${pausedId}`);
+        expect(paused.args).not.toContain("sandbox");
+        expect(paused.notices).toEqual({ info: [], warn: [] });
+      });
+    });
+
+    it("prints a warning after the Claude sandbox line for a wildcard over shared hosting", async () => {
+      delete process.env[claudeSteeringVariable];
+      const printed: string[] = [];
+      const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => { printed.push(`log ${String(line)}`); });
+      const error = vi.spyOn(console, "error").mockImplementation((line: unknown) => { printed.push(`error ${String(line)}`); });
+      try {
+        await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["*.github.io", "registry.npmjs.org"] });
+      } finally {
+        log.mockRestore();
+        error.mockRestore();
+      }
+      const sandboxLine = printed.findIndex((line) => line.startsWith("log ") && line.includes("Claude sandbox:"));
+      const warningLine = printed.findIndex((line) => line.startsWith("error ") && line.includes("Sandbox domain *.github.io: anyone can publish a site under github.io"));
+      expect(sandboxLine).toBeGreaterThanOrEqual(0);
+      expect(warningLine).toBe(sandboxLine + 1);
+      expect(printed.filter((line) => line.includes("Sandbox domain"))).toHaveLength(1);
     });
   });
 });

@@ -96,6 +96,20 @@ describe("--claude-sandbox", () => {
   });
 });
 
+describe("--no-claude-sandbox", () => {
+  const commands = [["room", "host"], ["host"]];
+
+  it("is offered by the hosting commands that resume, and refused with --claude-sandbox-allow-domain before signing in", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-no-claude-sandbox-"));
+    for (const command of commands) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
+      expect(stdout).toContain("--no-claude-sandbox");
+      await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "claude", "--no-claude-sandbox", "--claude-sandbox-allow-domain", "example.com", "--agent-executable", "/nonexistent/claude"], { cwd: home, env: { ...process.env, HOME: home } }))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("--no-claude-sandbox turns the sandbox off, so it can't take --claude-sandbox-allow-domain") });
+    }
+  });
+});
+
 describe("relay serve", () => {
   it("documents and validates --trust-proxy before binding a port", async () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "relay", "serve", "--help"]);
