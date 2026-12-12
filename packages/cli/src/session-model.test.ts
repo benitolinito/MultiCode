@@ -298,6 +298,13 @@ describe("session model", () => {
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
   });
 
+  it("offers each participant the commands the room-command table gives their roles", () => {
+    const names = (capabilities: RoomParticipant["capabilities"]) => availableCommands(room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] })).map((command) => command.name);
+    expect(names(["viewer"])).toEqual(["/help", "/participants", "/thinking", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter"])).toEqual(["/help", "/stop", "/participants", "/thinking", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter", "reviewer"])).toEqual(["/help", "/stop", "/undo", "/participants", "/thinking", "/usage", "/quit"]);
+  });
+
   it("follows room usage and announces prompt limit changes", () => {
     let state = hosting();
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });

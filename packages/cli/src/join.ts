@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { parseApprovalRequestId, parseInvite, productVersion, type ApprovalDecision, type RoomClientMessage } from "@multicode/protocol";
-import { createRoomView, reduceRoom, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
+import { canRun, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
@@ -14,17 +14,21 @@ export const outdatedHint = "Update with `git pull && npm run setup:cli`, or upd
 /**
  * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|decline|cancel
  * [--partial]` always needs an id (approving whatever is first is a review risk); `--partial` says the user was told part
- * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names.
+ * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names. Once the room has
+ * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
  */
 export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
+  const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
   let match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)(\s+--partial)?$/.exec(text);
-  if (match) return { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision, ...(match[3] && match[2] === "accept" ? { acknowledgeTruncated: true as const } : {}) };
-  if (text === "/stop" || text === "/interrupt") return { type: "agent.interrupt.request" };
+  if (match) return refused("approve") ?? { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision, ...(match[3] && match[2] === "accept" ? { acknowledgeTruncated: true as const } : {}) };
+  if (text === "/stop" || text === "/interrupt") return refused("stop") ?? { type: "agent.interrupt.request" };
   if ((match = /^\/undo(?:\s+(\S+))?$/.exec(text))) {
     const turnId = match[1] ?? undoableTurnId(view);
-    return turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" };
+    return refused("undo") ?? (turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" });
   }
-  if (!text.startsWith("/answer ")) return { prompt: text };
+  if (!text.startsWith("/answer ")) return refused("prompt") ?? { prompt: text };
+  const denied = refused("answer");
+  if (denied) return denied;
   try {
     const answer = structuredAnswerCommand(text);
     return answer ? { type: "input.resolve", ...answer } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" };

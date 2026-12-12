@@ -1,6 +1,7 @@
 import {
   agentModesOf,
   approvalOutcome,
+  canRun,
   describeAgentPolicy,
   reasoningHeadline,
   type AgentConfig,
@@ -9,10 +10,11 @@ import {
   type ApprovalView,
   type ParticipantUsage,
   type QueuedPrompt,
+  type RoomCommandId,
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { can, canCompact, decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { canCompact, decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -59,23 +61,23 @@ export interface SessionState {
   billing?: string;
 }
 
-/** `requires`: who may use it; the host may use everything. */
-export interface SlashCommand { name: string; args?: string; description: string; requires?: "prompter" | "reviewer" | "host" }
+/** `command`: the room command it runs, whose role (protocol's roomCommands) says who may use it; none for what stays in this terminal. */
+export interface SlashCommand { name: string; args?: string; description: string; command?: RoomCommandId }
 
 export const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
-  { name: "/stop", description: "Stop the agent's current turn" },
-  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", requires: "reviewer" },
-  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", requires: "host" },
-  { name: "/participants", description: "List who is in the room and what they can do" },
+  { name: "/stop", description: "Stop the agent's current turn", command: "stop" },
+  { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", command: "undo" },
+  { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", command: "mode" },
+  { name: "/participants", description: "List who is in the room and what they can do", command: "participants" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
-  { name: "/compact", description: "Summarize the conversation so far to free context" },
-  { name: "/usage", description: "Show the prompts, tokens, and cost each person has used" },
-  { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", requires: "host" },
-  { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", requires: "host" },
-  { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", requires: "host" },
-  { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", requires: "host" },
-  { name: "/invite", description: "Show the invite again", requires: "host" },
+  { name: "/compact", description: "Summarize the conversation so far to free context", command: "compact" },
+  { name: "/usage", description: "Show the prompts, tokens, and cost each person has used", command: "usage" },
+  { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", command: "limit" },
+  { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", command: "pr" },
+  { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", command: "grant" },
+  { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
+  { name: "/invite", description: "Show the invite again", command: "invite" },
   { name: "/quit", description: "Leave the room" },
 ];
 
@@ -107,7 +109,7 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
 /** The commands this participant can use now; /mode lists the modes the room's agent takes. */
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
-    if (command.requires && !can(room, command.requires)) return false;
+    if (command.command && !canRun(room, command.command)) return false;
     return command.name === "/mode" ? Boolean(room.agentConfig?.permissionMode) : command.name !== "/compact" || canCompact(room);
   }).map((command) => command.name === "/mode" ? { ...command, args: agentModesOf(room.agentConfig).join("|") } : command);
 }

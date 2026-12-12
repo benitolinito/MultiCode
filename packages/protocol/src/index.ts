@@ -563,6 +563,7 @@ export * from "./fit.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./reasoning.js";
+export * from "./room-commands.js";
 export * from "./server-messages.js";
 export * from "./session.js";
 export * from "./session-status.js";

@@ -13,6 +13,7 @@ import {
   helloFloorRefusal,
   isProtocolCapability,
   maxSealedPayloadBytes,
+  roleRefusal,
   roomClientMessageSchema,
   verifiedRejoinKey,
   type AgentConfig,
@@ -605,7 +606,7 @@ export class RoomHost {
     const failWith = (prefix: string) => (error: unknown) => fail(`${prefix}${error instanceof Error ? error.message : String(error)}`);
     const can = (capability: "prompter" | "reviewer") => {
       if (participant.capabilities.includes(capability)) return true;
-      fail(`You need the ${capability} role in this room to do that`);
+      fail(roleRefusal(capability));
       return false;
     };
     const allow = (key: string, limit: number) => {

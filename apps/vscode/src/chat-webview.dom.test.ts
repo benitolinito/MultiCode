@@ -784,6 +784,21 @@ describe("slash menu", () => {
     expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Mention a file", "Show logs"]);
   });
 
+  it("offers Undo turn to a reviewer but not to a prompter", async () => {
+    const undoable = { type: "agent.event", event: { type: "workspace.undoable", turnId: "t1" } } as const;
+    const reviewer = await mountRoom({ self: reviewerPerson });
+    await reviewer.room(undoable);
+    await type("/");
+    expect(menuLabels("commands")).toContain("Undo turn");
+    expect(menuLabels("commands")).not.toContain("Open pull request");
+    unmount();
+
+    const prompter = await mountRoom({ self: prompterPerson });
+    await prompter.room(undoable);
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Undo turn");
+  });
+
   it("offers /compact only where it works", async () => {
     await mountRoom({ welcome: { agentConfig: codexConfig() } });
     await type("/");

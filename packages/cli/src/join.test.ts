@@ -1,10 +1,19 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startTestHost, testRoomCode } from "../../room-client/src/test-host.js";
-import { productVersion } from "@multicode/protocol";
+import { startTestHost, testRoomCode, testWelcome } from "../../room-client/src/test-host.js";
+import { productVersion, type RoomParticipant } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
 import { joinRoom, outdatedHint, participantCommand } from "./join.js";
+
+/** What the participant types, and how they leave, without a real stdin or signals. */
+const typed = vi.hoisted(() => ({ line: undefined as ((text: string) => void) | undefined, leave: undefined as (() => Promise<void>) | undefined }));
+vi.mock("./room-common.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./room-common.js")>(),
+  promptInput: (onLine: (text: string) => void) => { typed.line = onLine; return { close: () => undefined }; },
+  installStopHandlers: (stop: () => Promise<void>) => { typed.leave = stop; return () => undefined; },
+}));
+const type = (text: string): void => { if (!typed.line) throw new Error("No prompt input yet"); typed.line(text); };
 
 const secret = randomBytes(32).toString("base64url");
 const cleanups: (() => unknown)[] = [];
@@ -56,6 +65,29 @@ describe("joinRoom", () => {
     expect(errors.join("\n")).toContain(hostOutdatedMessage);
     expect(errors.join("\n")).toContain(outdatedHint);
   });
+
+  it("sends /undo for the turn the host names, and before one says so without sending", async () => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => { errors.push(String(line)); });
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const self: RoomParticipant = { id: "self", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
+    const host = await startTestHost(secret, { ...testWelcome, participants: [self] });
+    cleanups.push(host.close);
+    typed.line = undefined;
+
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", credit: false });
+    cleanups.push(async () => { await typed.leave?.(); await joining; });
+    await vi.waitFor(() => expect(typed.line).toBeDefined());
+    type("/undo");
+    expect(errors.join("\n")).toContain("No turn to undo");
+    host.sendToLatest({ type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Bob" } });
+    // Messages arrive in order: once this shows, the participant knows the turn.
+    host.sendToLatest({ type: "room.error", message: "Undo target sent" });
+    await vi.waitFor(() => expect(errors.join("\n")).toContain("Undo target sent"));
+    type("/undo");
+    await vi.waitFor(() => expect(host.received).toContainEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } }));
+    expect(host.received.filter((message) => (message as { type: string }).type === "workspace.action")).toHaveLength(1);
+  });
 });
 
 describe("participantCommand approvals", () => {
@@ -76,6 +108,18 @@ describe("participantCommand", () => {
     const view = reduceRoom(empty, { type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Bob" } }, 1).view;
     expect(participantCommand("/undo", view)).toEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } });
     expect(participantCommand("/undo", empty)).toEqual({ error: "No turn to undo" });
+  });
+
+  it("refuses, in the host's words, what the room-command table says this person's roles don't allow", () => {
+    const as = (capabilities: RoomParticipant["capabilities"]) => reduceRoom(empty, { type: "room.welcome", roomId: "r", selfId: "p", participants: [{ id: "p", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] }, 1).view;
+    const prompter = as(["viewer", "prompter"]), reviewer = as(["viewer", "reviewer"]);
+    expect(participantCommand("/undo abc", prompter)).toEqual({ error: "You need the reviewer role in this room to do that" });
+    expect(participantCommand("/approve 7 accept", prompter)).toEqual({ error: "You need the reviewer role in this room to do that" });
+    expect(participantCommand("/answer q1 cancel", prompter)).toEqual({ error: "You need the reviewer role in this room to do that" });
+    expect(participantCommand("/undo abc", reviewer)).toEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "abc" } });
+    expect(participantCommand("Fix the tests", reviewer)).toEqual({ error: "You need the prompter role in this room to do that" });
+    expect(participantCommand("/stop", reviewer)).toEqual({ error: "You need the prompter role in this room to do that" });
+    expect(participantCommand("Fix the tests", prompter)).toEqual({ prompt: "Fix the tests" });
   });
 
   it("parses approvals, answers, stops and prompts as before", () => {
