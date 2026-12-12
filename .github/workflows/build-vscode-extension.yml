@@ -466,6 +466,8 @@ jobs:
           fi
 
       # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
+      # The VSIX's publisher is the Open VSX namespace, so OVSX_PAT must belong to
+      # a member of the "benitolinito" namespace.
       # Open VSX is skipped until its token is added as a repository secret.
       - name: Publish to Open VSX
         if: steps.release.outputs.shipped == 'false'
@@ -477,7 +479,7 @@ jobs:
 
       - name: Publish to the Visual Studio Marketplace
         if: steps.release.outputs.shipped == 'false'
-        # Authenticates with the Trusted Publishing policy on the benitolinito1
+        # Authenticates with the Trusted Publishing policy on the benitolinito
         # publisher (repository benitolinito/MultiCode, this workflow file).
         run: npx --yes @vscode/vsce@4.1.1 publish --packagePath release/*.vsix --oidc --skip-duplicate
 

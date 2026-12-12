@@ -4,7 +4,7 @@
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
   "version": "0.4.18",
   "private": true,
-  "publisher": "benitolinito1",
+  "publisher": "benitolinito",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -75,13 +75,13 @@
   },
   "badges": [
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/v/benitolinito1.multicode-vscode",
-      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode",
+      "url": "https://img.shields.io/visual-studio-marketplace/v/benitolinito.multicode-vscode",
+      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode-vscode",
       "description": "Visual Studio Marketplace version"
     },
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/i/benitolinito1.multicode-vscode",
-      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode",
+      "url": "https://img.shields.io/visual-studio-marketplace/i/benitolinito.multicode-vscode",
+      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode-vscode",
       "description": "Visual Studio Marketplace installs"
     }
   ],

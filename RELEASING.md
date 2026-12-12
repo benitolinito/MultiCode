@@ -70,6 +70,54 @@ workflow run. Both stores publish with `--skip-duplicate`, so a store that
 already has the version is a no-op, and the re-run finishes the partial
 release. Do not bump the version to retry.
 
+### Store accounts
+
+The extension ID is `benitolinito.multicode-vscode`: the `publisher` and
+`name` in `apps/vscode/package.json`. It moved from the `benitolinito1`
+publisher, which VS Code treats as a different extension, so the
+`benitolinito1.multicode-vscode` listing gets no further releases.
+
+**Names are unique across the whole Marketplace.** VS Code's publishing docs
+say an extension's `name`, and its `displayName`, must be unique for every
+extension, not just within one publisher, and that removing an extension
+reserves its name permanently, even for its own publisher. The new listing
+keeps the old listing's `name` (`multicode-vscode`) and `displayName`, so the
+Marketplace may refuse it with "The extension 'name' already exists in the
+Marketplace". Never remove the `benitolinito1` listing to free the name:
+removing does not free it. Deprecate it instead (last step below).
+
+One-time owner steps for the new ID, in this order:
+
+- **Visual Studio Marketplace.** On the `benitolinito` publisher, add a
+  Trusted Publishing policy for the repository `benitolinito/MultiCode` and
+  the workflow `build-vscode-extension.yml`. The release job publishes with
+  `vsce publish --oidc`, so no token is stored.
+- **Create the listing by hand, before merging the first release under the
+  new ID.** The docs describe Trusted Publishing only for publishing an
+  extension a publisher already owns, and this first publish is also where
+  a name conflict would show up. From the release commit, run
+  `npm run package` in `apps/vscode` and upload the VSIX on the
+  `benitolinito` publisher's page at
+  <https://marketplace.visualstudio.com/manage> (New extension, Visual Studio
+  Code). The release job's Marketplace step then finds the version and skips
+  it (the Marketplace keeps this local build of the same commit), and later
+  releases use Trusted Publishing. If the upload is refused because the name
+  or display name exists, stop: the new listing needs a different `name` and
+  `displayName`, which changes the extension ID everywhere it appears (grep
+  for `benitolinito.multicode-vscode`: the READMEs, `package.json` badges,
+  `invite.ts`, the CLI's VS Code line, `.vscode/extensions.json`, the
+  CHANGELOG and this section).
+- **Open VSX, only after the Marketplace listing exists.** Create the
+  `benitolinito` namespace (it must equal the publisher), and store a token
+  of one of its members as the `OVSX_PAT` repository secret. Until the
+  secret exists, the Open VSX step is skipped. The release job publishes to
+  Open VSX first, so adding the secret earlier could put a version on Open
+  VSX that the Marketplace then refuses.
+- **After the first release under the new ID,** ask Microsoft to mark
+  `benitolinito1.multicode-vscode` as deprecated, with
+  `benitolinito.multicode-vscode` as its replacement, so people on the old
+  listing are pointed to the new one.
+
 ## 2. Relay deploys
 
 Deploy the Cloudflare relay with:

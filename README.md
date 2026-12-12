@@ -41,10 +41,10 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 
 ## VS Code extension
 
-[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode), or install it from VS Code with:
+[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode-vscode), or install it from VS Code with:
 
 ```text
-ext install benitolinito1.multicode-vscode
+ext install benitolinito.multicode-vscode
 ```
 
 Download the latest packaged extension from
