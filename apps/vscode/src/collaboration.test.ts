@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostSession, productVersion, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
-import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
+import { createMirrorBundle, createMirrorCommit, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
 
@@ -232,6 +232,14 @@ describe("CollaborationBridge", () => {
 const execFileAsync = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args])).stdout.trim();
 
+/** A full mirror bundle of `sourceTree`, made as the CLI host's mirror publisher makes one: the mirror commit, the room's mirror ref, then the bundle. */
+async function fullMirrorBundle(repository: string, baseCommit: string, sourceTree: string) {
+  const ref = "refs/multicode/mirrors/room-1";
+  const { commit } = await createMirrorCommit({ root: repository, baseCommit, sourceTree });
+  await git(repository, "update-ref", ref, commit);
+  return { commit, ref, bundle: await createMirrorBundle({ root: repository, ref, commit }) };
+}
+
 /**
  * A real encrypted checkpoint from a temporary host repository, framed the way
  * the CLI host frames it, split into `parts` chunks so ordering can be tested.
@@ -249,19 +257,19 @@ async function hostCheckpoint(sequence = 1, parts = 3) {
   await writeFile(path.join(repository, "file.txt"), `host version ${sequence}\n`);
   const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit });
   if (!internal) throw new Error("Expected a checkpoint");
-  const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, sourceCommit: internal.commit });
-  const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, Buffer.from(portable.bundle, "base64"));
+  const { commit, ref, bundle } = await fullMirrorBundle(repository, baseCommit, internal.commit);
+  const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, bundle);
   const size = Math.ceil(encrypted.byteLength / parts);
   const chunks = Array.from({ length: parts }, (_, index) => encrypted.subarray(index * size, (index + 1) * size).toString("base64"));
   const descriptor: WorkspaceCheckpointDescriptor = {
     sequence,
     baseCommit,
-    commit: portable.commit,
-    ref: portable.ref,
+    commit,
+    ref,
     bundleBytes: encrypted.byteLength,
     bundleHash: createHash("sha256").update(encrypted).digest("hex"),
     chunkCount: parts,
-    createdAt: portable.createdAt,
+    createdAt: new Date().toISOString(),
   };
   return { descriptor, chunks };
 }
@@ -435,19 +443,19 @@ async function hostCheckpointChain(steps: Record<string, string>[]) {
     const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
     if (!internal) throw new Error("Expected a checkpoint");
     parentCommit = internal.commit;
-    const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, sourceCommit: internal.commit });
-    const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, Buffer.from(portable.bundle, "base64"));
+    const { commit, ref, bundle } = await fullMirrorBundle(repository, baseCommit, internal.commit);
+    const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, bundle);
     checkpoints.push({
       chunks: [encrypted.toString("base64")],
       descriptor: {
         sequence,
         baseCommit,
-        commit: portable.commit,
-        ref: portable.ref,
+        commit,
+        ref,
         bundleBytes: encrypted.byteLength,
         bundleHash: createHash("sha256").update(encrypted).digest("hex"),
         chunkCount: 1,
-        createdAt: portable.createdAt,
+        createdAt: new Date().toISOString(),
       },
     });
   }
@@ -489,7 +497,8 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     announce(second.descriptor);
     await waitFor(() => expect(synchronized).toHaveLength(3));
-    expect(acks()).toEqual([1, 2, 2].map((sequence, index) => ({ type: "workspace.ack", sequence, commit: (index ? second : first).descriptor.commit })));
+    // The ack goes out before the mirror is reported synchronized, but reaches the host over the socket: wait for it.
+    await waitFor(() => expect(acks()).toEqual([1, 2, 2].map((sequence, index) => ({ type: "workspace.ack", sequence, commit: (index ? second : first).descriptor.commit }))));
     expect(requests()).toHaveLength(2);
     expect(diagnostics).toContain("workspace.checkpoint_unchanged");
     expect(warnings()).toHaveLength(1);

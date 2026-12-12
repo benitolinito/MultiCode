@@ -8,7 +8,7 @@ import { withLastTurn } from "./workspace-actions.js";
 describe("printPolicyStatement", () => {
   const config: AgentConfig = {
     provider: "codex", displayName: "Codex", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true },
-    policy: agentPolicySummary("codex", undefined, "partial"),
+    policy: agentPolicySummary("codex", undefined, "partial", [], "unsandboxed", "unverified"),
   };
 
   it("prints what runs without approval and warns on stderr", () => {
@@ -18,7 +18,7 @@ describe("printPolicyStatement", () => {
     expect(logged.join("\n")).toContain("Codex runs without approval: File edits inside the workspace");
     expect(logged.join("\n")).toContain("Codex asks the room first for:");
     expect(warned).toHaveLength(1);
-    expect(warned[0]).toContain("update Codex to restore the read sandbox");
+    expect(warned[0]).toContain("MultiCode can't verify Codex's read sandbox on Windows");
   });
 
   it("prints nothing for an adapter that publishes no statement", () => {

@@ -8,6 +8,7 @@ import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
   claudeApprovalRequest,
+  claudeCodeExecutable,
   claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
@@ -899,6 +900,29 @@ describe("Claude in-loop steering (inject mode)", () => {
   });
 });
 
+describe("claudeCodeExecutable", () => {
+  const npm = "C:\\Users\\Ada\\AppData\\Roaming\\npm";
+  const node = "C:\\Program Files\\nodejs\\node.exe";
+  const environment = { Path: `${npm};C:\\Program Files\\nodejs` };
+  const files = (...names: string[]) => (candidate: string) => names.includes(candidate);
+
+  it("passes the configured executable through outside Windows", () => {
+    expect(claudeCodeExecutable("claude", { PATH: "/usr/bin" }, "linux", { exists: () => true })).toBe("claude");
+  });
+
+  it("gives the Agent SDK, which cannot run a batch file, the .exe or npm shim's script on Windows", () => {
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.exe`) })).toBe(`${npm}\\claude.exe`);
+    const script = `${npm}\\node_modules\\@anthropic-ai\\claude-code\\cli.js`;
+    const shim = "@\"%~dp0\\node.exe\" \"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`, script, node), readText: () => shim })).toBe(script);
+    const native = `${npm}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`, native), readText: () => "@\"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n" })).toBe(native);
+    // Not found, or a batch file it cannot see through: as configured, so the SDK reports it.
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: () => false })).toBe("claude");
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`), readText: () => "@call other.bat %*" })).toBe("claude");
+  });
+});
+
 describe("Claude adapter security and factory", () => {
   it("rejects traversal and symlink escapes while allowing workspace paths", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "multicode-claude-root-"));
@@ -1102,7 +1126,7 @@ describe("Claude agent policy enforcement", () => {
 
 describe("Claude Bash sandbox (--claude-sandbox)", () => {
   /** A Linux-looking host whose PATH has stand-ins for bubblewrap and socat, so the probe finds the sandbox. */
-  async function sandboxHost(options: { claudeSandbox?: boolean; platform?: NodeJS.Platform; tools?: string[] } = {}) {
+  async function sandboxHost(options: { claudeSandbox?: boolean; platform?: NodeJS.Platform; tools?: string[]; allowedDomains?: string[] } = {}) {
     const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-")));
     const cwd = path.join(base, "workspace");
     const bin = path.join(base, "bin");
@@ -1116,7 +1140,11 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
       queryFactory: fake.factory,
       onDiagnostic: (entry) => { diagnostics.push(entry); },
       environment: { PATH: bin },
-      policy: { dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux", ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }) },
+      policy: {
+        dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux",
+        ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }),
+        ...(options.allowedDomains ? { claudeSandboxAllowedDomains: options.allowedDomains } : {}),
+      },
     });
     const { threadId } = await adapter.start({ cwd });
     return { adapter, fake, diagnostics, base, cwd, dataDirectory, storage, threadId };
@@ -1134,16 +1162,53 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     const { adapter, fake, base, dataDirectory, storage, diagnostics } = await sandboxHost();
     const sandbox = fake.options().sandbox;
     expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true });
-    expect(sandbox?.network).toBeUndefined();
+    // No network: a deterministic refusal (strictAllowlist), no listening ports and no unix sockets.
+    expect(sandbox?.network).toEqual({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false });
     expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining([dataDirectory, storage, path.join(base, ".ssh"), path.join(base, ".claude", ".credentials.json")]));
     expect(new Set(sandbox?.filesystem?.denyRead).size).toBe(sandbox?.filesystem?.denyRead?.length);
     expect(adapter.sandboxStatus()).toBe("on");
     const policy = adapter.configuration().policy;
     expect(policy).toEqual(agentPolicySummary("claude", "ask", "full", [], "sandboxed"));
     expect(policy?.enforcement).toBe("full");
-    expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
+    expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox with no network that cannot read MultiCode's room secrets or the host's credentials)");
+    expect(policy?.neverAllowed).toContain("Sandboxed commands reaching the network");
     expect(policy?.alwaysAsks.join("\n")).not.toMatch(/without a sandbox/);
     expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("lets sandboxed commands reach only the host's allowed domains, and tells the room which", async () => {
+    const { adapter, fake } = await sandboxHost({ allowedDomains: ["Registry.npmjs.org", "*.example.com", "registry.npmjs.org"] });
+    expect(fake.options().sandbox?.network).toEqual({ allowedDomains: ["registry.npmjs.org", "*.example.com"], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false });
+    const policy = adapter.configuration().policy;
+    expect(policy).toEqual(agentPolicySummary("claude", "ask", "full", [], { allowedDomains: ["registry.npmjs.org", "*.example.com"] }));
+    expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials and can reach only registry.npmjs.org, *.example.com)");
+    expect(policy?.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org, *.example.com");
+    await adapter.stop();
+  });
+
+  it("refuses a sandboxed command's request for another host without asking the room", async () => {
+    const { adapter, fake } = await sandboxHost({ allowedDomains: ["example.com"] });
+    const events: AgentEvent[] = [];
+    const listening = (async () => { for await (const event of adapter.events()) events.push(event); })();
+    // What Claude Code asks when it does not honour strictAllowlist.
+    const result = await fake.options().canUseTool?.("SandboxNetworkAccess", { host: "example.org" }, { signal: new AbortController().signal, toolUseID: "net-1", requestId: "net-1", suggestions: [] });
+    expect(result).toEqual({ behavior: "deny", message: expect.stringMatching(/lets commands reach only example\.com\. To reach another host, run the command outside the sandbox/) });
+    await adapter.stop();
+    await listening;
+    expect(events.filter((event) => event.type === "approval.requested")).toEqual([]);
+  });
+
+  it("refuses an allowlist entry Claude Code would not take, before starting", () => {
+    for (const domain of ["https://example.com", "example.com:443", "example.com/path", "*", "*.com", ""]) {
+      expect(() => new ClaudeAgentAdapter({ policy: { claudeSandbox: true, claudeSandboxAllowedDomains: [domain] } })).toThrow(/Invalid sandbox domain/);
+    }
+  });
+
+  it("drops the allowlist from the statement when the sandbox is unavailable", async () => {
+    const { adapter, fake } = await sandboxHost({ platform: "freebsd", allowedDomains: ["example.com"] });
+    expect(fake.options().sandbox?.network?.allowedDomains).toEqual(["example.com"]);
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("claude", "ask", "partial", [claudeSandboxUnavailableWarning]));
     await adapter.stop();
   });
 

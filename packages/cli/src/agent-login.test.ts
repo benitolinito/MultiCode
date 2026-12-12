@@ -19,10 +19,21 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-/** A stand-in agent CLI that prints fixed output for any arguments. */
+/**
+ * A stand-in agent CLI that prints fixed output for any arguments, at the
+ * returned path. Elsewhere it is a script with a node shebang; on Windows, as
+ * npm installs an agent there, a `.cmd` shim beside it runs the script, and
+ * the extensionless path finds the shim through PATHEXT.
+ */
 async function fakeCli(name: string, output: string, exitCode = 0): Promise<string> {
   const executable = path.join(directory, name);
-  await writeFile(executable, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(output)});\nprocess.exit(${exitCode});\n`);
+  const script = `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(${exitCode});\n`;
+  if (process.platform === "win32") {
+    await writeFile(`${executable}.js`, script);
+    await writeFile(`${executable}.cmd`, `@"${process.execPath}" "${executable}.js" %*\r\n`);
+    return executable;
+  }
+  await writeFile(executable, `#!/usr/bin/env node\n${script}`);
   await chmod(executable, 0o755);
   return executable;
 }

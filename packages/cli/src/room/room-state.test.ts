@@ -91,7 +91,9 @@ describe("RoomStateStore", () => {
   it("saves a room only its owner can read and loads it for the same checkout", async () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX modes (Node reports every writable file as 0o666): there the file
+    // is protected by the ACL it inherits from the user's profile, which holds ~/.multicode.
+    expect((await stat(file)).mode & 0o777).toBe(process.platform === "win32" ? 0o666 : 0o600);
     const loaded = expectStatus(await store.load(workspace, 2_000), "ok");
     expect(loaded.room).toEqual({ ...room, writer: { version: roomStateWriterVersion } });
     expect(loaded.warnings).toEqual([]);

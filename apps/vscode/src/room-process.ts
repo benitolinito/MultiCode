@@ -16,6 +16,18 @@ export function codexModeArguments(mode: string | undefined, defaultMode: string
   return mode && mode !== defaultMode ? ["--agent-mode", mode] : [];
 }
 
+/**
+ * `multicode host` flags for multicode.claudeSandbox and
+ * multicode.claudeSandboxAllowedDomains: the allowlist only with the sandbox
+ * on, and nothing at all with it off. The CLI checks each domain and refuses
+ * a bad one with the reason, which the room's output shows.
+ */
+export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDomains: unknown): string[] {
+  if (!sandbox) return [];
+  const domains = Array.isArray(allowedDomains) ? allowedDomains.filter((domain): domain is string => typeof domain === "string" && domain.trim() !== "") : [];
+  return ["--claude-sandbox", ...domains.flatMap((domain) => ["--claude-sandbox-allow-domain", domain.trim()])];
+}
+
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
 /** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */

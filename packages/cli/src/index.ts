@@ -4,6 +4,7 @@ import { Command, InvalidArgumentError } from "commander";
 import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, parseAgentPermissionMode, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
+import { parseSandboxDomain } from "@multicode/agent-adapters";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
@@ -31,6 +32,15 @@ const agentModeArgument = (value: string): AgentPermissionMode => {
   }
 };
 
+/** Collects --claude-sandbox-allow-domain, checking each domain while the command line is parsed. */
+const sandboxDomainArgument = (value: string, previous: string[] = []): string[] => {
+  try {
+    return [...previous, parseSandboxDomain(value)];
+  } catch (error) {
+    throw new InvalidArgumentError((error as Error).message);
+  }
+};
+
 /** The agent and room options `room host` and `host` share. */
 const hostOptions = (command: Command) => command
   .option("--agent <agent>", "agent adapter: codex (the default) or claude")
@@ -39,7 +49,8 @@ const hostOptions = (command: Command) => command
   .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
+  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials and has no network")
+  .option("--claude-sandbox-allow-domain <domain>", "with --claude-sandbox: let sandboxed commands reach this domain, such as registry.npmjs.org or *.example.com (repeatable)", sandboxDomainArgument)
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")
@@ -86,7 +97,8 @@ room
   .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)
   .option("--claude-mode <mode>", "same as --agent-mode, for Claude rooms", agentModeArgument)
   .option("--claude-project-settings", "load the repository's .claude/settings.json; its allow rules and hooks bypass room approvals")
-  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials")
+  .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials and has no network")
+  .option("--claude-sandbox-allow-domain <domain>", "with --claude-sandbox: let sandboxed commands reach this domain, such as registry.npmjs.org or *.example.com (repeatable)", sandboxDomainArgument)
   .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
   .option("--resume-claude", "same as --resume (older spelling)")
   .option("--prompt <prompt>", "send an initial prompt")

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
+import { WindowsCommandLineTooLong } from "./windows-spawn.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
 /** Every event until the adapter's stream ends. */
@@ -13,6 +14,23 @@ async function drain(adapter: CodexAppServerAdapter): Promise<AgentEvent[]> {
   const seen: AgentEvent[] = [];
   for await (const event of adapter.events()) seen.push(event);
   return seen;
+}
+
+/**
+ * A stand-in Codex CLI running `source` with Node, installed as npm installs Codex: on POSIX an executable
+ * `codex` script, on Windows a `codex.cmd` shim passing `%*` on, which the adapter must find from the bare name
+ * and run through cmd.exe. Returns the bare `codex` path, as a host would configure it.
+ */
+async function writeFakeCodex(directory: string, source: string): Promise<string> {
+  const executable = path.join(directory, "codex");
+  if (process.platform === "win32") {
+    await writeFile(path.join(directory, "codex.js"), source);
+    await writeFile(`${executable}.cmd`, `@"${process.execPath}" "%~dp0codex.js" %*\r\n`);
+  } else {
+    await writeFile(executable, `#!/usr/bin/env node\n${source}`);
+    await chmod(executable, 0o755);
+  }
+  return executable;
 }
 
 describe("normalizeCodexMessage", () => {
@@ -504,9 +522,7 @@ describe("normalizeCodexMessage", () => {
   it("continues a previous thread, and starts a new one when Codex no longer has it", async () => {
     // A stand-in app-server that knows one thread.
     const directory = await mkdtemp(path.join(tmpdir(), "multicode-fake-codex-"));
-    const executable = path.join(directory, "codex");
-    await writeFile(executable, `#!/usr/bin/env node
-const lines = require("node:readline").createInterface({ input: process.stdin });
+    const executable = await writeFakeCodex(directory, `const lines = require("node:readline").createInterface({ input: process.stdin });
 const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
 lines.on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
@@ -523,7 +539,6 @@ lines.on("line", (line) => {
   reply(id, {});
 });
 `);
-    await chmod(executable, 0o755);
 
     // No models from the stand-in, so the adapter falls back to the cache in this CODEX_HOME, never the developer's.
     const environment = { ...process.env, CODEX_HOME: directory };
@@ -601,6 +616,20 @@ describe("CodexAppServerAdapter process seam", () => {
     await events.next();
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.error", message: "Codex input closed: write EPIPE" } });
     await adapter.stop();
+  });
+
+  it("reports Codex's exit and output, not the EPIPE, when Codex exits as start writes to it", async () => {
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: process.cwd() });
+    await fake.nextWrite();
+    // As on Linux, where the write's EPIPE can arrive before the exit.
+    fake.stdinError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    await fake.flush();
+    fake.stderr("error: failed to load config.toml\n");
+    fake.exit(1);
+    await expect(started).rejects.toThrow(/^Codex exited with code 1\nCodex output:\nerror: failed to load config.toml$/);
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.exited"]);
   });
 
   it("rejects a pending turn when Codex exits, tells the room without its output, and ends the stream", async () => {
@@ -811,12 +840,13 @@ describe("CodexAppServerAdapter permission profile", () => {
     }
   }
 
-  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode } = {}) {
+  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode; platform?: NodeJS.Platform } = {}) {
     const fake = options.fake ?? scriptedCodex();
     const diagnostics: AgentDiagnostic[] = [];
     const adapter = new CodexAppServerAdapter({
       spawnProcess: options.spawnProcess ?? fake.spawn,
-      policy: paths.policy,
+      // The fake answers the self-test's POSIX commands, so it runs on every OS; Windows' own rule has its test.
+      policy: { ...paths.policy, platform: options.platform ?? "linux" },
       onDiagnostic: (entry) => diagnostics.push(entry),
       ...(options.probeTimeoutMs ? { sandboxProbeTimeoutMs: options.probeTimeoutMs } : {}),
       ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}),
@@ -883,7 +913,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
     // The room is told, through the policy statement's warning.
-    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("update Codex")] });
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("an older Codex needs an update")] });
+    expect(adapter.sandboxStatus().reason).toMatch(/\(this Codex has no permission profiles: update Codex to restore the read sandbox\)$/);
     await adapter.stop();
   });
 
@@ -929,6 +960,28 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
     // The first process's exit is not the room's business.
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("starts Codex without the flags, and says why, when Windows would refuse the profile's command line", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const spawned: Array<readonly string[]> = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      spawned.push(args);
+      if (spawned.length === 1) throw new WindowsCommandLineTooLong("C:\\npm\\codex.cmd", 9_300, 8_191, true);
+      return fake.spawn(command, args, options);
+    };
+    const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    const status = adapter.sandboxStatus();
+    expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
+    expect(status.reason).toMatch(/^Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows.*\(The command line to start C:\\npm\\codex\.cmd through cmd\.exe is 9300 characters, and cmd\.exe allows 8191\..*; the profile lists \d+ paths/);
+    expect(status.reason).not.toMatch(/update Codex/i);
+    expect(adapter.configuration().policy?.warnings).toEqual([expect.stringContaining("is longer than Windows allows, so Codex runs without it")]);
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: Codex could not be started/)]);
+    await adapter.stop();
   });
 
   it("starts Codex again without the flags when initialize fails on a config error", async () => {
@@ -988,6 +1041,18 @@ describe("CodexAppServerAdapter permission profile", () => {
     });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("wrote to .git") });
     expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("keeps the profile on Windows but reports partial, since the self-test cannot run there", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths, { platform: "win32" });
+    expect(sent(fake, "command/exec")).toEqual([]);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "partial", cause: "unverified", reason: expect.stringMatching(/^MultiCode can't check Codex's sandbox on Windows/), warnings: [] });
+    // The room's statement never promises what nothing checked.
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial" });
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: MultiCode can't check Codex's sandbox on Windows/)]);
     await adapter.stop();
   });
 
@@ -1065,7 +1130,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     const events = adapter.events()[Symbol.asyncIterator]();
     await events.next();
     fake.send({ method: "item/started", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "fileChange", id: "fc_1", status: "inProgress", changes: [{ path: path.join(paths.workspace, ".vscode", "settings.json"), kind: { type: "update", move_path: null }, diff: "" }] } } });
-    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: `Edit file: ${path.join(".vscode", "settings.json")}` });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: "Edit file: .vscode/settings.json" });
     fake.send({ id: 80, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_1", startedAtMs: 0, reason: null, grantRoot: null } });
     expect((await events.next()).value).toMatchObject({
       type: "approval.requested",
@@ -1152,7 +1217,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     it("starts the thread in its mode and reports the mode, its choices and its statement", async () => {
       const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: legacy, permissionMode: "plan" });
       expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" });
-      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", []) });
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", [], "unsandboxed", "unsupported") });
       await adapter.setPermissionMode("auto-edit");
       expect(adapter.configuration()).toMatchObject({ permissionMode: "auto-edit", policy: { withoutApproval: expect.arrayContaining(["File edits inside the workspace (not protected paths)"]) } });
       await expect(adapter.setPermissionMode("bypass" as AgentPermissionMode)).rejects.toThrow("Mode must be ask, auto-edit, or plan");
@@ -1330,7 +1395,7 @@ describe("CodexAppServerAdapter permission profile", () => {
   it("reports the sandbox without starting a thread", async () => {
     const paths = await profileFixture();
     const fake = scriptedCodex();
-    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: paths.policy, onDiagnostic: () => undefined }, paths.workspace);
+    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined }, paths.workspace);
     for (let index = 0; index < 4; index += 1) {
       const message = await fake.nextWrite();
       if (message.id === undefined) { index -= 1; continue; }
@@ -1340,6 +1405,20 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
     expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
+  });
+
+  it("reports the sandbox unverified on Windows, where the self-test cannot run", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "win32" }, onDiagnostic: () => undefined }, paths.workspace);
+    for (let index = 0; index < 2; index += 1) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined) { index -= 1; continue; }
+      const reply = await defaultHandlers[message.method ?? ""]?.((message.params ?? {}) as Record<string, unknown>);
+      if (reply) fake.send({ id: message.id, ...reply });
+    }
+    await expect(checked).resolves.toMatchObject({ enforcement: "partial", cause: "unverified" });
+    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list"]);
   });
 });
 

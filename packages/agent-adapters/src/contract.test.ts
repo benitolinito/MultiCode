@@ -1,8 +1,8 @@
-import { ClaudeAgentAdapter } from "./claude.js";
+import { ClaudeAgentAdapter, claudePermissionMode } from "./claude.js";
 import { CodexAppServerAdapter } from "./codex.js";
 import { playClaude } from "./testing/claude-player.js";
 import { playCodex } from "./testing/codex-player.js";
-import { type AdapterContractHarness, type ContractCase, contractPrompts, describeAdapterContract } from "./testing/contract.js";
+import { type AdapterContractHarness, type ContractCase, contractPlan, contractPrompts, describeAdapterContract } from "./testing/contract.js";
 import {
   assistantText,
   assistantToolUse,
@@ -15,6 +15,7 @@ import {
   permissionResult,
   prompt,
   result,
+  setPermissionModeCall,
   streamEnd,
   streamText,
   supportedModels,
@@ -30,12 +31,15 @@ import {
   codexKilled,
   codexOut,
   codexTimeline,
+  collaborationModeList,
   commandApprovalAnswer,
   commandApprovalRequest,
   compactStart,
   contextCompaction,
   itemCompleted,
   itemStarted,
+  planDelta,
+  planItem,
   serverRequestResolved,
   turnCompleted,
   turnInterrupt,
@@ -47,6 +51,7 @@ import type { ClaudeTimeline, CodexTimeline } from "./testing/timeline.js";
 
 const quiet = () => undefined;
 
+// Synthetic timelines throughout, built from the vendored schemas and the SDK's types; none is a recording.
 // Codex: the adapter's own requests use ids 1 to 3 for the handshake, then 4 onwards.
 const threadId = "thr_contract";
 const turn1 = { threadId, turnId: "turn_1" };
@@ -62,12 +67,29 @@ function codexReply(turn: { threadId: string; turnId: string }, requestId: numbe
   ];
 }
 
+/**
+ * A plan-mode turn as Codex 0.157 shapes one (seen through codex.binary.test.ts): the agent message
+ * streams while a plan item, named after the turn, is written beside it; then the turn completes.
+ */
+function codexPlanTurn(turn: { threadId: string; turnId: string }, requestId: number) {
+  return [
+    ...turnStart(requestId, { ...turn, text: contractPrompts.plan }),
+    agentDelta({ ...turn, itemId: "msg_1", delta: "Here is the plan.\n" }),
+    itemStarted({ ...turn, item: planItem(turn.turnId, "") }),
+    planDelta({ ...turn, delta: `${contractPlan}\n` }),
+    itemCompleted({ ...turn, item: planItem(turn.turnId, `${contractPlan}\n`) }),
+    itemCompleted({ ...turn, item: agentMessage("msg_1", "Here is the plan.\n") }),
+    turnCompleted({ ...turn, status: "completed" }),
+  ];
+}
+
 const codexHarness: AdapterContractHarness<CodexTimeline> = {
   provider: "codex",
-  create: (timeline, context) => {
+  create: (timeline, context, options) => {
     const player = playCodex(timeline, context);
-    return { adapter: new CodexAppServerAdapter({ spawnProcess: player.spawn, onDiagnostic: quiet }), player };
+    return { adapter: new CodexAppServerAdapter({ spawnProcess: player.spawn, onDiagnostic: quiet, ...options }), player };
   },
+  planDeclined: "ends-turn",
   timelines: {
     reply: codexTimeline("reply", [
       ...codexHandshake({ threadId }),
@@ -159,6 +181,18 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
       turnCompleted({ ...turn1, status: "completed" }),
       codexKilled,
     ]),
+    plan: (decision) => codexTimeline(`plan-${decision}`, [
+      ...codexHandshake({ threadId, permissionMode: "plan" }),
+      // Asked once, the first time plan mode needs the collaboration mode.
+      ...collaborationModeList(4),
+      ...codexPlanTurn(turn1, 5),
+      // Codex is never asked about the plan: the adapter holds the room turn. Only accept starts another
+      // Codex turn, whose events carry the room turn's id; decline and cancel end the room turn at once.
+      ...(decision === "accept"
+        ? codexReply(turn2, 6, "Implement the plan.", "msg_2", ["Added ", "--verbose"])
+        : []),
+      codexKilled,
+    ]),
   },
   knownGaps: new Set<ContractCase>([
     // When Codex exits mid-turn the adapter emits agent.exited with no turn.completed, so the turn stays open
@@ -177,12 +211,45 @@ const question = {
   }],
 };
 
+const exitPlan = { plan: contractPlan };
+
+/** What a plan answer does after ExitPlanMode's permission request, as the SDK sees it. */
+function claudePlanAnswer(decision: "accept" | "decline" | "cancel") {
+  if (decision === "accept") {
+    return [
+      // The adapter leaves plan mode on the live query before it allows the tool.
+      setPermissionModeCall("default"),
+      permissionResult("perm_plan", { behavior: "allow", updatedInput: exitPlan }),
+      toolResult("toolu_plan", "User has approved your plan. You can now start coding."),
+      ...streamText("msg_2", ["Added ", "--verbose"]),
+      assistantText("msg_2", "Added --verbose"),
+      result("success", usage(), { text: "Added --verbose" }),
+    ];
+  }
+  if (decision === "decline") {
+    return [
+      permissionResult("perm_plan", { behavior: "deny", message: "Tool use declined by user" }),
+      toolResult("toolu_plan", "Tool use declined by user", { isError: true }),
+      // Claude goes on in the same turn, still planning.
+      assistantText("msg_2", "Understood; what should the plan change?"),
+      result("success", usage(), { text: "Understood; what should the plan change?" }),
+    ];
+  }
+  return [
+    permissionResult("perm_plan", { behavior: "deny", message: "Turn cancelled by user", interrupt: true }),
+    interruptCall,
+    result("error_during_execution"),
+  ];
+}
+
 const claudeHarness: AdapterContractHarness<ClaudeTimeline> = {
   provider: "claude",
-  create: (timeline, context) => {
+  create: (timeline, context, options) => {
     const player = playClaude(timeline, context);
-    return { adapter: new ClaudeAgentAdapter({ queryFactory: player.queryFactory, onDiagnostic: quiet, environment: {} }), player };
+    const mode = options?.permissionMode ? { permissionMode: claudePermissionMode(options.permissionMode) } : {};
+    return { adapter: new ClaudeAgentAdapter({ queryFactory: player.queryFactory, onDiagnostic: quiet, environment: {}, ...mode }), player };
   },
+  planDeclined: "continues-turn",
   timelines: {
     reply: claudeTimeline("reply", [
       supportedModels(),
@@ -283,6 +350,17 @@ const claudeHarness: AdapterContractHarness<ClaudeTimeline> = {
       claudeInit(),
       compactBoundary(),
       result("success", usage(0, 0), { costUsd: 0 }),
+      closeCall,
+    ]),
+    plan: (decision) => claudeTimeline(`plan-${decision}`, [
+      supportedModels(),
+      prompt(contractPrompts.plan),
+      claudeInit("{{workspace}}", "plan"),
+      ...streamText("msg_1", ["Here is ", "the plan."]),
+      assistantText("msg_1", "Here is the plan."),
+      assistantToolUse("msg_1", "toolu_plan", "ExitPlanMode", exitPlan),
+      permission("ExitPlanMode", exitPlan, "perm_plan", "toolu_plan"),
+      ...claudePlanAnswer(decision),
       closeCall,
     ]),
   },

@@ -13,6 +13,7 @@ import { codexSandboxCheck } from "./doctor.js";
 
 const previousHome = process.env.HOME;
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (previousHome === undefined) delete process.env.HOME;
   else process.env.HOME = previousHome;
 });
@@ -145,7 +146,9 @@ describe("defaultAgentMode", () => {
 describe("rememberAgentSession", () => {
   it("records the conversation under the adapter's provider", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "multicode-remember-"));
-    process.env.HOME = home;
+    // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     await rememberAgentSession(fakeAdapter("codex", false), "thr_remembered");
     expect(await readLastAgentSession("codex", process.cwd(), path.join(home, ".multicode"))).toBe("thr_remembered");
     expect(await readLastAgentSession("claude", process.cwd(), path.join(home, ".multicode"))).toBeUndefined();
@@ -164,10 +167,16 @@ describe("resolveAgentMode", () => {
   it("rejects conflicting, unknown and unsupported modes", () => {
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");
-    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode, --claude-project-settings and --claude-sandbox require --agent claude");
+    expect(() => resolveAgentMode({ agent: "codex", claudeMode: "ask" })).toThrow("--claude-mode, --claude-project-settings, --claude-sandbox and --claude-sandbox-allow-domain require --agent claude");
     expect(() => resolveAgentMode({ agent: "codex", claudeProjectSettings: true })).toThrow(/require --agent claude/);
     expect(() => resolveAgentMode({ agent: "codex", claudeSandbox: true })).toThrow(/require --agent claude/);
     expect(resolveAgentMode({ agent: "claude", claudeSandbox: true })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "codex", claudeSandboxAllowDomain: ["example.com"] })).toThrow(/require --agent claude/);
+    expect(() => resolveAgentMode({ agent: "claude", claudeSandboxAllowDomain: ["example.com"] })).toThrow("--claude-sandbox-allow-domain requires --claude-sandbox");
+    expect(() => resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["https://example.com"] })).toThrow(/Invalid sandbox domain "https:\/\/example\.com": give the host name, not a URL/);
+    expect(resolveAgentMode({ agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["example.com"] })).toBeUndefined();
+    // An empty list (commander's default for a repeatable flag) is no flag.
+    expect(resolveAgentMode({ agent: "codex", claudeSandboxAllowDomain: [] })).toBeUndefined();
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
     expect(() => resolveAgentMode({ agent: "claude", claudeMode: "sandboxed" })).toThrow("Only Codex rooms have a sandboxed mode");
   });
@@ -194,7 +203,7 @@ describe("claudeSteering", () => {
     });
 
     /** Starts Claude through a stand-in binary that records its arguments and exits; returns them. */
-    async function claudeArguments(launch: { claudeSandbox?: boolean } = {}): Promise<string> {
+    async function claudeArguments(launch: { claudeSandbox?: boolean; claudeSandboxAllowDomain?: string[] } = {}): Promise<string> {
       const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-steering-")));
       process.env.HOME = home;
       const executable = path.join(home, "claude");
@@ -224,6 +233,13 @@ describe("claudeSteering", () => {
       expect(args).toContain("\"sandbox\"");
       expect(args).toContain("\"autoAllowBashIfSandboxed\":false");
       expect(args).toMatch(/"denyRead":\[[^\]]*\.multicode/);
+      expect(args).toContain("\"network\":{\"allowedDomains\":[],\"strictAllowlist\":true");
+    });
+
+    it("passes --claude-sandbox-allow-domain to Claude Code as the sandbox's only allowed domains", async () => {
+      delete process.env[claudeSteeringVariable];
+      const args = await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["Registry.npmjs.org", "*.example.com"] });
+      expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\",\"*.example.com\"],\"strictAllowlist\":true");
     });
   });
 });
@@ -279,7 +295,7 @@ lines.on("line", (line) => {
     const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-doctor-sandbox-")));
     process.env.HOME = home;
     await expect(codexSandboxCheck(await fakeCodex(home, "listed"), "codex-cli 9.9.9", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, detail: "MultiCode profile enforced" });
-    await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: "not available (codex-cli 0.1.0); update Codex to restore the read sandbox" });
+    await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: expect.stringMatching(/^not available \(codex-cli 0\.1\.0\): Codex does not offer MultiCode's permission profile.*\(this Codex has no permission profiles: update Codex to restore the read sandbox\)$/) });
   });
 });
 

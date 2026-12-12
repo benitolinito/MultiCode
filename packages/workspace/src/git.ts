@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { sanitizeSessionId } from "@multicode/session-core";
@@ -16,11 +17,29 @@ export const sanitizeRoomId = sanitizeSessionId;
  * git work. An empty fsmonitor reads as false on git 2.36+ and as "no hook"
  * before; `=false` would make old git run a program called `false`.
  */
-export const hardenedGitArgs: readonly string[] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"];
+export const hardenedGitArgs: readonly string[] = hardenedGitArgsFor();
+
+/** `hardenedGitArgs` for a platform and home directory; exported for tests. */
+export function hardenedGitArgsFor(platform: NodeJS.Platform = process.platform, home = homedir()): string[] {
+  return ["-c", "core.fsmonitor=", "-c", `core.hooksPath=${noHooksPath(platform, home)}`];
+}
 
 /** The same overrides as environment variables, for programs such as `gh` that run git themselves (git 2.31+; older git ignores them). */
-export function hardenedGitEnv(): NodeJS.ProcessEnv {
-  return { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null" };
+export function hardenedGitEnv(platform: NodeJS.Platform = process.platform, home = homedir()): NodeJS.ProcessEnv {
+  return { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: noHooksPath(platform, home) };
+}
+
+/**
+ * A hooks directory nobody else can fill. On Unix `/dev/null` is a device, so `/dev/null/<hook>` never exists. Git for Windows has no
+ * such device path: it looks for `\dev\null\<hook>` (and `<hook>.exe`) on the current drive, where any local user may create folders
+ * in the drive root, and it runs any file it finds there. Windows points at a folder in the user's own profile instead, which MultiCode
+ * never creates. Values given with `-c` or GIT_CONFIG_VALUE_n are taken literally, so the backslashes need no escaping.
+ */
+export function noHooksPath(platform: NodeJS.Platform = process.platform, home = homedir()): string {
+  if (platform !== "win32") return "/dev/null";
+  // Only a drive or UNC path: a relative hooksPath would be read from the repository itself, and `\x` from the current drive's root.
+  // Without such a profile, keep the old value rather than either.
+  return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(home) ? path.win32.join(home, ".multicode", "no-hooks") : "/dev/null";
 }
 
 /** `git diff` arguments that never run external diff programs or textconv filters from the repository's config. */
@@ -54,16 +73,27 @@ export function registerConfigGuard(root: string, guard: GitConfigCheck): () => 
   return () => { for (const entry of roots) if (configGuards.get(entry) === guard) configGuards.delete(entry); };
 }
 
+/**
+ * The canonical path: symlinks and junctions resolved, and on Windows 8.3 short names (`RUNNER~1`) expanded, which only the native
+ * realpath does. Git reports the long form, so a root registered in the short one would otherwise never match.
+ */
 function safeRealpath(target: string): string {
-  try { return realpathSync(target); } catch { return path.resolve(target); }
+  try { return realpathSync.native(target); } catch { return path.resolve(target); }
 }
+
+const isWithin = (root: string, target: string) => {
+  // path.win32.relative compares case-insensitively, as Windows does.
+  const relative = path.relative(root, target);
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+};
 
 async function assertConfigUnchanged(cwd: string): Promise<void> {
   if (!configGuards.size) return;
-  const target = path.resolve(cwd);
-  for (const [root, guard] of configGuards) {
-    const relative = path.relative(root, target);
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+  // Both forms of the working directory: a caller may name the repository through another spelling than the one registered.
+  const targets = [...new Set([path.resolve(cwd), safeRealpath(cwd)])];
+  const guards = new Set<GitConfigCheck>();
+  for (const [root, guard] of configGuards) if (targets.some((target) => isWithin(root, target))) guards.add(guard);
+  for (const guard of guards) {
     const result = await guard.check();
     if (!result.ok) throw new GitConfigChangedError(result.changed);
   }
@@ -116,7 +146,8 @@ export async function gitWithEnv(cwd: string, args: string[], environment: NodeJ
 export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
   let root: string;
   try {
-    root = await git(cwd, ["rev-parse", "--show-toplevel"]);
+    // Git for Windows prints `C:/x/y`; the native form matches what realpath and path.resolve give elsewhere (and what users see).
+    root = path.resolve(await git(cwd, ["rev-parse", "--show-toplevel"]));
   } catch (error) {
     if (error instanceof GitConfigChangedError) throw error;
     throw new Error(`${cwd} is not inside a Git repository`);
@@ -165,7 +196,8 @@ export async function inspectManagedRoomWorktree(cwd: string): Promise<ManagedRo
       ? "agent"
       : null;
   if (!role) return null;
-  return { version: value.version as 2 | 3, role, roomId: value.roomId, repositoryRoot: value.repositoryRoot, sessionDirectory };
+  // Markers written on Windows before roots were normalized hold git's `C:/x/y` form.
+  return { version: value.version as 2 | 3, role, roomId: value.roomId, repositoryRoot: path.resolve(value.repositoryRoot), sessionDirectory };
 }
 
 export async function tree(cwd: string, commit: string): Promise<string> { return git(cwd, ["rev-parse", `${commit}^{tree}`]); }

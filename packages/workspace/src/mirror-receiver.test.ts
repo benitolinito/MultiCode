@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createMirrorBundle,
   createMirrorCommit,
-  createPortableWorkspaceCheckpoint,
   createWorkspaceCheckpoint,
   encryptWorkspaceCheckpointBundle,
   MirrorReceiver,
@@ -46,19 +45,22 @@ async function hostCheckpoint(sequence = 1, parts = 3) {
   await writeFile(path.join(repository, "file.txt"), `host version ${sequence}\n`);
   const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId, sequence, baseCommit });
   if (!internal) throw new Error("Expected a checkpoint");
-  const portable = await createPortableWorkspaceCheckpoint({ cwd: repository, roomId, sequence, baseCommit, sourceCommit: internal.commit });
-  const encrypted = encryptWorkspaceCheckpointBundle(key, sequence, Buffer.from(portable.bundle, "base64"));
+  // As the host's mirror publisher makes a full bundle: the mirror commit, the room's mirror ref, then the bundle.
+  const ref = `refs/multicode/mirrors/${roomId}`;
+  const { commit } = await createMirrorCommit({ root: repository, baseCommit, sourceTree: internal.commit });
+  await git(repository, "update-ref", ref, commit);
+  const encrypted = encryptWorkspaceCheckpointBundle(key, sequence, await createMirrorBundle({ root: repository, ref, commit }));
   const size = Math.ceil(encrypted.byteLength / parts);
   const chunks = Array.from({ length: parts }, (_, index) => encrypted.subarray(index * size, (index + 1) * size).toString("base64"));
   const descriptor: WorkspaceCheckpointDescriptor = {
     sequence,
     baseCommit,
-    commit: portable.commit,
-    ref: portable.ref,
+    commit,
+    ref,
     bundleBytes: encrypted.byteLength,
     bundleHash: createHash("sha256").update(encrypted).digest("hex"),
     chunkCount: parts,
-    createdAt: portable.createdAt,
+    createdAt: new Date().toISOString(),
   };
   return { descriptor, chunks };
 }

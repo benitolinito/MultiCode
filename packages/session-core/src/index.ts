@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { lstatSync, unlinkSync } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -38,16 +39,77 @@ export function roomSecret(): string {
 
 export class LocalIpcServer {
   private server: Server | undefined;
-  constructor(private readonly token: string, private readonly onMessage: (message: unknown) => Promise<unknown>) {}
+  /** The Unix socket file this server put at the session path, so close() removes only that file and never a successor's. */
+  private owned: { path: string; dev: number; ino: number } | undefined;
+  /** `platform` and `takeoverWaitMs` exist for tests, which drive the Windows path on any OS. */
+  constructor(
+    private readonly token: string,
+    private readonly onMessage: (message: unknown) => Promise<unknown>,
+    private readonly options: { platform?: NodeJS.Platform; takeoverWaitMs?: number } = {},
+  ) {}
+
+  /**
+   * Windows named pipes are not files, so they bind in place. A Unix socket binds under a private name in the same directory, is made
+   * 0600, then is renamed onto `socketPath`: the session path never exists with looser permissions, and a host that takes over the room
+   * (live or stale socket there) replaces the file atomically where a plain bind would fail with EADDRINUSE.
+   */
   async listen(socketPath: string): Promise<void> {
     await mkdir(path.dirname(socketPath), { recursive: true });
-    await new Promise<void>((resolve, reject) => {
-      this.server = createServer((socket) => this.accept(socket));
-      this.server.once("error", reject); this.server.listen(socketPath, resolve);
-    });
-    await chmod(socketPath, 0o600);
+    if ((this.options.platform ?? process.platform) === "win32") return this.bindWhenFree(socketPath);
+    // No longer than `daemon.sock`, so a session path that fits a socket address also fits its temporary name.
+    const temporary = path.join(path.dirname(socketPath), `.${randomBytes(5).toString("hex")}`);
+    await this.bind(temporary);
+    try {
+      await chmod(temporary, 0o600);
+      const { dev, ino } = await lstat(temporary);
+      await rename(temporary, socketPath);
+      this.owned = { path: socketPath, dev, ino };
+    } catch (error) {
+      await this.close(); // libuv unlinks the bound name, here still the temporary one.
+      throw error;
+    }
   }
-  async close(): Promise<void> { if (this.server) await new Promise<void>((resolve) => this.server?.close(() => resolve())); }
+
+  async close(): Promise<void> {
+    const server = this.server; const owned = this.owned;
+    this.server = undefined; this.owned = undefined;
+    // A successor that took over the room renamed its own socket onto the path; that file is not ours to remove. Checked before the
+    // server closes, while our bound socket still holds its inode (so a new file cannot reuse the number), and synchronously, so no
+    // other work runs between the check and the unlink.
+    try {
+      const current = owned && lstatSync(owned.path, { throwIfNoEntry: false });
+      if (owned && current?.dev === owned.dev && current.ino === owned.ino) unlinkSync(owned.path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    } finally {
+      // libuv unlinks the name it bound; after the rename that name is gone, which it ignores.
+      if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  /**
+   * A pipe name has one owner at a time and cannot be taken from a live one, but it vanishes with its owner, so nothing is ever stale.
+   * A host that takes over a room while the previous host still holds the pipe waits a little for it to stop (a host the relay tells
+   * another took over shuts down), rather than failing to start; a pipe that stays held still fails with EADDRINUSE.
+   */
+  private async bindWhenFree(address: string): Promise<void> {
+    const deadline = Date.now() + (this.options.takeoverWaitMs ?? 5_000);
+    for (;;) {
+      try {
+        return await this.bind(address);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+
+  private bind(address: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const server = this.server = createServer((socket) => this.accept(socket));
+      server.once("error", reject); server.listen(address, resolve);
+    });
+  }
   private accept(socket: Socket): void {
     socket.setEncoding("utf8"); let buffer = "";
     // A client that hangs up mid-response (or after timing out) makes the write fail; that must not crash the host.
