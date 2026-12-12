@@ -109,45 +109,60 @@ describe("MirrorReceiver", () => {
 
   it("does not remember a request it could not send", async () => {
     const { descriptor } = await hostCheckpoint(1);
-    const { mirror, sent, setCanSend } = await receiver();
+    const { mirror, sent, setCanSend, diagnostics } = await receiver();
     setCanSend(false);
     await mirror.announced(descriptor);
-    expect(() => mirror.start(descriptor)).toThrow("Received an unexpected workspace checkpoint");
+    mirror.start(descriptor);
+    expect(diagnostics.map(({ event }) => event)).toEqual(["workspace.checkpoint_ignored"]);
     setCanSend(true);
     await mirror.announced(descriptor);
     expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]);
   });
 
-  it("rejects out-of-order chunks, and requests again after a reset", async () => {
+  it("asks once more at once after out-of-order chunks, and throws when the retry fails too", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { mirror, sent, applied, deliver } = await receiver();
+    const { mirror, sent, applied, deliver, diagnostics } = await receiver();
 
     await mirror.announced(descriptor);
-    await expect(deliver(descriptor, chunks, [1, 0, 2])).rejects.toThrow("Workspace checkpoint chunks arrived out of order");
-    mirror.reset();
-    await mirror.announced(descriptor);
+    await deliver(descriptor, chunks, [1, 0, 2]);
+    expect(diagnostics.find(({ event }) => event === "workspace.checkpoint_retry")?.details).toEqual({ sequence: 1, message: "Workspace checkpoint chunks arrived out of order" });
     expect(sent).toEqual([
       { type: "workspace.checkpoint.request", sequence: 1 },
       { type: "workspace.checkpoint.request", sequence: 1 },
     ]);
+    await expect(deliver(descriptor, chunks, [1, 0, 2])).rejects.toThrow("Workspace checkpoint chunks arrived out of order");
+    expect(sent).toHaveLength(2);
+    // After the caller's reset the next announcement is requested again, and applies.
+    mirror.reset();
+    await mirror.announced(descriptor);
     await deliver(descriptor, chunks);
     expect(applied).toHaveLength(1);
   });
 
   it("rejects a chunk for another sequence, a non-canonical chunk, and a chunk past the declared size", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
+    for (const [bad, error] of [
+      [(mirror: MirrorReceiver) => mirror.chunk({ sequence: 2, index: 0, data: chunks[0] as string }), "Workspace checkpoint chunks arrived out of order"],
+      [(mirror: MirrorReceiver) => mirror.chunk({ sequence: 1, index: 0, data: `${chunks[0] as string}\n` }), "Workspace checkpoint chunk encoding is invalid"],
+    ] as const) {
+      const { mirror, sent } = await receiver();
+      await mirror.announced(descriptor);
+      mirror.start(descriptor);
+      bad(mirror);
+      expect(sent).toHaveLength(2);
+      mirror.start(descriptor);
+      expect(() => bad(mirror)).toThrow(error);
+    }
     const { mirror } = await receiver();
-    await mirror.announced(descriptor);
-
-    mirror.start(descriptor);
-    expect(() => mirror.chunk({ sequence: 2, index: 0, data: chunks[0] as string })).toThrow("Workspace checkpoint chunks arrived out of order");
-    expect(() => mirror.chunk({ sequence: 1, index: 0, data: `${chunks[0] as string}\n` })).toThrow("Workspace checkpoint chunk encoding is invalid");
-
-    mirror.start({ ...descriptor, bundleBytes: 4 });
+    const small = { ...descriptor, bundleBytes: 4 };
+    await mirror.announced(small);
+    mirror.start(small);
+    mirror.chunk({ sequence: 1, index: 0, data: chunks[0] as string });
+    mirror.start(small);
     expect(() => mirror.chunk({ sequence: 1, index: 0, data: chunks[0] as string })).toThrow("Workspace checkpoint exceeds its declared size");
   });
 
-  it("rejects a bundle whose hash, size or chunk count does not match its descriptor", async () => {
+  it("rejects a bundle whose hash, size or chunk count does not match its descriptor, after one retry", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     for (const tampered of [
       { ...descriptor, bundleHash: "0".repeat(64) },
@@ -156,8 +171,9 @@ describe("MirrorReceiver", () => {
     ]) {
       const { mirror, sent, applied, deliver } = await receiver();
       await mirror.announced(tampered);
+      await deliver(tampered, chunks);
       await expect(deliver(tampered, chunks)).rejects.toThrow("Workspace checkpoint failed integrity validation");
-      expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]);
+      expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }, { type: "workspace.checkpoint.request", sequence: 1 }]);
       expect(applied).toEqual([]);
     }
   });
@@ -167,40 +183,54 @@ describe("MirrorReceiver", () => {
     const relabelled = { ...descriptor, sequence: 2 };
     const { mirror, applied, deliver } = await receiver();
     await mirror.announced(relabelled);
+    await deliver(relabelled, chunks);
     await expect(deliver(relabelled, chunks)).rejects.toThrow();
     expect(applied).toEqual([]);
   });
 
-  it("rejects a start for a sequence it did not request", async () => {
-    const { descriptor } = await hostCheckpoint(1);
-    const { mirror } = await receiver();
-    expect(() => mirror.start(descriptor)).toThrow("Received an unexpected workspace checkpoint");
+  it("ignores a start it did not ask for, and leftovers with no transfer, as diagnostics", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const { mirror, sent, applied, diagnostics, deliver } = await receiver();
+    mirror.start(descriptor);
+    mirror.chunk({ sequence: 1, index: 0, data: chunks[0] as string });
+    await mirror.complete(1);
     await mirror.announced(descriptor);
-    expect(() => mirror.start({ ...descriptor, sequence: 2 })).toThrow("Received an unexpected workspace checkpoint");
+    mirror.start({ ...descriptor, sequence: 2 });
+    expect(diagnostics.filter(({ event }) => event === "workspace.checkpoint_ignored").map(({ details }) => details.message)).toEqual(["start", "chunk", "complete", "start"]);
+    await deliver(descriptor, chunks);
+    expect(applied).toHaveLength(1);
+    // A second start for a sequence that already ended is a leftover too.
+    mirror.start(descriptor);
+    expect(diagnostics.at(-1)).toEqual({ event: "workspace.checkpoint_ignored", details: { message: "start", sequence: 1 } });
+    expect(sent.filter((message) => message.type === "workspace.checkpoint.request")).toHaveLength(1);
   });
 
-  it("rejects a completion without a matching transfer", async () => {
+  it("retries a completion for another sequence", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { mirror } = await receiver();
-    await expect(mirror.complete(1)).rejects.toThrow("Workspace checkpoint completion is invalid");
+    const { mirror, sent } = await receiver();
     await mirror.announced(descriptor);
     mirror.start(descriptor);
     for (const [index, data] of chunks.entries()) mirror.chunk({ sequence: 1, index, data });
+    await mirror.complete(2);
+    expect(sent).toHaveLength(2);
+    // The failed completion ended the transfer: what follows is a leftover.
+    await mirror.complete(1);
+    mirror.start(descriptor);
+    for (const [index, data] of chunks.entries()) mirror.chunk({ sequence: 1, index, data });
     await expect(mirror.complete(2)).rejects.toThrow("Workspace checkpoint completion is invalid");
-    // The failed completion ended the transfer.
-    await expect(mirror.complete(1)).rejects.toThrow("Workspace checkpoint completion is invalid");
   });
 
   it("drops a transfer in progress on reset", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { mirror, sent, applied } = await receiver();
+    const { mirror, sent, applied, diagnostics } = await receiver();
     await mirror.announced(descriptor);
     mirror.start(descriptor);
     mirror.chunk({ sequence: 1, index: 0, data: chunks[0] as string });
     mirror.reset();
-    expect(() => mirror.chunk({ sequence: 1, index: 1, data: chunks[1] as string })).toThrow("Workspace checkpoint chunks arrived out of order");
-    await expect(mirror.complete(1)).rejects.toThrow("Workspace checkpoint completion is invalid");
-    expect(() => mirror.start(descriptor)).toThrow("Received an unexpected workspace checkpoint");
+    mirror.chunk({ sequence: 1, index: 1, data: chunks[1] as string });
+    await mirror.complete(1);
+    mirror.start(descriptor);
+    expect(diagnostics.filter(({ event }) => event === "workspace.checkpoint_ignored")).toHaveLength(3);
     expect(applied).toEqual([]);
     expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]);
   });
@@ -215,14 +245,95 @@ describe("MirrorReceiver", () => {
     }
   });
 
-  it("treats hostBack as a no-op", async () => {
+  it("asks again when the host is back, unless the mirror has the latest checkpoint or it is on its way", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const { mirror, sent, applied, deliver } = await receiver();
     await mirror.announced(descriptor);
     mirror.hostBack();
     expect(sent).toHaveLength(1);
+    // The host went away (the caller resets), then came back.
+    mirror.reset();
+    mirror.hostBack();
+    expect(sent).toHaveLength(2);
+    await deliver(descriptor, chunks);
+    expect(applied).toHaveLength(1);
+    mirror.reset();
+    mirror.hostBack();
+    expect(sent.filter((message) => message.type === "workspace.checkpoint.request")).toHaveLength(2);
+  });
+});
+
+describe("MirrorReceiver, windowed", () => {
+  it("asks for windowed transfers, reports progress every `ackEvery` chunks and at the last, and asks for the latest only after the transfer", async () => {
+    const first = await hostCheckpoint(1, 6);
+    const second = await hostCheckpoint(2, 1);
+    const { mirror, sent, applied } = await receiver({ features: { windowed: true } });
+    await mirror.announced(first.descriptor);
+    expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]);
+    mirror.start({ ...first.descriptor, transferId: "t1", window: 12, ackEvery: 4 });
+    for (const [index, data] of first.chunks.entries()) {
+      mirror.chunk({ sequence: 1, index, data });
+      // A newer announcement mid-transfer is remembered, not requested.
+      if (index === 2) await mirror.announced(second.descriptor);
+    }
+    expect(sent.slice(1)).toEqual([
+      { type: "workspace.checkpoint.progress", sequence: 1, transferId: "t1", received: 4 },
+      { type: "workspace.checkpoint.progress", sequence: 1, transferId: "t1", received: 6 },
+    ]);
+    await mirror.complete(1);
+    expect(applied).toHaveLength(1);
+    expect(sent.slice(3)).toEqual([
+      { type: "workspace.ack", sequence: 1, commit: first.descriptor.commit },
+      { type: "workspace.checkpoint.request", sequence: 2, windowed: true },
+    ]);
+  });
+
+  it("after a reset during the apply, asks again only for a newer checkpoint than the one applied", async () => {
+    const first = await hostCheckpoint(1, 2);
+    const second = await hostCheckpoint(2, 1);
+    let onApply: (() => void) | undefined;
+    const { mirror, sent, deliver } = await receiver({ features: { windowed: true }, onApplied: () => onApply?.() });
+    await mirror.announced(first.descriptor);
+    onApply = () => mirror.reset();
+    await deliver(first.descriptor, first.chunks);
+    expect(sent.map((message) => message.type)).toEqual(["workspace.checkpoint.request", "workspace.ack"]);
+    await mirror.announced(second.descriptor);
+    onApply = async () => { mirror.reset(); await mirror.announced({ ...second.descriptor, sequence: 3 }); };
+    await deliver(second.descriptor, second.chunks);
+    expect(sent.filter((message) => message.type === "workspace.checkpoint.request").map((message) => message.sequence)).toEqual([1, 2, 3]);
+  });
+
+  it("sends no progress for a start without a transfer ID (an older host)", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1, 4);
+    const { mirror, sent, applied, deliver } = await receiver({ features: { windowed: true } });
+    await mirror.announced(descriptor);
+    await deliver(descriptor, chunks);
+    expect(applied).toHaveLength(1);
+    expect(sent.map((message) => message.type)).toEqual(["workspace.checkpoint.request", "workspace.ack"]);
+  });
+
+  it("gives up on a transfer with no chunk for 60 s and asks for the latest checkpoint again", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1, 3);
+    let now = 0;
+    const timers: Array<{ at: number; run: () => void }> = [];
+    const setTimer = ((run: () => void, ms: number) => { timers.push({ at: now + ms, run }); return { unref: () => undefined }; }) as unknown as typeof setTimeout;
+    const advance = (ms: number) => {
+      now += ms;
+      for (let due = timers.findIndex((timer) => timer.at <= now); due >= 0; due = timers.findIndex((timer) => timer.at <= now)) timers.splice(due, 1)[0]?.run();
+    };
+    const { mirror, sent, diagnostics, deliver, applied } = await receiver({ features: { windowed: true }, now: () => now, setTimer });
+    await mirror.announced(descriptor);
+    mirror.start(descriptor);
+    advance(30_000);
+    mirror.chunk({ sequence: 1, index: 0, data: chunks[0] as string });
+    advance(59_000);
+    expect(sent).toHaveLength(1);
+    advance(1_000);
+    expect(diagnostics.at(-2)).toEqual({ event: "workspace.checkpoint_stalled", details: { sequence: 1, received: 1 } });
+    expect(sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }, { type: "workspace.checkpoint.request", sequence: 1, windowed: true }]);
+    // The host restarts the transfer; what was in flight from the old one is ignored.
+    mirror.chunk({ sequence: 1, index: 1, data: chunks[1] as string });
     await deliver(descriptor, chunks);
     expect(applied).toHaveLength(1);
   });
 });
-

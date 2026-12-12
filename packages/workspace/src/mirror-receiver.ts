@@ -15,10 +15,28 @@ export interface MirrorReceiverOptions {
   /** Called after a checkpoint is applied to the mirror and acknowledged. */
   onApplied(state: MirroredWorkspaceState): Promise<void> | void;
   onDiagnostic?(event: string, details: Record<string, unknown>): void;
-  /** Reserved for later protocol features; none of them is implemented yet, so these are ignored. */
+  /**
+   * `windowed`: ask for windowed transfers and report progress, and send no
+   * request while a transfer is in flight. Turn it on only where the client
+   * handles `start` replacing a transfer (every MirrorReceiver does). `have`
+   * and `skipUnchanged` are reserved for later protocol features and ignored.
+   */
   features?: { have?: boolean; windowed?: boolean; skipUnchanged?: boolean };
   now?: () => number;
   setTimer?: typeof setTimeout;
+}
+
+/** How long a transfer may go without a chunk before the receiver gives up on it and asks again. */
+export const mirrorWatchdogMs = 60_000;
+
+interface Transfer {
+  descriptor: WorkspaceCheckpointDescriptor;
+  chunks: Buffer[];
+  nextIndex: number;
+  receivedBytes: number;
+  lastChunkAt: number;
+  /** The host's transfer parameters, when it asked for progress reports. */
+  progress?: { transferId: string; ackEvery: number };
 }
 
 /**
@@ -26,71 +44,111 @@ export interface MirrorReceiverOptions {
  * checkpoints, reassemble and verify the chunks, decrypt the bundle, apply it
  * to the managed mirror, and acknowledge it to the host.
  *
- * Feed it the room messages in the order they arrive. `start`, `chunk` and
- * `complete` throw on a transfer that is out of order, oversized, tampered
- * with, or not requested; the caller should then call `reset()`. Every error
- * message mentions "workspace checkpoint", "workspace mirror" or "shared workspace".
+ * Feed it the room messages in the order they arrive. A transfer that is out
+ * of order or fails validation is dropped and asked for once more at once;
+ * if that fails too, `chunk`/`complete` throw, and the caller should then call
+ * `reset()`. A `start` that wasn't asked for, and chunks or a completion with
+ * no transfer (leftovers of one that was dropped), are ignored and reported
+ * as diagnostics. Every error message mentions "workspace checkpoint",
+ * "workspace mirror" or "shared workspace".
  */
 export class MirrorReceiver {
   private requestedSequence = 0;
-  private transfer: { descriptor: WorkspaceCheckpointDescriptor; chunks: Buffer[]; nextIndex: number; receivedBytes: number } | undefined;
+  /** The last transfer that ended (applied or failed) since the last reset: a later `start` for it is a leftover. */
+  private endedSequence = 0;
+  private transfer: Transfer | undefined;
+  /** A completed transfer being decrypted and applied. */
+  private applying = false;
+  /** The latest checkpoint the host announced, asked for again after a failure, a stall, or the host's return. */
+  private latest: WorkspaceCheckpointDescriptor | undefined;
+  private appliedCommit: string | undefined;
+  /** The sequence whose one immediate retry was used. */
+  private retriedSequence = 0;
 
   constructor(private readonly options: MirrorReceiverOptions) {}
 
   /** A checkpoint the host announced (in `room.welcome` or `workspace.checkpoint.available`). Requests it if it is newer than the last request. */
   announced(descriptor: WorkspaceCheckpointDescriptor): Promise<void> {
-    this.request(descriptor);
+    this.latest = descriptor;
+    // A windowed client asks for it once the transfer in flight ends, so the host keeps no queue for it.
+    if (!(this.windowed && this.inFlight)) this.request(descriptor);
     return Promise.resolve();
   }
 
-  /** `workspace.checkpoint.start`: begins the transfer of the requested checkpoint. */
+  /** `workspace.checkpoint.start`: begins (or restarts) the transfer of a requested checkpoint. */
   start(descriptor: WorkspaceCheckpointDescriptor): void {
-    if (descriptor.sequence !== this.requestedSequence) throw new Error("Received an unexpected workspace checkpoint");
-    this.transfer = { descriptor, chunks: [], nextIndex: 0, receivedBytes: 0 };
+    if (descriptor.sequence > this.requestedSequence || descriptor.sequence <= this.endedSequence) {
+      this.diagnostic("workspace.checkpoint_ignored", { message: "start", sequence: descriptor.sequence });
+      return;
+    }
+    const { transferId, ackEvery } = descriptor;
+    const progress = this.windowed && typeof transferId === "string" && transferId.length >= 1 && transferId.length <= 32 && Number.isInteger(ackEvery) && (ackEvery as number) >= 1 && (ackEvery as number) <= 32
+      ? { transferId, ackEvery: ackEvery as number }
+      : undefined;
+    const transfer: Transfer = { descriptor, chunks: [], nextIndex: 0, receivedBytes: 0, lastChunkAt: this.now(), ...(progress ? { progress } : {}) };
+    this.transfer = transfer;
+    this.watch(transfer);
   }
 
   /** `workspace.checkpoint.chunk`: the next base64 chunk of the encrypted bundle, in order. */
   chunk(chunk: { sequence: number; index: number; data: string }): void {
     const transfer = this.transfer;
-    if (!transfer || chunk.sequence !== transfer.descriptor.sequence || chunk.index !== transfer.nextIndex) throw new Error("Workspace checkpoint chunks arrived out of order");
+    if (!transfer) { this.diagnostic("workspace.checkpoint_ignored", { message: "chunk", sequence: chunk.sequence, index: chunk.index }); return; }
+    if (chunk.sequence !== transfer.descriptor.sequence || chunk.index !== transfer.nextIndex) { this.failed(new Error("Workspace checkpoint chunks arrived out of order")); return; }
     const decoded = Buffer.from(chunk.data, "base64");
-    if (decoded.toString("base64") !== chunk.data) throw new Error("Workspace checkpoint chunk encoding is invalid");
+    if (decoded.toString("base64") !== chunk.data) { this.failed(new Error("Workspace checkpoint chunk encoding is invalid")); return; }
     transfer.chunks.push(decoded);
     transfer.nextIndex += 1;
     transfer.receivedBytes += decoded.byteLength;
-    if (transfer.receivedBytes > transfer.descriptor.bundleBytes) throw new Error("Workspace checkpoint exceeds its declared size");
+    transfer.lastChunkAt = this.now();
+    if (transfer.receivedBytes > transfer.descriptor.bundleBytes) { this.failed(new Error("Workspace checkpoint exceeds its declared size")); return; }
+    const { progress } = transfer;
+    if (progress && (transfer.nextIndex % progress.ackEvery === 0 || transfer.nextIndex === transfer.descriptor.chunkCount)) {
+      this.options.send({ type: "workspace.checkpoint.progress", sequence: chunk.sequence, transferId: progress.transferId, received: transfer.nextIndex });
+    }
   }
 
   /** `workspace.checkpoint.complete`: verify, decrypt and apply the bundle, then acknowledge it. */
   async complete(sequence: number): Promise<void> {
     const transfer = this.transfer;
+    if (!transfer) { this.diagnostic("workspace.checkpoint_ignored", { message: "complete", sequence }); return; }
+    if (sequence !== transfer.descriptor.sequence) { this.failed(new Error("Workspace checkpoint completion is invalid")); return; }
     this.transfer = undefined;
-    if (!transfer || sequence !== transfer.descriptor.sequence) throw new Error("Workspace checkpoint completion is invalid");
+    this.endedSequence = sequence;
     const encrypted = Buffer.concat(transfer.chunks);
     if (
       transfer.nextIndex !== transfer.descriptor.chunkCount
       || encrypted.byteLength !== transfer.descriptor.bundleBytes
       || createHash("sha256").update(encrypted).digest("hex") !== transfer.descriptor.bundleHash
-    ) throw new Error("Workspace checkpoint failed integrity validation");
+    ) { this.failed(new Error("Workspace checkpoint failed integrity validation"), transfer); return; }
     const key = this.options.checkpointKey();
     const roomId = this.options.roomId();
     if (!key || !this.options.dataDirectory || !roomId) throw new Error("Workspace checkpoint arrived before the room was ready");
-    const bundle = decryptWorkspaceCheckpointBundle(key, sequence, encrypted);
-    const workspace = await applyPortableWorkspaceCheckpoint({
-      dataDirectory: this.options.dataDirectory,
-      roomId,
-      checkpoint: {
-        sequence,
-        baseCommit: transfer.descriptor.baseCommit,
-        commit: transfer.descriptor.commit,
-        ref: transfer.descriptor.ref,
-        bundle: bundle.toString("base64"),
-        createdAt: transfer.descriptor.createdAt,
-      },
-    });
-    this.options.send({ type: "workspace.ack", sequence, commit: transfer.descriptor.commit });
-    this.diagnostic("workspace.checkpoint_applied", { sequence, commit: transfer.descriptor.commit.slice(0, 12), bundleBytes: encrypted.byteLength, chunks: transfer.nextIndex });
-    await this.options.onApplied(workspace);
+    let bundle: Buffer;
+    try { bundle = decryptWorkspaceCheckpointBundle(key, sequence, encrypted); } catch (error) { this.failed(error instanceof Error ? error : new Error(String(error)), transfer); return; }
+    this.applying = true;
+    try {
+      const workspace = await applyPortableWorkspaceCheckpoint({
+        dataDirectory: this.options.dataDirectory,
+        roomId,
+        checkpoint: {
+          sequence,
+          baseCommit: transfer.descriptor.baseCommit,
+          commit: transfer.descriptor.commit,
+          ref: transfer.descriptor.ref,
+          bundle: bundle.toString("base64"),
+          createdAt: transfer.descriptor.createdAt,
+        },
+      });
+      this.appliedCommit = transfer.descriptor.commit;
+      this.options.send({ type: "workspace.ack", sequence, commit: transfer.descriptor.commit });
+      this.diagnostic("workspace.checkpoint_applied", { sequence, commit: transfer.descriptor.commit.slice(0, 12), bundleBytes: encrypted.byteLength, chunks: transfer.nextIndex });
+      await this.options.onApplied(workspace);
+    } finally {
+      this.applying = false;
+    }
+    // A newer one announced meanwhile (held back while windowed, or forgotten by a reset during the apply).
+    if (this.latest && this.latest.sequence > sequence) this.request(this.latest);
   }
 
   /**
@@ -100,17 +158,58 @@ export class MirrorReceiver {
    */
   reset(): void {
     this.requestedSequence = 0;
+    this.endedSequence = 0;
     this.transfer = undefined;
   }
 
-  /** The host is back. Nothing to do in this version; later versions re-request here. */
-  hostBack(): void {}
+  /** The host is back: ask again for the latest checkpoint unless the mirror has it or it is on its way. */
+  hostBack(): void {
+    if (this.latest && this.latest.commit !== this.appliedCommit && !this.inFlight) this.request(this.latest);
+  }
+
+  private get windowed(): boolean { return this.options.features?.windowed === true; }
+
+  private get inFlight(): boolean { return this.transfer !== undefined || this.applying; }
+
+  private now(): number { return (this.options.now ?? Date.now)(); }
 
   private request(checkpoint: WorkspaceCheckpointDescriptor): void {
     if (checkpoint.sequence <= this.requestedSequence) return;
-    if (!this.options.send({ type: "workspace.checkpoint.request", sequence: checkpoint.sequence })) return;
+    if (!this.options.send({ type: "workspace.checkpoint.request", sequence: checkpoint.sequence, ...(this.windowed ? { windowed: true as const } : {}) })) return;
     this.requestedSequence = checkpoint.sequence;
     this.diagnostic("workspace.checkpoint_requested", { sequence: checkpoint.sequence, commit: checkpoint.commit.slice(0, 12), bundleBytes: checkpoint.bundleBytes, chunkCount: checkpoint.chunkCount });
+  }
+
+  /**
+   * Drop the transfer that failed and ask for the latest checkpoint once
+   * more; the host restarts the transfer. A second failure of the same
+   * sequence throws `error`.
+   */
+  private failed(error: Error, transfer = this.transfer): void {
+    const sequence = transfer?.descriptor.sequence ?? 0;
+    this.transfer = undefined;
+    this.requestedSequence = 0;
+    this.endedSequence = 0;
+    if (!this.latest || this.retriedSequence === sequence) throw error;
+    this.retriedSequence = sequence;
+    this.diagnostic("workspace.checkpoint_retry", { sequence, message: error.message });
+    this.request(this.latest);
+  }
+
+  /** Give up on a transfer that brought no chunk for `mirrorWatchdogMs`, and ask again. */
+  private watch(transfer: Transfer): void {
+    const check = () => {
+      if (this.transfer !== transfer) return;
+      const idle = this.now() - transfer.lastChunkAt;
+      if (idle < mirrorWatchdogMs) { arm(mirrorWatchdogMs - idle); return; }
+      this.diagnostic("workspace.checkpoint_stalled", { sequence: transfer.descriptor.sequence, received: transfer.nextIndex });
+      this.transfer = undefined;
+      this.requestedSequence = 0;
+      this.endedSequence = 0;
+      if (this.latest) this.request(this.latest);
+    };
+    const arm = (ms: number) => { (this.options.setTimer ?? setTimeout)(check, ms).unref?.(); };
+    arm(mirrorWatchdogMs);
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {

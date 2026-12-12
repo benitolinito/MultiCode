@@ -1522,3 +1522,220 @@ describe("Codex tool items", () => {
     await adapter.stop();
   });
 });
+
+describe("Codex plan approval", () => {
+  const thread = "thr_1";
+
+  /** Every event the adapter emits, as it emits them. */
+  function collect(adapter: CodexAppServerAdapter): AgentEvent[] {
+    const seen: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) seen.push(event); })();
+    return seen;
+  }
+
+  /** Answers what the adapter asks until its turn/start, which gets `turn` (an id, or an error); returns turn/start's params. */
+  async function serveTurnStart(fake: ScriptedCodex, turn: string | { error: string }): Promise<Record<string, unknown>> {
+    for (;;) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      if (message.method === "collaborationMode/list") { fake.send({ id: message.id, result: { data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] } }); continue; }
+      if (message.method !== "turn/start") { fake.send({ id: message.id, result: {} }); continue; }
+      fake.send(typeof turn === "string" ? { id: message.id, result: { turn: { id: turn } } } : { id: message.id, error: { code: -32000, message: turn.error } });
+      return (message.params ?? {}) as Record<string, unknown>;
+    }
+  }
+
+  const planItem = (turnId: string, text: string) => ({ method: "item/completed", params: { threadId: thread, turnId, item: { type: "plan", id: `plan_${turnId}`, text } } });
+  const completed = (turnId: string, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { id: turnId, status } } });
+  const of = <T extends AgentEvent["type"]>(seen: AgentEvent[], type: T) => seen.filter((event): event is Extract<AgentEvent, { type: T }> => event.type === type);
+
+  /** A plan-mode turn (turn_1) that ends with a plan, held for the room. */
+  async function heldPlan(options: { plan?: string | null } = {}) {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, { permissionMode: "plan", onDiagnostic: () => undefined });
+    const seen = collect(adapter);
+    const sending = adapter.sendPrompt({ promptId: "p1", text: "Plan the fix" });
+    const params = await serveTurnStart(fake, "turn_1");
+    await sending;
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_1" } } });
+    if (options.plan !== null) fake.send(planItem("turn_1", options.plan ?? "1. Read the parser\n2. Fix it"));
+    fake.send(completed("turn_1"));
+    await fake.flush();
+    return { fake, adapter, seen, params };
+  }
+
+  it("holds a plan-mode turn that ends in a plan for the room's approval, shown as Claude's plan approval", async () => {
+    const { adapter, seen, params } = await heldPlan();
+    expect(params).toMatchObject({ collaborationMode: { mode: "plan" } });
+    expect(of(seen, "approval.requested")).toEqual([{
+      type: "approval.requested",
+      requestId: "codex-plan:turn_1",
+      approvalKind: "codex.plan",
+      details: { toolName: "ExitPlanMode", displayName: "Plan approval", title: "Approve this plan?", input: { plan: "1. Read the parser\n2. Fix it" }, summary: "Plan approval" },
+      request: expect.objectContaining({ kind: "plan", title: "Approve this plan?", plan: "1. Read the parser\n2. Fix it" }),
+    }]);
+    expect(of(seen, "turn.completed")).toEqual([]);
+    // The room's turn is still running.
+    await expect(adapter.sendPrompt({ promptId: "p2", text: "Next" })).rejects.toThrow("already active");
+    await adapter.stop();
+  });
+
+  it("on accept switches to ask and implements the plan in the same room turn, with one completion and its usage", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept", { actorName: "Grace" });
+    const params = await serveTurnStart(fake, "turn_2");
+    await resolving;
+    await fake.flush();
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    expect(params).toMatchObject({
+      input: [{ type: "text", text: "Implement the plan." }],
+      approvalPolicy: "untrusted",
+      sandboxPolicy: { type: "workspaceWrite" },
+      collaborationMode: { mode: "default" },
+    });
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "accept", actorName: "Grace" }]);
+
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: "turn_2", itemId: "m1", delta: "Fixing" } });
+    fake.send({ method: "thread/tokenUsage/updated", params: { threadId: thread, turnId: "turn_2", tokenUsage: { total: { totalTokens: 500 }, last: { totalTokens: 120 } } } });
+    fake.send(completed("turn_2"));
+    await vi.waitFor(() => expect(of(seen, "turn.completed")).toHaveLength(1));
+    expect(of(seen, "turn.started")).toEqual([{ type: "turn.started", threadId: thread, turnId: "turn_1" }]);
+    expect(of(seen, "agent.message.delta")).toEqual([expect.objectContaining({ turnId: "turn_1", text: "Fixing" })]);
+    expect(of(seen, "turn.usage")).toEqual([{ type: "turn.usage", threadId: thread, turnId: "turn_1", tokens: 120 }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    // The approval and the mode come before the continuation's events.
+    expect(seen.findIndex((event) => event.type === "approval.resolved")).toBeLessThan(seen.findIndex((event) => event.type === "agent.message.delta"));
+
+    // The next prompt is an ordinary turn again.
+    const next = adapter.sendPrompt({ promptId: "p2", text: "Next" });
+    await serveTurnStart(fake, "turn_3");
+    await expect(next).resolves.toEqual({ turnId: "turn_3" });
+    await adapter.stop();
+  });
+
+  it("on decline ends the room turn and stays in plan mode; on cancel ends it interrupted", async () => {
+    for (const [decision, status] of [["decline", "completed"], ["cancel", "interrupted"]] as const) {
+      const { fake, adapter, seen } = await heldPlan();
+      await adapter.resolveApproval("codex-plan:turn_1", decision);
+      await fake.flush();
+      expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision }]);
+      expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status }]);
+      expect(adapter.configuration().permissionMode).toBe("plan");
+      expect(fake.written().filter((message) => message.method === "turn/start")).toHaveLength(1);
+      await expect(adapter.resolveApproval("codex-plan:turn_1", "accept")).rejects.toThrow("no longer pending");
+      await adapter.stop();
+    }
+  });
+
+  it("ends a held turn as interrupted when stopped, without asking Codex", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    await adapter.interrupt();
+    await fake.flush();
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "cancel" }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "interrupted" }]);
+    expect(fake.written().some((message) => message.method === "turn/interrupt")).toBe(false);
+    await adapter.stop();
+  });
+
+  it("takes a steer while held as a decline, and continues the room turn with it, still planning", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const steering = adapter.steer({ promptId: "s1", text: "Also cover the lexer" });
+    const params = await serveTurnStart(fake, "turn_2");
+    await expect(steering).resolves.toEqual({ turnId: "turn_1" });
+    await fake.flush();
+    expect(params).toMatchObject({ input: [{ type: "text", text: "Also cover the lexer" }], clientUserMessageId: "s1", collaborationMode: { mode: "plan" } });
+    expect(params).not.toHaveProperty("approvalPolicy");
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "decline" }]);
+
+    // The revised plan is held again, under its own request.
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send(planItem("turn_2", "1. Lexer\n2. Parser"));
+    fake.send(completed("turn_2"));
+    await vi.waitFor(() => expect(of(seen, "approval.requested")).toHaveLength(2));
+    expect(of(seen, "approval.requested")[1]).toMatchObject({ requestId: "codex-plan:turn_2", details: { input: { plan: "1. Lexer\n2. Parser" } } });
+    expect(of(seen, "turn.started")).toHaveLength(1);
+    expect(of(seen, "turn.completed")).toEqual([]);
+    await adapter.resolveApproval("codex-plan:turn_2", "decline");
+    await fake.flush();
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+  });
+
+  it("ends the room turn as failed when Codex will not start the implementation", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    await serveTurnStart(fake, { error: "thread busy" });
+    await resolving;
+    await fake.flush();
+    expect(of(seen, "agent.error")).toEqual([{ type: "agent.error", message: "Codex could not continue the turn: thread busy" }]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "failed" }]);
+    expect(seen.findIndex((event) => event.type === "agent.error")).toBeLessThan(seen.findIndex((event) => event.type === "turn.completed"));
+    await adapter.stop();
+  });
+
+  it("completes normally without a plan item, or when the mode left plan during the turn", async () => {
+    const { adapter, seen } = await heldPlan({ plan: null });
+    expect(of(seen, "approval.requested")).toEqual([]);
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+
+    const fake = scriptedCodex();
+    const switched = await startScripted(fake, { permissionMode: "plan" });
+    const events = collect(switched);
+    const sending = switched.sendPrompt({ promptId: "p1", text: "Plan" });
+    await serveTurnStart(fake, "turn_1");
+    await sending;
+    await switched.setPermissionMode("ask");
+    fake.send(planItem("turn_1", "1. Fix"));
+    fake.send(completed("turn_1"));
+    await vi.waitFor(() => expect(of(events, "turn.completed")).toHaveLength(1));
+    expect(of(events, "approval.requested")).toEqual([]);
+    await switched.stop();
+  });
+
+  it("ends a held turn as process-exited before Codex's exit", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    fake.exit(1);
+    await vi.waitFor(() => expect(of(seen, "agent.exited")).toHaveLength(1));
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "process-exited" }]);
+    expect(seen.findIndex((event) => event.type === "turn.completed")).toBeLessThan(seen.findIndex((event) => event.type === "agent.exited"));
+    expect(of(seen, "approval.resolved")).toEqual([expect.objectContaining({ requestId: "codex-plan:turn_1", decision: "cancel", withdrawn: true })]);
+  });
+
+  it("stops the implementation once Codex starts it when the room stops while it is starting", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    // The stop lands before Codex has answered turn/start.
+    await adapter.interrupt();
+    expect(fake.written().some((message) => message.method === "turn/interrupt")).toBe(false);
+    await serveTurnStart(fake, "turn_2");
+    const interrupting = await fake.nextWrite();
+    expect(interrupting).toMatchObject({ method: "turn/interrupt", params: { threadId: thread, turnId: "turn_2" } });
+    fake.send({ id: interrupting.id ?? 0, result: {} });
+    await resolving;
+    fake.send(completed("turn_2", "interrupted"));
+    await vi.waitFor(() => expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "interrupted" }]));
+    await adapter.stop();
+  });
+
+  it("keeps a mode the host chose while the plan waited when the plan is approved", async () => {
+    const { fake, adapter } = await heldPlan();
+    await adapter.setPermissionMode("sandboxed");
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    const params = await serveTurnStart(fake, "turn_2");
+    await resolving;
+    expect(adapter.configuration().permissionMode).toBe("sandboxed");
+    expect(params).toMatchObject({ approvalPolicy: "on-request", collaborationMode: { mode: "default" } });
+    await adapter.stop();
+  });
+
+  it("keeps the held plan's approval when the host switches to plan again", async () => {
+    const { fake, adapter } = await heldPlan();
+    await adapter.setPermissionMode("plan");
+    expect(fake.written().some((message) => message.id === "codex-plan:turn_1")).toBe(false);
+    await adapter.resolveApproval("codex-plan:turn_1", "decline");
+    await adapter.stop();
+  });
+});

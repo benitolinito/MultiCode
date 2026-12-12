@@ -7,7 +7,6 @@ import {
   fitAgentEvent,
   trackDecisions,
   SessionKeyError,
-  checkpointChunkBytes,
   clientFeature,
   closeCode,
   currentHostFeatures,
@@ -36,6 +35,7 @@ import {
   type WorkspaceDiff,
 } from "@multicode/protocol";
 import { workspaceCheckpointDescriptor } from "../checkpoint-transfer.js";
+import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 
 /**
@@ -54,6 +54,23 @@ export interface RoomTransport {
    * Transports map it to a close code from `closeCode`.
    */
   kick(conn: number, reason: string, kind: KickKind): void;
+  /**
+   * The rest is optional, for pacing checkpoint transfers (see
+   * `CheckpointSender`); a transport without it is paced like a relay.
+   * `kind`: a relay forwards with no backpressure of its own, a direct
+   * listener's sockets show each reader's backlog.
+   */
+  readonly kind?: "relay" | "direct";
+  /** False while the transport can't deliver (a relay resuming). */
+  readonly connected?: boolean;
+  /** Bytes written but not yet on the network: for one connection, or for the whole uplink without `conn`. */
+  bufferedAmount?(conn?: number): number;
+  /** How long a bulk send of `bytes` should wait to keep the relay's host budget in reserve; 0 to send now. */
+  bulkDelayMs?(bytes: number): number;
+  /** Called when the transport drops and frames sent to the connections `affects` picks may be lost. */
+  onOutage?(handler: (affects: (conn: number) => boolean) => void): void;
+  /** The transport that carries `conn`, and its number there, for a transport made of several. */
+  partFor?(conn: number): { transport: RoomTransport; conn: number } | undefined;
 }
 
 export interface RoomTransportEvents {
@@ -89,7 +106,8 @@ export interface RoomHostOptions {
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
   onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
-  onCheckpointRequest: (participantId: string, sequence: number) => Promise<void> | void;
+  /** A participant asked for the latest checkpoint; answer with `publishWorkspaceCheckpoint(checkpoint, participantId)`. */
+  onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean }) => Promise<void> | void;
   /** Every message the room broadcasts, for the host's own terminal and bookkeeping. */
   onRoomEvent?: (message: RoomServerMessage) => void;
   onWarning?: (message: string) => void;
@@ -97,7 +115,7 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string> };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
 
 /**
  * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
@@ -181,8 +199,12 @@ export class RoomHost {
   private readonly droppedNotices = new Map<string, number>();
   /** Whether prompts may start; see `holdDispatch`. */
   private ready: boolean;
+  private readonly checkpointSender: CheckpointSender;
 
   constructor(private readonly options: RoomHostOptions) {
+    this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
+    // Frames in flight when the transport drops may be lost; the receivers reset and ask again.
+    options.transport.onOutage?.((affects) => this.checkpointSender.cancelAll(affects));
     this.ready = !options.restore && !options.holdDispatch;
     this.session = new HostSession(options.key);
     this.reviewer = options.reviewer;
@@ -325,29 +347,35 @@ export class RoomHost {
 
   /**
    * Without a target, announce a new checkpoint; participants that mirror the
-   * workspace then ask for it. With a target, stream the bundle to that participant.
+   * workspace then ask for it. With a target, send the bundle to that
+   * participant: see `sendWorkspaceCheckpoint`.
    */
-  publishWorkspaceCheckpoint(checkpoint: WorkspaceCheckpoint, targetParticipantId?: string): void {
-    const { descriptor, bundle } = workspaceCheckpointDescriptor(checkpoint);
-    if (!targetParticipantId) {
-      if (this.latestCheckpoint && descriptor.sequence <= this.latestCheckpoint.sequence) throw new Error("Workspace checkpoint sequence must increase");
-      this.latestCheckpoint = descriptor;
-      for (const participant of this.participants()) {
-        if (!participant.protocolCapabilities?.includes("workspace-mirror-v1")) continue;
-        participant.synced = false;
-        this.broadcast({ type: "participant.syncing", participantId: participant.id, sequence: descriptor.sequence });
-      }
-      this.broadcast({ type: "workspace.checkpoint.available", checkpoint: descriptor });
-      return;
+  publishWorkspaceCheckpoint(checkpoint: WorkspaceCheckpoint, targetParticipantId?: string, transfer?: { windowed?: boolean }): void {
+    const described = workspaceCheckpointDescriptor(checkpoint);
+    if (targetParticipantId) this.sendWorkspaceCheckpoint(targetParticipantId, described, transfer);
+    else this.announceWorkspaceCheckpoint(described.descriptor);
+  }
+
+  /** Announce a new checkpoint. Transfers in flight carry on; see `CheckpointSender`. */
+  announceWorkspaceCheckpoint(descriptor: WorkspaceCheckpointDescriptor): void {
+    if (this.latestCheckpoint && descriptor.sequence <= this.latestCheckpoint.sequence) throw new Error("Workspace checkpoint sequence must increase");
+    this.latestCheckpoint = descriptor;
+    for (const participant of this.participants()) {
+      if (!participant.protocolCapabilities?.includes("workspace-mirror-v1")) continue;
+      participant.synced = false;
+      this.broadcast({ type: "participant.syncing", participantId: participant.id, sequence: descriptor.sequence });
     }
-    const target = this.findParticipant(targetParticipantId);
+    this.broadcast({ type: "workspace.checkpoint.available", checkpoint: descriptor });
+  }
+
+  /**
+   * Stream an encrypted checkpoint to one participant, paced. `windowed`
+   * defaults to what their last request asked for.
+   */
+  sendWorkspaceCheckpoint(participantId: string, checkpoint: { descriptor: WorkspaceCheckpointDescriptor; bundle: Buffer }, transfer: { windowed?: boolean } = {}): void {
+    const target = this.findParticipant(participantId);
     if (!target) throw new Error("Checkpoint target participant is no longer connected");
-    this.sendTo(target.conn, { type: "workspace.checkpoint.start", checkpoint: descriptor });
-    for (let index = 0; index < descriptor.chunkCount; index += 1) {
-      const data = bundle.subarray(index * checkpointChunkBytes, (index + 1) * checkpointChunkBytes).toString("base64");
-      this.sendTo(target.conn, { type: "workspace.checkpoint.chunk", chunk: { sequence: descriptor.sequence, index, data } });
-    }
-    this.sendTo(target.conn, { type: "workspace.checkpoint.complete", sequence: descriptor.sequence });
+    this.checkpointSender.request({ conn: target.conn, ...checkpoint, windowed: transfer.windowed ?? target.connection.windowedCheckpoints === true });
   }
 
   setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): void {
@@ -408,6 +436,7 @@ export class RoomHost {
 
   close(): void {
     this.closed = true;
+    this.checkpointSender.cancelAll();
     for (const [conn, connection] of this.connections) {
       if (connection.stage === "challenged") clearTimeout(connection.timer);
       else this.options.transport.kick(conn, "The host ended the room", "ended"); // FROZEN: matched by deployed clients
@@ -564,6 +593,8 @@ export class RoomHost {
 
     switch (message.type) {
       case "workspace.ack": {
+        // An ack for an older checkpoint is routine: a newer one was announced while it was in flight.
+        if (this.latestCheckpoint && message.sequence < this.latestCheckpoint.sequence) return;
         if (!this.latestCheckpoint || message.sequence !== this.latestCheckpoint.sequence || message.commit !== this.latestCheckpoint.commit) {
           fail("Workspace acknowledgement does not match the latest checkpoint");
           return;
@@ -573,9 +604,18 @@ export class RoomHost {
         return;
       }
       case "workspace.checkpoint.request": {
+        // So is a request for an older one: the client asks for the newer one when its announcement arrives.
+        if (this.latestCheckpoint && message.sequence < this.latestCheckpoint.sequence) return;
         if (!this.latestCheckpoint || message.sequence !== this.latestCheckpoint.sequence) { fail("Requested workspace checkpoint is no longer available"); return; }
         if (!allow("checkpoint", 30)) return;
-        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence)).catch(failWith(""));
+        const windowed = message.windowed === true;
+        connection.windowedCheckpoints = windowed;
+        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence, { windowed })).catch(failWith(""));
+        return;
+      }
+      case "workspace.checkpoint.progress": {
+        // No rate limit and no error: the sender ignores anything but a step forward, and the transport bounds the frame rate.
+        this.checkpointSender.progress(conn, message);
         return;
       }
       case "agent.interrupt.request": {
@@ -691,6 +731,7 @@ export class RoomHost {
     if (!connection) return;
     this.connections.delete(conn);
     if (connection.stage === "challenged") { clearTimeout(connection.timer); return; }
+    this.checkpointSender.cancel(conn);
     this.broadcast({ type: "participant.left", participantId: connection.participant.id, name: connection.participant.name });
   }
 

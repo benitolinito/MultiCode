@@ -79,6 +79,8 @@ export class CollaborationBridge implements vscode.Disposable {
         send: (message) => this.send(message),
         onApplied: (workspace) => this.mirrorApplied(workspace),
         onDiagnostic: (event, details) => this.diagnostic(event, details),
+        // Windowed transfers: progress goes only to hosts whose `start` carries a transfer ID.
+        features: { windowed: true },
       })
       : undefined;
     this.disposables = [

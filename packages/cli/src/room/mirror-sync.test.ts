@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { parseInvite, roomContentKeys, sessionKey, type RoomServerMessage, type WorkspaceCheckpoint } from "@multicode/protocol";
+import { parseInvite, roomContentKeys, sessionKey, type RoomClientMessage, type RoomServerMessage, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient } from "@multicode/room-client";
 import { createPortableWorkspaceCheckpoint, createWorkspaceCheckpoint, MirrorReceiver, type MirroredWorkspaceState } from "@multicode/workspace";
@@ -32,9 +32,10 @@ async function temporaryDirectory(prefix: string): Promise<string> {
 }
 
 /** The harness: relay, host room over a real repository, and mirroring participants. */
-async function mirrorSyncHarness() {
+async function mirrorSyncHarness(options: { olderHost?: boolean } = {}) {
   const secret = randomBytes(32).toString("base64url");
-  const relay = new RelayServer({ logger: () => undefined });
+  const relayLog: string[] = [];
+  const relay = new RelayServer({ logger: (_level, event) => { relayLog.push(event); } });
   const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
   const relayUrl = `ws://127.0.0.1:${port}`;
   const transport = new RelayTransport(relayUrl);
@@ -67,14 +68,15 @@ async function mirrorSyncHarness() {
     onInput: async () => undefined,
     onCheckpointRequest: (participantId, sequence) => {
       checkpointRequests.push({ participantId, sequence });
-      if (latest) room.publishWorkspaceCheckpoint(latest, participantId);
+      // An older host's request schema strips `windowed`, so it never offers a window.
+      if (latest) room.publishWorkspaceCheckpoint(latest, participantId, options.olderHost ? { windowed: false } : undefined);
     },
     onRoomEvent: (message) => hostEvents.push(message),
   });
   cleanups.push(() => room.close());
 
   /** Write `files` into the host repository, then checkpoint and announce it, as the CLI host does after a turn. */
-  const publish = async (sequence: number, files: Record<string, string>) => {
+  const publish = async (sequence: number, files: Record<string, string | Buffer>) => {
     for (const [name, content] of Object.entries(files)) await writeFile(path.join(repository, name), content);
     const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: code, sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
     if (!internal) throw new Error("Expected a checkpoint");
@@ -86,9 +88,11 @@ async function mirrorSyncHarness() {
   };
 
   /** Join as a participant that mirrors the workspace into its own data directory. */
-  const join = async (name: string) => {
+  const join = async (name: string, joinOptions: { windowed?: boolean; onChunk?: (index: number, client: RoomClient) => Promise<void> | void } = {}) => {
     const dataDirectory = await temporaryDirectory("multicode-mirror-sync-data-");
     const messages: RoomServerMessage[] = [];
+    const sent: RoomClientMessage[] = [];
+    const statuses: string[] = [];
     const applied: MirroredWorkspaceState[] = [];
     const errors: Error[] = [];
     let roomId: string | undefined;
@@ -97,8 +101,9 @@ async function mirrorSyncHarness() {
       dataDirectory,
       roomId: () => roomId,
       checkpointKey: () => client?.contentKeys.checkpoint,
-      send: (message) => client?.send(message) ?? false,
+      send: (message) => { sent.push(message); return client?.send(message) ?? false; },
       onApplied: (state) => { applied.push(state); },
+      features: { windowed: joinOptions.windowed ?? true },
     });
     client = new RoomClient({
       invite: parseInvite(`${code}.${secret}`, relayUrl),
@@ -112,12 +117,12 @@ async function mirrorSyncHarness() {
             return;
           case "workspace.checkpoint.available": await mirror.announced(message.checkpoint); return;
           case "workspace.checkpoint.start": mirror.start(message.checkpoint); return;
-          case "workspace.checkpoint.chunk": mirror.chunk(message.chunk); return;
+          case "workspace.checkpoint.chunk": mirror.chunk(message.chunk); await joinOptions.onChunk?.(message.chunk.index, client as RoomClient); return;
           case "workspace.checkpoint.complete": await mirror.complete(message.sequence); return;
           default: return;
         }
       },
-      onStatus: (status) => { if (status === "reconnecting") mirror.reset(); },
+      onStatus: (status) => { statuses.push(status); if (status === "reconnecting") mirror.reset(); },
       onNotice: (notice) => {
         if (notice.kind === "host-away") mirror.reset();
         else if (notice.kind === "host-back") mirror.hostBack();
@@ -128,10 +133,10 @@ async function mirrorSyncHarness() {
     client.start();
     await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
     const selfId = (messages.find((message) => message.type === "room.welcome") as Extract<RoomServerMessage, { type: "room.welcome" }>).selfId;
-    return { client, mirror, messages, applied, errors, dataDirectory, selfId };
+    return { client, mirror, messages, sent, statuses, applied, errors, dataDirectory, selfId };
   };
 
-  return { relay, code, room, repository, publish, join, checkpointRequests, hostEvents };
+  return { relay, relayLog, code, room, repository, publish, join, checkpointRequests, hostEvents };
 }
 
 describe("workspace mirror sync over the relay", () => {
@@ -166,5 +171,78 @@ describe("workspace mirror sync over the relay", () => {
     expect(grace.applied[1]?.root).toBe(grace.applied[0]?.root);
     expect(await readFile(path.join(grace.applied[1]?.root as string, "file.txt"), "utf8")).toBe("two\n");
     await vi.waitFor(() => expect(hostEvents).toContainEqual({ type: "participant.synced", participantId: grace.selfId, sequence: 2, commit: second.commit }));
+  });
+});
+
+describe("paced checkpoint transfer over the relay", () => {
+  const types = (sent: RoomClientMessage[]) => sent.map((message) => message.type);
+  /** The TCP socket under a RoomClient, to stop reading from the relay as a stalled reader would. */
+  const tcp = (client: RoomClient) => (client as unknown as { socket: { _socket: { pause(): void; resume(): void } } }).socket._socket;
+
+  it("delivers 8 MiB to a reader that stalls for 5 s mid-transfer, with no close", { timeout: 60_000 }, async () => {
+    const { publish, join, relayLog } = await mirrorSyncHarness();
+    const checkpoint = await publish(1, { "big.bin": randomBytes(8 * 1024 * 1024) });
+    let paused = false;
+    const grace = await join("Grace", {
+      onChunk: async (index, client) => {
+        if (paused || index !== 16) return;
+        paused = true;
+        tcp(client).pause();
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        tcp(client).resume();
+      },
+    });
+    await vi.waitFor(() => expect(grace.applied).toHaveLength(1), { timeout: 40_000 });
+    expect(paused).toBe(true);
+    expect(grace.applied[0]?.commit).toBe(checkpoint.commit);
+    expect(grace.statuses).not.toContain("reconnecting");
+    expect(grace.errors).toEqual([]);
+    expect(types(grace.sent).filter((type) => type === "workspace.checkpoint.progress").length).toBeGreaterThanOrEqual(16);
+    expect(relayLog).not.toContain("host.rate_limited");
+  });
+
+  it("serves three readers that ask at once (as after a host restart) without tripping the relay's host bucket", { timeout: 60_000 }, async () => {
+    const { publish, join, relayLog } = await mirrorSyncHarness();
+    await publish(1, { "big.bin": randomBytes(8 * 1024 * 1024) });
+    const readers = await Promise.all(["Grace", "Alan", "Barbara"].map((name) => join(name)));
+    await vi.waitFor(() => { for (const reader of readers) expect(reader.applied).toHaveLength(1); }, { timeout: 40_000 });
+    for (const reader of readers) {
+      expect(reader.statuses).not.toContain("reconnecting");
+      expect(reader.errors).toEqual([]);
+    }
+    expect(relayLog).not.toContain("host.rate_limited");
+  });
+
+  it("paces an older reader (no window), and one told of N mid-transfer of N-1 ends synced at N", { timeout: 60_000 }, async () => {
+    const harness = await mirrorSyncHarness();
+    const first = await harness.publish(1, { "big.bin": randomBytes(2 * 1024 * 1024) });
+    let second: Promise<WorkspaceCheckpoint> | undefined;
+    const startedAt = Date.now();
+    const grace = await harness.join("Grace", {
+      windowed: false,
+      onChunk: (index) => { if (index === 2 && !second) second = harness.publish(2, { "file.txt": "two\n" }); },
+    });
+    await vi.waitFor(() => expect(grace.applied).toHaveLength(2), { timeout: 40_000 });
+    const latest = await second;
+    // 2 MiB of chunks (2.7 MiB of base64) at 2 MiB/s, past a 512 KiB burst.
+    expect(Date.now() - startedAt).toBeGreaterThan(900);
+    expect(grace.applied.map(({ sequence, commit }) => ({ sequence, commit }))).toEqual([{ sequence: 1, commit: first.commit }, { sequence: 2, commit: latest?.commit }]);
+    expect(types(grace.sent)).not.toContain("workspace.checkpoint.progress");
+    expect(grace.sent.filter((message) => message.type === "workspace.checkpoint.request")).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }, { type: "workspace.checkpoint.request", sequence: 2 }]);
+    expect(grace.errors).toEqual([]);
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+    await vi.waitFor(() => expect(harness.hostEvents).toContainEqual({ type: "participant.synced", participantId: grace.selfId, sequence: 2, commit: latest?.commit }));
+  });
+
+  it("syncs a windowed reader through a host whose request schema strips `windowed`, sending no progress", { timeout: 30_000 }, async () => {
+    const { publish, join } = await mirrorSyncHarness({ olderHost: true });
+    const checkpoint = await publish(1, { "big.bin": randomBytes(1024 * 1024) });
+    const grace = await join("Grace");
+    await vi.waitFor(() => expect(grace.applied).toHaveLength(1), { timeout: 20_000 });
+    expect(grace.applied[0]?.commit).toBe(checkpoint.commit);
+    expect(grace.sent.filter((message) => message.type === "workspace.checkpoint.request")).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]);
+    expect(types(grace.sent)).not.toContain("workspace.checkpoint.progress");
+    const start = grace.messages.find((message) => message.type === "workspace.checkpoint.start");
+    expect(start?.type === "workspace.checkpoint.start" ? start.checkpoint.transferId : "no start").toBeUndefined();
   });
 });

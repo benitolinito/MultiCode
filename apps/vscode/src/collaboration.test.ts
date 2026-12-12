@@ -184,7 +184,7 @@ describe("CollaborationBridge", () => {
     expect(host.paths).toHaveLength(2);
     expect(helloCapabilities(1)).toContain("workspace-mirror-v1");
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(2) });
-    await waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2 }));
+    await waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true }));
   });
 
   it("stops with a clear error when the invite's secret is wrong", async () => {
@@ -296,7 +296,7 @@ describe("CollaborationBridge workspace checkpoints", () => {
     const { synchronized, diagnostics, requests, acks, announce, transfer, toasts, host } = await mirroringBridge();
 
     announce(descriptor);
-    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
     // An announcement of a sequence already requested is not requested again.
     announce(descriptor);
     transfer(descriptor, chunks);
@@ -316,17 +316,21 @@ describe("CollaborationBridge workspace checkpoints", () => {
     // A second welcome (the same connection re-admitted) carries the latest checkpoint.
     host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
-    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1 }]));
+    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
     transfer(descriptor, chunks);
     await waitFor(() => expect(acks()).toHaveLength(1));
   });
 
-  it("resets and shows an error when chunks arrive out of order, then syncs on the next announcement", async () => {
+  it("asks again at once when chunks arrive out of order, and shows an error only when the retry fails too", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
+    const { requests, acks, announce, transfer, toasts, synchronized, diagnostics } = await mirroringBridge();
 
     announce(descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(descriptor, chunks, [1, 0, 2]);
+    await waitFor(() => expect(requests()).toHaveLength(2));
+    expect(diagnostics).toContain("workspace.checkpoint_retry");
+    expect(toasts()).toEqual([]);
     transfer(descriptor, chunks, [1, 0, 2]);
     await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
     expect(acks()).toEqual([]);
@@ -334,12 +338,12 @@ describe("CollaborationBridge workspace checkpoints", () => {
 
     // The reset forgot the request, so the same sequence is requested again and now applies.
     announce(descriptor);
-    await waitFor(() => expect(requests()).toHaveLength(2));
+    await waitFor(() => expect(requests()).toHaveLength(3));
     transfer(descriptor, chunks);
     await waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
   });
 
-  it("rejects a checkpoint whose hash does not match its descriptor", async () => {
+  it("rejects a checkpoint whose hash does not match its descriptor, after one retry", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const tampered = { ...descriptor, bundleHash: "0".repeat(64) };
     const { requests, acks, announce, transfer, toasts, synchronized } = await mirroringBridge();
@@ -347,29 +351,31 @@ describe("CollaborationBridge workspace checkpoints", () => {
     announce(tampered);
     await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(tampered, chunks);
+    await waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(tampered, chunks);
     await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint failed integrity validation"));
     expect(acks()).toEqual([]);
     expect(synchronized).toEqual([]);
   });
 
-  it("rejects a start for a sequence it did not request", async () => {
+  it("ignores a transfer it did not ask for, without an error", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { requests, acks, announce, transfer, toasts } = await mirroringBridge();
+    const { requests, acks, announce, transfer, toasts, diagnostics } = await mirroringBridge();
 
     transfer(descriptor, chunks);
-    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
-    showErrorMessage.mockClear();
+    await waitFor(() => expect(diagnostics.filter((event) => event === "workspace.checkpoint_ignored")).toHaveLength(5));
 
     announce(descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
     transfer({ ...descriptor, sequence: 2 }, chunks);
-    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Received an unexpected workspace checkpoint"));
+    await waitFor(() => expect(diagnostics.filter((event) => event === "workspace.checkpoint_ignored")).toHaveLength(10));
     expect(acks()).toEqual([]);
+    expect(toasts()).toEqual([]);
   });
 
-  it("drops a transfer in progress when the relay says the host is away", async () => {
+  it("drops a transfer in progress when the relay says the host is away, and ignores what was left of it", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
-    const { host, messages, requests, acks, announce, toasts } = await mirroringBridge();
+    const { host, messages, requests, acks, announce, toasts, diagnostics } = await mirroringBridge();
 
     announce(descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
@@ -378,11 +384,24 @@ describe("CollaborationBridge workspace checkpoints", () => {
     host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
     await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     host.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 1, data: chunks[1] as string } });
-    await waitFor(() => expect(toasts()).toContain("MultiCode could not synchronize the shared workspace: Workspace checkpoint chunks arrived out of order"));
+    await waitFor(() => expect(diagnostics).toContain("workspace.checkpoint_ignored"));
+    expect(toasts()).toEqual([]);
     expect(acks()).toEqual([]);
 
     // The request was forgotten too, so the host's next announcement is requested again.
     announce(descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(2));
+  });
+
+  it("asks for the latest checkpoint again when the host is back", async () => {
+    const { descriptor } = await hostCheckpoint(1);
+    const { host, messages, requests, announce } = await mirroringBridge();
+
+    announce(descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
+    await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "back" }));
     await waitFor(() => expect(requests()).toHaveLength(2));
   });
 });

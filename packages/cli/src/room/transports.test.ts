@@ -4,7 +4,7 @@ import { RoomClient } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import type { RoomTransportEvents } from "./room-host.js";
-import { CompositeTransport, DirectTransport, RelayTransport } from "./transports.js";
+import { CompositeTransport, DirectTransport, HostBudget, RelayTransport } from "./transports.js";
 
 const code = "K7MNP-4XQ2R";
 let transport: DirectTransport | undefined;
@@ -203,5 +203,76 @@ describe("CompositeTransport", () => {
     parts?.data(4, new Uint8Array([1]));
     parts?.close(4);
     expect(data).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkpoint pacing hooks", () => {
+  it("HostBudget charges every frame, never refuses one, and lets bulk sends through only above the reserve", () => {
+    let now = 0;
+    const budget = new HostBudget({ capacity: 100, refillPerSecond: 10, reserve: 20, now: () => now });
+    expect(budget.delayMs(80)).toBe(0);
+    expect(budget.delayMs(81)).toBe(100);
+    budget.charge(150);
+    // 50 below zero: 80 + 20 short for a 10-byte send, at 10 a second.
+    expect(budget.delayMs(10)).toBe(8_000);
+    now = 8_000;
+    expect(budget.delayMs(10)).toBe(0);
+    // It refills to capacity and no further.
+    now = 1_000_000;
+    expect(budget.delayMs(80)).toBe(0);
+    expect(budget.delayMs(81)).toBeGreaterThan(0);
+  });
+
+  it("RelayTransport charges its frames to the host budget, reports held frames as buffered, and reports an outage", async () => {
+    const relayServer = await scriptedRelay();
+    const relay = new RelayTransport(relayServer.url, () => undefined, 10_000);
+    cleanups.push(() => relay.close());
+    await relay.open();
+    expect(relay.kind).toBe("relay");
+    const outages: Array<(conn: number) => boolean> = [];
+    relay.onOutage((affects) => outages.push(affects));
+    // 64 MiB less the 8 MiB reserve.
+    expect(relay.bulkDelayMs(56 * 1024 * 1024)).toBe(0);
+    relay.broadcast(new Uint8Array(1024 * 1024));
+    expect(relay.bulkDelayMs(56 * 1024 * 1024)).toBeGreaterThan(0);
+
+    relayServer.drop([]);
+    await vi.waitFor(() => expect(outages).toHaveLength(1));
+    expect(outages[0]?.(7)).toBe(true);
+  });
+
+  it("DirectTransport reports each socket's backlog and none for the uplink", async () => {
+    const { socket } = await directRoom();
+    expect(transport?.kind).toBe("direct");
+    expect(transport?.connected).toBe(true);
+    expect(transport?.bufferedAmount()).toBe(0);
+    expect(transport?.bufferedAmount(1)).toBe(0);
+    expect(transport?.bufferedAmount(99)).toBe(0);
+    socket.close();
+  });
+
+  it("CompositeTransport maps a connection to its part and limits a part's outage to its connections", () => {
+    const handlers: Array<(affects: (conn: number) => boolean) => void> = [];
+    const events: RoomTransportEvents[] = [];
+    const part = (withOutage: boolean) => ({
+      attach: (attached: RoomTransportEvents) => { events.push(attached); },
+      send: () => undefined, broadcast: () => undefined, kick: () => undefined,
+      ...(withOutage ? { onOutage: (handler: (affects: (conn: number) => boolean) => void) => { handlers.push(handler); } } : {}),
+    });
+    const relay = part(true), loopback = part(false);
+    const composite = new CompositeTransport([{ origin: "relay", transport: relay }, { origin: "loopback", transport: loopback }]);
+    const opened: number[] = [];
+    composite.attach({ open: (conn) => { opened.push(conn); }, data: () => undefined, close: () => undefined });
+    events[0]?.open(5);
+    events[1]?.open(5);
+    const [viaRelay, viaLoopback] = opened as [number, number];
+    expect(composite.partFor(viaRelay)).toEqual({ transport: relay, conn: 5 });
+    expect(composite.partFor(viaLoopback)).toEqual({ transport: loopback, conn: 5 });
+    expect(composite.partFor(99)).toBeUndefined();
+    const affected: Array<(conn: number) => boolean> = [];
+    composite.onOutage((affects) => affected.push(affects));
+    expect(handlers).toHaveLength(1);
+    handlers[0]?.(() => true);
+    expect([affected[0]?.(viaRelay), affected[0]?.(viaLoopback)]).toEqual([true, false]);
   });
 });

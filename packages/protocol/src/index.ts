@@ -6,6 +6,7 @@ import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
+import { maxCheckpointChunks } from "./server-messages.js";
 
 export * from "./agent-config.js";
 export * from "./policy.js";
@@ -316,6 +317,18 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("workspace.checkpoint.request"),
     sequence: z.number().int().positive(),
+    /** The client acknowledges chunks with `workspace.checkpoint.progress`. Optional and additive: older hosts strip it. */
+    windowed: z.literal(true).optional().catch(undefined),
+  }),
+  /**
+   * How many chunks of transfer `transferId` arrived. Sent only for a `start`
+   * that carried a `transferId`, which only hosts that understand it send.
+   */
+  z.object({
+    type: z.literal("workspace.checkpoint.progress"),
+    sequence: z.number().int().positive(),
+    transferId: z.string().min(1).max(32),
+    received: z.number().int().nonnegative().max(maxCheckpointChunks),
   }),
   z.object({
     type: z.literal("approval.resolve"),
@@ -414,6 +427,12 @@ export interface WorkspaceCheckpoint {
   createdAt: string;
 }
 
+/**
+ * A checkpoint as announced and as started. Clients take the transfer
+ * parameters (`transferId`, `window`, `ackEvery`) only from
+ * `workspace.checkpoint.start`, which carries them only in answer to a
+ * `windowed` request; an announcement never does.
+ */
 export interface WorkspaceCheckpointDescriptor {
   sequence: number;
   baseCommit: string;
@@ -423,7 +442,18 @@ export interface WorkspaceCheckpointDescriptor {
   bundleHash: string;
   chunkCount: number;
   createdAt: string;
+  /** This transfer, for `workspace.checkpoint.progress` (1..32 characters). */
+  transferId?: string;
+  /** At most this many chunks are sent beyond the last `received` the client reported (1..64). */
+  window?: number;
+  /** Report progress after every this many chunks, and at the last one (1..32). */
+  ackEvery?: number;
 }
+
+/** The window a host offers a windowed checkpoint transfer: 12 sealed chunks stay under the relays' 2.5 MiB slow-reader budget. */
+export const checkpointWindowChunks = 12;
+/** How often a windowed client reports progress, in chunks. */
+export const checkpointAckEvery = 4;
 
 export interface WorkspaceCheckpointChunk {
   sequence: number;

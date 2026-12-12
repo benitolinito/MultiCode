@@ -1,5 +1,6 @@
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointChunkBytes, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointAckEvery, checkpointChunkBytes, checkpointWindowChunks, maxCheckpointChunks, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -71,6 +72,29 @@ describe("room protocol", () => {
     }).chunkCount).toBe(1);
     expect(workspaceCheckpointChunkSchema.safeParse({ sequence: 1, index: 0, data: "a".repeat(checkpointChunkBytes * 2) }).success).toBe(false);
     expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 1 }).type).toBe("workspace.checkpoint.request");
+  });
+
+  it("parses windowed requests and progress, tolerating a malformed `windowed`", () => {
+    expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 2, windowed: true })).toEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true });
+    // Anything but `true` reads as a legacy request rather than an invalid message.
+    for (const windowed of [false, "yes", 1]) {
+      expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 2, windowed })).toEqual({ type: "workspace.checkpoint.request", sequence: 2 });
+    }
+    const progress = { type: "workspace.checkpoint.progress", sequence: 2, transferId: "abc", received: 4 };
+    expect(roomClientMessageSchema.parse(progress)).toEqual(progress);
+    for (const bad of [{ transferId: "" }, { transferId: "x".repeat(33) }, { received: -1 }, { received: maxCheckpointChunks + 1 }, { sequence: 0 }]) {
+      expect(roomClientMessageSchema.safeParse({ ...progress, ...bad }).success).toBe(false);
+    }
+    expect(checkpointWindowChunks).toBeLessThanOrEqual(64);
+    expect(checkpointAckEvery).toBeLessThanOrEqual(Math.min(32, checkpointWindowChunks));
+  });
+
+  it("keeps the windowed fields additive: an older host's request schema strips them", () => {
+    const olderRequest = z.object({ type: z.literal("workspace.checkpoint.request"), sequence: z.number().int().positive() });
+    expect(olderRequest.parse({ type: "workspace.checkpoint.request", sequence: 3, windowed: true, have: "abc" })).toEqual({ type: "workspace.checkpoint.request", sequence: 3 });
+    // The descriptor schema a client checks `start` with accepts the transfer parameters.
+    const descriptor = { sequence: 1, baseCommit: "base", commit: "c", ref: "refs/x", bundleBytes: 1, bundleHash: "a".repeat(64), chunkCount: 1, createdAt: new Date().toISOString() };
+    expect(workspaceCheckpointDescriptorSchema.safeParse({ ...descriptor, transferId: "t", window: 12, ackEvery: 4 }).success).toBe(true);
   });
 });
 

@@ -831,6 +831,36 @@ interface CollaborationModeListParams { cursor?: string | null }
 /** What the room is told when plan mode turns a change away. */
 const planDeclinedNotice = "Plan mode is read-only; Codex was not allowed to change files or run commands";
 
+/** The pending-approval kind of a plan the room approves before Codex implements it; Codex itself is never asked. */
+const codexPlanKind = "codex.plan";
+
+/** What Codex is told once the room approves its plan. */
+const implementPlanText = "Implement the plan.";
+
+type TurnCompleted = Extract<AgentEvent, { type: "turn.completed" }>;
+
+/** A room turn held open for a plan approval: the request, and the turn.completed the room turn ends with. */
+interface HeldTurn { requestId: string; completion: TurnCompleted }
+
+/** A held turn's continuation until Codex answers its turn/start: `interrupt` once a stop came meanwhile, `released` once the room turn ended. */
+interface Continuation { held: HeldTurn; interrupt?: boolean; released?: boolean }
+
+/**
+ * The approval for a plan Codex finished in plan mode. The same details as
+ * Claude's ExitPlanMode, which every client already shows as a plan approval.
+ */
+function codexPlanApproval(requestId: string, plan: string): Extract<AgentEvent, { type: "approval.requested" }> {
+  return {
+    type: "approval.requested",
+    requestId,
+    approvalKind: codexPlanKind,
+    details: { toolName: "ExitPlanMode", displayName: "Plan approval", title: "Approve this plan?", input: { plan }, summary: "Plan approval" },
+    request: { kind: "plan", title: "Approve this plan?", toolName: "ExitPlanMode", plan, options: [
+      { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
+    ] },
+  };
+}
+
 /**
  * `permissionProfile/list` and `command/exec`, which the vendored schema
  * leaves out because no vendored server type refers to them. Keys as in
@@ -1075,6 +1105,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly screening = new Map<string | number, string | undefined>();
   /** The turn plan mode last told the room about, so it says so once per turn. */
   private planNoticeTurn: string | undefined;
+  /** The plan the running plan-mode Codex turn has written, from its plan item. */
+  private latestPlan: { turnId: string; text: string } | undefined;
+  /**
+   * A room turn whose plan awaits the room's approval: Codex's turn ended,
+   * but the room's turn goes on, as with Claude's ExitPlanMode, so no other
+   * prompt starts in between. `completion` is the turn.completed it ends with.
+   */
+  private held: HeldTurn | undefined;
+  private continuing: Continuation | undefined;
+  /** Codex turns that continue a held room turn, to that room turn's id, which their events carry. */
+  private readonly turnAlias = new Map<string, string>();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
@@ -1418,7 +1459,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.threadId) throw new Error("Codex adapter is not started");
-    if (this.activeTurnId) throw new Error("A Codex turn is already active; queue or interrupt it first");
+    if (this.activeTurnId || this.held || this.continuing) throw new Error("A Codex turn is already active; queue or interrupt it first");
     if (prompt.text.trim() === "/compact") return this.compact(this.threadId);
 
     const mode = this.permissionMode;
@@ -1454,7 +1495,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
     }
     // Plan allows nothing, so what the room was asked before the switch is declined, not left to approve.
-    if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) this.declineForPlan(requestId, approval);
+    if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) if (approval.kind !== codexPlanKind) this.declineForPlan(requestId, approval);
   }
 
   /** The policy Codex holds after a turn starts in `mode`, without its collaboration mode. */
@@ -1506,6 +1547,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
+    const held = this.held;
+    if (held) {
+      // The plan is not approved: the steer is the room's answer, and Codex goes on in the same room turn, still planning.
+      this.settlePlan(held, "decline");
+      await this.continueHeld(held, prompt);
+      return { turnId: held.completion.turnId };
+    }
     if (!this.threadId || !this.activeTurnId) throw new Error("There is no active Codex turn to steer");
     const expectedTurnId = this.activeTurnId;
     const result = await this.request("turn/steer", {
@@ -1519,6 +1567,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async interrupt(): Promise<void> {
+    if (this.held) {
+      this.settlePlan(this.held, "cancel");
+      this.releaseHeld("interrupted");
+      return;
+    }
+    // Codex has not named the continuing turn yet; continueHeld stops it once it does.
+    if (this.continuing && !this.activeTurnId) { this.continuing.interrupt = true; return; }
     if (!this.threadId || !this.activeTurnId) return;
     await this.request("turn/interrupt", {
       threadId: this.threadId,
@@ -1530,10 +1585,93 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const approval = this.pendingApprovals.get(requestId);
     if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+    if (approval.kind === codexPlanKind) { await this.resolvePlan(requestId, decision, options); return; }
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
     this.eventQueue.push({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+  }
+
+  /**
+   * The room's answer to a held plan. Accept leaves plan mode for ask, as
+   * Claude's ExitPlanMode does, and has Codex implement the plan in the same
+   * room turn; decline ends the turn still in plan mode; cancel ends it as
+   * interrupted.
+   */
+  private async resolvePlan(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
+    const held = this.held;
+    // Claimed before any await, so of two answers only the first acts.
+    this.pendingApprovals.delete(requestId);
+    if (held?.requestId !== requestId) return;
+    if (decision !== "accept") {
+      this.settlePlan(held, decision, options);
+      this.releaseHeld(decision === "cancel" ? "interrupted" : "completed");
+      return;
+    }
+    // Continuing from here, so a stop before Codex starts the implementation turn stops it once it does.
+    this.held = undefined;
+    this.continuing = { held };
+    // As with Claude's ExitPlanMode, only plan gives way to ask; a mode the host chose meanwhile stays.
+    // Set before approval.resolved, which is when the host republishes the agent's config.
+    if (this.permissionMode === "plan") await this.setPermissionMode("ask");
+    this.settlePlan(held, decision, options);
+    await this.continueHeld(held, { promptId: `${held.requestId}:implement`, text: implementPlanText });
+  }
+
+  /** Takes the held plan's approval off the open requests and tells the room how it was answered. */
+  private settlePlan(held: HeldTurn, decision: ApprovalDecision, options?: ResolveDecisionOptions): void {
+    this.pendingApprovals.delete(held.requestId);
+    this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+  }
+
+  /** Ends the held room turn (or one whose continuation Codex has yet to start) with `status`. */
+  private releaseHeld(status: string): void {
+    const continuation = this.continuing?.released ? undefined : this.continuing;
+    const held = this.held ?? continuation?.held;
+    if (!held) return;
+    this.held = undefined;
+    if (continuation?.held === held) continuation.released = true;
+    this.eventQueue.push({ ...held.completion, status });
+  }
+
+  /**
+   * Starts the Codex turn that continues a held room turn, under the current
+   * mode's policy. Its events carry the room turn's id, and its turn.started
+   * is not shown: for the room it is the same turn. A failed start ends the
+   * room turn as failed.
+   */
+  private async continueHeld(held: HeldTurn, prompt: AgentPrompt): Promise<void> {
+    const continuation: Continuation = this.continuing?.held === held ? this.continuing : { held };
+    this.held = undefined;
+    this.continuing = continuation;
+    try {
+      if (!this.threadId) throw new Error("Codex adapter is not started");
+      const { policy, state } = await this.turnPolicy(this.permissionMode, prompt);
+      const result = await this.request("turn/start", {
+        threadId: this.threadId,
+        clientUserMessageId: prompt.promptId,
+        input: [{ type: "text", text: prompt.text }],
+        summary: "auto",
+        ...policy,
+      } satisfies CodexTurnStartParams);
+      this.applied = state;
+      const turnId = string(object(result.turn)?.id);
+      if (!turnId) throw new Error("Codex turn/start returned no turn ID");
+      if (turnId !== this.lastCompletedTurnId) {
+        this.alias(turnId, held.completion.turnId);
+        this.activeTurnId = turnId;
+      }
+      if (this.continuing === continuation) this.continuing = undefined;
+    } catch (error) {
+      if (this.continuing === continuation) this.continuing = undefined;
+      if (continuation.released) return;
+      continuation.released = true;
+      this.eventQueue.push({ type: "agent.error", message: `Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}` });
+      this.eventQueue.push({ ...held.completion, status: "failed" });
+      return;
+    }
+    // Outside the try: the turn started, so Codex's own completion ends the room turn even if this stop fails.
+    if (continuation.interrupt) await this.interrupt();
   }
 
   async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
@@ -1583,6 +1721,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
     }
     this.withdrawApprovals("Codex exited");
+    this.releaseHeld("process-exited");
     this.eventQueue.push({ type: "agent.exited", exitCode, signal });
     this.fail(new Error(exited));
     this.eventQueue.close();
@@ -1656,8 +1795,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const completedTurnId = string(object(object(message.params)?.turn)?.id);
       this.lastCompletedTurnId = completedTurnId;
       for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
-      this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => !approval.params.turnId || String(approval.params.turnId) === completedTurnId);
+      this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
       this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
+    }
+    if (message.method === "turn/started" && this.continuing) {
+      // The continuation, before turn/start's reply names it: its events belong to the held room turn.
+      const turnId = string(object(object(message.params)?.turn)?.id);
+      if (turnId) this.alias(turnId, this.continuing.held.completion.turnId);
+    }
+    if (message.method === "item/completed") {
+      const p = object(message.params);
+      const item = loose<ItemOf<"plan">>(p?.item);
+      if (item?.type === "plan") this.latestPlan = { turnId: string(p?.turnId) ?? "", text: string(item.text) ?? "" };
     }
     if (message.method === "turn/started" && this.turnStartWaiter) {
       const turnId = string(object(object(message.params)?.turn)?.id);
@@ -1669,7 +1818,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
-      if (usage) this.eventQueue.push(usage);
+      if (usage) this.eventQueue.push(this.aliased(usage));
       const context = codexContextUsage(object(message.params));
       if (context) this.eventQueue.push(context);
       return;
@@ -1707,13 +1856,52 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.routeApproval(approval);
       return;
     }
-    for (const event of events) {
+    for (const codexEvent of events) {
+      const event = this.aliased(codexEvent);
+      // A continuation's start is not news to the room: its turn never ended.
+      if (event.type === "turn.started" && event !== codexEvent) continue;
+      if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
       const environment = this.options.environment ?? process.env;
       if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
       else this.eventQueue.push(event);
     }
+  }
+
+  /** Maps a Codex turn that continues a held room turn onto it; the oldest are forgotten past 64. */
+  private alias(codexTurnId: string, roomTurnId: string): void {
+    this.turnAlias.set(codexTurnId, roomTurnId);
+    for (const oldest of this.turnAlias.keys()) {
+      if (this.turnAlias.size <= 64) break;
+      this.turnAlias.delete(oldest);
+    }
+  }
+
+  /** The event with the room turn's id when its Codex turn continues one. Kept after the turn ends, for late usage reports. */
+  private aliased<E extends AgentEvent>(event: E): E {
+    const turnId = (event as { turnId?: unknown }).turnId;
+    const roomTurnId = typeof turnId === "string" ? this.turnAlias.get(turnId) : undefined;
+    return roomTurnId ? { ...event, turnId: roomTurnId } : event;
+  }
+
+  /**
+   * Holds a plan-mode turn that ended with a plan for the room's approval
+   * instead of ending the room's turn; see `held`. Only in plan mode, on a
+   * Codex with a plan collaboration mode (the only one that writes plan
+   * items), and only for a turn that completed.
+   */
+  private holdForPlan(codexTurnId: string, completion: TurnCompleted): boolean {
+    const plan = this.latestPlan?.turnId === codexTurnId ? this.latestPlan.text.trim() : "";
+    this.latestPlan = undefined;
+    if (!plan || completion.status !== "completed" || this.permissionMode !== "plan" || this.supportsPlanMode !== true) return false;
+    // The first plan of a room turn is named after it; a later one (after a steer) after its own Codex turn.
+    const requestId = `codex-plan:${codexTurnId}`;
+    const approval = codexPlanApproval(requestId, plan);
+    this.held = { requestId, completion };
+    this.pendingApprovals.set(requestId, { kind: codexPlanKind, params: approval.details });
+    this.eventQueue.push(approval);
+    return true;
   }
 
   /**
@@ -1836,6 +2024,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.screening.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
+    this.releaseHeld("process-exited");
   }
 
   /** Drops the open questions that match, telling the room each was withdrawn. No reply goes to Codex. */

@@ -135,6 +135,56 @@ describe("RoomHost over the relay", () => {
     return { relay, relayUrl, code, key, transport, room, calls, finishTurn, join };
   }
 
+  describe("workspace checkpoints", () => {
+    const checkpoint = (sequence: number, bytes = 1024) => ({ sequence, baseCommit: "a".repeat(40), commit: `${sequence}`.repeat(40).slice(0, 40), ref: `refs/multicode/checkpoints/${sequence}`, bundle: randomBytes(bytes).toString("base64"), createdAt: new Date().toISOString() });
+
+    it("ignores a stale ack or request silently, and still refuses a future one", async () => {
+      const { room, join } = await setUp();
+      const grace = await join("Grace", undefined, undefined, { protocolCapabilities: ["workspace-mirror-v1"] });
+      const first = checkpoint(1);
+      room.publishWorkspaceCheckpoint(first);
+      room.publishWorkspaceCheckpoint(checkpoint(2));
+      grace.send({ type: "workspace.ack", sequence: 1, commit: first.commit });
+      grace.send({ type: "workspace.checkpoint.request", sequence: 1 });
+      grace.send({ type: "workspace.checkpoint.request", sequence: 9 });
+      expect((await grace.next("room.error")).message).toBe("Requested workspace checkpoint is no longer available");
+      expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+    });
+
+    it("takes 100 progress reports a second without an error", async () => {
+      const { room, join } = await setUp();
+      const grace = await join("Grace");
+      room.publishWorkspaceCheckpoint(checkpoint(1));
+      for (let index = 0; index < 100; index += 1) grace.send({ type: "workspace.checkpoint.progress", sequence: 1, transferId: "nope", received: index });
+      grace.send({ type: "workspace.checkpoint.request", sequence: 9 });
+      expect((await grace.next("room.error")).message).toBe("Requested workspace checkpoint is no longer available");
+      expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+    });
+
+    it("answers a windowed request with transfer parameters in `start`, and a legacy one without", async () => {
+      const requests: Array<{ sequence: number; windowed: boolean }> = [];
+      let latest = checkpoint(1, 300 * 1024);
+      const setup = await setUp({ onCheckpointRequest: (participantId, sequence, { windowed }) => { requests.push({ sequence, windowed }); setup.room.publishWorkspaceCheckpoint(latest, participantId); } });
+      const grace = await setup.join("Grace");
+      setup.room.publishWorkspaceCheckpoint(latest);
+      grace.send({ type: "workspace.checkpoint.request", sequence: 1, windowed: true });
+      const start = await grace.next("workspace.checkpoint.start");
+      expect(start.checkpoint).toMatchObject({ sequence: 1, window: 12, ackEvery: 4, transferId: expect.stringMatching(/^[\w-]{1,32}$/) });
+      await grace.next("workspace.checkpoint.complete");
+      expect(grace.messages.filter((message) => message.type === "workspace.checkpoint.chunk")).toHaveLength(3);
+      grace.send({ type: "workspace.checkpoint.progress", sequence: 1, transferId: start.checkpoint.transferId as string, received: 3 });
+
+      latest = checkpoint(2);
+      setup.room.publishWorkspaceCheckpoint(latest);
+      grace.send({ type: "workspace.checkpoint.request", sequence: 2 });
+      const legacy = await grace.next("workspace.checkpoint.start", (message) => message.checkpoint.sequence === 2);
+      expect(Object.keys(legacy.checkpoint).sort()).toEqual(["baseCommit", "bundleBytes", "bundleHash", "chunkCount", "commit", "createdAt", "ref", "sequence"]);
+      await grace.next("workspace.checkpoint.complete", (message) => message.sequence === 2);
+      expect(requests).toEqual([{ sequence: 1, windowed: true }, { sequence: 2, windowed: false }]);
+      expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+    });
+  });
+
   it("gives a returning participant back its ID and roles, and retires its old connection", async () => {
     const { room, join } = await setUp();
     const identity = newRejoinIdentity();

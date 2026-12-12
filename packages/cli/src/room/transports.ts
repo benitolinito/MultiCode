@@ -29,6 +29,44 @@ function toBytes(data: WebSocket.RawData): Uint8Array {
 }
 
 const maxBufferedBytes = 8 * 1024 * 1024;
+const mib = 1024 * 1024;
+
+/**
+ * A shadow of the relay's byte bucket for its host (`relayLimits.hostBytes`,
+ * 96 MiB and 16 MiB/s), kept smaller so the host stays under it. Every frame
+ * the host writes is charged and none is ever held back; bulk sends
+ * (checkpoint chunks) ask `delayMs` first and go only while `reserve` is left
+ * for everything else.
+ */
+export class HostBudget {
+  private tokens: number;
+  private updatedAt: number;
+
+  constructor(private readonly options: { capacity: number; refillPerSecond: number; reserve: number; now?: () => number } = { capacity: 64 * mib, refillPerSecond: 12 * mib, reserve: 8 * mib }) {
+    this.tokens = options.capacity;
+    this.updatedAt = this.now();
+  }
+
+  /** Count `bytes` as sent. The balance may go below zero; bulk sends then wait until it recovers. */
+  charge(bytes: number): void { this.refill(); this.tokens -= bytes; }
+
+  /** 0 when `bytes` can go now and leave the reserve, otherwise how long until they can. */
+  delayMs(bytes: number): number {
+    this.refill();
+    const short = bytes + this.options.reserve - this.tokens;
+    return short <= 0 ? 0 : Math.max(1, Math.ceil((short / this.options.refillPerSecond) * 1_000));
+  }
+
+  private now(): number { return (this.options.now ?? Date.now)(); }
+
+  private refill(): void {
+    const now = this.now();
+    this.tokens = Math.min(this.options.capacity, this.tokens + (Math.max(0, now - this.updatedAt) / 1_000) * this.options.refillPerSecond);
+    this.updatedAt = now;
+  }
+}
+
+const frameBytes = (data: Uint8Array | string) => (typeof data === "string" ? Buffer.byteLength(data) : data.byteLength);
 
 /**
  * The relay refused a create or resume. `code` is the error control's close
@@ -74,6 +112,11 @@ export class RelayTransport implements RoomTransport {
   private events: RoomTransportEvents | undefined;
   private readonly connections = new Set<number>();
   private readonly pending: Array<Uint8Array | string> = [];
+  private pendingBytes = 0;
+  readonly kind = "relay" as const;
+  /** What this host has sent the relay lately, as the relay counts it; see `HostBudget`. */
+  readonly hostBudget = new HostBudget();
+  private readonly outageHandlers: Array<(affects: (conn: number) => boolean) => void> = [];
   private code = "";
   private resumeToken = "";
   private stopping = false;
@@ -136,6 +179,14 @@ export class RelayTransport implements RoomTransport {
   /** Called when the relay connection drops ('reconnecting'), is resumed ('connected') or cannot be resumed ('lost'). */
   onConnectionChange(handler: (state: RelayConnectionState) => void): void { this.connectionHandlers.push(handler); }
 
+  /** Called when the relay connection drops: frames in flight to every connection may be lost. */
+  onOutage(handler: (affects: (conn: number) => boolean) => void): void { this.outageHandlers.push(handler); }
+
+  /** What the socket hasn't sent yet, plus the frames held for a resume. */
+  bufferedAmount(): number { return (this.socket?.bufferedAmount ?? 0) + this.pendingBytes; }
+
+  bulkDelayMs(bytes: number): number { return this.hostBudget.delayMs(bytes); }
+
   private connectionChanged(state: RelayConnectionState): void { for (const handler of this.connectionHandlers) handler(state); }
 
   send(conn: number, frame: Uint8Array): void { this.write(encodePipeData(pipeOp.direct, conn, frame)); }
@@ -172,11 +223,17 @@ export class RelayTransport implements RoomTransport {
 
   private write(data: Uint8Array | string): void {
     const socket = this.socket;
-    if (socket?.readyState === WebSocket.OPEN) { socket.send(data); return; }
+    if (socket?.readyState === WebSocket.OPEN) { this.transmit(socket, data); return; }
     if (this.superseded) return;
     // Hold frames while resuming; drop the oldest if the outage outlasts the buffer.
     this.pending.push(data);
-    if (this.pending.length > 4_000) this.pending.shift();
+    this.pendingBytes += frameBytes(data);
+    if (this.pending.length > 4_000) this.pendingBytes -= frameBytes(this.pending.shift() as Uint8Array | string);
+  }
+
+  private transmit(socket: WebSocket, data: Uint8Array | string): void {
+    this.hostBudget.charge(frameBytes(data));
+    socket.send(data);
   }
 
   private adopt(socket: WebSocket, backlog: Backlog): void {
@@ -201,6 +258,7 @@ export class RelayTransport implements RoomTransport {
     socket.on("message", receive);
     socket.once("close", (code: number) => {
       if (this.socket !== socket || this.stopping) return;
+      for (const handler of this.outageHandlers) handler(() => true);
       const lost = (error: unknown) => {
         this.connectionChanged("lost");
         for (const handler of this.lostHandlers) handler(error instanceof Error ? error : new Error(String(error)));
@@ -227,7 +285,11 @@ export class RelayTransport implements RoomTransport {
         // overflowed. Participants that can catch up from history are asked to reconnect first
         // (the relay applies the kicks before the backlog); the rest get the backlog as before.
         for (const handler of this.resumedHandlers) handler();
-        while (socket.readyState === WebSocket.OPEN && this.pending.length) socket.send(this.pending.shift() as Uint8Array | string);
+        while (socket.readyState === WebSocket.OPEN && this.pending.length) {
+          const data = this.pending.shift() as Uint8Array | string;
+          this.pendingBytes -= frameBytes(data);
+          this.transmit(socket, data);
+        }
         this.onStatus("Room resumed.");
         this.connectionChanged("connected");
         return;
@@ -330,6 +392,7 @@ export class DirectTransport implements RoomTransport {
   private nextConnection = 1;
   private boundPort = 0;
   private readonly maxConnections: number;
+  readonly kind = "direct" as const;
 
   constructor(private readonly code: string, private readonly options: DirectTransportOptions = {}) {
     this.maxConnections = options.maxConnections ?? (options.loopbackOnly ? 4 : relayDefaults.maxParticipantsPerRoom);
@@ -369,6 +432,11 @@ export class DirectTransport implements RoomTransport {
   }
 
   attach(events: RoomTransportEvents): void { this.events = events; }
+
+  get connected(): boolean { return this.server !== undefined; }
+
+  /** One socket's backlog; there is no shared uplink, so 0 without `conn`. */
+  bufferedAmount(conn?: number): number { return conn === undefined ? 0 : this.sockets.get(conn)?.bufferedAmount ?? 0; }
 
   send(conn: number, frame: Uint8Array): void {
     const socket = this.sockets.get(conn);
@@ -486,6 +554,20 @@ export class CompositeTransport implements RoomTransport {
   send(conn: number, frame: Uint8Array): void {
     const local = this.toLocal.get(conn);
     if (local) this.parts[local.part]?.transport.send(local.local, frame);
+  }
+
+  partFor(conn: number): { transport: RoomTransport; conn: number } | undefined {
+    const local = this.toLocal.get(conn);
+    const part = local && this.parts[local.part];
+    return local && part ? { transport: part.transport, conn: local.local } : undefined;
+  }
+
+  /** A part's outage affects only the connections through it. */
+  onOutage(handler: (affects: (conn: number) => boolean) => void): void {
+    this.parts.forEach(({ transport }, part) => transport.onOutage?.((affects) => handler((conn) => {
+      const local = this.toLocal.get(conn);
+      return local?.part === part && affects(local.local);
+    })));
   }
 
   /** Every part gets it; the relay part holds it while it is resuming. */
