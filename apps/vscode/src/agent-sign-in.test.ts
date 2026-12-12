@@ -113,7 +113,8 @@ describe("fixed Claude authentication checks", () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     vi.clearAllMocks();
-    await rm(directory, { recursive: true, force: true });
+    // Windows keeps a stopped process's working folder locked for a moment after it exits.
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const report = (claudeStatus?: unknown) => ({ kind: "unknown", label: "unverified sign-in", consented: false, ...(claudeStatus ? { claudeStatus } : {}) });
