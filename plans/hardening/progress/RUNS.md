@@ -8,3 +8,5 @@
 - Waves 11-16: workflow run wf_f3c72e6b-155 (args = waves.json[10:16]), with the fix-up pass.
 - After wave 16 (main session): build, typecheck, lint, full suite green (1689 passed); compat:cross vs v0.4.18 now expects the security-floor refusal of a digest-less reviewer approval, 4/4 passed.
 - Waves 17-22: workflow run wf_ebd1d22c-7a5 (args = waves.json[16:22]).
+- After wave 22 (main session): build, typecheck, lint, full suite green (2035 passed); compat:cross vs v0.4.18 4/4.
+- Waves 23-30: workflow run wf_61fa6fad-f49 (args = waves.json[22:30]).
