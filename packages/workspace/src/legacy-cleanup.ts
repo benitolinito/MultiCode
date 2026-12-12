@@ -100,8 +100,11 @@ async function verifyParticipantWorktree(state: ParticipantWorkspaceState): Prom
   if (
     marker.version !== 2
     || marker.roomId !== state.roomId
-    || marker.repositoryRoot !== originalRoot
-    || marker.workspacePath !== root
+    // Paths as path.resolve gives them: versions that ran on Windows wrote git's `C:/x/y` form of the repository root.
+    || typeof marker.repositoryRoot !== "string"
+    || path.resolve(marker.repositoryRoot) !== originalRoot
+    || typeof marker.workspacePath !== "string"
+    || path.resolve(marker.workspacePath) !== root
     || marker.creationNonce !== state.creationNonce
     || typeof state.creationNonce !== "string"
     || state.creationNonce.length < 32
@@ -122,8 +125,10 @@ async function verifyParticipantWorktree(state: ParticipantWorkspaceState): Prom
     throw new Error("Refusing destructive operation because the room marker belongs to another repository");
   }
 
-  const worktrees = await git(originalRoot, ["worktree", "list", "--porcelain"]);
-  if (!worktrees.split("\n").some((line) => line === `worktree ${root}`)) throw new Error("Room worktree is no longer registered by Git");
+  // Git for Windows lists `C:/x/y`, and may keep the spelling the worktree was added with (an 8.3 short name, say).
+  const worktrees = (await git(originalRoot, ["worktree", "list", "--porcelain"])).split("\n").filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length));
+  const registered = await Promise.all(worktrees.map((listed) => path.resolve(listed) === root || realpath(listed).then((canonical) => canonical === root, () => false)));
+  if (!registered.includes(true)) throw new Error("Room worktree is no longer registered by Git");
 }
 
 async function assertParticipantWorktreeClean(state: ParticipantWorkspaceState): Promise<void> {

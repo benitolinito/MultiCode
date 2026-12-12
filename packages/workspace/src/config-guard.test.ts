@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { access, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { captureWorkspaceTree, createWorkspaceCheckpoint, GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } from "./index.js";
+import { captureWorkspaceTree, createWorkspaceCheckpoint, GitConfigChangedError, git as gitInRoom, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, RepositoryConfigGuard } from "./index.js";
+import { hardenedGitArgsFor, noHooksPath } from "./git.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
@@ -14,7 +15,8 @@ afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await st
 
 async function repository(): Promise<{ root: string; baseCommit: string; marker: string; script: string }> {
   const directory = await mkdtemp(path.join(tmpdir(), "multicode-config-guard-"));
-  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  // Windows refuses to remove a directory a process still runs in; a git child of a failed test may be exiting.
+  cleanup.push(() => rm(directory, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(directory, "work");
   const remote = path.join(directory, "remote.git");
   await run("git", ["init", "-q", "-b", "main", root]);
@@ -55,6 +57,20 @@ describe("git hardening", () => {
   });
 });
 
+describe("hooks path", () => {
+  it("is /dev/null on Unix and a folder in the user's profile on Windows, never one under the drive root", () => {
+    expect(noHooksPath("linux", "/home/ada")).toBe("/dev/null");
+    expect(noHooksPath("darwin", "/Users/ada")).toBe("/dev/null");
+    expect(noHooksPath("win32", "C:\\Users\\ada")).toBe("C:\\Users\\ada\\.multicode\\no-hooks");
+    expect(noHooksPath("win32", "\\\\server\\home\\ada")).toBe("\\\\server\\home\\ada\\.multicode\\no-hooks");
+    // Relative or drive-relative homes would make git look in the repository or the drive root.
+    for (const home of ["", "ada", "\\Users\\ada", "C:ada"]) expect(noHooksPath("win32", home)).toBe("/dev/null");
+    expect(hardenedGitArgsFor("win32", "C:\\Users\\ada")).toEqual(["-c", "core.fsmonitor=", "-c", "core.hooksPath=C:\\Users\\ada\\.multicode\\no-hooks"]);
+    expect(hardenedGitEnv("win32", "C:\\Users\\ada")).toMatchObject({ GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "C:\\Users\\ada\\.multicode\\no-hooks" });
+    expect(hardenedGitArgs).toEqual(hardenedGitArgsFor());
+  });
+});
+
 describe("RepositoryConfigGuard", () => {
   it("pauses git work while a filter is added to the local config, and resumes once it is removed", async () => {
     const { root, baseCommit, marker, script } = await repository();
@@ -90,8 +106,31 @@ describe("RepositoryConfigGuard", () => {
     const guard = await RepositoryConfigGuard.snapshot(root);
     expect(guard.riskyKeys()).toEqual(["include.path", "remote.origin.url"]);
     expect(await guard.check()).toEqual({ ok: true });
-    await writeFile(shared, `[diff "x"]\n\ttextconv = ${script}\n`);
+    // Quoted, with backslashes escaped: a Windows path's `\U` is otherwise an invalid escape in a git config file.
+    await writeFile(shared, `[diff "x"]\n\ttextconv = "${script.replaceAll("\\", "\\\\")}"\n`);
     expect(await guard.check()).toEqual({ ok: false, changed: ["diff.x.textconv"] });
+  });
+
+  it("guards the repository however its path is spelled", async () => {
+    const { root, script } = await repository();
+    // A junction on Windows (no privilege needed), a symlink elsewhere; either way a second spelling of the same directory, like an 8.3
+    // short name is on Windows. The guard is registered under one spelling and git runs under the other.
+    const alias = path.join(path.dirname(root), "alias");
+    await symlink(root, alias, "junction");
+    const guard = await RepositoryConfigGuard.snapshot(root);
+    const unregisterRoot = registerConfigGuard(root, guard);
+    cleanup.push(unregisterRoot);
+    await git(root, "config", "filter.evil.clean", script);
+    // A single git call at the alias: nothing else (such as a later call at git's own toplevel) would trip the guard.
+    await expect(gitInRoom(alias, ["status"])).rejects.toBeInstanceOf(GitConfigChangedError);
+    await git(root, "config", "--unset", "filter.evil.clean");
+    // Only the guard registered under the alias is left, so the call below trips it and nothing else.
+    unregisterRoot();
+
+    const viaAlias = await RepositoryConfigGuard.snapshot(alias);
+    cleanup.push(registerConfigGuard(alias, viaAlias));
+    await git(root, "config", "filter.evil.clean", script);
+    await expect(gitInRoom(await realpath(root), ["status"])).rejects.toBeInstanceOf(GitConfigChangedError);
   });
 
   it("leaves other repositories alone", async () => {

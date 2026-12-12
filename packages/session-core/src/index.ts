@@ -41,7 +41,12 @@ export class LocalIpcServer {
   private server: Server | undefined;
   /** The Unix socket file this server put at the session path, so close() removes only that file and never a successor's. */
   private owned: { path: string; dev: number; ino: number } | undefined;
-  constructor(private readonly token: string, private readonly onMessage: (message: unknown) => Promise<unknown>) {}
+  /** `platform` and `takeoverWaitMs` exist for tests, which drive the Windows path on any OS. */
+  constructor(
+    private readonly token: string,
+    private readonly onMessage: (message: unknown) => Promise<unknown>,
+    private readonly options: { platform?: NodeJS.Platform; takeoverWaitMs?: number } = {},
+  ) {}
 
   /**
    * Windows named pipes are not files, so they bind in place. A Unix socket binds under a private name in the same directory, is made
@@ -50,7 +55,7 @@ export class LocalIpcServer {
    */
   async listen(socketPath: string): Promise<void> {
     await mkdir(path.dirname(socketPath), { recursive: true });
-    if (process.platform === "win32") return this.bind(socketPath);
+    if ((this.options.platform ?? process.platform) === "win32") return this.bindWhenFree(socketPath);
     // No longer than `daemon.sock`, so a session path that fits a socket address also fits its temporary name.
     const temporary = path.join(path.dirname(socketPath), `.${randomBytes(5).toString("hex")}`);
     await this.bind(temporary);
@@ -79,6 +84,23 @@ export class LocalIpcServer {
     } finally {
       // libuv unlinks the name it bound; after the rename that name is gone, which it ignores.
       if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  /**
+   * A pipe name has one owner at a time and cannot be taken from a live one, but it vanishes with its owner, so nothing is ever stale.
+   * A host that takes over a room while the previous host still holds the pipe waits a little for it to stop (a host the relay tells
+   * another took over shuts down), rather than failing to start; a pipe that stays held still fails with EADDRINUSE.
+   */
+  private async bindWhenFree(address: string): Promise<void> {
+    const deadline = Date.now() + (this.options.takeoverWaitMs ?? 5_000);
+    for (;;) {
+      try {
+        return await this.bind(address);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
     }
   }
 

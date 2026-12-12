@@ -102,6 +102,46 @@ describe("cleanup of participant worktrees left by older versions", () => {
   });
 });
 
+describe("legacy markers written on Windows", () => {
+  // Versions that ran on Windows stored git's `C:/x/y` form of the repository root; elsewhere a trailing `/.` stands in for a spelling
+  // that path.resolve normalizes.
+  const legacySpelling = (root: string) => process.platform === "win32" ? root.replaceAll("\\", "/") : `${root}/.`;
+
+  it("cleans up a participant workspace whose marker spells the repository root another way", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-spelling-repo-"));
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-spelling-data-"));
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "initial"]);
+    const baseCommit = (await execFileAsync("git", ["-C", repository, "rev-parse", "HEAD"])).stdout.trim();
+    const state = await prepareParticipantWorkspace({ cwd: repository, roomId: "room-spelling", baseCommit, dataDirectory });
+    const marker = JSON.parse(await readFile(state.markerPath, "utf8")) as { repositoryRoot: string };
+    await writeFile(state.markerPath, JSON.stringify({ ...marker, repositoryRoot: legacySpelling(marker.repositoryRoot) }));
+
+    await writeFile(path.join(state.root, "local.txt"), "keep\n");
+    await expect(cleanupParticipantWorkspace({ roomId: state.roomId, dataDirectory })).rejects.toThrow(/unacknowledged local changes/);
+    expect(await cleanupParticipantWorkspace({ roomId: state.roomId, dataDirectory, force: true })).toBe(state.root);
+    await expect(access(state.root)).rejects.toThrow();
+  });
+
+  it("reports a host worktree's repository root in the native form", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-spelling-host-"));
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-spelling-host-data-"));
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "base"]);
+    const room = await createRoomWorktrees({ cwd: repository, roomId: "room-spelling", dataDirectory });
+    const markerPath = path.join(room.sessionDirectory, ".multicode-session.json");
+    const marker = JSON.parse(await readFile(markerPath, "utf8")) as { repositoryRoot: string };
+    await writeFile(markerPath, JSON.stringify({ ...marker, repositoryRoot: legacySpelling(marker.repositoryRoot) }));
+    const repositoryRoot = await realpath(repository);
+    expect(await inspectManagedRoomWorktree(room.agentPath)).toMatchObject({ role: "agent", repositoryRoot });
+    expect(await cleanupLegacyHostedWorkspace({ roomId: room.roomId, dataDirectory })).toMatchObject({ repositoryRoot });
+  });
+});
+
 describe("portable workspace mirrors", () => {
   it("materializes a self-contained encrypted snapshot without a participant clone", async () => {
     const host = await mkdtemp(path.join(tmpdir(), "multicode-portable-host-"));
@@ -458,13 +498,15 @@ describe("host-chain checkpoints without bundles", () => {
     const { host, baseCommit } = await initHostRepository("multicode-chain-temp-");
     const temporaryRoot = await mkdtemp(path.join(tmpdir(), "multicode-chain-tmpdir-"));
     await writeFile(path.join(host, "file.txt"), "changed\n");
-    const previous = process.env.TMPDIR;
-    process.env.TMPDIR = temporaryRoot;
+    // os.tmpdir() reads TEMP (then TMP) on Windows and TMPDIR elsewhere.
+    const variables = process.platform === "win32" ? ["TEMP", "TMP"] : ["TMPDIR"];
+    const previous = variables.map((name) => process.env[name]);
+    for (const name of variables) process.env[name] = temporaryRoot;
     try {
       expect(tmpdir()).toBe(temporaryRoot);
       expect(await createWorkspaceCheckpoint({ cwd: host, roomId: "chain-temp", sequence: 1, baseCommit })).not.toBeNull();
     } finally {
-      if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous;
+      variables.forEach((name, index) => { const value = previous[index]; if (value === undefined) delete process.env[name]; else process.env[name] = value; });
     }
     expect(await readdir(temporaryRoot)).toEqual([]);
   });
@@ -658,13 +700,15 @@ describe("checkpoint egress filter", () => {
 
   it("filters paths with spaces, leading dashes and newlines", async () => {
     const { host, baseCommit } = await initHostRepository("multicode-egress-names-");
-    const names = ["sp ace/.env.local", "-lead/.env", "new\nline/cert.pem", "sp ace/kept.txt", "-dash.txt", "new\nline/kept.txt"];
+    // Windows file names cannot hold control characters, so a newline in a path only exists elsewhere.
+    const newlines = process.platform !== "win32";
+    const names = ["sp ace/.env.local", "-lead/.env", "sp ace/kept.txt", "-dash.txt", ...(newlines ? ["new\nline/cert.pem", "new\nline/kept.txt"] : [])];
     for (const name of names) {
       await mkdir(path.join(host, path.dirname(name)), { recursive: true });
       await writeFile(path.join(host, name), `${name}\n`);
     }
     const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "egress-names", sequence: 1, baseCommit });
-    expect(await treeFiles(host, checkpoint!.commit)).toEqual(["-dash.txt", "file.txt", "new\nline/kept.txt", "sp ace/kept.txt"]);
+    expect(await treeFiles(host, checkpoint!.commit)).toEqual(["-dash.txt", "file.txt", ...(newlines ? ["new\nline/kept.txt"] : []), "sp ace/kept.txt"]);
   });
 
   it("gives participants mirrors without the withheld files, and removes ones an older host shared", async () => {
