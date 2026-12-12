@@ -17,7 +17,8 @@
  * in-process relay (or `--local`) and stop it with SIGTERM (a pause) or
  * SIGKILL (a crash). The in-process `maximal` scenario drives this tree's
  * RoomHost, TurnHistory and RoomTranscript directly, so it has the fields the
- * fake Codex never produces (Claude's agent mode, turn costs, questions).
+ * fake Codex never produces (Claude's agent mode and sandbox, turn costs,
+ * questions).
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -45,7 +46,7 @@ import {
 import { RoomClient } from "@multicode/room-client";
 import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeRoomId, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "@multicode/cli/dist/room/room-host.js";
-import { RoomStateStore, savedAgentModeFields, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
+import { RoomStateStore, savedAgentModeFields, savedClaudeSandbox, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
 import { currentRoomStateVersion } from "@multicode/cli/dist/room/room-state-schema.js";
 import { TurnHistory } from "@multicode/cli/dist/workspace-actions.js";
 import { EventLog, cleanup, makeMachine, makeRepo, savedRoomFiles, spawnHost, startRelay, temporaryDirectory, vscodeHostArgs, type HostProcess, type Machine } from "../harness/harness.js";
@@ -394,7 +395,7 @@ async function maximal(): Promise<Captured> {
     transport: { kind: "relay", url: "wss://relay.fixtures.invalid", resumeToken: newReviewerSecret() },
     workspace,
     baseCommit: hosted.baseCommit,
-    agent: { provider: "claude", threadId: thread.threadId, ...settings, ...savedAgentModeFields("claude", claudeConfig.permissionMode) },
+    agent: { provider: "claude", threadId: thread.threadId, ...settings, ...savedAgentModeFields("claude", claudeConfig.permissionMode), ...savedClaudeSandbox("claude", { claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] }) },
     hostName: "Hana",
     pid: process.pid,
     checkpoint: { sequence: 1, parent: hosted.checkpointCommit },
@@ -557,7 +558,9 @@ async function capture(name: string): Promise<string> {
   const captured = await (scenarios[name] as () => Promise<Captured>)();
   const { templates, files } = await template(captured);
   const build = await writer();
-  const directory = path.join(roomStateFixturesRoot, `v${currentRoomStateVersion}`, `${build.writerSha.slice(0, 12)}-${captured.scenario}`);
+  // The version the store wrote, which is the lowest that holds the room (roomStateFileVersion), not always the current one.
+  const written = (JSON.parse(templates.state as string) as { version: number }).version;
+  const directory = path.join(roomStateFixturesRoot, `v${written}`, `${build.writerSha.slice(0, 12)}-${captured.scenario}`);
   await rm(directory, { recursive: true, force: true });
   await mkdir(directory, { recursive: true });
   const fileNames: Record<string, string> = { state: "room-state.json", pointer: "pointer.json", marker: "session-marker.json", lease: "lease.json" };

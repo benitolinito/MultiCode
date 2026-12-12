@@ -1,8 +1,16 @@
-import { mkdtemp } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { readLastAgentSession, recordAgentSession } from "./agent-session.js";
+import { readLastAgentConversation, readLastAgentSession, recordAgentSession } from "./agent-session.js";
+
+const claudeId = "00000000-0000-4000-8000-000000000001";
+
+/** The record file for `workspace`, as recordAgentSession names it. */
+async function recordFile(data: string, provider: "claude" | "codex", workspace: string): Promise<string> {
+  return path.join(data, `${provider}-sessions`, `${createHash("sha256").update(await realpath(workspace)).digest("hex")}.json`);
+}
 
 describe("agent session records", () => {
   it("remembers the last conversation per workspace and per agent", async () => {
@@ -10,15 +18,76 @@ describe("agent session records", () => {
     const first = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-a-"));
     const second = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-b-"));
     await expect(readLastAgentSession("claude", first, data)).resolves.toBeUndefined();
-    await recordAgentSession("claude", first, "00000000-0000-4000-8000-000000000001", data);
-    await recordAgentSession("claude", first, "00000000-0000-4000-8000-000000000002", data);
+    await recordAgentSession("claude", first, claudeId, {}, data);
+    await recordAgentSession("claude", first, "00000000-0000-4000-8000-000000000002", {}, data);
     await expect(readLastAgentSession("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
     await expect(readLastAgentSession("claude", second, data)).resolves.toBeUndefined();
-    await expect(recordAgentSession("claude", first, "not-a-uuid", data)).rejects.toThrow(/UUID/);
+    await expect(recordAgentSession("claude", first, "not-a-uuid", {}, data)).rejects.toThrow(/UUID/);
 
-    await recordAgentSession("codex", first, "019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b", data);
+    await recordAgentSession("codex", first, "019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b", {}, data);
     await expect(readLastAgentSession("codex", first, data)).resolves.toBe("019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b");
     // Each agent keeps its own record, so one never resumes the other's conversation.
     await expect(readLastAgentSession("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
+  });
+
+  it("records a Claude conversation's sandbox and its checked domains, and none once a conversation runs without it", async () => {
+    const data = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-data-"));
+    const workspace = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-w-"));
+    await recordAgentSession("claude", workspace, claudeId, { claudeSandbox: { allowedDomains: ["Registry.npmjs.org", "*.example.com"] } }, data, 5);
+    const written = JSON.parse(await readFile(await recordFile(data, "claude", workspace), "utf8")) as Record<string, unknown>;
+    // An additive field: 0.4.18 reads sessionId alone, as before.
+    expect(written).toEqual({ sessionId: claudeId, updatedAt: 5, claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } });
+    await expect(readLastAgentSession("claude", workspace, data)).resolves.toBe(claudeId);
+    await expect(readLastAgentConversation("claude", workspace, data)).resolves.toEqual({ sessionId: claudeId, claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } });
+
+    await recordAgentSession("claude", workspace, claudeId, { claudeSandbox: { allowedDomains: [] } }, data);
+    await expect(readLastAgentConversation("claude", workspace, data)).resolves.toEqual({ sessionId: claudeId, claudeSandbox: { allowedDomains: [] } });
+
+    // Turning the sandbox off sticks: the next record has none.
+    await recordAgentSession("claude", workspace, claudeId, {}, data);
+    await expect(readLastAgentConversation("claude", workspace, data)).resolves.toEqual({ sessionId: claudeId });
+    expect(Object.keys(JSON.parse(await readFile(await recordFile(data, "claude", workspace), "utf8")) as object).sort()).toEqual(["sessionId", "updatedAt"]);
+  });
+
+  it("never records or reads a sandbox for Codex", async () => {
+    const data = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-data-"));
+    const workspace = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-w-"));
+    await recordAgentSession("codex", workspace, "thr_codex_thread", { claudeSandbox: { allowedDomains: ["example.com"] } }, data);
+    const file = await recordFile(data, "codex", workspace);
+    expect(JSON.parse(await readFile(file, "utf8"))).not.toHaveProperty("claudeSandbox");
+    await writeFile(file, JSON.stringify({ sessionId: "thr_codex_thread", updatedAt: 1, claudeSandbox: { allowedDomains: ["example.com"] } }));
+    await expect(readLastAgentConversation("codex", workspace, data)).resolves.toEqual({ sessionId: "thr_codex_thread" });
+  });
+
+  it("keeps a damaged recorded sandbox on with no domains", async () => {
+    const data = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-data-"));
+    const workspace = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-w-"));
+    await recordAgentSession("claude", workspace, claudeId, {}, data);
+    const [name] = await readdir(path.join(data, "claude-sessions"));
+    const file = path.join(data, "claude-sessions", name ?? "");
+    const damaged = [
+      null,
+      true,
+      "registry.npmjs.org",
+      [],
+      {},
+      { allowedDomains: "registry.npmjs.org" },
+      { allowedDomains: [3] },
+      // Refused by parseSandboxDomains: a wildcard over a public suffix, and a URL.
+      { allowedDomains: ["*.com"] },
+      { allowedDomains: ["https://example.com"] },
+      // Ones parseSandboxDomains would rewrite: never written like this.
+      { allowedDomains: ["Example.com"] },
+      { allowedDomains: ["example.com", "example.com"] },
+    ];
+    for (const claudeSandbox of damaged) {
+      await writeFile(file, JSON.stringify({ sessionId: claudeId, updatedAt: 1, claudeSandbox }));
+      await expect(readLastAgentConversation("claude", workspace, data), JSON.stringify(claudeSandbox)).resolves.toEqual({ sessionId: claudeId, claudeSandbox: { allowedDomains: [], damaged: true } });
+    }
+    // A record with no conversation to continue carries no sandbox either.
+    await writeFile(file, JSON.stringify({ sessionId: "not-a-uuid", claudeSandbox: { allowedDomains: [] } }));
+    await expect(readLastAgentConversation("claude", workspace, data)).resolves.toBeUndefined();
+    await writeFile(file, "null");
+    await expect(readLastAgentConversation("claude", workspace, data)).resolves.toBeUndefined();
   });
 });

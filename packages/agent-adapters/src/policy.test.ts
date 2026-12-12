@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, sandboxDomainWarnings, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -553,9 +553,41 @@ describe("parseSandboxDomain", () => {
     ["exa mple.com", /not a valid host name/],
     ["example.com.", /not a valid host name/],
     ["user@example.com", /not a valid host name/],
+    ["*.co.uk", /\*\.co\.uk covers every site registered under co\.uk; name one site's subdomains, such as \*\.example\.co\.uk\./],
+    ["*.COM.AU", /\*\.com\.au covers every site registered under com\.au/],
+    ["*.ac.jp", /covers every site registered under ac\.jp/],
+    ["*.gouv.fr", /covers every site registered under gouv\.fr/],
+    ["*.gov.uk", /covers every site registered under gov\.uk; name one site's subdomains, such as \*\.example\.gov\.uk\./],
+    ["*.org.br", /covers every site registered under org\.br/],
+    ["*.0.0.1", /cannot cover an IP address/],
+    ["*.168.1.10", /cannot cover an IP address/],
+    ["*.1.2.3.4", /cannot cover an IP address/],
+    ["256.1.1.1", /four numbers from 0 to 255/],
+    ["1.2.3", /four numbers from 0 to 255/],
+    ["1.2.3.4.5", /four numbers from 0 to 255/],
+    ["010.0.0.1", /four numbers from 0 to 255/],
+    ["host.123", /four numbers from 0 to 255/],
   ])("refuses %j", (value, why) => {
     expect(() => parseSandboxDomain(value)).toThrow(why);
     expect(() => parseSandboxDomain(value)).toThrow(/Use a host name such as example\.com/);
+  });
+
+  it("takes exact IPv4 addresses, for local servers", () => {
+    expect(parseSandboxDomain("127.0.0.1")).toBe("127.0.0.1");
+    expect(parseSandboxDomain("192.168.1.10")).toBe("192.168.1.10");
+    expect(parseSandboxDomain("10.0.0.255")).toBe("10.0.0.255");
+    expect(parseSandboxDomain("0.0.0.0")).toBe("0.0.0.0");
+  });
+
+  it("takes wildcards under one site of a public suffix, and numeric labels inside a name", () => {
+    expect(parseSandboxDomain("*.example.co.uk")).toBe("*.example.co.uk");
+    expect(parseSandboxDomain("*.example.com.au")).toBe("*.example.com.au");
+    expect(parseSandboxDomain("*.co.example")).toBe("*.co.example");
+    expect(parseSandboxDomain("*.example.co")).toBe("*.example.co");
+    expect(parseSandboxDomain("*.123.example.com")).toBe("*.123.example.com");
+    expect(parseSandboxDomain("example.co.uk")).toBe("example.co.uk");
+    expect(parseSandboxDomain("co.uk")).toBe("co.uk");
+    expect(parseSandboxDomain("*.github.io")).toBe("*.github.io");
   });
 
   it("drops repeats and caps the list", () => {
@@ -563,5 +595,43 @@ describe("parseSandboxDomain", () => {
     const many = Array.from({ length: maxSandboxAllowedDomains + 1 }, (_, index) => `host${index}.example.com`);
     expect(() => parseSandboxDomains(many)).toThrow(/Too many sandbox domains/);
     expect(parseSandboxDomains(many.slice(1))).toHaveLength(maxSandboxAllowedDomains);
+  });
+});
+
+describe("sandboxDomainWarnings", () => {
+  it("warns about wildcards over shared hosting, where anyone can publish a site", () => {
+    expect(sandboxDomainWarnings(["*.github.io"])).toEqual(["Sandbox domain *.github.io: anyone can publish a site under github.io, so sandboxed commands could send data to any of them. Allow the exact hosts you need instead."]);
+    expect(sandboxDomainWarnings(["*.pages.dev", "registry.npmjs.org", "*.workers.dev"])).toEqual([
+      expect.stringContaining("Sandbox domain *.pages.dev: anyone can publish a site under pages.dev,"),
+      expect.stringContaining("Sandbox domain *.workers.dev: anyone can publish a site under workers.dev,"),
+    ]);
+  });
+
+  it("warns about a wildcard over a parent of shared hosting", () => {
+    expect(sandboxDomainWarnings(["*.amazonaws.com"])).toEqual([expect.stringContaining("anyone can publish a site under s3.amazonaws.com,")]);
+    expect(sandboxDomainWarnings(["*.core.windows.net"])).toEqual([expect.stringContaining("anyone can publish a site under blob.core.windows.net,")]);
+    expect(sandboxDomainWarnings(["*.ngrok.io"])).toEqual([expect.stringContaining("under ngrok.io,")]);
+    expect(sandboxDomainWarnings(["*.railway.app"])).toEqual([expect.stringContaining("under up.railway.app,")]);
+  });
+
+  it("warns about other common hosting: Cloud Run, R2, Cloud Functions, Azure CDN, Railway", () => {
+    for (const suffix of ["run.app", "r2.dev", "cloudfunctions.net", "azureedge.net", "up.railway.app"]) {
+      expect(sandboxDomainWarnings([`*.${suffix}`])).toEqual([expect.stringContaining(`anyone can publish a site under ${suffix},`)]);
+    }
+  });
+
+  it("warns about regional S3 endpoints and Blogger's country domains", () => {
+    expect(sandboxDomainWarnings(["*.s3.us-east-1.amazonaws.com"])).toEqual([expect.stringContaining("anyone can publish a site under s3.us-east-1.amazonaws.com,")]);
+    expect(sandboxDomainWarnings(["*.s3-website-us-west-2.amazonaws.com"])).toEqual([expect.stringContaining("under s3-website-us-west-2.amazonaws.com,")]);
+    expect(sandboxDomainWarnings(["*.s3.dualstack.eu-west-1.amazonaws.com"])).toEqual([expect.stringContaining("under s3.dualstack.eu-west-1.amazonaws.com,")]);
+    expect(sandboxDomainWarnings(["*.blogspot.co.uk", "*.blogspot.de"])).toEqual([
+      expect.stringContaining("under blogspot.co.uk,"),
+      expect.stringContaining("under blogspot.de,"),
+    ]);
+    expect(parseSandboxDomain("*.blogspot.co.uk")).toBe("*.blogspot.co.uk");
+  });
+
+  it("says nothing for exact hosts or one site's subdomains", () => {
+    expect(sandboxDomainWarnings(["github.io", "example.github.io", "*.example.github.io", "*.example.com", "*.cloudflare.com", "*.my-bucket.s3.amazonaws.com", "*.example.blogspot.de", "*.s3.example.com"])).toEqual([]);
   });
 });
