@@ -1,6 +1,7 @@
-import { mkdtemp } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LocalIpcServer, loadOrCreateRoomSecret, requestLocalIpc, roomSecret } from "./index.js";
@@ -47,5 +48,59 @@ describe("authenticated room IPC", () => {
     } finally {
       await server.close();
     }
+  });
+
+  // Named pipes are not files; the takeover and ownership rules are about the Unix socket file.
+  describe.skipIf(process.platform === "win32")("a host that takes over the session socket", () => {
+    const serve = async (socketPath: string, name: string) => { const server = new LocalIpcServer("token", async () => name); await server.listen(socketPath); return server; };
+
+    it("claims the path from a live server, and the old server's close leaves the successor reachable", async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), "multicode-ipc-"));
+      const socketPath = path.join(directory, "daemon.sock");
+      const first = await serve(socketPath, "first");
+      const second = await serve(socketPath, "second");
+      try {
+        expect(await requestLocalIpc(socketPath, "token", "status")).toBe("second");
+        expect((await stat(socketPath)).mode & 0o777).toBe(0o600);
+        await first.close();
+        expect(existsSync(socketPath)).toBe(true);
+        expect(await requestLocalIpc(socketPath, "token", "status")).toBe("second");
+      } finally {
+        await second.close();
+      }
+      expect(existsSync(socketPath)).toBe(false);
+      expect(await readdir(directory)).toEqual([]);
+    });
+
+    it("claims the path over a stale socket file", async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), "multicode-ipc-"));
+      const socketPath = path.join(directory, "daemon.sock");
+      // A host that died without closing leaves its socket file behind, where a plain bind fails with EADDRINUSE. Moving the file aside
+      // while the server closes keeps it from being unlinked.
+      const crashed = createServer(); await new Promise<void>((resolve) => crashed.listen(socketPath, resolve));
+      await rename(socketPath, `${socketPath}.kept`); await new Promise<void>((resolve) => crashed.close(() => resolve())); await rename(`${socketPath}.kept`, socketPath);
+      await expect(requestLocalIpc(socketPath, "token", "status")).rejects.toThrow(/ECONNREFUSED/);
+      const live = await serve(socketPath, "live");
+      try {
+        expect(await requestLocalIpc(socketPath, "token", "status")).toBe("live");
+      } finally {
+        await live.close();
+      }
+      expect(await readdir(directory)).toEqual([]);
+    });
+
+    it("closes without throwing when its socket file was already replaced or removed", async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), "multicode-ipc-"));
+      const socketPath = path.join(directory, "daemon.sock");
+      const removed = await serve(socketPath, "removed");
+      await rm(socketPath);
+      await expect(removed.close()).resolves.toBeUndefined();
+      await expect(removed.close()).resolves.toBeUndefined();
+      const replaced = await serve(socketPath, "replaced");
+      await rm(socketPath);
+      await writeFile(socketPath, "not a socket");
+      await expect(replaced.close()).resolves.toBeUndefined();
+      expect(existsSync(socketPath)).toBe(true);
+    });
   });
 });
