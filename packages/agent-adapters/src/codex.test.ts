@@ -1106,7 +1106,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     const events = adapter.events()[Symbol.asyncIterator]();
     await events.next();
     fake.send({ method: "item/started", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "fileChange", id: "fc_1", status: "inProgress", changes: [{ path: path.join(paths.workspace, ".vscode", "settings.json"), kind: { type: "update", move_path: null }, diff: "" }] } } });
-    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: `Edit file: ${path.join(".vscode", "settings.json")}` });
+    expect((await events.next()).value).toMatchObject({ type: "tool.started", itemId: "fc_1:0", summary: "Edit file: .vscode/settings.json" });
     fake.send({ id: 80, method: "item/fileChange/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "fc_1", startedAtMs: 0, reason: null, grantRoot: null } });
     expect((await events.next()).value).toMatchObject({
       type: "approval.requested",

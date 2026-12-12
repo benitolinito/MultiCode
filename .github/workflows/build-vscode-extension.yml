@@ -295,8 +295,8 @@ jobs:
           EXPECTED_VERSION: ${{ needs.build.outputs.extension-version }}
         run: xvfb-run -a node apps/vscode/e2e/run.mjs "$VSCODE_VERSION" artifact/*.vsix
 
-  # Linux runs the full suite in `build`. These legs skip the relay-worker
-  # (wrangler) conformance suite, which is platform-independent.
+  # Linux runs the full suite in `build`. These legs run it too, including the
+  # relay-worker (wrangler dev) suite, whose harness launches wrangler portably.
   test-macos:
     name: Unit tests (macos-latest)
     runs-on: macos-latest
@@ -321,7 +321,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: npx vitest run --exclude "apps/relay-worker/**"
+        run: npx vitest run
 
   # Not in release.needs and continue-on-error: a Windows failure never blocks a
   # release. Add it to release.needs once it has been green for a while.
@@ -354,7 +354,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: npx vitest run --exclude "apps/relay-worker/**"
+        run: npx vitest run
 
   # This tree's host against the previous release's RoomClient, and the
   # previous release's host against this tree's RoomClient, over the Node relay
