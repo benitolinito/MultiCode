@@ -65,7 +65,7 @@ describe("release:prepare end to end", () => {
     const { version } = JSON.parse(readFileSync(join(repo, "apps/vscode/package.json"), "utf8"));
     // Only name and version: the real manifest's dependencies would make npm install.
     writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "release-fixture", private: true, workspaces: ["apps/*"] }, null, 2)}\n`);
-    writeFileSync(join(root, "apps/vscode/package.json"), `${JSON.stringify({ name: "multicode-vscode", version }, null, 2)}\n`);
+    writeFileSync(join(root, "apps/vscode/package.json"), `${JSON.stringify({ name: "multicode", version }, null, 2)}\n`);
     writeFileSync(join(root, "apps/vscode/CHANGELOG.md"), changelog);
     writeFileSync(join(root, "packages/protocol/src/version.ts"), readFileSync(join(repo, "packages/protocol/src/version.ts"), "utf8"));
     return { root, version };

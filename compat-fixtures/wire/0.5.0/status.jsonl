@@ -1,0 +1,6 @@
+{"kind":"workspace","path":"/private/tmp/mc-repo-Oe8K29","sessionId":"y3xzzga3gm"}
+{"kind":"invite","token":"Y3XZZ-GA3GM.jkxfY7a3Vfv2vURlQjLFo2xNuqjM7vccWV5qVIzEr1Q","relayUrl":"ws://127.0.0.1:55617","reviewerToken":"Y3XZZ-GA3GM.jkxfY7a3Vfv2vURlQjLFo2xNuqjM7vccWV5qVIzEr1Q.nrCk6F353sMNzXEiOVASUTqivWT7DmQ04ITs_gKAZUw"}
+{"kind":"agent-version","provider":"codex","version":"0.0.0-fake","status":"older","message":"Codex 0.0.0-fake (<repo>/packages/e2e/src/harness/fake-codex.mjs) is older than MultiCode supports (minimum 0.157.0). Update it with `npm i -g @openai/codex@latest`."}
+{"kind":"workspace","path":"/private/tmp/mc-repo-Oe8K29","sessionId":"y3xzzga3gm"}
+{"kind":"invite","token":"Y3XZZ-GA3GM.jkxfY7a3Vfv2vURlQjLFo2xNuqjM7vccWV5qVIzEr1Q","relayUrl":"ws://127.0.0.1:55617","reviewerToken":"Y3XZZ-GA3GM.jkxfY7a3Vfv2vURlQjLFo2xNuqjM7vccWV5qVIzEr1Q.nrCk6F353sMNzXEiOVASUTqivWT7DmQ04ITs_gKAZUw","resumed":true}
+{"kind":"agent-version","provider":"codex","version":"0.0.0-fake","status":"older","message":"Codex 0.0.0-fake (<repo>/packages/e2e/src/harness/fake-codex.mjs) is older than MultiCode supports (minimum 0.157.0). Update it with `npm i -g @openai/codex@latest`."}

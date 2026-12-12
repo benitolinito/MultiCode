@@ -11,7 +11,7 @@ const scratch = mkdtempSync(join(tmpdir(), "smoke-vsix-test-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const allowlist = ["dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js", "media/**", "LICENSE", "SUPPORT.md", "CHANGELOG.md"];
-const manifest = { name: "multicode-vscode", version: "1.2.3", main: "./dist/extension.js", icon: "media/multicode-square.png", files: allowlist };
+const manifest = { name: "multicode", version: "1.2.3", main: "./dist/extension.js", icon: "media/multicode-square.png", files: allowlist };
 const packed = [
   "CHANGELOG.md", "LICENSE", "README.md", "SUPPORT.md", "package.json",
   "dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js",

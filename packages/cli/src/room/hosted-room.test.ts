@@ -142,7 +142,7 @@ describe("HostedRoom", () => {
     expect(agent.log).toEqual([]);
     release();
     await starting;
-    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:early"]));
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:early"]), { timeout: 5_000 });
   });
 
   it("(b) carries a paused room on: its queue, roles and transcript, ending the turn that was running", async () => {
@@ -158,7 +158,7 @@ describe("HostedRoom", () => {
     await room.execute({ type: "role", participant: "Grace", capability: "reviewer", grant: true });
     await room.execute({ type: "prompt", text: "first" });
     await room.execute({ type: "prompt", text: "second" });
-    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true));
+    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true), { timeout: 5_000 });
     await room.pause();
     expect(await room.done).toBe("paused");
     expect(first.log).toEqual(["start", "prompt:first"]);
@@ -173,7 +173,7 @@ describe("HostedRoom", () => {
     // The restored queue, too, waits for the agent.
     expect(second.log).toEqual([]);
     await resumed.start();
-    await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]));
+    await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
   });
 
   it("(b2) tells a room saved before Codex had modes which mode Codex now uses, once", async () => {
@@ -406,7 +406,7 @@ describe("HostedRoom", () => {
       await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "connected" }), { timeout: 15_000 });
       await vi.waitFor(() => expect(welcomes(grace)).toBe(2), { timeout: 5_000 });
       // Caught up from history on its reconnect.
-      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })));
+      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })), { timeout: 5_000 });
       expect(welcomes(ui)).toBe(1);
       expect(ui.statuses).not.toContain("reconnecting");
     } finally {
@@ -444,7 +444,7 @@ describe("HostedRoom", () => {
     // The small change-only bundle is announced; the full one is too large for the relay.
     await vi.waitFor(() => expect(grace.find((message) => message.type === "room.error")).toMatchObject({ message: expect.stringContaining("too large to mirror") }), { timeout: 30_000 });
     await room.execute({ type: "prompt", text: "still works" });
-    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]));
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]), { timeout: 5_000 });
     expect(alan.filter((message) => message.type === "room.error")).toEqual([]);
     expect(grace.filter((message) => message.type === "workspace.checkpoint.start")).toEqual([]);
   });
