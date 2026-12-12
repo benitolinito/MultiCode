@@ -4,6 +4,7 @@ import type {
   PermissionResult,
   SDKAssistantMessage,
   SDKCompactBoundaryMessage,
+  SDKControlSetPermissionModeResponse,
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultError,
@@ -56,9 +57,13 @@ export function supportedModels(models: ModelInfo[] = syntheticModels): ClaudeEn
 
 /** The adapter's interrupt(), answered. */
 export const interruptCall: ClaudeEntry = { k: "call", method: "interrupt" };
-/** The adapter's setPermissionMode on the live query (an approved plan switches to `default`). */
-export function setPermissionModeCall(mode: PermissionMode): ClaudeEntry {
-  return { k: "call", method: "setPermissionMode", args: [mode] };
+/**
+ * The adapter's setPermissionMode on the live query (an approved plan switches
+ * to `default`), answered with the mode now in effect as `claude -p` names it.
+ * Pass `null` for an answer that names no mode, as older SDKs give.
+ */
+export function setPermissionModeCall(mode: PermissionMode, answer: SDKControlSetPermissionModeResponse | null = { mode }): ClaudeEntry {
+  return { k: "call", method: "setPermissionMode", args: [mode], ...(answer ? { result: answer } : {}) };
 }
 /** The adapter's stop() closing the query. */
 export const closeCall: ClaudeEntry = { k: "call", method: "close" };
@@ -222,7 +227,7 @@ export function permissionResult(requestId: string, outcome: PermissionResult): 
 
 export function claudeTimeline(scenario: string, entries: ClaudeEntry[]): ClaudeTimeline {
   return {
-    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.239", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
+    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.337", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
     entries,
   };
 }

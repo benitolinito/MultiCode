@@ -136,7 +136,8 @@ export function playClaude(timeline: ClaudeTimeline, options: PlayerOptions): Cl
     getContextUsage: async () => await unorderedCall("getContextUsage") as Awaited<ReturnType<NonNullable<ClaudeQuery["getContextUsage"]>>>,
     setModel: async (model) => { await orderedCall("setModel", [model]); },
     applyFlagSettings: (settings) => orderedCall("applyFlagSettings", [settings]),
-    setPermissionMode: async (mode) => { await orderedCall("setPermissionMode", [mode]); },
+    // The recorded answer names the mode Claude Code reported in effect (none from older SDKs).
+    setPermissionMode: async (mode) => await orderedCall("setPermissionMode", [mode]) as Awaited<ReturnType<ClaudeQuery["setPermissionMode"]>>,
     interrupt: () => orderedCall("interrupt", []),
     close: () => {
       streamEnded = true;
