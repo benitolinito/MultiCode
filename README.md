@@ -134,6 +134,7 @@ Claude rooms:
 
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
 - **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
+- **Shell sandbox (opt-in)** — `--claude-sandbox` (or `multicode.claudeSandbox` in VS Code, off by default) runs Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and one Claude wants to run outside the sandbox says so. It works on macOS, Linux and WSL2 (Linux needs `bubblewrap` and `socat`); elsewhere commands run without it and the room is told. Network access inside the sandbox follows Claude Code's own sandbox defaults.
 - **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
 
 **What the agent may do without approval.** When a room starts, the host prints what its agent runs without approval, what asks the room first and what is refused. Everyone in the room sees the same statement: in VS Code it is in the People panel, and its warnings stay next to the agent's name. The table below is generated from that statement.

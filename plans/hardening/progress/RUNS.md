@@ -10,3 +10,4 @@
 - Waves 17-22: workflow run wf_ebd1d22c-7a5 (args = waves.json[16:22]).
 - After wave 22 (main session): build, typecheck, lint, full suite green (2035 passed); compat:cross vs v0.4.18 4/4.
 - Waves 23-30: workflow run wf_61fa6fad-f49 (args = waves.json[22:30]).
+- After wave 30 (main session): build, typecheck, lint, full suite green (2273 passed, 1 expected fail); compat:cross vs v0.4.18 4/4. README gained the Claude shell sandbox bullet (follow-up from claude-bash-sandbox).
