@@ -40,3 +40,23 @@ DONE
 - `npx vitest run` (full suite): 126 files passed, 6 skipped; 2433 passed, 1 expected fail, 60 skipped, 1 todo.
 - actionlint not installed; the workflow change is comments only.
 - Tree: no VSIX or build output staged (existing VSIX files in apps/vscode are gitignored). Version unchanged at 0.4.18.
+
+## Rename to benitolinito.multicode (owner decision)
+Marketplace names and display names are unique, and the old listing benitolinito1.multicode-vscode ("MultiCode — Shared Codex & Claude Sessions") stays listed, deprecated. So the new listing uses neither: ID benitolinito.multicode, displayName "MultiCode".
+
+- [x] 1 apps/vscode/package.json: name "multicode", displayName "MultiCode" (the description already says shared Codex or Claude session). npm workspace references: root `build` script, workflow `Package extension`, .vscode/tasks.json, scripts/prepare-release.mjs (`--workspace multicode`) and its test, scripts/smoke/smoke-vsix.test.mjs fixture, README dev instructions and package table. VSIX file is now multicode-<version>.vsix: workflow upload glob `apps/vscode/multicode-*.vsix`, README install commands, website install placeholder (`multicode.vsix`). .gitignore has `*.vsix`, nothing to change; e2e/smoke scripts take the VSIX path as an argument. CI artifact name kept as `multicode-vscode-${{ github.run_number }}` in every upload/download step.
+- [x] 2 benitolinito.multicode-vscode -> benitolinito.multicode: READMEs, package.json badges, invite.ts, host-reporter.ts, .vscode/extensions.json, CHANGELOG, RELEASING.md, old-publisher.test.ts. old-publisher.ts still detects benitolinito1.multicode-vscode (doc comment updated); new test: with only the manifest's ID (benitolinito.multicode) installed, the guard does not fire.
+- [x] 3 release job order: Marketplace, then Open VSX, then GitHub Release. --skip-duplicate on both, OVSX_PAT skip and pinned SHAs unchanged; comment above the steps rewritten.
+- [x] 4 RELEASING.md: release order paragraph and "Store accounts" rewritten (new ID and display name, names unique, old listing deprecated and never removed, first release: Trusted Publishing, on Marketplace failure hand-upload the run's VSIX artifact then Re-run failed jobs, deprecation request). Removed "keeps the old name" and "Open VSX first".
+- [x] 5 verification (below)
+
+### Notes
+- package-lock.json: hand-edited to the rename only (apps/vscode name, node_modules/multicode link entry, re-sorted). `npm install --package-lock-only` with local npm 10.9.9 also adds 26 `"peer": true` flags to esbuild platform packages; it does the same on HEAD without this change, so those were left out.
+- Old local VSIX files apps/vscode/multicode-vscode-0.4.*.vsix are gitignored and were not touched.
+
+### Verification
+- `sh plans/hardening/build-locked.sh`, `npx tsc -b apps/vscode packages/cli`: clean.
+- `npx vitest run --project unit apps/vscode scripts packages/cli/src/room`: 51 files, 785 passed, 2 skipped. `npx vitest run scripts`: 5 files, 66 passed. oxlint on old-publisher files: clean.
+- `npm run package -w multicode -- -o <scratchpad>/vsix/`: packaged multicode-0.4.18.vsix outside the repo. unzip: extension/package.json publisher benitolinito, name multicode, displayName MultiCode, badges itemName=benitolinito.multicode; extension.vsixmanifest `<Identity ... Id="multicode" Version="0.4.18" Publisher="benitolinito" />`, `<DisplayName>MultiCode</DisplayName>`.
+- actionlint 1.7.12 (release binary, checksum verified) on build-vscode-extension.yml: clean.
+- Not committed.

@@ -41,10 +41,10 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 
 ## VS Code extension
 
-[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode-vscode), or install it from VS Code with:
+[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode), or install it from VS Code with:
 
 ```text
-ext install benitolinito.multicode-vscode
+ext install benitolinito.multicode
 ```
 
 Download the latest packaged extension from
@@ -54,14 +54,14 @@ build and install it from this checkout:
 ```bash
 npm install
 npm run build
-npm run package -w multicode-vscode
-code --install-extension "apps/vscode/multicode-vscode-$(node -p "require('./apps/vscode/package.json').version").vsix"
+npm run package -w multicode
+code --install-extension "apps/vscode/multicode-$(node -p "require('./apps/vscode/package.json').version").vsix"
 ```
 
 In PowerShell, the last line is:
 
 ```powershell
-code --install-extension "apps/vscode/multicode-vscode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
+code --install-extension "apps/vscode/multicode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -411,7 +411,7 @@ Then, in another:
   debugger.
 - **VS Code extension:** press <kbd>F5</kbd> (**Run MultiCode extension**). It
   bundles the extension with sourcemaps
-  (`npm run bundle:dev -w multicode-vscode`) and opens an Extension Development Host in which the
+  (`npm run bundle:dev -w multicode`) and opens an Extension Development Host in which the
   development build takes precedence over an installed MultiCode. The extension
   runs its bundled CLI, `apps/vscode/dist/multicode-cli.mjs`, when it exists, so
   re-run the dev bundle (or <kbd>F5</kbd> again) after changing CLI code.
@@ -421,7 +421,7 @@ Then, in another:
 Package the extension as a VSIX in `apps/vscode`:
 
 ```bash
-npm run package -w multicode-vscode
+npm run package -w multicode
 ```
 
 Releases, relay deploys and the compatibility rules for protocol and saved-state
@@ -438,7 +438,7 @@ changes are in [RELEASING.md](RELEASING.md).
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
 | `@multicode/e2e`            | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`)                      |
 | `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
-| `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
+| `multicode`                 | VS Code commands, session output, and status-bar controls                                            |
 
 ## Current limitations
 

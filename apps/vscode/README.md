@@ -6,7 +6,7 @@
 
 Pair-program with teammates through one shared Codex or Claude coding-agent session—without leaving VS Code.
 
-[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode-vscode) · [Documentation](https://github.com/benitolinito/MultiCode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
+[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Documentation](https://github.com/benitolinito/MultiCode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
 
 ## Start collaborating
 

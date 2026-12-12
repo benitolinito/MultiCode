@@ -5,7 +5,7 @@
       "label": "MultiCode: bundle extension (dev)",
       "detail": "tsc -b, then the extension, webview and CLI bundles with linked sourcemaps",
       "type": "shell",
-      "command": "npm run bundle:dev -w multicode-vscode",
+      "command": "npm run bundle:dev -w multicode",
       "problemMatcher": "$tsc",
       "group": "build"
     },

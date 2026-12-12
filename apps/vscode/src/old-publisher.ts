@@ -1,12 +1,12 @@
 import * as vscode from "vscode";
 
 /**
- * MultiCode moved from the Marketplace publisher "benitolinito1" to
- * "benitolinito", which VS Code treats as a different extension. Both copies
- * contribute the same commands, views and multicode.* settings, so when the old
- * one is still installed the new one registers nothing (registering the same
- * command twice fails) and asks for the old one to be uninstalled. The old one
- * keeps working until then.
+ * MultiCode moved from benitolinito1.multicode-vscode to benitolinito.multicode,
+ * which VS Code treats as a different extension. Both copies contribute the
+ * same commands, views and multicode.* settings, so when the old one is still
+ * installed the new one registers nothing (registering the same command twice
+ * fails) and asks for the old one to be uninstalled. The old one keeps working
+ * until then.
  */
 export const oldExtensionId = "benitolinito1.multicode-vscode";
 

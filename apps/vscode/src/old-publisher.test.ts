@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { installed, showWarningMessage, showInformationMessage, executeCommand, registerCommand, registerWebviewViewProvider } = vi.hoisted(() => ({
@@ -20,7 +22,7 @@ import type { ExtensionContext } from "vscode";
 import { activate } from "./extension.js";
 import { offerOldPublisherUninstall, oldExtensionId, oldPublisherInstalled, oldPublisherMessage, reloadAction, uninstallOldAction } from "./old-publisher.js";
 
-const newContext = { extension: { id: "benitolinito.multicode-vscode" } };
+const newContext = { extension: { id: "benitolinito.multicode" } };
 
 afterEach(() => {
   installed.clear();
@@ -33,6 +35,15 @@ afterEach(() => {
 describe("oldPublisherInstalled", () => {
   it("is false when only the new extension is installed, without reading the context", () => {
     expect(oldPublisherInstalled({} as Pick<ExtensionContext, "extension">)).toBe(false);
+  });
+
+  it("is false when the new extension (the manifest's ID) is installed alone", () => {
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { publisher: string; name: string };
+    const id = `${manifest.publisher}.${manifest.name}`;
+    expect(id).toBe(newContext.extension.id);
+    expect(id.toLowerCase()).not.toBe(oldExtensionId);
+    installed.add(id.toLowerCase());
+    expect(oldPublisherInstalled({ extension: { id } } as Pick<ExtensionContext, "extension">)).toBe(false);
   });
 
   it("is true when the old extension is installed next to the new one", () => {
