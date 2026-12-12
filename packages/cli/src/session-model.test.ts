@@ -370,13 +370,13 @@ describe("agent policy statement", () => {
     provider: "claude", displayName: "Claude", models: [], permissionMode, capabilities,
     ...(policy ? { policy: agentPolicySummary("claude", permissionMode) } : {}),
   });
-  const codex = (enforcement: "full" | "partial"): AgentConfig => ({ provider: "codex", displayName: "Codex", models: [], capabilities, policy: agentPolicySummary("codex", undefined, enforcement) });
+  const codex = (enforcement: "full" | "partial"): AgentConfig => ({ provider: "codex", displayName: "Codex", models: [], capabilities, policy: agentPolicySummary("codex", undefined, enforcement, [], "unsandboxed", "unsupported") });
   const events = (state: SessionState, tone: "muted" | "warning") => state.transcript.flatMap((item) => item.kind === "event" && item.tone === tone ? [item.text] : []);
 
   it("shows partial enforcement's warning as a notice and in the transcript, once", () => {
     let state = room(hosting(), { type: "agent.config", config: codex("partial") });
-    expect(policyNotice(state)).toContain("update Codex to restore the read sandbox");
-    expect(events(state, "warning")).toEqual([expect.stringContaining("update Codex")]);
+    expect(policyNotice(state)).toContain("does not offer MultiCode's read sandbox (an older Codex needs an update)");
+    expect(events(state, "warning")).toEqual([expect.stringContaining("an older Codex needs an update")]);
     expect(events(state, "muted")).toContain(describeAgentPolicy(codex("partial").policy!, "Codex")[0]);
     state = room(state, { type: "agent.config", config: codex("partial") });
     expect(events(state, "warning")).toHaveLength(1);

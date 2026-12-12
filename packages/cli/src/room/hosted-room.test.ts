@@ -84,7 +84,8 @@ describe("HostedRoom", () => {
   beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
   afterAll(async () => {
     process.env.HOME = home;
-    await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true })));
+    // Windows releases a closed file watcher's handle on the directory asynchronously, so rmdir can briefly see EBUSY.
+    await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
   });
 
   beforeAll(async () => {

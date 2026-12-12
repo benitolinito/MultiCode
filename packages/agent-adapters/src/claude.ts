@@ -37,9 +37,10 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
-import { mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
+import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
+import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -186,11 +187,35 @@ export interface ClaudeAgentAdapterOptions {
  * allowUnsandboxedCommands:true lets Claude ask to run one outside the
  * sandbox, which the adapter always puts to the room; failIfUnavailable:false
  * runs commands unsandboxed where the sandbox cannot start, and the policy
- * statement then says enforcement is partial. No network rules: the SDK
- * defaults apply until the owner decides on them.
+ * statement then says enforcement is partial.
+ *
+ * Network: none, or only the host's `allowedDomains`. strictAllowlist makes
+ * Claude Code refuse any other host outright rather than ask; it is honoured
+ * because the SDK hands this option to Claude Code as --settings, a source
+ * Claude Code trusts for it (project settings are not). No local listening
+ * ports and no unix sockets, so a sandboxed command cannot reach the host's
+ * other services through them. A command that needs more asks to run outside
+ * the sandbox, which goes to the room.
  */
-export function claudeSandboxSettings(policy: AgentPolicy): SandboxSettings {
-  return { enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true, filesystem: { denyRead: policy.sandboxDenyRead() } };
+export function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
+  return {
+    enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true,
+    network: { allowedDomains: [...allowedDomains], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false },
+    filesystem: { denyRead: policy.sandboxDenyRead() },
+  };
+}
+
+/**
+ * The Claude Code the Agent SDK should start. The SDK spawns the path as given, runs a `.js` file with node, and
+ * cannot run a batch file. So on Windows, where `claude` finds only `claude.exe` on PATH, it gets the resolved .exe,
+ * or the script (or .exe) behind npm's `claude.cmd` shim; anything else as configured, for the SDK to report.
+ */
+export function claudeCodeExecutable(configured: string, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, io: WindowsFileAccess = {}): string {
+  if (platform !== "win32") return configured;
+  const resolved = resolveWindowsCommand(configured, environment, io.exists);
+  if (!resolved || !/\.(bat|cmd)$/i.test(resolved)) return resolved ?? configured;
+  const target = npmShimTarget(resolved, environment, io);
+  return target?.args[0] ?? target?.file ?? configured;
 }
 
 const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
@@ -221,6 +246,9 @@ const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies no
 
 /** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
 const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
+
+/** Claude's answer when a sandboxed command asks for a host the room does not allow. */
+const sandboxNetworkRefusal = (domains: readonly string[]) => `This room's sandbox ${domains.length ? `lets commands reach only ${domains.join(", ")}` : "gives commands no network"}. To reach another host, run the command outside the sandbox (dangerouslyDisableSandbox), which asks the room.`;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -308,12 +336,6 @@ const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_sou
 /** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
 const maxDetailsSummaryBytes = 1024;
 
-/** A path as the room sees it: lexically relative to the workspace when inside it (the policy already checked containment). */
-function workspacePath(cwd: string, filePath: string): string {
-  const relative = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
-  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
-}
-
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
  * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
@@ -323,7 +345,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
   const file = text(input.file_path) ?? text(input.notebook_path);
-  const shown = file ? workspacePath(cwd, file) : undefined;
+  // Lexically relative to the workspace when inside it (the policy already checked containment).
+  const shown = file ? roomPath(cwd, file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
   const command = text(input.command);
@@ -846,6 +869,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private policy: AgentPolicy | undefined;
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
+  /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
+  private readonly sandboxDomains: readonly string[];
   private permissionMode: ClaudePermissionMode;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
@@ -855,6 +880,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
     this.permissionMode = options.permissionMode ?? "ask";
     if (options.resumeSessionId !== undefined && !uuidPattern.test(options.resumeSessionId)) throw new Error("Claude resume session ID must be a UUID");
+    this.sandboxDomains = parseSandboxDomains(options.policy?.claudeSandboxAllowedDomains ?? []);
   }
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
@@ -916,11 +942,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
       ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
-      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy) } : {}),
+      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
       ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
       ...(options.model ? { model: options.model } : {}),
       ...(effort ? { effort } : {}),
-      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
+      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
     };
@@ -981,7 +1007,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   configuration(): AgentConfig {
     // The statement follows the mode, so a mode change republishes it with the config.
     const unavailable = this.sandbox === "unavailable";
-    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? "sandboxed" : "unsandboxed");
+    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? { allowedDomains: this.sandboxDomains } : "unsandboxed");
     return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
@@ -1378,6 +1404,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
     if (this.droppingRun) return { behavior: "deny", message: "Turn interrupted" };
+    // strictAllowlist has Claude Code refuse other hosts itself. One that ignores it asks with this pseudo-tool
+    // instead; the room's statement says sandboxed commands never reach other hosts, so it is refused here too.
+    if (toolName === "SandboxNetworkAccess" && this.sandbox !== "off") return { behavior: "deny", message: sandboxNetworkRefusal(this.sandboxDomains) };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
     if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
     const requestId = options.requestId || randomUUID();

@@ -141,7 +141,12 @@ export function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, inpu
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     child.once("error", reject);
     child.once("close", (code) => (code === 0 ? resolve(stdout.trim()) : reject(new Error(`git ${args.join(" ")} failed: ${stderr.trim()}`))));
-    child.stdin.end(input);
+    // Git may exit before it reads stdin (or, with no input, before stdin is
+    // closed): the write then fails, with EPIPE (on Windows EOF when libuv sees
+    // ERROR_BROKEN_PIPE), possibly before "close". The exit code is the result.
+    child.stdin.on("error", () => undefined);
+    if (input) child.stdin.end(input);
+    else child.stdin.end();
   });
 }
 

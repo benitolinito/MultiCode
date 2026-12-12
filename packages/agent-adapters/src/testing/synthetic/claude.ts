@@ -1,5 +1,6 @@
 import type {
   ModelInfo,
+  PermissionMode,
   PermissionResult,
   SDKAssistantMessage,
   SDKCompactBoundaryMessage,
@@ -55,6 +56,10 @@ export function supportedModels(models: ModelInfo[] = syntheticModels): ClaudeEn
 
 /** The adapter's interrupt(), answered. */
 export const interruptCall: ClaudeEntry = { k: "call", method: "interrupt" };
+/** The adapter's setPermissionMode on the live query (an approved plan switches to `default`). */
+export function setPermissionModeCall(mode: PermissionMode): ClaudeEntry {
+  return { k: "call", method: "setPermissionMode", args: [mode] };
+}
 /** The adapter's stop() closing the query. */
 export const closeCall: ClaudeEntry = { k: "call", method: "close" };
 
@@ -103,17 +108,18 @@ function betaMessage(id: string, content: BetaMessage["content"]): BetaMessage {
   };
 }
 
-export function claudeInit(cwd = "{{workspace}}"): ClaudeEntry {
+/** Claude Code's init frame. `permissionMode` is the mode the adapter started it in (plan offers ExitPlanMode). */
+export function claudeInit(cwd = "{{workspace}}", permissionMode: PermissionMode = "default"): ClaudeEntry {
   return frame({
     type: "system",
     subtype: "init",
     apiKeySource: "none",
     claude_code_version: "synthetic",
     cwd,
-    tools: ["Bash", "Read", "Edit", "Write", "AskUserQuestion"],
+    tools: ["Bash", "Read", "Edit", "Write", "AskUserQuestion", ...(permissionMode === "plan" ? ["ExitPlanMode"] : [])],
     mcp_servers: [],
     model: syntheticClaudeModel,
-    permissionMode: "default",
+    permissionMode,
     slash_commands: ["compact"],
     output_style: "default",
     skills: [],

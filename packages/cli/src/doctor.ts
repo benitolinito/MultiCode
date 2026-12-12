@@ -79,8 +79,10 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
       const gaps = status.warnings.length ? ` · ${status.warnings.join("; ")}` : "";
       return { name, ok: true, ...(gaps ? { warn: true } : {}), detail: `MultiCode profile enforced${gaps}` };
     }
-    if (status.cause === "unsupported" || status.cause === "rejected") return { name, ok: true, warn: true, detail: `not available (${version}); update Codex to restore the read sandbox` };
-    return { name, ok: true, warn: true, detail: `partial (${status.reason ?? status.cause ?? "unknown"})` };
+    // The reason says why, and whether updating Codex would help: only an older Codex is fixed that way.
+    const reason = status.reason ?? status.cause ?? "unknown";
+    if (status.cause === "unsupported" || status.cause === "rejected") return { name, ok: true, warn: true, detail: `not available (${version}): ${reason}` };
+    return { name, ok: true, warn: true, detail: `partial (${reason})` };
   } catch (error) {
     return { name, ok: true, warn: true, detail: `could not be checked: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}` };
   }

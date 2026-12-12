@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -218,6 +218,22 @@ describe("agentPolicySummary", () => {
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
   });
 
+  it("says why Codex enforcement is partial, and advises an update only for an older Codex", () => {
+    const causes: CodexSandboxCause[] = ["not-configured", "unsupported", "rejected", "command-line-too-long", "thread-mismatch", "self-test", "unverified"];
+    const warnings = causes.map((cause) => {
+      const summary = agentPolicySummary("codex", "ask", "partial", ["scan"], "unsandboxed", cause);
+      expect(summary.warnings).toHaveLength(2);
+      expect(summary.warnings?.[1]).toBe("scan");
+      return summary.warnings?.[0] ?? "";
+    });
+    expect(new Set(warnings).size).toBe(causes.length);
+    expect(warnings.filter((warning) => /update/i.test(warning))).toEqual([expect.stringContaining("an older Codex needs an update")]);
+    expect(warnings[causes.indexOf("unverified")]).toBe("Anyone who can prompt may be able to read the host's files; MultiCode can't verify Codex's read sandbox on Windows");
+    expect(warnings[causes.indexOf("command-line-too-long")]).toContain("is longer than Windows allows, so Codex runs without it");
+    // Full enforcement has no cause to report.
+    expect(agentPolicySummary("codex", undefined, "full", [], "unsandboxed", "unverified").warnings).toBeUndefined();
+  });
+
   it("states each provider, mode and enforcement", () => {
     const statements = Object.fromEntries([
       ...["ask", "auto-edit", "plan"].map((mode) => [`claude ${mode}`, agentPolicySummary("claude", mode)] as const),
@@ -303,7 +319,7 @@ describe("agentPolicySummary", () => {
           ],
           "version": 1,
           "warnings": [
-            "Anyone who can prompt can read the host's files; update Codex to restore the read sandbox",
+            "Anyone who can prompt can read the host's files; Codex runs without MultiCode's read sandbox",
           ],
           "withoutApproval": [
             "File edits inside the workspace, including tool settings such as .vscode and .claude",
@@ -333,8 +349,15 @@ describe("agentPolicySummary", () => {
     for (const mode of ["ask", "auto-edit", "plan"]) {
       const sandboxed = agentPolicySummary("claude", mode, "full", [], "sandboxed");
       expect(sandboxed.enforcement).toBe("full");
-      expect(sandboxed.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)");
-      expect(sandboxed.alwaysAsks).toContain("Shell commands outside the sandbox (approved ones run as the host user)");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox with no network that cannot read MultiCode's room secrets or the host's credentials)");
+      expect(sandboxed.alwaysAsks).toContain("Shell commands outside the sandbox, such as ones that need network access (approved ones run as the host user)");
+      expect(sandboxed.neverAllowed).toContain("Sandboxed commands reaching the network");
+      // An empty allowlist is the same statement; a non-empty one is listed for the room.
+      expect(agentPolicySummary("claude", mode, "full", [], { allowedDomains: [] })).toEqual(sandboxed);
+      const allowing = agentPolicySummary("claude", mode, "full", [], { allowedDomains: ["registry.npmjs.org", "*.example.com"] });
+      expect(allowing.alwaysAsks.find((item) => item.startsWith("Shell commands ("))).toMatch(/can reach only registry\.npmjs\.org, \*\.example\.com\)$/);
+      expect(allowing.alwaysAsks).toContain("Shell commands outside the sandbox, such as ones that need other network access (approved ones run as the host user)");
+      expect(allowing.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org, *.example.com");
       expect(sandboxed.alwaysAsks.join(" ")).not.toContain("without a sandbox");
       expect(sandboxed.neverAllowed).toContain("Sandboxed commands reading MultiCode's room secrets or the host's credentials");
       // The default and the unavailable case are the unsandboxed statement, the latter marked partial.
@@ -418,14 +441,18 @@ describe("codexRoomProfile", () => {
 
   it("escapes awkward paths in the flag and never denies a directory holding the workspace", async () => {
     const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-policy-toml-")));
-    const workspace = path.join(base, "data \"dir\" \\ café", "rooms", "w");
+    // Windows forbids `"` in a name and `\` is its separator, so there every path's separators are the backslashes to escape.
+    const name = process.platform === "win32" ? "data 'dir' café" : "data \"dir\" \\ café";
+    const workspace = path.join(base, name, "rooms", "w");
     await mkdir(workspace, { recursive: true });
-    const policy = await AgentPolicy.create({ workspace, home: path.join(base, "home"), dataDirectory: path.join(base, "data \"dir\" \\ café"), platform: "linux" });
+    const policy = await AgentPolicy.create({ workspace, home: path.join(base, "home"), dataDirectory: path.join(base, name), platform: "linux" });
     const profile = await codexRoomProfile({ policy, mode: "ask" });
-    expect(profile.filesystem.some(([target]) => target === path.join(base, "data \"dir\" \\ café"))).toBe(false);
+    expect(profile.filesystem.some(([target]) => target === path.join(base, name))).toBe(false);
     expect(profile.extends).toBe(":read-only");
     const filesystem = profile.flags[5] ?? "";
-    expect(filesystem).toContain(`"${base.replaceAll("\\", "\\\\")}/data \\"dir\\" \\\\ café/rooms/w/.git" = "read"`);
+    const escaped = path.join(workspace, ".git").replaceAll("\\", "\\\\").replaceAll("\"", "\\\"");
+    expect(filesystem).toContain(`"${escaped}" = "read"`);
+    if (process.platform !== "win32") expect(filesystem).toContain(`/data \\"dir\\" \\\\ café/rooms/w/.git" = "read"`);
   });
 });
 
@@ -498,5 +525,43 @@ describe("AgentPolicy.sandboxDenyRead", () => {
     ]));
     expect(new Set(denied).size).toBe(denied.length);
     expect(denied.some((entry) => entry.startsWith(paths.workspace))).toBe(false);
+  });
+});
+
+describe("parseSandboxDomain", () => {
+  it("takes exact hosts and leading wildcards, lowercased", () => {
+    expect(parseSandboxDomain("registry.npmjs.org")).toBe("registry.npmjs.org");
+    expect(parseSandboxDomain(" GitHub.com ")).toBe("github.com");
+    expect(parseSandboxDomain("*.example.com")).toBe("*.example.com");
+    expect(parseSandboxDomain("localhost")).toBe("localhost");
+    expect(parseSandboxDomain("xn--bcher-kva.example")).toBe("xn--bcher-kva.example");
+  });
+
+  it.each([
+    ["", /empty/],
+    ["   ", /empty/],
+    ["https://example.com", /not a URL/],
+    ["example.com/path", /paths/],
+    ["example.com:443", /ports/],
+    ["[::1]", /IPv6/],
+    ["*", /every domain/],
+    ["*.com", /top-level/],
+    ["foo.*.com", /may only lead/],
+    ["*example.com", /may only lead/],
+    ["**.example.com", /may only lead/],
+    ["-bad.example.com", /not a valid host name/],
+    ["exa mple.com", /not a valid host name/],
+    ["example.com.", /not a valid host name/],
+    ["user@example.com", /not a valid host name/],
+  ])("refuses %j", (value, why) => {
+    expect(() => parseSandboxDomain(value)).toThrow(why);
+    expect(() => parseSandboxDomain(value)).toThrow(/Use a host name such as example\.com/);
+  });
+
+  it("drops repeats and caps the list", () => {
+    expect(parseSandboxDomains(["a.example.com", "A.example.com", "b.example.com"])).toEqual(["a.example.com", "b.example.com"]);
+    const many = Array.from({ length: maxSandboxAllowedDomains + 1 }, (_, index) => `host${index}.example.com`);
+    expect(() => parseSandboxDomains(many)).toThrow(/Too many sandbox domains/);
+    expect(parseSandboxDomains(many.slice(1))).toHaveLength(maxSandboxAllowedDomains);
   });
 });

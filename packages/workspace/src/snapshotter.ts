@@ -21,7 +21,8 @@ export class WorkspaceSnapshotter {
   private constructor(readonly root: string, private readonly indexPath: string) {}
 
   static async open(options: { root: string; indexPath: string }): Promise<WorkspaceSnapshotter> {
-    const root = await git(options.root, ["rev-parse", "--show-toplevel"]);
+    // Native separators, as inspectRepository gives the root (Git for Windows prints `C:/x/y`).
+    const root = path.resolve(await git(options.root, ["rev-parse", "--show-toplevel"]));
     const indexPath = path.resolve(options.indexPath);
     await mkdir(path.dirname(indexPath), { recursive: true, mode: 0o700 });
     // This process is the index's only writer (the checkout lease), so a lock left here is from a killed run.

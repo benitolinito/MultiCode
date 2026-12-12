@@ -43,10 +43,18 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * The spellings of `value` a recording may hold: as given, and resolved. Both
+ * resolvers, since on Windows only the native one expands 8.3 short names
+ * (os.tmpdir() can be `C:\Users\RUNNER~1\...` while fs.promises.realpath gives
+ * the long name), and on macOS both turn /var into /private/var.
+ */
 function realForms(value: string): string[] {
-  let real = value;
-  try { real = realpathSync(value); } catch { /* a path that does not exist keeps its given form */ }
-  return [...new Set([value, real])];
+  const forms = [value];
+  for (const resolve of [realpathSync, realpathSync.native]) {
+    try { forms.push(resolve(value)); } catch { /* a path that does not exist keeps its given form */ }
+  }
+  return [...new Set(forms)];
 }
 
 export function createScrubContext(paths: ScrubPaths): ScrubContext {

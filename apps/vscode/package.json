@@ -344,7 +344,19 @@
           "type": "boolean",
           "scope": "machine",
           "default": false,
-          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials and has no network unless you list domains in multicode.claudeSandboxAllowedDomains. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+        },
+        "multicode.claudeSandboxAllowedDomains": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*\\.)?[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*$",
+            "patternErrorMessage": "A host name such as registry.npmjs.org, or *.example.com for its subdomains: no URL, port or path."
+          },
+          "uniqueItems": true,
+          "markdownDescription": "With `#multicode.claudeSandbox#` on, the only domains Claude's sandboxed shell commands may reach, such as `registry.npmjs.org` or `*.example.com`. Empty (the default) means sandboxed commands have no network. A command that needs anything else asks the room to run outside the sandbox. Everyone in the room sees this list in the room's policy statement. Requires a MultiCode CLI that supports --claude-sandbox-allow-domain."
         },
         "multicode.claudeExecutable": {
           "type": "string",
