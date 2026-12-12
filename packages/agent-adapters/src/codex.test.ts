@@ -617,6 +617,20 @@ describe("CodexAppServerAdapter process seam", () => {
     await adapter.stop();
   });
 
+  it("reports Codex's exit and output, not the EPIPE, when Codex exits as start writes to it", async () => {
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: process.cwd() });
+    await fake.nextWrite();
+    // As on Linux, where the write's EPIPE can arrive before the exit.
+    fake.stdinError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    await fake.flush();
+    fake.stderr("error: failed to load config.toml\n");
+    fake.exit(1);
+    await expect(started).rejects.toThrow(/^Codex exited with code 1\nCodex output:\nerror: failed to load config.toml$/);
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.exited"]);
+  });
+
   it("rejects a pending turn when Codex exits, tells the room without its output, and ends the stream", async () => {
     const fake = scriptedCodex();
     const diagnostics: AgentDiagnostic[] = [];

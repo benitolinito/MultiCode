@@ -1079,6 +1079,11 @@ const defaultSandboxProbeTimeoutMs = 20_000;
 const diagnosticTailLength = 50;
 /** How long an exit waits for stderr to drain; a grandchild can hold the pipe open forever. */
 const stderrDrainMs = 200;
+/**
+ * How long a stdin error waits for Codex to exit. EPIPE usually means Codex
+ * is exiting, and its exit (with what it printed) explains the failure better.
+ */
+const stdinErrorGraceMs = 1_000;
 
 export class CodexAppServerAdapter implements AgentAdapter {
   readonly provider = "codex" as const;
@@ -1263,10 +1268,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     child.onError((error) => { if (current()) this.fail(error); });
     // A write that races Codex exiting fails with EPIPE on stdin; unhandled, it would take the host down.
+    // The exit, when it follows, reports the failure (handleExit); a bare EPIPE would hide why Codex stopped.
+    let exited = false;
+    child.onExit(() => { exited = true; });
     child.stdin.on("error", (error) => {
-      if (!current()) return;
-      this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
-      this.fail(error);
+      if (!current() || exited) return;
+      setTimeout(() => {
+        if (!current() || exited) return;
+        this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
+        this.fail(error);
+      }, stdinErrorGraceMs);
     });
     // Codex's stderr is for the host alone: it can hold paths, config and
     // credentials, and real failures already reach the room through JSON-RPC

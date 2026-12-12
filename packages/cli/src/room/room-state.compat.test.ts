@@ -238,6 +238,13 @@ describe("saved-room fixture freshness", () => {
     expect(coverageGaps(withoutRevoked).missing).toEqual(["room.returning[][].reviewerRevoked"]);
   });
 
+  it("runs git through a helper that tolerates git exiting before it reads its input (self-check)", async () => {
+    const repo = await temporary("mc-fixture-epipe-");
+    // More than a pipe holds, to a git that never reads stdin: the write fails with EPIPE.
+    await expect(runGit(repo, ["--version"], isolatedGitEnv(repo), "x".repeat(1024 * 1024))).resolves.toMatch(/^git version/);
+    await expect(runGit(repo, ["--version"], isolatedGitEnv(repo))).resolves.toMatch(/^git version/);
+  });
+
   it("has the session marker and lease keys a host writes today", async () => {
     const home = await temporary("mc-fixture-home-");
     const repo = await temporary("mc-fixture-repo-");

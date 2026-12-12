@@ -212,6 +212,12 @@ async function readJson<T = unknown>(file: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(file, "utf8")) as T; } catch { return undefined; }
 }
 
+/**
+ * Writes `file` readable by its owner only: modes 0700 and 0600 on POSIX. Windows
+ * ignores them; there the file takes the ACL of the user's profile directory,
+ * which holds the default ~/.multicode and grants only the user, SYSTEM and
+ * administrators.
+ */
 async function writeAtomically(file: string, contents: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;

@@ -12,12 +12,12 @@ import {
   hostControlPathsVariable,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
+import { execAgentFile, findWindowsExecutable } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
@@ -44,7 +44,7 @@ export function agentExecutable(provider: AgentProvider, configured?: string): s
 /** The last line a `--version` style command prints, or null when it cannot run or takes longer than `timeoutMs`. */
 export function versionOf(command: string, args: string[], timeoutMs = 5_000): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(command, args, { encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
+    execAgentFile(command, args, { encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
       resolve(error ? null : (stdout || stderr).trim().split("\n").at(-1) ?? null);
     });
   });
@@ -52,13 +52,15 @@ export function versionOf(command: string, args: string[], timeoutMs = 5_000): P
 
 /** The file `command` runs: itself when it names a path, else the first match on PATH (unchanged when there is none). */
 export async function resolveExecutable(command: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
-  if (command.includes("/") || command.includes("\\")) return path.resolve(command);
-  const extensions = process.platform === "win32" ? ["", ...(environment.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")] : [""];
+  // On Windows, as Windows looks it up: through PATHEXT, never npm's extensionless shell script beside `claude.cmd`.
+  if (command.includes("/") || command.includes("\\")) {
+    const resolved = path.resolve(command);
+    return process.platform === "win32" ? await findWindowsExecutable(resolved, { environment }) ?? resolved : resolved;
+  }
+  if (process.platform === "win32") return await findWindowsExecutable(command, { environment }) ?? command;
   for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    for (const extension of extensions) {
-      const candidate = path.join(directory, `${command}${extension}`);
-      if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
-    }
+    const candidate = path.join(directory, command);
+    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
   }
   return command;
 }

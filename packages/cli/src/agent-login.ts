@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { AgentProvider } from "@multicode/protocol";
+import { execAgentFile } from "./agent-exec.js";
 import type { ClaudeAuthMode } from "./claude-auth.js";
 
 /**
@@ -113,9 +113,10 @@ export function classifyCodexLogin(output: string, exitCode: number | null): Age
 
 function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
-    execFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+    execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
-      if (code === "ENOENT" || code === "EACCES") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
+      // EINVAL: Windows refused the file, such as a shim agentCommand could not quote.
+      if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
       if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
       resolve({ output: `${stdout}\n${stderr}`.trim(), exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
     });

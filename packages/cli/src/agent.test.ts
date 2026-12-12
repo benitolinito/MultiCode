@@ -13,6 +13,7 @@ import { codexSandboxCheck } from "./doctor.js";
 
 const previousHome = process.env.HOME;
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (previousHome === undefined) delete process.env.HOME;
   else process.env.HOME = previousHome;
 });
@@ -145,7 +146,9 @@ describe("defaultAgentMode", () => {
 describe("rememberAgentSession", () => {
   it("records the conversation under the adapter's provider", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "multicode-remember-"));
-    process.env.HOME = home;
+    // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     await rememberAgentSession(fakeAdapter("codex", false), "thr_remembered");
     expect(await readLastAgentSession("codex", process.cwd(), path.join(home, ".multicode"))).toBe("thr_remembered");
     expect(await readLastAgentSession("claude", process.cwd(), path.join(home, ".multicode"))).toBeUndefined();

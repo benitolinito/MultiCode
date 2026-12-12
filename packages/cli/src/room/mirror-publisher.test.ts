@@ -68,14 +68,17 @@ async function harness(options: { cacheBytes?: number; filterTree?: MirrorTreeFi
     return at;
   };
   const builds = () => vi.mocked(createMirrorBundle).mock.calls.map(([call]) => call.have ?? "full");
-  const ref = "refs/multicode/mirrors/K7MNP4XQ2R";
+  // The room ID lowercased, as sanitizeRoomId names the session directory. Spelled out, not
+  // looked up: git resolves a loose ref case-insensitively on macOS and Windows, so only an
+  // exact string comparison (below) catches a wrong case there.
+  const ref = "refs/multicode/mirrors/k7mnp4xq2r";
   const mirrorBase = async () => git(root, ["rev-parse", `${ref}^`]);
   return { root, key, publisher, announced, sent, errors, warnings, change, builds, ref, mirrorBase, setDemand: (value: boolean) => { demand = value; } };
 }
 
 describe("MirrorPublisher", () => {
   it("builds nothing without demand, then announces the latest once a mirror joins, against the mirror base", async () => {
-    const { publisher, announced, change, builds, mirrorBase, setDemand } = await harness();
+    const { publisher, announced, change, builds, ref, mirrorBase, setDemand } = await harness();
     await change({ "a.txt": "one\n" });
     await change({ "a.txt": "two\n" });
     await change({ "a.txt": "three\n" });
@@ -88,6 +91,7 @@ describe("MirrorPublisher", () => {
     publisher.demand();
     await vi.waitFor(() => expect(announced).toHaveLength(1));
     expect(announced.map((descriptor) => descriptor.sequence)).toEqual([3]);
+    expect(announced[0]?.ref).toBe(ref);
     expect(builds()).toEqual([await mirrorBase()]);
   });
 
