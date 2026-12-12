@@ -394,6 +394,6 @@
     "@types/vscode": "^1.96.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "^3.6.2",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.28.2"
   }
 }
