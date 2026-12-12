@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
-import type { ApprovalDecision, ApprovalFileView, RoomAlert, UsageReport } from "@multicode/protocol";
+import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
@@ -39,6 +39,9 @@ function icon(name: keyof typeof icons): string {
   return `<svg class="i" viewBox="0 0 16 16" aria-hidden="true">${icons[name]}</svg>`;
 }
 
+/** An accept's extras: the user allowed a request they couldn't see all of, or allowed it for the session. */
+export type ApproveOptions = { acknowledgeTruncated?: true; scope?: ApprovalScope };
+
 export interface ChatActions {
   back(): void | Promise<void>;
   host(): void | Promise<void>;
@@ -56,7 +59,7 @@ export interface ChatActions {
   steerQueuedPrompt(promptId: string): void | Promise<void>;
   setAgentMode(mode: AgentPermissionMode): void | Promise<void>;
   setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
-  approve(requestId: string | number, decision: ApprovalDecision, options?: { acknowledgeTruncated?: true }): void | Promise<void>;
+  approve(requestId: string | number, decision: ApprovalDecision, options?: ApproveOptions): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
@@ -175,8 +178,10 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "approval": {
         if ((typeof message.requestId !== "string" && typeof message.requestId !== "number") || !isApprovalDecision(message.decision)) break;
         this.model.approvalSubmitting(message.requestId); this.publish();
-        const acknowledged = message.decision === "accept" && message.acknowledgeTruncated === true;
-        try { await (acknowledged ? this.actions.approve(message.requestId, message.decision, { acknowledgeTruncated: true }) : this.actions.approve(message.requestId, message.decision)); }
+        // Both only mean something on an accept.
+        const accept = message.decision === "accept";
+        const options: ApproveOptions = { ...(accept && message.acknowledgeTruncated === true ? { acknowledgeTruncated: true } : {}), ...(accept && message.scope === "session" ? { scope: "session" } : {}) };
+        try { await (Object.keys(options).length ? this.actions.approve(message.requestId, message.decision, options) : this.actions.approve(message.requestId, message.decision)); }
         catch (error) { this.model.approvalFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;
       }

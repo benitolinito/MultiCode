@@ -12,7 +12,9 @@ export interface ApprovalView {
   heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
   files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; // from the typed `request` only
+  sessionOption?: ApprovalOption; // the host offers "Allow for this session" (kept out of `options`, whose labels are per decision)
   actorName?: string; // who decided, once settled (clients set it from approvalOutcome)
+  session?: true; // allowed for the session, once settled (likewise)
 }
 
 const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -42,6 +44,9 @@ function fileView(value: unknown): ApprovalFileView[] {
   return [{ path, change: "unknown" }];
 }
 
+/** The option id a host adds to a request it would let a reviewer allow for the rest of the session. */
+export const sessionGrantOptionId = "accept-session";
+
 const decisions: readonly string[] = ["accept", "decline", "cancel"] satisfies ApprovalDecision[];
 function optionView(value: unknown): ApprovalOption[] {
   const option = record(value), id = text(option?.id), label = text(option?.label), description = text(option?.description);
@@ -63,7 +68,8 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   const permissions = typed ? list(typed.permissions).flatMap((line) => text(line) ?? []) : [];
   const summary = command ? undefined : text(details.summary) ?? (permissions.length ? permissions.join("; ") : undefined);
   const reason = text(typed?.reason) ?? text(details.reason) ?? text(details.description);
-  const files = typed ? list(typed.files).flatMap(fileView) : [], options = typed ? list(typed.options).flatMap(optionView) : [];
+  const files = typed ? list(typed.files).flatMap(fileView) : [], allOptions = typed ? list(typed.options).flatMap(optionView) : [];
+  const sessionOption = allOptions.find((option) => option.id === sessionGrantOptionId && option.decision === "accept"), options = allOptions.filter((option) => option.id !== sessionGrantOptionId);
   const approvalKind = typeof event.approvalKind === "string" ? event.approvalKind : "";
   const kind: ApprovalKind = typed ? typed.kind as ApprovalKind : isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
     : approvalKind.includes("fileChange") || ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName ?? "") ? "file-change"
@@ -76,13 +82,24 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
     ...(title ? { title } : {}), ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(reason ? { reason } : {}),
     ...(summary && summary !== heading ? { summary } : {}), ...(toolName ? { toolName } : {}), ...(plan ? { plan } : {}),
     ...(typed && (files.length || Array.isArray(typed.files)) ? { files } : {}), ...(permissions.length ? { permissions } : {}), ...(options.length ? { options } : {}),
+    ...(sessionOption ? { sessionOption } : {}),
   };
 }
 
-/** How a resolved approval ended. A withdrawn request was never decided: it expired with its turn. */
-export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string; actorName?: string } {
+/**
+ * How a resolved approval ended. A withdrawn request was never decided: it expired with its turn. `session`: an accept
+ * that made a session grant, or that one answered (then `subject` names the command, as its request was never shown).
+ */
+export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string; actorName?: string; session?: true; subject?: string } {
   const reason = text(event.reason), actorName = event.withdrawn ? undefined : text(event.actorName), actor = actorName ? { actorName } : {};
-  return event.decision !== "cancel" ? { outcome: event.decision === "accept" ? "approved" : "denied", ...actor } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}), ...actor };
+  if (event.decision === "accept") { const subject = text(event.subject); return { outcome: "approved", ...actor, ...(event.scope === "session" ? { session: true as const, ...(subject ? { subject } : {}) } : {}) }; }
+  return event.decision !== "cancel" ? { outcome: "denied", ...actor } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}), ...actor };
+}
+
+/** "Ana's session grant allowed `npm test`" or "Allowed for the session by Ana": a session-scoped accept as one line. */
+export function sessionGrantText(outcome: { actorName?: string; subject?: string }): string {
+  const who = outcome.actorName ? `${outcome.actorName}'s session grant` : "A session grant";
+  return outcome.subject ? `${who} allowed \`${outcome.subject}\`` : outcome.actorName ? `Allowed for the session by ${outcome.actorName}` : "Allowed for the session";
 }
 
 /** The request as multi-line text: the title, then the command (or summary), working directory, reason and files. */

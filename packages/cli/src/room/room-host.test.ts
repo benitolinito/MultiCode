@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, closeCode, decisionDigest, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, agentStatus, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { RoomHost, type RoomHostOptions } from "./room-host.js";
+import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -523,6 +524,74 @@ describe("RoomHost over the relay", () => {
     expect((await grace.next("room.error")).message).toMatch(/no longer open/);
     expect(calls.approvals).toEqual([{ requestId: 8, decision: "accept" }]);
     expect(calls.inputs).toEqual([]);
+  });
+
+  it("wires session grants as the host does: grant on a scoped accept, answer repeats unpublished, refuse unoffered or unacknowledged scopes", async () => {
+    const reviewerSecret = newReviewerSecret();
+    // host.ts-style wiring (HostedRoom): every adapter event passes SessionGrants on its way to the room.
+    const pending = new Set<string>();
+    let publish: (event: AgentEvent) => void = () => undefined;
+    const grants = new SessionGrants({
+      resolveApproval: async (requestId, decision, options) => {
+        if (!pending.delete(String(requestId))) throw new Error(`Approval request ${requestId} is no longer pending`);
+        queueMicrotask(() => publish({ type: "approval.resolved", requestId, decision, ...(options.actorName ? { actorName: options.actorName } : {}) }));
+      },
+      announce: (text) => publish(agentStatus("th", "session-grant", text, { tone: "warning" })),
+      warn: () => undefined,
+    });
+    const { room, join, code } = await setUp({ onApproval: async (participant, requestId, decision, { scope }) => grants.resolve(requestId, decision, participant.name, scope) });
+    publish = (event) => {
+      if (event.type === "approval.requested") pending.add(String(event.requestId));
+      const shown = grants.agentEvent(event);
+      if (shown) room.publishAgentEvent(shown);
+    };
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const grace = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code } });
+    await grace.welcome;
+    const command = (requestId: number, text: string, extra: Record<string, unknown> = {}) => ({
+      type: "approval.requested" as const, requestId, approvalKind: "item/commandExecution/requestApproval",
+      details: { command: text, cwd: "/w", kind: "command", ...extra }, request: { kind: "command" as const, title: "Allow Codex to run a command?", command: text, cwd: "/w" },
+    });
+    const requested = async (requestId: number) => (await grace.next("agent.event", (message) => message.event.type === "approval.requested" && message.event.requestId === requestId)).event as Extract<AgentEvent, { type: "approval.requested" }>;
+    publish({ type: "turn.started", threadId: "th", turnId: "t1" });
+
+    // Not offered (repository code, or a widened sandbox): a scoped accept is refused, and nothing is answered.
+    publish(command(1, "npm test"));
+    publish(command(2, "ls", { additionalPermissions: { network: true } }));
+    for (const requestId of [1, 2]) {
+      const shown = await requested(requestId);
+      expect(shown.request?.options).toBeUndefined();
+      grace.send({ type: "approval.resolve", requestId, decision: "accept", scope: "session", digest: decisionDigest(shown) });
+      expect((await grace.next("room.error")).message).toBe("That request can't be allowed for the session.");
+    }
+    expect(pending).toEqual(new Set(["1", "2"]));
+
+    // Offered: the scoped accept grants, and the room hears it.
+    publish(command(3, "ls -la"));
+    const offered = await requested(3);
+    expect(approvalView(offered).sessionOption).toMatchObject({ id: "accept-session", label: "Allow for this session" });
+    grace.send({ type: "approval.resolve", requestId: 3, decision: "accept", scope: "session", digest: decisionDigest(offered) });
+    expect((await grace.next("agent.event", (message) => message.event.type === "approval.resolved")).event).toEqual({ type: "approval.resolved", requestId: 3, decision: "accept", actorName: "Grace", scope: "session", subject: "ls -la" });
+    expect(((await grace.next("agent.event", (message) => message.event.type === "agent.status")).event as { text: string }).text).toMatch(/^Grace allowed `ls -la` in \/w for this session/);
+
+    // The identical request is answered by the grant and never published.
+    publish(command(4, "ls -la"));
+    expect((await grace.next("agent.event", (message) => message.event.type === "approval.resolved")).event).toEqual({ type: "approval.resolved", requestId: 4, decision: "accept", actorName: "Grace", scope: "session", subject: "ls -la" });
+    expect(grace.messages.some((message) => message.type === "agent.event" && message.event.type === "approval.requested" && message.event.requestId === 4)).toBe(false);
+
+    // A cut request takes a scope only with the acknowledgement.
+    publish(command(5, `echo ${"a".repeat(1024 * 1024)}`));
+    const cut = await requested(5);
+    expect(cut.truncated).toBe(true);
+    grace.send({ type: "approval.resolve", requestId: 5, decision: "accept", scope: "session", digest: decisionDigest(cut) });
+    expect((await grace.next("room.error")).message).toMatch(/too large to show/);
+    expect(pending.has("5")).toBe(true);
+
+    // After /revoke-grants the same command asks the room again.
+    expect(grants.revokeAll("Ada revoked them")).toBe(1);
+    expect(((await grace.next("agent.event", (message) => message.event.type === "agent.status")).event as { text: string }).text).toMatch(/^Session grants revoked/);
+    publish(command(6, "ls -la"));
+    expect((await requested(6)).requestId).toBe(6);
   });
 
   it("sends a too-large approval cut, and allows it remotely only with an acknowledgement", async () => {

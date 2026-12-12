@@ -28,7 +28,7 @@ describe("host commands", () => {
 
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
-    const known = hostCommandSchema.options.map((option) => option.shape.type.value).filter((type) => type !== "role");
+    const known = hostCommandSchema.options.map((option) => option.shape.type.value).filter((type) => type !== "role" && type !== "revoke-grants");
     expect([...covered].sort()).toEqual([...known].sort());
   });
 
@@ -51,6 +51,12 @@ describe("host commands", () => {
     expect(!prompt.ok && prompt.error).toMatch(/^Invalid prompt command: text: /);
     const approval = parseHostCommand({ type: "approval.resolve", requestId: 1, decision: "maybe" });
     expect(!approval.ok && approval.error).toMatch(/^Invalid approval\.resolve command: decision: /);
+  });
+
+  it("takes a session scope on approvals, and revoke-grants", () => {
+    expect(parseHostCommand({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" })).toEqual({ ok: true, command: { type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" } });
+    expect(parseHostCommand({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "forever" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "revoke-grants" })).toEqual({ ok: true, command: { type: "revoke-grants" } });
   });
 
   it("accepts role grants and revokes but never the host capability", () => {

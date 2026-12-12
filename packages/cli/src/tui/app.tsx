@@ -256,12 +256,12 @@ export function InteractiveCli({
         if (option.decision === "accept" && partial && !confirming) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); return; }
         sentDecisions.current.add(id);
         const acknowledge = option.decision === "accept" && approval.truncated && session.room.localRole === "participant" ? " --partial" : "";
-        send(`/approve ${String(approval.requestId)} ${option.decision}${acknowledge}`);
+        send(`/approve ${String(approval.requestId)} ${option.session ? "accept-session" : option.decision}${acknowledge}`);
       };
       if (confirming && (key.upArrow || key.downArrow)) setConfirmingApproval(undefined);
       if (key.upArrow) setApprovalChoice((current) => (current + options.length - 1) % options.length);
       else if (key.downArrow) setApprovalChoice((current) => (current + 1) % options.length);
-      else if (/^[1-3]$/.test(input)) decide(Number(input) - 1);
+      else if (/^[1-9]$/.test(input) && Number(input) <= options.length) decide(Number(input) - 1);
       else if (input === "y") decide(0);
       else if (input === "n" || key.escape) decide(1);
       else if (key.return) decide(approvalChoice);

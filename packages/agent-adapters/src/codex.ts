@@ -979,6 +979,8 @@ function approvalResponse(approval: PendingApproval, decision: ApprovalDecision)
     const requested = decision === "accept" ? object(approval.params.permissions) as GrantedPermissionProfile | undefined : undefined;
     return requested ? { permissions: requested, scope: "turn" } : { permissions: {} };
   }
+  // Never acceptForSession, whatever availableDecisions offers: a session grant is MultiCode's own (the host's
+  // session-grants.ts answers repeats with a plain accept), so Codex holds no grant the room can't list or revoke.
   return { decision };
 }
 

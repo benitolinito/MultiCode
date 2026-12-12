@@ -14,7 +14,8 @@ function decisionShell(item: WebviewTimelineItem, iconName: string, title: strin
   const stateLabels: Record<string, string> = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
   // "Allowed by Ana": who decided, when the host says (approvalOutcome via ChatModel); withdrawn requests name nobody.
   const actor = item.status !== 'expired' && item.status !== 'resolving' ? item.approval?.actorName : undefined;
-  if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, (stateLabels[item.status] || item.status) + (actor ? ' by ' + actor : '')));
+  const session = item.status === 'approved' && item.approval?.session ? ' for the session' : '';
+  if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, (stateLabels[item.status] || item.status) + session + (actor ? ' by ' + actor : '')));
   body.append(head);
   // Nobody decided: the turn ended, the agent exited, or the agent withdrew it. ChatModel sets the reason (see its `expire`).
   const expiredReason = item.status === 'expired' ? item.expiredReason : undefined;
@@ -47,9 +48,9 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml));
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
-    const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel') => {
+    const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
       const button = node('button', className, label);
-      button.addEventListener('click', () => post('approval', { requestId, decision }));
+      button.addEventListener('click', () => post('approval', { requestId, decision, ...(scope ? { scope } : {}) }));
       return button;
     };
     // The agent's own labels when the request names them; the defaults otherwise.
@@ -57,7 +58,15 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const actions = node('div', 'decision-actions');
     const cancel = decide('ghost', label('cancel', 'Stop turn'), 'cancel');
     cancel.title = 'Deny and end this turn';
-    actions.append(truncated ? allowUnseen(requestId) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept'), decide('secondary', label('decline', isPlan ? 'Keep planning' : 'Deny'), 'decline'), node('span', 'spacer'), cancel);
+    actions.append(truncated ? allowUnseen(requestId) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept'));
+    // The host offers this exact command for the rest of the session; the description says what that covers.
+    const session = approval.sessionOption;
+    if (session) {
+      const button = truncated ? allowUnseen(requestId, 'session') : decide('secondary', 'Allow for session', 'accept', 'session');
+      button.title = (session.description ? session.description + '. ' : '') + 'It trusts whatever the command does each time it runs.';
+      actions.append(button);
+    }
+    actions.append(decide('secondary', label('decline', isPlan ? 'Keep planning' : 'Deny'), 'decline'), node('span', 'spacer'), cancel);
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
@@ -115,9 +124,9 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined) {
 }
 
 /** Allowing a cut request takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. */
-function allowUnseen(requestId: string | number) {
-  const label = 'Allow without seeing all…';
-  const button = node('button', '', label);
+function allowUnseen(requestId: string | number, scope?: 'session') {
+  const label = scope ? 'Allow for session without seeing all…' : 'Allow without seeing all…';
+  const button = node('button', scope ? 'secondary' : '', label);
   let timer: ReturnType<typeof setTimeout> | undefined;
   button.addEventListener('click', () => {
     if (timer === undefined) {
@@ -127,7 +136,7 @@ function allowUnseen(requestId: string | number) {
       return;
     }
     clearTimeout(timer);
-    post('approval', { requestId, decision: 'accept', acknowledgeTruncated: true });
+    post('approval', { requestId, decision: 'accept', acknowledgeTruncated: true, ...(scope ? { scope } : {}) });
   });
   return button;
 }

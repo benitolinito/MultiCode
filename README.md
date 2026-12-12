@@ -124,6 +124,12 @@ Codex's limits: in every mode, read-only commands Codex treats as known-safe (su
 
 Codex rooms paused by an older MultiCode resume in Sandboxed mode, which keeps the policy they had, and the room is told once that it can now be changed with `/mode`.
 
+**Allow for this session.** For a plain shell command, the host or a reviewer can pick **Allow for this session** (`/approve <request> accept-session` in a terminal) instead of **Allow**. MultiCode then allows that exact command, with the same text in the same directory, every time the agent asks again, without asking the room. It is never a prefix or a pattern: `npm test -- -u` or the same command in another directory still asks. The grant is MultiCode's own and is never written into the agent's settings, so Codex's "accept for session" is never used. Everyone in the room is told when a grant is made and when grants are revoked. A request that a grant answers isn't shown to the room as a question, only as a line naming whose grant allowed it.
+
+- **Offered only for plain commands.** It is never offered for file changes, plans, extra permissions, network access, input to a running command, anything the room's file policy flags (protected paths, credential-like files), or commands that run code from the repository: package managers and their scripts (`npm`, `yarn`, `pnpm` and the like), `make`, test runners (`pytest`, `cargo test`, `go test`), build tools and tools that load the repository's config as code (`gradle`, `mvn`, `vite`, `eslint`, `docker`), interpreters, scripts in the workspace, and git commands that run hooks. The agent could change what those do between runs.
+- **Revoked** when the host runs `/revoke-grants`, when the agent's mode changes, and when the agent restarts. Grants are never saved, so a resumed room starts without any.
+- **A grant trusts whatever the command does each time it runs.** Only grant commands whose effect can't change between runs.
+
 Claude rooms:
 
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
@@ -239,7 +245,7 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
-Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/reviewer-invite [new]`, `/end`, `/interrupt`, `/undo`, `/approve <request> accept|decline|cancel`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
+Host-terminal controls include `/participants`, `/grant <id-or-name> <capability>`, `/revoke ...`, `/reviewer-invite [new]`, `/end`, `/interrupt`, `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
@@ -254,6 +260,8 @@ multicode revert <path> --session <room-id>    # discard one file's uncommitted 
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
+multicode approve <request> accept-session --session <room-id>   # allow this exact command for the session
+multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
 multicode usage --session <room-id>            # prompts, tokens, and cost per person
 multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one

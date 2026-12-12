@@ -1,6 +1,7 @@
 import {
   agentModesOf,
   approvalOutcome,
+  sessionGrantText,
   canRun,
   describeAgentPolicy,
   reasoningHeadline,
@@ -77,6 +78,7 @@ export const slashCommands: SlashCommand[] = [
   { name: "/pr", args: "[title]", description: "Open a draft pull request with the room's changes", command: "pr" },
   { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", command: "grant" },
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
+  { name: "/revoke-grants", description: "Drop every command allowed for this session", command: "revoke-grants" },
   { name: "/invite", description: "Show the invite again", command: "invite" },
   { name: "/quit", description: "Leave the room" },
 ];
@@ -206,8 +208,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       // Old hosts and replays never resolve these, so say they expired rather than letting them vanish.
       return append(state, ...[...fact.approvals.map((approval) => approvalSubject(approval.view)), ...fact.questions.map(questionSubject)].map((subject): NewItem => ({ kind: "decision", outcome: "expired", text: `${subject} · ${decisionExpiryNotice[fact.reason]}` })));
     case "approvalResolved": {
-      const { outcome, reason, actorName } = approvalOutcome(fact.event), subject = approvalSubject(fact.approval?.view);
-      return append(state, { kind: "decision", outcome, text: outcome === "expired" ? `${subject} · ${reason ?? "Withdrawn"}` : `${subject}${byActor(actorName)}` });
+      const resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved, subject = approvalSubject(fact.approval?.view);
+      // A session grant answered a request this room never saw: say whose grant allowed what.
+      if (resolved.session && !fact.approval) return append(state, { kind: "decision", outcome, text: sessionGrantText(resolved) });
+      return append(state, { kind: "decision", outcome, text: outcome === "expired" ? `${subject} · ${reason ?? "Withdrawn"}` : `${subject}${resolved.session ? " · for this session" : ""}${byActor(actorName)}` });
     }
     case "questionAnswered": {
       const answer = (value: string | string[] | undefined): string => Array.isArray(value) ? value.join(", ") : value ?? "—";

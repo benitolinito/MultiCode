@@ -530,6 +530,18 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
   });
 
+  it("marks a card allowed for the session, and shows a grant's answer to an unseen request as one line", () => {
+    const model = new ChatModel();
+    model.start("host");
+    model.handle(welcome());
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "x", details: { command: "ls -la" } } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" } });
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:1")).toMatchObject({ status: "approved", approval: { actorName: "Ana", session: true } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" } });
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:2")).toBeUndefined();
+    expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Ana's session grant allowed `ls -la`" });
+  });
+
   it("carries a typed request's files to the timeline, and who decided to the settled card", () => {
     const model = new ChatModel();
     model.start("host");

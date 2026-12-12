@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
-import { canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, HostCommand, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
@@ -12,6 +12,7 @@ import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority
 import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
+import { SessionGrants } from "../session-grants.js";
 import { CheckpointPublisher } from "./checkpoint-publisher.js";
 import type { HostReporter } from "./host-reporter.js";
 import { MirrorPublisher } from "./mirror-publisher.js";
@@ -104,6 +105,8 @@ export class HostedRoom implements HostEngine {
   /** The v2 invite this process minted. Never saved, so only this process can print it again. */
   private reviewerSegment: string | undefined;
   private adapter!: AgentAdapter;
+  /** Held in memory only: a resumed room, like a restarted agent, starts with none. */
+  private grants!: SessionGrants;
   private turns!: TurnHistory;
   private checkpoints!: CheckpointPublisher;
   private mirror: MirrorPublisher | undefined;
@@ -158,6 +161,7 @@ export class HostedRoom implements HostEngine {
     if (!saved) this.mintReviewerInvite(true);
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
     const adapter = this.adapter = await (this.deps.createAdapter ?? ((launch, id) => adapterFor(launch, { roomId: id })))(options, roomId);
+    const grants = this.grants = new SessionGrants({ resolveApproval: (requestId, decision, resolve) => adapter.resolveApproval(requestId, decision, resolve), announce: (text) => this.announce(text), warn: reporter.warn });
     // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
     const snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hosted.sessionDirectory, "snapshot.index") });
     const turns = this.turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
@@ -195,8 +199,8 @@ export class HostedRoom implements HostEngine {
           throw error;
         }
       },
-      // The adapter stamps the name only if this call is the one that settles the request.
-      onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
+      // The adapter stamps the name only if this call is the one that settles the request. RoomHost checked a scope's offer.
+      onApproval: async (participant, requestId, decision, { scope }) => grants.resolve(requestId, decision, participant.name, scope),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
@@ -304,13 +308,14 @@ export class HostedRoom implements HostEngine {
 
   status(): HostStatus {
     const { relay } = this;
-    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(relay ? { relayConnected: relay.connected } : {}) };
+    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(relay ? { relayConnected: relay.connected } : {}), sessionGrants: this.grants.list() };
   }
 
   async interrupt(): Promise<void> { this.room.noteHostInterrupt(); await this.adapter.interrupt(); }
   applyWorkspaceAction(action: Parameters<HostEngine["applyWorkspaceAction"]>[0]): ReturnType<HostEngine["applyWorkspaceAction"]> { return this.applyAction(withLastTurn(action, this.turns.undoTarget()?.turnId), this.options.name); }
   changeMode(mode: string): Promise<{ mode: string }> { return changeAgentMode(this.adapter, mode, () => this.publishConfig()); }
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void> { return this.adapter.resolveApproval(requestId, decision, { actorName: this.options.name }); }
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope): Promise<void> { return this.grants.resolve(requestId, decision, this.options.name, scope); }
+  revokeGrants(): number { return this.grants.revokeAll(`${this.options.name} revoked them`); }
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> { return this.adapter.resolveInput(requestId, answers, { actorName: this.options.name }); }
   openPullRequest({ title, draft }: { title?: string; draft: boolean }): ReturnType<HostEngine["openPullRequest"]> {
     return openPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...(title !== undefined ? { title } : {}), draft });
@@ -419,7 +424,10 @@ export class HostedRoom implements HostEngine {
   private async pump(): Promise<void> {
     const { adapter, room, turns, previewWatcher, workspaceWatcher, deps: { reporter } } = this;
     const safety = this.safety as HostGitSafety;
-    for await (const event of adapter.events()) {
+    for await (const raw of adapter.events()) {
+      // A request a session grant answers never reaches the room; a grantable one offers the grant.
+      const event = this.grants.agentEvent(raw);
+      if (!event) continue;
       reporter.agentEvent(event);
       if (event.type === "input.requested") denyUnsupportedStructuredInput(event, new Map(room.participants().map((participant) => [participant.id, participant] as const)), (requestId, answers) => adapter.resolveInput(requestId, answers));
       if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
@@ -446,7 +454,17 @@ export class HostedRoom implements HostEngine {
     return `multicode join ${invite}${relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`}`;
   }
 
-  private publishConfig(): void { this.room.publishAgentConfig(this.adapter.configuration()); }
+  private publishConfig(): void {
+    const config = this.adapter.configuration();
+    this.grants.modeChanged(config.permissionMode);
+    this.room.publishAgentConfig(config);
+  }
+  /** A session grant made or revoked: a system line for the whole room and the host's terminal. */
+  private announce(text: string): void {
+    const event = agentStatus(this.threadId ?? "", "session-grant", text, { tone: "warning" });
+    this.deps.reporter.agentEvent(event);
+    this.room.publishAgentEvent(event);
+  }
   /** Publish, except while the git config tripwire pauses sharing (the host is told once). */
   private publishUnlessPaused(force = false): Promise<void> {
     return this.checkpoints.publish(force).catch((error: unknown) => { if (!this.safety?.pausedBy(error)) throw error; });

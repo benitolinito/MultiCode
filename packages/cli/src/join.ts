@@ -12,15 +12,18 @@ import { readGitAuthor } from "./pull-request.js";
 export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
 
 /**
- * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|decline|cancel
- * [--partial]` always needs an id (approving whatever is first is a review risk); `--partial` says the user was told part
+ * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|accept-session|decline|cancel
+ * [--partial]` always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
  * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names. Once the room has
  * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
  */
 export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
   const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
-  let match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)(\s+--partial)?$/.exec(text);
-  if (match) return refused("approve") ?? { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision, ...(match[3] && match[2] === "accept" ? { acknowledgeTruncated: true as const } : {}) };
+  let match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
+  if (match) {
+    const session = match[2] === "accept-session", decision = session ? "accept" : match[2] as ApprovalDecision;
+    return refused("approve") ?? { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision, ...(match[3] && decision === "accept" ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) };
+  }
   if (text === "/stop" || text === "/interrupt") return refused("stop") ?? { type: "agent.interrupt.request" };
   if ((match = /^\/undo(?:\s+(\S+))?$/.exec(text))) {
     const turnId = match[1] ?? undoableTurnId(view);

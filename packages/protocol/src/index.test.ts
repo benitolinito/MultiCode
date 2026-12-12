@@ -30,6 +30,8 @@ describe("room protocol", () => {
     expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "", decision: "accept" }).success).toBe(false);
     expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: 1.5, decision: "accept" }).success).toBe(false);
     expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "r1", decision: "maybe" }).success).toBe(false);
+    expect(roomClientMessageSchema.parse({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "session" })).toEqual({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "session" });
+    expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "always" }).success).toBe(false);
     expect(roomClientMessageSchema.parse({ type: "input.resolve", requestId: "i1", answers: null })).toEqual({ type: "input.resolve", requestId: "i1", answers: null });
     expect(roomClientMessageSchema.safeParse({ type: "input.resolve", requestId: "i1" }).success).toBe(false);
     expect(roomClientMessageSchema.safeParse({ type: "input.resolve", requestId: "i1", answers: { q: Array(21).fill("a") } }).success).toBe(false);

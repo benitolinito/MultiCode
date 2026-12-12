@@ -5,6 +5,7 @@ import { openContent, parseInvite, productVersion, workspaceDiffSchema, type Sea
 import type {
   AgentInputAnswers,
   ApprovalDecision,
+  ApprovalScope,
   CollaborationEvent,
   ProtocolCapability,
   RoomClientMessage,
@@ -220,10 +221,13 @@ export class CollaborationBridge implements vscode.Disposable {
     return true;
   }
 
-  /** `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it. */
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true } = {}): boolean {
-    const acknowledged = decision === "accept" && options.acknowledgeTruncated === true;
-    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}) })) return false;
+  /**
+   * `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it.
+   * `scope: "session"`: allow the command for the session too, when the request offered it; older hosts do a plain accept.
+   */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope } = {}): boolean {
+    const acknowledged = decision === "accept" && options.acknowledgeTruncated === true, session = decision === "accept" && options.scope === "session";
+    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) })) return false;
     this.diagnostic("approval.response_sent", { requestId, decision });
     return true;
   }

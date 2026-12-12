@@ -1,4 +1,4 @@
-import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, usageTotals, type AgentInputAnswers, type ApprovalDecision, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import type { RoomHost } from "./room/room-host.js";
@@ -15,7 +15,10 @@ export interface HostEngine {
   /** Fills a missing undo-turn id with the most recent turn. */
   applyWorkspaceAction(action: Extract<HostCommand, { type: "workspace.action" }>["action"]): Promise<HostCommandResults["workspace.action"]>;
   changeMode(mode: string): Promise<{ mode: string }>;
-  resolveApproval(requestId: string | number, decision: ApprovalDecision): Promise<void>;
+  /** `scope: "session"` also grants the command for the session (see session-grants.ts). */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope): Promise<void>;
+  /** Drops every session grant, telling the room; returns how many there were. */
+  revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
   reviewerInvite(rotate: boolean): { token: string; command: string };
   end(): void;
@@ -30,7 +33,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "interrupt": await engine.interrupt(); return { interrupted: true };
     case "workspace.action": return engine.applyWorkspaceAction(command.action);
     case "mode": return engine.changeMode(command.mode);
-    case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision); return { resolved: true };
+    case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])); return { resolved: true };
     case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
     case "capabilities": engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]); return { updated: true };
     case "role": {
@@ -49,6 +52,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "reviewer-invite": return engine.reviewerInvite(Boolean(command.rotate));
     case "pr": return engine.openPullRequest({ ...(command.title !== undefined ? { title: command.title } : {}), draft: command.draft !== false });
     case "end": engine.end(); return { ending: true };
+    case "revoke-grants": return { revoked: engine.revokeGrants() };
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
   }
 }
@@ -62,6 +66,7 @@ export function parseSlashCommand(text: string): SlashCommand {
   if (text === "/interrupt" || text === "/stop") return { command: { type: "interrupt" } };
   if (text === "/end") return { command: { type: "end" } };
   if (text === "/usage") return { command: { type: "usage" } };
+  if (text === "/revoke-grants") return { command: { type: "revoke-grants" } };
   if (text === "/participants") return { command: { type: "status" }, view: "participants" };
   // `/undo <turnId>` (the TUI's) undoes the turn the person saw; a bare /undo takes the latest turn.
   let match = /^\/undo(?:\s+(\S+))?$/.exec(text);
@@ -69,7 +74,11 @@ export function parseSlashCommand(text: string): SlashCommand {
   match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
   if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
   if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
-  if ((match = /^\/approve\s+(\S+)\s+(accept|decline|cancel)$/.exec(text))) return { command: { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: match[2] as ApprovalDecision } };
+  // `accept-session` (the TUI's "Allow for this session") is an accept that grants the command for the session.
+  if ((match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)$/.exec(text))) {
+    const requestId = parseApprovalRequestId(match[1] as string);
+    return { command: match[2] === "accept-session" ? { type: "approval.resolve", requestId, decision: "accept", scope: "session" } : { type: "approval.resolve", requestId, decision: match[2] as ApprovalDecision } };
+  }
   if (text.startsWith("/answer ")) {
     try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }
@@ -102,6 +111,8 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (command.type === "usage") return usageLines(result as UsageReport);
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
+  // A revoke that dropped grants is announced to the room, which prints here too.
+  if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
   // The room announces a new limit, which prints it here too.
   return [];

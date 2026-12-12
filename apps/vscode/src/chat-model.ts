@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -163,8 +163,10 @@ export class ChatModel {
       case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
       case "approvalResolved": {
         // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
-        const id = `approval:${fact.requestId}`, current = this.find(id), { outcome, reason, actorName } = approvalOutcome(fact.event);
-        const approval = current?.approval && actorName ? { ...current.approval, actorName } : current?.approval;
+        const id = `approval:${fact.requestId}`, current = this.find(id), resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved;
+        // A session grant answered a request this window never saw: one line saying whose grant allowed what.
+        if (resolved.session && !current) { this.add("system", sessionGrantText(resolved), undefined, at); break; }
+        const approval = current?.approval && (actorName || resolved.session) ? { ...current.approval, ...(actorName ? { actorName } : {}), ...(resolved.session ? { session: true as const } : {}) } : current?.approval;
         this.upsert(at, id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
         if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
         break;

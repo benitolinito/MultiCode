@@ -75,7 +75,12 @@ describe("MultiCodeChatView", () => {
     await receive({ type: "approval", requestId: 8, decision: "accept" });
     await receive({ type: "approval", requestId: 9, decision: "decline", acknowledgeTruncated: true });
     await receive({ type: "approval", requestId: 10, decision: "accept", acknowledgeTruncated: "yes" });
-    expect(approve.mock.calls).toEqual([[7, "accept", { acknowledgeTruncated: true }], [8, "accept"], [9, "decline"], [10, "accept"]]);
+    await receive({ type: "approval", requestId: 11, decision: "accept", scope: "session" });
+    await receive({ type: "approval", requestId: 12, decision: "accept", scope: "session", acknowledgeTruncated: true });
+    await receive({ type: "approval", requestId: 13, decision: "decline", scope: "session" });
+    await receive({ type: "approval", requestId: 14, decision: "accept", scope: "forever" });
+    expect(approve.mock.calls).toEqual([[7, "accept", { acknowledgeTruncated: true }], [8, "accept"], [9, "decline"], [10, "accept"],
+      [11, "accept", { scope: "session" }], [12, "accept", { acknowledgeTruncated: true, scope: "session" }], [13, "decline"], [14, "accept"]]);
   });
 
   it("reports a failed host action and resets the approval-mode picker", async () => {

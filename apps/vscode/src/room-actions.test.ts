@@ -90,4 +90,15 @@ describe("RoomActions routing table", () => {
     await participant.approve("r1", "accept", { acknowledgeTruncated: true });
     expect(sent).toEqual([["r1", "accept", { acknowledgeTruncated: true }]]);
   });
+
+  it("sends 'Allow for this session' to the host's control socket and over the bridge alike", async () => {
+    const commands: unknown[] = [];
+    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve([]) } }));
+    await host.approve("r1", "accept", { scope: "session" });
+    expect(commands).toEqual([{ type: "approval.resolve", requestId: "r1", decision: "accept", scope: "session" }]);
+    const sent: unknown[] = [];
+    const participant = new RoomActions(() => ({ mode: "join", hostControl: undefined, bridge: { resolveApproval: (...args: unknown[]) => { sent.push(args); return true; } } as unknown as RoomSessionView["bridge"] }));
+    await participant.approve("r1", "accept", { scope: "session" });
+    expect(sent).toEqual([["r1", "accept", { scope: "session" }]]);
+  });
 });

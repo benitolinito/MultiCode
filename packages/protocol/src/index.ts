@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, workspaceActionSchema, type WorkspaceAction } from "./host-command.js";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope, type WorkspaceAction } from "./host-command.js";
 import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
@@ -144,8 +144,10 @@ export type AgentEvent =
    * withdrew it). `decision` is always "cancel" when withdrawn; `reason` is
    * display text only. `actorName` (here and on input answers) is who decided,
    * as the host named them; withdrawn events and older hosts carry none.
+   * `scope: "session"` (set by the host, never an adapter) marks an accept that made, or was answered by, a session
+   * grant; `subject` is then the command it covers, since an auto-allowed request was never published. Additive.
    */
-  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string }
+  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string; scope?: ApprovalScope; subject?: string }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }
   | { type: "input.answered"; requestId: string; answers: AgentInputAnswers; actorName?: string }
   /** `withdrawn` has the same meaning as on approval.resolved. */
@@ -347,6 +349,8 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
      * accept of a truncated approval without it. Optional and additive: older hosts strip it.
      */
     acknowledgeTruncated: z.literal(true).optional(),
+    /** Make the accept a session grant. Optional and additive: older hosts strip it and do a plain accept. */
+    scope: approvalScopeSchema.optional(),
   }),
   z.object({
     type: z.literal("input.resolve"),

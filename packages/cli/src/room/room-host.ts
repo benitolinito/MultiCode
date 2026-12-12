@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
+  approvalView,
   decisionDigest,
   decisionKey,
   fitAgentEvent,
@@ -21,6 +22,7 @@ import {
   type AgentStatusEvent,
   type AgentInputAnswers,
   type ApprovalDecision,
+  type ApprovalScope,
   type CollaborationEvent,
   type DecisionKey,
   type KickKind,
@@ -106,7 +108,8 @@ export interface RoomHostOptions {
   onSteer: (prompt: QueuedPrompt) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
-  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
+  /** `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant. */
+  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision, options: { scope?: ApprovalScope }) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
   /** A participant asked for the latest checkpoint; answer with `sendWorkspaceCheckpoint`. A rejection is shown to that participant only. */
   onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean; have?: string }) => Promise<void> | void;
@@ -197,8 +200,11 @@ export class RoomHost {
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
   private reviewer: ReviewerVerifier | undefined;
-  /** Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, and whether the request went out cut. */
-  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true }>();
+  /**
+   * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
+   * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
+   */
+  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; session?: true }>();
   /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
   private readonly droppedNotices = new Map<string, number>();
   /** Whether prompts may start; see `holdDispatch`. */
@@ -309,7 +315,11 @@ export class RoomHost {
     }
     this.trackStatus(event);
     const fitted = fitAgentEvent(event);
-    trackDecisions(this.openDecisions, fitted, (request) => ({ digest: decisionDigest(request), ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}) }));
+    trackDecisions(this.openDecisions, fitted, (request) => ({
+      digest: decisionDigest(request),
+      ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}),
+      ...(request.type === "approval.requested" && approvalView(request).sessionOption ? { session: true as const } : {}),
+    }));
     if (this.openDecisions.size > 500) this.openDecisions.delete(this.openDecisions.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
     if (event.type === "turn.completed") {
@@ -656,12 +666,16 @@ export class RoomHost {
       }
       case "approval.resolve": {
         if (!can("reviewer") || !this.matchesDecision(decisionKey(message), message.digest, fail)) return;
-        // Part of the request never reached this participant: allowing it needs their explicit say-so. Deny and stop never do.
-        if (message.decision === "accept" && this.openDecisions.get(decisionKey(message))?.truncated && message.acknowledgeTruncated !== true) {
+        const open = this.openDecisions.get(decisionKey(message));
+        // A scope means something on an accept only; deny and stop ignore it.
+        const session = message.decision === "accept" && message.scope === "session";
+        if (session && !open?.session) { fail("That request can't be allowed for the session."); return; }
+        // Part of the request never reached this participant: allowing it (for once or the session) needs their explicit say-so. Deny and stop never do.
+        if (message.decision === "accept" && open?.truncated && message.acknowledgeTruncated !== true) {
           fail("Part of this request was too large to show, so allowing it needs a confirmation. Update MultiCode, or deny it.");
           return;
         }
-        void this.options.onApproval(participant, message.requestId, message.decision).catch(failWith(""));
+        void this.options.onApproval(participant, message.requestId, message.decision, session ? { scope: "session" } : {}).catch(failWith(""));
         return;
       }
       case "input.resolve": {

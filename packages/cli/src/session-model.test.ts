@@ -163,6 +163,14 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: "npm run build" });
   });
 
+  it("shows a session grant being made, and the requests it answers that the room never saw", () => {
+    let state = hosting();
+    state = agent(agent(state, { type: "approval.requested", requestId: 1, approvalKind: "x", details: { command: "ls -la" } }), { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "ls -la · for this session · Ana" });
+    state = agent(state, { type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "approved", text: "Ana's session grant allowed `ls -la`" });
+  });
+
   it("names who decided an approval or answered a question, and nobody when an older host doesn't say", () => {
     let state = hosting();
     const ask = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });

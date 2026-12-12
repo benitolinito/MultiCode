@@ -49,13 +49,16 @@ export function approvalDisplay(approval: ApprovalView, width: number): { lines:
   return { lines, files, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
-export function approvalOptions(approval: ApprovalView, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel" }> {
+/** `session`: "Allow for this session", offered by the host (approvalView's sessionOption); last, so n and esc still deny. */
+export function approvalOptions(approval: ApprovalView, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel"; session?: true }> {
   // The agent's own labels when its request names them; a partial accept always says what it skips.
   const label = (decision: "accept" | "decline" | "cancel", fallback: string) => approval.options?.find((option) => option.decision === decision)?.label ?? fallback;
+  const session = approval.sessionOption ? [{ label: partial ? "Allow for this session without seeing all" : approval.sessionOption.label, decision: "accept" as const, session: true as const }] : [];
   return [
     { label: partial ? (approval.isPlan ? "Approve the plan without seeing all" : "Allow without seeing all") : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
     { label: label("decline", approval.isPlan ? "Keep planning" : "Deny"), decision: "decline" },
     { label: label("cancel", "Deny and stop the turn"), decision: "cancel" },
+    ...session,
   ];
 }
 
@@ -71,6 +74,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {approval.summary ? <Text>  {approval.summary}</Text> : null}
       {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
       {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
+      {actionable && approval.sessionOption?.description ? <Text dimColor>  {approval.sessionOption.label}: {approval.sessionOption.description}. It trusts whatever the command does each time.</Text> : null}
       {shown.files.map((file, index) => (
         <Box key={index} flexDirection="column">
           <Text>  {file.heading}</Text>
@@ -82,11 +86,11 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       <Box flexDirection="column" marginTop={1}>
         {actionable
           ? approvalOptions(approval, shown.partial).map((option, index) => (
-            <Text key={option.decision} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
+            <Text key={option.session ? "session" : option.decision} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? "You haven't seen all of this request. Press enter again to allow it anyway · esc to deny" : "↑↓ or 1–3 to choose · enter to confirm · esc to deny"}</Text> : null}
+      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? "You haven't seen all of this request. Press enter again to allow it anyway · esc to deny" : `↑↓ or 1–${approval.sessionOption ? 4 : 3} to choose · enter to confirm · esc to deny`}</Text> : null}
     </Box>
   );
 }

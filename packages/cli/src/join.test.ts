@@ -97,6 +97,8 @@ describe("participantCommand approvals", () => {
     expect(approveCommand("/approve 7 accept")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept" });
     expect(approveCommand("/approve toolu_1 decline --partial")).toEqual({ type: "approval.resolve", requestId: "toolu_1", decision: "decline" });
     expect(approveCommand("/approve 7 accept --everything")).toEqual({ prompt: "/approve 7 accept --everything" });
+    expect(approveCommand("/approve 7 accept-session")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" });
+    expect(approveCommand("/approve 7 accept-session --partial")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true, scope: "session" });
   });
 });
 

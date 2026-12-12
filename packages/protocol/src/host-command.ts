@@ -25,6 +25,12 @@ export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
 
 export const approvalRequestIdSchema = z.union([z.string().min(1).max(128), z.number().int()]);
 export const approvalDecisionSchema = z.enum(["accept", "decline", "cancel"]);
+/**
+ * How far an accept reaches. "session": this exact command in this directory is allowed again, without asking, until
+ * the host revokes it, changes mode or restarts the agent. Offered only when the request lists the `accept-session` option.
+ */
+export const approvalScopeSchema = z.enum(["session"]);
+export type ApprovalScope = z.infer<typeof approvalScopeSchema>;
 export const agentInputAnswersSchema = z.record(z.string().min(1).max(512), z.union([
   z.string().max(10_000),
   z.array(z.string().max(1_000)).max(20),
@@ -48,7 +54,8 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("workspace.action"), action: hostWorkspaceActionSchema }),
   /** The host validates the mode itself, against what its agent supports. */
   z.object({ type: z.literal("mode"), mode: z.string() }),
-  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema }),
+  /** `scope` makes an accept a session grant; hosts before it strip it and do a plain accept. */
+  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional() }),
   z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional() }),
   /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),
@@ -60,6 +67,8 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   /** An absent `draft` opens a draft. */
   z.object({ type: z.literal("pr"), title: z.string().exactOptional(), draft: z.boolean().exactOptional() }),
   z.object({ type: z.literal("end") }),
+  /** Drop every session grant. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("revoke-grants") }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 export type HostCommandType = HostCommand["type"];
@@ -73,7 +82,12 @@ export interface HostStatus {
   participants: RoomParticipant[];
   /** Present for relay rooms. */
   relayConnected?: boolean;
+  /** The commands allowed for the session (see `approvalScopeSchema`); hosts before session grants omit it. */
+  sessionGrants?: SessionGrant[];
 }
+
+/** One command a session grant allows without asking: exact text, in exactly this directory. */
+export interface SessionGrant { command: string; cwd?: string; actorName: string }
 
 export interface PullRequestResult {
   branch: string;
@@ -117,6 +131,7 @@ export interface HostCommandResults {
   "reviewer-invite": { token: string; command: string };
   pr: PullRequestResult;
   end: { ending: true };
+  "revoke-grants": { revoked: number };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
 

@@ -113,7 +113,9 @@ describe("CollaborationBridge", () => {
     expect(bridge.resolveApproval(7, "accept", { acknowledgeTruncated: true })).toBe(true);
     expect(bridge.resolveApproval(8, "decline", { acknowledgeTruncated: true })).toBe(true);
     expect(bridge.resolveApproval(9, "accept")).toBe(true);
-    await waitFor(() => expect(host.received).toHaveLength(7));
+    expect(bridge.resolveApproval(10, "accept", { scope: "session" })).toBe(true);
+    expect(bridge.resolveApproval(11, "decline", { scope: "session" })).toBe(true);
+    await waitFor(() => expect(host.received).toHaveLength(9));
     expect(host.received).toEqual([
       { type: "prompt.submit", promptId: expect.any(String), text: "fix the bug", model: "m1" },
       { type: "workspace.action", action: { action: "revert-file", path: "src/a.ts" } },
@@ -122,6 +124,8 @@ describe("CollaborationBridge", () => {
       { type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true },
       { type: "approval.resolve", requestId: 8, decision: "decline" },
       { type: "approval.resolve", requestId: 9, decision: "accept" },
+      { type: "approval.resolve", requestId: 10, decision: "accept", scope: "session" },
+      { type: "approval.resolve", requestId: 11, decision: "decline" },
     ]);
   });
 

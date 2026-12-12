@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalOutcome, approvalText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
+import { approvalOutcome, approvalText, sessionGrantOptionId, sessionGrantText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
 import * as reducer from "./room-reducer/index.js";
 
 type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
@@ -119,6 +119,25 @@ describe("approvalOutcome", () => {
     expect(approvalOutcome(resolved("cancel", { actorName: "Ben" }))).toEqual({ outcome: "stopped", actorName: "Ben" });
     expect(approvalOutcome(resolved("cancel", { withdrawn: true, actorName: "Ana" }))).toEqual({ outcome: "expired" });
     expect(approvalOutcome(resolved("decline", { actorName: " " }))).toEqual({ outcome: "denied" });
+  });
+
+  it("marks a session-scoped accept, with the command it covers, and ignores scope on anything else", () => {
+    expect(approvalOutcome(resolved("accept", { actorName: "Ana", scope: "session", subject: "ls -la" }))).toEqual({ outcome: "approved", actorName: "Ana", session: true, subject: "ls -la" });
+    expect(approvalOutcome(resolved("accept", { scope: "session" }))).toEqual({ outcome: "approved", session: true });
+    expect(approvalOutcome(resolved("decline", { scope: "session", subject: "ls" }))).toEqual({ outcome: "denied" });
+    expect(sessionGrantText({ actorName: "Ana", subject: "ls -la" })).toBe("Ana's session grant allowed `ls -la`");
+    expect(sessionGrantText({ actorName: "Ana" })).toBe("Allowed for the session by Ana");
+    expect(sessionGrantText({})).toBe("Allowed for the session");
+  });
+});
+
+describe("session option", () => {
+  it("keeps the host's accept-session option apart from the per-decision options", () => {
+    const options = [{ id: "accept", decision: "accept", label: "Allow" }, { id: sessionGrantOptionId, decision: "accept", label: "Allow for this session", description: "This exact command in /w" }];
+    const view = approvalView({ ...request("item/commandExecution/requestApproval", { command: "ls" }), request: { kind: "command", title: "Run?", command: "ls", options } as ApprovalRequest });
+    expect(view.options).toEqual([options[0]]);
+    expect(view.sessionOption).toEqual(options[1]);
+    expect(approvalView(request("item/commandExecution/requestApproval", { command: "ls" })).sessionOption).toBeUndefined();
   });
 });
 

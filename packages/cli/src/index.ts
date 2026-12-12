@@ -137,6 +137,10 @@ program.command("status").description("Show a live room's daemon status").argume
   console.log(`${out.label("Workspace")} ${status.workspacePath}`);
   console.log(`${out.label("Relay")} ${status.relayConnected === false ? err.error("reconnecting") : out.success("connected")}`);
   console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
+  if (status.sessionGrants?.length) {
+    console.log(`${out.label("Allowed for the session")} ${out.muted("(multicode revoke-grants to clear)")}`);
+    for (const grant of status.sessionGrants) console.log(`  ${out.command(grant.command)}${grant.cwd ? out.muted(` in ${grant.cwd}`) : ""} ${out.muted(`by ${grant.actorName}`)}`);
+  }
 });
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
 program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, plan, or (Codex) sandboxed", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
@@ -164,10 +168,16 @@ program.command("interrupt").description("Interrupt the active agent turn").opti
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => workspaceAction(options, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
 program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "revert-file", path: file }));
 program.command("accept").description("Accept one changed file by staging it in the host's Git index").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "accept-file", path: file }));
-program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => {
-  if (!isApprovalDecision(decision)) throw new Error("Approval decision must be accept, decline, or cancel");
-  await control(options).request({ type: "approval.resolve", requestId: parseApprovalRequestId(requestId), decision });
+program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, accept-session (allow this exact command for the session), decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => {
+  const session = decision === "accept-session";
+  const resolved = session ? "accept" : decision;
+  if (!isApprovalDecision(resolved)) throw new Error("Approval decision must be accept, accept-session, decline, or cancel");
+  await control(options).request({ type: "approval.resolve", requestId: parseApprovalRequestId(requestId), decision: resolved, ...(session ? { scope: "session" as const } : {}) });
   console.log(out.success(`${out.label("Approval resolved")} ${out.muted(`request ${requestId}: ${decision}`)}`));
+});
+program.command("revoke-grants").description("Drop every command allowed for the session").option("--session <room-id>").action(async (options: { session?: string }) => {
+  const result = await control(options).request({ type: "revoke-grants" });
+  console.log(result.revoked ? out.success(`${out.label("Session grants revoked")} ${out.muted(String(result.revoked))}`) : out.muted("There are no session grants to revoke."));
 });
 program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => {
   const parsed = parseSlashCommand(`/answer ${requestId} ${answers}`);

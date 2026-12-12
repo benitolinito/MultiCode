@@ -28,6 +28,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     applyWorkspaceAction: record("applyWorkspaceAction", Promise.resolve({ type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", paths: [], skipped: [] } as never)),
     changeMode: record("changeMode", Promise.resolve({ mode: "plan" })),
     resolveApproval: record("resolveApproval", Promise.resolve()),
+    revokeGrants: record("revokeGrants", 2),
     resolveInput: record("resolveInput", Promise.resolve()),
     reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
     end: record("end", undefined),
@@ -49,6 +50,8 @@ describe("parseSlashCommand", () => {
     ["/mode plan", { command: { type: "mode", mode: "plan" } }],
     ["/approve 12 accept", { command: { type: "approval.resolve", requestId: 12, decision: "accept" } }],
     ["/approve toolu_01 decline", { command: { type: "approval.resolve", requestId: "toolu_01", decision: "decline" } }],
+    ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
+    ["/revoke-grants", { command: { type: "revoke-grants" } }],
     ["/answer q1 cancel", { command: { type: "input.resolve", requestId: "q1", answers: null } }],
     ['/answer q1 {"color":"blue"}', { command: { type: "input.resolve", requestId: "q1", answers: { color: "blue" } } }],
     ["/usage", { command: { type: "usage" } }],
@@ -76,7 +79,7 @@ describe("parseSlashCommand", () => {
   });
 
   it("parses only commands the IPC schema accepts", () => {
-    for (const text of ["/stop", "/undo", "/approve 12 accept", "/limit 3", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
+    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
       const parsed = parseSlashCommand(text);
       if (!("command" in parsed)) throw new Error(text);
       expect(parseHostCommand(parsed.command)).toEqual({ ok: true, command: parsed.command });
@@ -92,6 +95,8 @@ describe("executeHostCommand", () => {
     [{ type: "workspace.action", action: { action: "undo-turn" } }, "applyWorkspaceAction", [{ action: "undo-turn" }]],
     [{ type: "mode", mode: "plan" }, "changeMode", ["plan"]],
     [{ type: "approval.resolve", requestId: 7, decision: "accept" }, "resolveApproval", [7, "accept"]],
+    [{ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" }, "resolveApproval", [7, "accept", "session"]],
+    [{ type: "revoke-grants" }, "revokeGrants", []],
     [{ type: "input.resolve", requestId: "q1" }, "resolveInput", ["q1", null]],
     [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],
     [{ type: "usage" }, "usageReport", []],
@@ -132,6 +137,11 @@ describe("executeHostCommand", () => {
 });
 
 describe("renderForTerminal", () => {
+  it("says when there were no session grants to revoke, and leaves a real revoke to the room's announcement", () => {
+    expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 0 }).join("")).toContain("no session grants");
+    expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
+  });
+
   it("prints the lines the host's terminal always printed", () => {
     const people = [participant("p1", "Grace", ["viewer", "prompter"])];
     expect(renderForTerminal({ type: "status" }, { participants: people }, "participants")).toEqual(["p1  Grace  [viewer, prompter]"]);

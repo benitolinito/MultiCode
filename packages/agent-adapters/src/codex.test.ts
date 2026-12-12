@@ -80,6 +80,20 @@ describe("normalizeCodexMessage", () => {
     }]);
   });
 
+  it("never forwards acceptForSession, even when Codex offers it", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.started" } });
+    fake.send({ id: 92, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", command: "ls", availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] } });
+    const requested = await events.next();
+    expect(requested.value).toMatchObject({ type: "approval.requested", requestId: 92 });
+    expect((requested.value as { request?: { options?: unknown } }).request?.options).toBeUndefined();
+    await adapter.resolveApproval(92, "accept");
+    expect(await fake.nextWrite()).toEqual({ id: 92, result: { decision: "accept" } });
+    await adapter.stop();
+  });
+
   it("responds to a pending approval once and publishes its resolution", async () => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake);

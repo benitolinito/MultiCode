@@ -113,6 +113,17 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("offers 'Allow for this session' when the host does, and sends it as accept-session", async () => {
+    const { child, instance, lines } = await startHost();
+    const options = [{ id: "accept", decision: "accept", label: "Allow" }, { id: "accept-session", decision: "accept", label: "Allow for this session", description: "This exact command in /w, until the session ends or the host revokes it" }];
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 43, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "ls -la" } }, request: { kind: "command", title: "Run?", toolName: "Bash", command: "ls -la", options } } } } as never);
+    await waitFor(() => expect(instance.lastFrame()).toContain("4. Allow for this session"));
+    expect(instance.lastFrame()).toContain("1. Allow");
+    instance.stdin.write("4");
+    await waitFor(() => expect(lines).toContain("/approve 43 accept-session"));
+    instance.cleanup();
+  });
+
   it("asks twice before allowing a request a participant hasn't seen all of, and tells the host so", async () => {
     const child = new FakeSessionProcess();
     const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
