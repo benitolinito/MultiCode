@@ -51,6 +51,7 @@ relay that existed only for the capture, and they grant nothing.
 | `0.4.18` | v0.4.18 CLI | v0.4.18 RoomClient | none |
 | `0.4.18-client-head-host` | this tree's CLI, at `hostGitSha` | v0.4.18 RoomClient | `pause-resume` |
 | `head` | this tree's RoomHost (in-process) | this tree's ParticipantSession | `reviewer-invite`, `digest` |
+| `0.5.0` | 0.5.0 CLI | 0.5.0 RoomClient | `reviewer-invite`, `digest`, `pause-resume` |
 
 In process mode, participants run the client checkout's RoomClient and send
 the hello its VS Code extension sends: a git `author`, an explicit
@@ -82,7 +83,7 @@ ones included, and sends every client message.
   - every hello passes `acceptHello` with the recorded reviewer status and a verified rejoin key
   - every client message parses
   - recorded digests equal `decisionDigest` of the request
-- L2, `packages/cli/src/room/room-host.compat.test.ts`: a new RoomHost admits each old client's hello, rebuilt for a new challenge, with the same roles. It then replays the old client messages: prompts are queued, the interrupt is accepted, a digest-less approval from a granted reviewer is accepted, and the non-reviewer's approval is refused.
+- L2, `packages/cli/src/room/room-host.compat.test.ts`: a new RoomHost admits each old client's hello, rebuilt for a new challenge, with the same roles. A reviewer who proved a v1 reviewer invite proves the capture's again. It then replays the old client messages: prompts are queued, the interrupt is accepted, a reviewer's approval never reaches the agent (refused with an upgrade message without a digest, and as not open with one, since this host never made the request), and the non-reviewer's approval is refused.
 - L3:
   - `packages/cli/src/session-model.compat.test.ts` and `apps/vscode/src/chat-model.compat.test.ts` fold each participant's delivered messages and check the scenario's outcome
   - `packages/room-client/src/compat.test.ts` replays every recorded close and relay notice, and requires the client to react as it did at capture time. A fatal end stays fatal, and a routine reconnect stays silent.

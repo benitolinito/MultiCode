@@ -353,7 +353,12 @@ async function writeCapture(label: string, capture: Capture, features: WireFeatu
   await writeFile(path.join(directory, "frames.jsonl"), jsonl(capture.frames));
   await writeFile(path.join(directory, "relay.jsonl"), jsonl(capture.relay));
   if (features.includes("digest")) await writeFile(path.join(directory, "digests.json"), `${JSON.stringify(capture.digests, null, 2)}\n`);
-  if (capture.status.length) await writeFile(path.join(directory, "status.jsonl"), jsonl(capture.status));
+  if (capture.status.length) await writeFile(path.join(directory, "status.jsonl"), jsonl(withoutLocalRoot(capture.status)));
+}
+
+/** Status lines with this checkout's path (such as the fake Codex's, in a version warning) replaced by `<repo>`, so a capture names no local folder. */
+function withoutLocalRoot(lines: unknown[]): unknown[] {
+  return lines.map((line) => JSON.parse(JSON.stringify(line).split(JSON.stringify(repositoryRoot).slice(1, -1)).join("<repo>")) as unknown);
 }
 
 async function writeManifest(manifest: WireManifest): Promise<void> {
