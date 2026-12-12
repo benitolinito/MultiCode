@@ -887,15 +887,7 @@ export class RoomHost {
 
   /** A turn that was running when the previous host stopped never finishes; end it for everyone, live and in replay. */
   private endUnfinishedTurns(): void {
-    const unfinished = new Map<string, string>();
-    for (const entry of this.transcript.snapshot().entries) {
-      if (entry.message.type !== "agent.event") continue;
-      const event = entry.message.event;
-      if (event.type === "turn.started") unfinished.set(event.turnId, event.threadId);
-      else if (event.type === "turn.completed") unfinished.delete(event.turnId);
-      else if (event.type === "agent.exited") unfinished.clear();
-    }
-    for (const [turnId, threadId] of unfinished) this.broadcast({ type: "agent.event", event: { type: "turn.completed", threadId, turnId, status: "interrupted" } });
+    for (const { turnId, threadId } of this.transcript.unfinishedTurns()) this.broadcast({ type: "agent.event", event: { type: "turn.completed", threadId, turnId, status: "interrupted" } });
   }
 
   private broadcast(original: RoomServerMessage): void {

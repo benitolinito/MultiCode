@@ -166,4 +166,15 @@ describe("RoomTranscript", () => {
     // The client that saw seq 3 asks for what came after it and gets the new message.
     expect(kinds(entries(after, 3))).toEqual(["prompt.started"]);
   });
+
+  it("lists the turns that started and never completed, also after a restore", () => {
+    const transcript = new RoomTranscript();
+    transcript.record(agent({ type: "turn.started", threadId: "t1", turnId: "u1" }));
+    transcript.record(agent({ type: "turn.completed", threadId: "t1", turnId: "u1", status: "completed" }));
+    transcript.record(agent({ type: "turn.started", threadId: "t2", turnId: "u2" }));
+    expect(transcript.unfinishedTurns()).toEqual([{ turnId: "u2", threadId: "t2" }]);
+    expect(RoomTranscript.restore(transcript.snapshot()).unfinishedTurns()).toEqual([{ turnId: "u2", threadId: "t2" }]);
+    transcript.record(agent({ type: "agent.exited", exitCode: 1, signal: null }));
+    expect(transcript.unfinishedTurns()).toEqual([]);
+  });
 });

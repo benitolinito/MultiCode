@@ -2,8 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { discoverLiveSession } from "./discovery.js";
-import { endpointAt } from "./endpoint.js";
+import { discoverLiveSession, endpointAt } from "./index.js";
 
 const temporaryDirectories: string[] = [];
 

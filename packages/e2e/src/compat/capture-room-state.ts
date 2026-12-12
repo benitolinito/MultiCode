@@ -29,6 +29,7 @@ import { promisify } from "node:util";
 import {
   ParticipantSession,
   decisionDigest,
+  generateRoomCode,
   newRejoinIdentity,
   newReviewerSecret,
   parseInvite,
@@ -42,7 +43,7 @@ import {
   type RoomServerMessage,
 } from "@multicode/protocol";
 import { RoomClient } from "@multicode/room-client";
-import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeRoomId, randomRoomCode, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
+import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeRoomId, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "@multicode/cli/dist/room/room-host.js";
 import { RoomStateStore, savedAgentModeFields, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
 import { currentRoomStateVersion } from "@multicode/cli/dist/room/room-state-schema.js";
@@ -313,7 +314,7 @@ async function maximal(): Promise<Captured> {
   for (const name of ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) process.env[name] = machine.env[name];
   const people = identities("Bob", "Grace", "Rita");
   const as = (name: string) => people.get(name) as RejoinIdentity;
-  const code = randomRoomCode();
+  const code = generateRoomCode();
   const roomId = code.replace("-", "");
   const { hosted } = await hostFreshWorkspace({ repo, home: machine.home, roomId });
   const workspace = hosted.workspacePath;

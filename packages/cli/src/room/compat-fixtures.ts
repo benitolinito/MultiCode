@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { canonicalRoomCode, newReviewerSecret, type RejoinIdentity } from "@multicode/protocol";
+import { generateRoomCode, newReviewerSecret, type RejoinIdentity } from "@multicode/protocol";
 import { prepareDirectHostedWorkspace, sanitizeRoomId, type DirectHostedWorkspace } from "@multicode/workspace";
 
 export { sanitizeRoomId };
@@ -115,12 +115,6 @@ export function rejoinKeyOf(identity: RejoinIdentity): string {
   return identity.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64url");
 }
 
-const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-export function randomRoomCode(): string {
-  return canonicalRoomCode([...randomBytes(10)].map((byte) => roomCodeAlphabet[byte % roomCodeAlphabet.length]).join("")) as string;
-}
-
 /** Git with no system or user config and a fixed identity, so the developer's settings never shape a fixture. */
 export function isolatedGitEnv(home: string): NodeJS.ProcessEnv {
   return {
@@ -195,7 +189,7 @@ export async function materializeRoomStateFixture(fixture: RoomStateFixture, opt
   await runGit(repo, ["init", "--quiet", "--initial-branch=main"], env);
   const workspace = await realpath(repo);
   const gitDirectory = await realpath(path.resolve(workspace, await runGit(workspace, ["rev-parse", "--git-common-dir"], env)));
-  const code = String(options.values?.CODE ?? randomRoomCode());
+  const code = String(options.values?.CODE ?? generateRoomCode());
   const roomId = code.replace("-", "");
   // The room state lives under the room ID; the session marker under the workspace package's (lower-case) form of it.
   const sessionId = sanitizeRoomId(roomId);

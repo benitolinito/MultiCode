@@ -20,10 +20,9 @@ import type {
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
-import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
-import { redactSecrets, stripAnsi } from "./redact.js";
-import { compactPreview, mcpDisplayName, safePreview } from "./tools.js";
+import { compactPreview, mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
 // these imports must stay `import type` so no bundle ever includes them.
 import type {
@@ -855,9 +854,7 @@ function codexPlanApproval(requestId: string, plan: string): Extract<AgentEvent,
     requestId,
     approvalKind: codexPlanKind,
     details: { toolName: "ExitPlanMode", displayName: "Plan approval", title: "Approve this plan?", input: { plan }, summary: "Plan approval" },
-    request: { kind: "plan", title: "Approve this plan?", toolName: "ExitPlanMode", plan, options: [
-      { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
-    ] },
+    request: { kind: "plan", title: "Approve this plan?", toolName: "ExitPlanMode", plan, options: planApprovalOptions() },
   };
 }
 

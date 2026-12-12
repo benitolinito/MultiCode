@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { agentPermissionModes, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { agentPermissionModes, isApprovalDecision, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
@@ -68,11 +68,6 @@ export interface ChatActions {
   setPromptLimit(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
   openWorkspaceFile(reference: string): void | Promise<void>;
-}
-
-
-function isApprovalDecision(value: unknown): value is ApprovalDecision {
-  return value === "accept" || value === "decline" || value === "cancel";
 }
 
 export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Disposable {

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
-import type { AgentProvider } from "@multicode/protocol";
+import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
 
 /** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
 export interface CliCommand {
@@ -20,9 +20,6 @@ export interface AgentCredentials {
   /** Hand Claude the environment unchanged: cloud providers, gateways, and the CLI's own sign-in need it. */
   passThrough?: boolean;
 }
-
-/** Directories agents must never touch beyond `~/.multicode`; the CLI reads it into its agent policy. */
-export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 
 /**
  * Settings that name a program to run. They are machine-scoped in package.json

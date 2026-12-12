@@ -220,10 +220,6 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
   }
 }
 
-export function printWorkspaceDiff(diff: WorkspaceDiff): void {
-  writeWorkspaceDiff(sanitizeTerminalValue(diff));
-}
-
 function writeWorkspaceDiff(diff: WorkspaceDiff): void {
   console.error(`\n${chalkStderr.cyan("──")} ${err.label("Workspace changes")} ${err.muted(`after ${diff.revision}${diff.truncated ? " · truncated" : ""}`)} ${chalkStderr.cyan("──")}`);
   console.error(diff.text || "No tracked workspace changes.");

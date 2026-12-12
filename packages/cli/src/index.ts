@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { userInfo } from "node:os";
 import { Command, InvalidArgumentError } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, type HostCommand, parseAgentPermissionMode, parseApprovalRequestId, productVersion } from "@multicode/protocol";
+import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, parseAgentPermissionMode, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
-import { isApprovalDecision } from "./agent.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
 import { parseSlashCommand, pullRequestLines, usageLines } from "./host-commands.js";
 import { joinRoom } from "./join.js";

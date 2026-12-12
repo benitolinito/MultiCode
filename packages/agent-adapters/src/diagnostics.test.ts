@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactSecrets, stripAnsi } from "./redact.js";
+import { redactSecrets, stripAnsi } from "./diagnostics.js";
 
 describe("redactSecrets", () => {
   it("removes API keys by shape", () => {

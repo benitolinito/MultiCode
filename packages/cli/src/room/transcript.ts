@@ -60,8 +60,8 @@ export class RoomTranscript {
   /** The highest `seq` dropped for space, so a replay that reaches back past it says so. */
   private droppedThrough = 0;
   private readonly openDecisions = new Map<DecisionKey, true>();
-  /** Turns that started and haven't completed, so a restarted host can tell they were cut short. */
-  private readonly openTurns = new Set<string>();
+  /** Turns that started and haven't completed (turn ID to thread ID), so a restarted host can tell they were cut short. */
+  private readonly openTurns = new Map<string, string>();
 
   constructor(private readonly maxBytes = defaultTranscriptBytes, private readonly now: () => number = Date.now) {}
 
@@ -101,6 +101,9 @@ export class RoomTranscript {
 
   /** The highest `seq` handed out so far. */
   get lastSeq(): number { return this.seq; }
+
+  /** Turns that started and never completed: in a restored transcript, the ones the previous host was running when it stopped. */
+  unfinishedTurns(): Array<{ turnId: string; threadId: string }> { return [...this.openTurns].map(([turnId, threadId]) => ({ turnId, threadId })); }
 
   /** Everything needed to rebuild this transcript in a restarted host. */
   snapshot(): TranscriptSnapshot {
@@ -195,7 +198,7 @@ export class RoomTranscript {
   }
 
   private trackDecision(event: AgentEvent): void {
-    if (event.type === "turn.started") this.openTurns.add(event.turnId);
+    if (event.type === "turn.started") this.openTurns.set(event.turnId, event.threadId);
     else if (event.type === "turn.completed") this.openTurns.delete(event.turnId);
     else if (event.type === "agent.exited") this.openTurns.clear();
     trackDecisions(this.openDecisions, event, () => true);

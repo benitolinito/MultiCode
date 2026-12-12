@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { RoomParticipant, WorkspaceActionAppliedEvent } from "./index.js";
+import type { Capability, RoomParticipant, WorkspaceActionAppliedEvent } from "./index.js";
 import type { UsageReport } from "./usage.js";
 
 /*
@@ -141,6 +141,18 @@ export function hostCommandTimeoutMs(type: HostCommandType): number {
   if (type === "end") return 15_000;
   if (type === "pr") return 120_000;
   return 5_000;
+}
+
+/** A `role` command applied to the room's participants: whom it names (by exact id, then exact name) with their capabilities after it.
+ * Hosts run it; clients run it against an older host's `status`, then send the whole set as `capabilities`. */
+export function roleChange(participants: readonly RoomParticipant[], command: Pick<Extract<HostCommand, { type: "role" }>, "participant" | "capability" | "grant">): RoomParticipant {
+  const named = participants.filter((candidate) => candidate.name === command.participant);
+  const match = participants.find((candidate) => candidate.id === command.participant) ?? named[0];
+  if (!match) throw new Error("Participant not found");
+  if (match.id !== command.participant && named.length > 1) throw new Error(`Several participants are named ${command.participant}; use the id from /participants`);
+  const capabilities = new Set<Capability>(match.capabilities);
+  if (command.grant) capabilities.add(command.capability); else capabilities.delete(command.capability);
+  return { ...match, capabilities: [...capabilities] };
 }
 
 /** What every host replies to a command it does not know. */

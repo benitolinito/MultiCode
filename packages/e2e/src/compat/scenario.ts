@@ -18,8 +18,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ParticipantSession,
-  canonicalRoomCode,
   decisionDigest,
+  decisionKey,
+  generateRoomCode,
   kickControl,
   kickDisposition,
   newRejoinIdentity,
@@ -27,6 +28,7 @@ import {
   sessionKey,
   type AgentConfig,
   type AgentEvent,
+  type DecisionKey,
   type KickKind,
   type ParticipantHelloFields,
   type ProtocolCapability,
@@ -291,13 +293,6 @@ const inProcessConfig: AgentConfig = {
 
 const allProtocolCapabilities: ProtocolCapability[] = ["agent-config-v1", "generic-tools-v1", "structured-input-v1", "workspace-mirror-v1"];
 
-const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-function newRoomCode(): string {
-  const bytes = randomBytes(10);
-  return canonicalRoomCode([...bytes].map((byte) => roomCodeAlphabet[byte % roomCodeAlphabet.length]).join("")) as string;
-}
-
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** A participant on the in-memory transport, speaking the real session protocol. */
@@ -305,7 +300,7 @@ class InProcessParticipant {
   readonly messages: RoomServerMessage[] = [];
   conn = 0;
   private session: ParticipantSession | undefined;
-  private readonly digests = new Map<string, string>();
+  private readonly digests = new Map<DecisionKey, string>();
 
   constructor(
     readonly name: string,
@@ -337,8 +332,7 @@ class InProcessParticipant {
       this.messages.push(message);
       const events = message.type === "agent.event" ? [message.event] : message.type === "room.history" ? message.entries.flatMap((entry) => entry.message.type === "agent.event" ? [entry.message.event] : []) : [];
       for (const event of events) {
-        if (event.type === "approval.requested") this.digests.set(`a:${String(event.requestId)}`, decisionDigest(event));
-        if (event.type === "input.requested") this.digests.set(`i:${event.requestId}`, decisionDigest(event));
+        if (event.type === "approval.requested" || event.type === "input.requested") this.digests.set(decisionKey(event), decisionDigest(event));
       }
     }
   }
@@ -347,11 +341,8 @@ class InProcessParticipant {
   async send(message: RoomClientMessage): Promise<void> {
     if (!this.session?.accepted) throw new Error(`${this.name} is not admitted`);
     let sent = message;
-    if (message.type === "approval.resolve" && !message.digest) {
-      const digest = this.digests.get(`a:${String(message.requestId)}`);
-      if (digest) sent = { ...message, digest };
-    } else if (message.type === "input.resolve" && !message.digest) {
-      const digest = this.digests.get(`i:${message.requestId}`);
+    if ((message.type === "approval.resolve" || message.type === "input.resolve") && !message.digest) {
+      const digest = this.digests.get(decisionKey(message));
       if (digest) sent = { ...message, digest };
     }
     this.transport.fromParticipant(this.conn, this.session.seal(sent));
@@ -423,7 +414,7 @@ export const inProcessFeatures: WireFeature[] = ["reviewer-invite", "digest"];
  * and every client message. Runs in well under a second.
  */
 export async function runInProcessScenario(): Promise<ScenarioResult> {
-  const code = newRoomCode();
+  const code = generateRoomCode();
   const room: CaptureRoom = { code, secret: randomBytes(32).toString("base64url"), reviewerSecret: newReviewerSecret() };
   const key = sessionKey(room.secret, code);
   const transport = new InMemoryTransport();

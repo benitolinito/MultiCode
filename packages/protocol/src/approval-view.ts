@@ -48,9 +48,10 @@ function fileView(value: unknown): ApprovalFileView[] {
 export const sessionGrantOptionId = "accept-session";
 
 const decisions: readonly string[] = ["accept", "decline", "cancel"] satisfies ApprovalDecision[];
+export const isApprovalDecision = (value: unknown): value is ApprovalDecision => decisions.includes(value as string);
 function optionView(value: unknown): ApprovalOption[] {
   const option = record(value), id = text(option?.id), label = text(option?.label), description = text(option?.description);
-  return option && id && label && decisions.includes(option.decision as string) ? [{ id, decision: option.decision as ApprovalDecision, label, ...(description ? { description } : {}) }] : [];
+  return option && id && label && isApprovalDecision(option.decision) ? [{ id, decision: option.decision, label, ...(description ? { description } : {}) }] : [];
 }
 
 export function approvalView(event: Extract<AgentEvent, { type: "approval.requested" }>, agentName = "The agent"): ApprovalView {

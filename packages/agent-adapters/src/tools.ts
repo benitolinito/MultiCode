@@ -1,3 +1,5 @@
+import type { ApprovalOption } from "@multicode/protocol";
+
 /**
  * Tool-step helpers shared by the Claude and Codex normalizers, so the same
  * tool reads the same in the room whichever agent ran it.
@@ -22,3 +24,8 @@ export function compactPreview(value: unknown, maximum = 200): string {
   if (!serialized || serialized === "{}" || serialized === "[]") return "";
   return serialized.length > maximum ? `${serialized.slice(0, maximum - 1)}…` : serialized;
 }
+
+/** What a plan approval offers, whichever agent proposed the plan. A new array each time, as each event owns its options. */
+export const planApprovalOptions = (): ApprovalOption[] => [
+  { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
+];

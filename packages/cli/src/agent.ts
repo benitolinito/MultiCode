@@ -5,11 +5,11 @@ import {
   type AgentInputAnswers,
   type AgentPermissionMode,
   type AgentProvider,
-  type ApprovalDecision,
   type RoomParticipant,
   type SessionStatusEvent,
   agentModesOf,
   agentStatus,
+  hostControlPathsVariable,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
 import { execFile } from "node:child_process";
@@ -129,9 +129,6 @@ export function defaultAgentMode(provider: AgentProvider): AgentPermissionMode {
 export function legacyModeNotice(threadId: string, displayName: string, mode: string): Extract<AgentEvent, { type: "agent.status" }> {
   return agentStatus(threadId, "mode", `${displayName} now uses ${mode} mode; the host can change it with /mode`);
 }
-
-/** Directories the agent must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited). */
-export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 
 /**
  * The agent policy's host inputs, built once per agent: host-control paths
@@ -349,10 +346,6 @@ export async function preflightAgentAuthentication(
 
   console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
   return login.claudeAuth;
-}
-
-export function isApprovalDecision(value: unknown): value is ApprovalDecision {
-  return value === "accept" || value === "decline" || value === "cancel";
 }
 
 export function structuredAnswerCommand(value: string): { requestId: string; answers: AgentInputAnswers | null } | undefined {

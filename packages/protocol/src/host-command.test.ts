@@ -4,7 +4,9 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   hostCommandSchema,
   hostCommandTimeoutMs,
+  isApprovalDecision,
   parseHostCommand,
+  roleChange,
   pullRequestResultSchema,
   unsupportedHostCommand,
   usageReportSchema,
@@ -95,4 +97,27 @@ describe("host commands", () => {
     expectTypeOf<Extract<HostCommand, { type: "role" }>["capability"]>().toEqualTypeOf<"viewer" | "prompter" | "reviewer">();
     expectTypeOf<Extract<HostCommand, { type: "workspace.action" }>["action"]>().toEqualTypeOf<{ action: "undo-turn"; turnId?: string } | { action: "revert-file"; path: string } | { action: "accept-file"; path: string }>();
   });
+});
+
+describe("roleChange", () => {
+  const ana = { id: "p1", name: "Ana", capabilities: ["viewer"] } as RoomParticipant;
+  const anaToo = { id: "p2", name: "Ana", capabilities: ["viewer", "prompter"] } as RoomParticipant;
+  const bo = { id: "p3", name: "Bo", capabilities: ["viewer", "reviewer"] } as RoomParticipant;
+
+  it("grants or revokes one capability of the participant named by id, then by exact name", () => {
+    expect(roleChange([ana, bo], { participant: "Ana", capability: "reviewer", grant: true })).toEqual({ ...ana, capabilities: ["viewer", "reviewer"] });
+    expect(roleChange([ana, bo], { participant: "p3", capability: "reviewer", grant: false })).toEqual({ ...bo, capabilities: ["viewer"] });
+    // An id wins even where a name is shared.
+    expect(roleChange([ana, anaToo], { participant: "p2", capability: "prompter", grant: false }).id).toBe("p2");
+  });
+
+  it("refuses a name that matches nobody or several people", () => {
+    expect(() => roleChange([ana], { participant: "Cy", capability: "prompter", grant: true })).toThrow("Participant not found");
+    expect(() => roleChange([ana, anaToo], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
+  });
+});
+
+it("isApprovalDecision accepts exactly the three decisions", () => {
+  for (const value of ["accept", "decline", "cancel"]) expect(isApprovalDecision(value)).toBe(true);
+  for (const value of ["accept-session", "Accept", "", undefined, 1]) expect(isApprovalDecision(value)).toBe(false);
 });

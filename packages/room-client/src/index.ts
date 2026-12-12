@@ -3,6 +3,7 @@ import {
   checkHistoryEntries,
   checkRoomServerMessage,
   decisionDigest,
+  decisionKey,
   newRejoinIdentity,
   SessionKeyError,
   keepAlive,
@@ -12,11 +13,12 @@ import {
   sessionKey,
   type ParsedInvite,
   type ParticipantControl,
+  type DecisionKey,
   type ParticipantHelloFields,
   type RoomClientMessage,
   type RoomServerMessage,
 } from "@multicode/protocol";
-import { closeCode, closeDisposition, controlDisposition, fatalCloseReason, type Disposition } from "@multicode/protocol/pipe";
+import { closeCode, closeDisposition, controlDisposition, type Disposition } from "@multicode/protocol/pipe";
 import WebSocket from "ws";
 
 /**
@@ -67,11 +69,6 @@ export const oversizedMessage = "That message is too large to send to the room. 
 
 export const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
 
-/** Whether a close reason from the relay or host means retrying cannot fix it (the protocol's legacy reason regex). */
-export function isFatalCloseReason(reason: string): boolean {
-  return fatalCloseReason.test(reason);
-}
-
 export class RoomClient {
   /** Keys for previews and workspace checkpoints the host sends inside the session. */
   readonly contentKeys: { content: Buffer; checkpoint: Buffer };
@@ -92,7 +89,7 @@ export class RoomClient {
   private historyEpoch: string | undefined;
   private historySeq = 0;
   /** `decisionDigest` of each approval and question seen, so an answer says exactly what it answers. */
-  private readonly decisionDigests = new Map<string, string>();
+  private readonly decisionDigests = new Map<DecisionKey, string>();
 
   constructor(private readonly options: RoomClientOptions) {
     const invite = options.invite;
@@ -150,7 +147,7 @@ export class RoomClient {
 
   private withDigest(message: RoomClientMessage): RoomClientMessage {
     if ((message.type !== "approval.resolve" && message.type !== "input.resolve") || message.digest) return message;
-    const digest = this.decisionDigests.get(message.type === "approval.resolve" ? `a:${String(message.requestId)}` : `i:${message.requestId}`);
+    const digest = this.decisionDigests.get(decisionKey(message));
     return digest ? { ...message, digest } : message;
   }
 
@@ -159,10 +156,9 @@ export class RoomClient {
       : message.type === "room.history" ? message.entries.flatMap((entry) => entry.message.type === "agent.event" ? [entry.message.event] : [])
       : [];
     for (const event of events) {
-      if (event.type === "approval.requested") this.decisionDigests.set(`a:${String(event.requestId)}`, decisionDigest(event));
-      else if (event.type === "input.requested") this.decisionDigests.set(`i:${event.requestId}`, decisionDigest(event));
+      if (event.type === "approval.requested" || event.type === "input.requested") this.decisionDigests.set(decisionKey(event), decisionDigest(event));
     }
-    while (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as string);
+    while (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as DecisionKey);
   }
 
   private open(status: "connecting" | "reconnecting"): void {

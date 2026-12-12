@@ -1,4 +1,4 @@
-import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import type { RoomHost } from "./room/room-host.js";
@@ -37,15 +37,9 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
     case "capabilities": engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]); return { updated: true };
     case "role": {
-      const participants = engine.room.participants();
-      const named = participants.filter((candidate) => candidate.name === command.participant);
-      const match = participants.find((candidate) => candidate.id === command.participant) ?? named[0];
-      if (!match) throw new Error("Participant not found");
-      if (match.id !== command.participant && named.length > 1) throw new Error(`Several participants are named ${command.participant}; use the id from /participants`);
-      const capabilities = new Set<Capability>(match.capabilities);
-      if (command.grant) capabilities.add(command.capability); else capabilities.delete(command.capability);
-      engine.room.setParticipantCapabilities(match.id, [...capabilities]);
-      return { participant: { ...match, capabilities: [...capabilities] } };
+      const participant = roleChange(engine.room.participants(), command);
+      engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
+      return { participant };
     }
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();

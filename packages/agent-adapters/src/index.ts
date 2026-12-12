@@ -6,7 +6,6 @@ export { AgentPolicy, agentPolicySummary, ancestorIdentities, credentialPathName
 export type { AgentPolicyOptions, AgentPolicySummary, PolicyAccess, PolicyOperation, PolicyRule, PolicyVerdict } from "./policy.js";
 export { createAgentAdapter } from "./factory.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
-export type { AgentDiagnostic, AgentDiagnosticSink } from "./diagnostics.js";
-export { redactSecrets, stripAnsi } from "./redact.js";
+export { redactSecrets, stripAnsi, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
 export { agentVersionContracts, checkAgentVersion, compareVersions, parseAgentVersion } from "./versions.js";
 export type { AgentVersionCheck, AgentVersionStatus } from "./versions.js";

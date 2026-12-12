@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { endpointAt, sanitizeSessionId, sessionEndpoint, sessionsRoot } from "./endpoint.js";
+import { endpointAt, sanitizeSessionId, sessionEndpoint, sessionsRoot } from "./index.js";
 
 describe("session endpoints", () => {
   it("keeps sessions under ~/.multicode/sessions", () => {

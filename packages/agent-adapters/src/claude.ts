@@ -36,10 +36,9 @@ import type {
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
-import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
-import { redactSecrets } from "./redact.js";
-import { mcpDisplayName, safePreview } from "./tools.js";
+import { mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
 
 type JsonObject = Record<string, unknown>;
@@ -339,9 +338,7 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   }
   if (toolName === "ExitPlanMode") {
     const plan = text(input.plan);
-    return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: [
-      { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
-    ] };
+    return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: planApprovalOptions() };
   }
   return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base };
 }

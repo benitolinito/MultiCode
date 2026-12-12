@@ -15,6 +15,9 @@ export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
  */
 export const hostUiEnv = "MULTICODE_HOST_UI";
 
+/** Directories agents must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited); the CLI reads it into its agent policy. */
+export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
+
 export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
   z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),

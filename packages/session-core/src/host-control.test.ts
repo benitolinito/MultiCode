@@ -5,9 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { sessionEndpoint, type SessionEndpoint } from "./endpoint.js";
-import { HostControlClient } from "./host-control.js";
-import { LocalIpcServer, writeSessionToken } from "./index.js";
+import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken, type SessionEndpoint } from "./index.js";
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
