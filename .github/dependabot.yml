@@ -1,0 +1,60 @@
+# Monthly grouped dependency updates. Version updates start once this file is on the
+# default branch; no repository settings are involved.
+# The 7-day cooldown keeps Dependabot from proposing any version published in the
+# last week (defence against hijacked npm releases and moved action tags).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    # First matching group wins, so the named groups come before the catch-alls.
+    # Semver-major bumps outside the named groups (TypeScript, vitest, ink, vsce)
+    # arrive as individual PRs.
+    groups:
+      claude-agent-sdk:
+        patterns:
+          - "@anthropic-ai/claude-agent-sdk"
+      cloudflare:
+        patterns:
+          - "wrangler"
+          - "@cloudflare/*"
+      dev-tooling:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+      runtime:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # vsce refuses to package when @types/vscode is newer than engines.vscode
+      # (^1.96.0); 1.96.x patches stay safe.
+      - dependency-name: "@types/vscode"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"
