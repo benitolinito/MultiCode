@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
 import { baselineClientFeatures, featurePattern, type ProtocolCapability } from "./features.js";
@@ -24,9 +24,12 @@ import type { RoomClientMessage, RoomServerMessage } from "./index.js";
  * Everyone invited shares that key, so a fellow invitee who can see the
  * traffic (one who runs the relay, say) could forge frames on another
  * person's channel. That is why a reviewer, who can approve commands, gets a
- * channel of their own: a reviewer invite carries a second secret, and the
- * reviewer's `p:` and `d:` frames are sealed with a key derived from it (see
- * `reviewerChannelKey`).
+ * channel of their own: a reviewer invite carries a third segment, and the
+ * reviewer's `p:` and `d:` frames are sealed with a key only its holder and
+ * the host can derive. In a v1 invite that segment is a secret the host also
+ * keeps (`reviewerChannelKey`). In a v2 invite it is a seed the host never
+ * stores: the host keeps only its public keys, so a copy of the host's saved
+ * state cannot make anyone a reviewer (see `reviewerSeed`).
  */
 
 const frameAad = new TextEncoder().encode("multicode/v3/frame");
@@ -39,7 +42,8 @@ export interface SessionFrame {
   m: unknown;
 }
 
-export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3 }
+/** `reviewerDh`: the host's X25519 key for this connection, sent only by hosts holding v2 reviewer keys. Older clients ignore it. */
+export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3; reviewerDh?: string }
 export interface SessionAccepted { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number }
 
 export const sessionHelloSchema = z.object({
@@ -87,8 +91,16 @@ export const sessionHelloSchema = z.object({
    * what came after; a newcomer sends it empty and gets everything kept.
    */
   history: z.object({ epoch: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), after: z.number().int().min(0).optional() }).optional().catch(undefined),
-  /** Proof that the participant holds the room's reviewer invite; see `reviewerProof`. */
-  reviewer: z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).optional().catch(undefined),
+  /**
+   * Proof that the participant holds the room's reviewer invite: v1 an HMAC
+   * (`reviewerProof`), v2 an Ed25519 signature by `key` (`reviewerProofV2`).
+   * Hosts that predate v2 drop a v2 value (its proof is too long), so its
+   * sender is admitted as an ordinary participant.
+   */
+  reviewer: z.union([
+    z.object({ v: z.literal(2), key: z.string().regex(/^[A-Za-z0-9_-]{43}$/), proof: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }),
+    z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+  ]).optional().catch(undefined),
 });
 export type SessionHello = z.infer<typeof sessionHelloSchema>;
 /** A hello as a participant sends it. */
@@ -194,33 +206,29 @@ export class HostSession {
 
   constructor(private readonly key: Buffer) {}
 
-  challenge(): { challenge: string; frame: Uint8Array } {
+  /** A new challenge. `reviewerExchange`: also offer v2 reviewers this connection's X25519 key; pass the returned `exchange` to `acceptHello`. */
+  challenge(reviewerExchange = false): { challenge: string; frame: Uint8Array; exchange?: ReviewerExchange } {
     const challenge = randomId(24);
-    const message: SessionChallenge = { type: "session.challenge", challenge, version: 3 };
-    return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }) };
+    const exchange = reviewerExchange ? newReviewerExchange() : undefined;
+    const message: SessionChallenge = { type: "session.challenge", challenge, version: 3, ...(exchange ? { reviewerDh: exchange.publicKey } : {}) };
+    return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }), ...(exchange ? { exchange } : {}) };
   }
 
   /**
    * Validate a connection's answer to `challenge`. Throws `SessionKeyError`
-   * for the wrong key. `reviewer` is the room's current reviewer invite: a
-   * hello that proves it gets a reviewer channel (`reviewer: "verified"`); one
-   * that tries and fails is admitted as anyone else (`reviewer: "refused"`).
+   * for the wrong key. `reviewer` is what the room's reviewer invites are
+   * checked against, and `exchange` the challenge's (see `reviewerChannelFor`):
+   * a hello that proves one gets a reviewer channel (`reviewer: "verified"`);
+   * one that tries and fails is admitted as anyone else (`reviewer: "refused"`).
    */
-  acceptHello(challenge: string, bytes: Uint8Array, reviewer?: ReviewerCredential): { hello: SessionHello; channel: HostChannel; reviewer?: "verified" | "refused" } {
+  acceptHello(challenge: string, bytes: Uint8Array, reviewer?: ReviewerVerifier, exchange?: ReviewerExchange): { hello: SessionHello; channel: HostChannel; reviewer?: "verified" | "refused" } {
     const frame = openFrame(this.key, bytes);
     const hello = sessionHelloSchema.parse(frame.m);
     if (hello.challenge !== challenge) throw new Error("The room handshake was answered for a different challenge");
     if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
-    let channelKey = this.key;
-    let status: "verified" | "refused" | undefined;
-    if (hello.reviewer) {
-      const rejoinKey = verifiedRejoinKey(hello);
-      if (reviewer && rejoinKey && verifyReviewerProof(hello, reviewer)) {
-        channelKey = reviewerChannelKey(reviewer, hello.challenge, hello.sid, rejoinKey);
-        status = "verified";
-      } else status = "refused";
-    }
-    const channel = new HostChannel(channelKey, hello.sid);
+    const reviewerKey = hello.reviewer && reviewer ? reviewerChannelFor(hello, reviewer, exchange) : undefined;
+    const status = hello.reviewer ? (reviewerKey ? "verified" : "refused") : undefined;
+    const channel = new HostChannel(reviewerKey ?? this.key, hello.sid);
     channel.markReceived(frame.n);
     return { hello, channel, ...(status ? { reviewer: status } : {}) };
   }
@@ -262,8 +270,21 @@ export class HostChannel {
   }
 }
 
-/** The second secret of a reviewer invite, and the room it belongs to. */
+/**
+ * A reviewer invite's third segment, and the room it belongs to. `secret` is
+ * a v1 secret, or a v2 invite's `0x02 || seed` (see `reviewerSeed`).
+ */
 export interface ReviewerCredential { secret: string; code: string }
+
+/** The public half of a v2 reviewer invite: all a host keeps of it (SavedRoom.reviewerKeys). `id` is its Ed25519 key. */
+export interface ReviewerPublicKey { id: string; x25519Pub: string; createdAt: string }
+
+/**
+ * What a host checks reviewer proofs against: a v1 `secret` (a room saved
+ * before v2, or started with --legacy-reviewer-invite), v2 public `keys`, or
+ * both. A `ReviewerCredential` is a v1-only verifier.
+ */
+export interface ReviewerVerifier { code: string; secret?: string; keys?: readonly ReviewerPublicKey[] }
 
 /**
  * The reviewer proof: an HMAC, keyed from the reviewer secret, over the
@@ -284,17 +305,121 @@ export function reviewerChannelKey(credential: ReviewerCredential, challenge: st
   return Buffer.from(hkdfSync("sha256", Buffer.from(credential.secret, "base64url"), salt, Buffer.from("multicode/v3/reviewer-channel"), 32));
 }
 
-/** Whether `hello` proves the reviewer invite. It must also carry a verified rejoin key. */
+/** Whether `hello` proves the v1 reviewer invite. It must also carry a verified rejoin key. */
 export function verifyReviewerProof(hello: SessionHello, credential: ReviewerCredential): boolean {
   const rejoinKey = verifiedRejoinKey(hello);
-  if (!hello.reviewer || !rejoinKey) return false;
+  if (!hello.reviewer || "v" in hello.reviewer || !rejoinKey) return false;
   const expected = Buffer.from(reviewerProof(credential, hello.challenge, hello.sid, rejoinKey, hello.name), "base64url");
   const given = Buffer.from(hello.reviewer.proof, "base64url");
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-/** A new reviewer secret. */
+/** A new v1 reviewer secret (for --legacy-reviewer-invite). */
 export function newReviewerSecret(): string { return randomBytes(32).toString("base64url"); }
+
+// v2 reviewer invites. The segment is base64url(0x02 || seed32), 44 characters
+// where a v1 secret has 43, so older clients take it for a v1 secret (and are
+// refused). Ed25519 and X25519 keys are derived from the seed; the host keeps
+// only their public halves, checks a signature over the handshake, and
+// derives the channel key by Diffie-Hellman with a key of its own per challenge.
+
+const reviewerSeedVersion = 0x02;
+const ed25519Pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+const x25519Pkcs8Prefix = Buffer.from("302e020100300506032b656e04220420", "hex");
+const x25519SpkiPrefix = Buffer.from("302a300506032b656e032100", "hex");
+
+/** The 32-byte seed of a v2 invite's third segment; undefined for a v1 secret. */
+export function reviewerSeed(segment: string): Buffer | undefined {
+  if (!/^[A-Za-z0-9_-]{44}$/.test(segment)) return undefined;
+  const bytes = Buffer.from(segment, "base64url");
+  return bytes.length === 33 && bytes[0] === reviewerSeedVersion ? bytes.subarray(1) : undefined;
+}
+
+/** A public key's raw 32 bytes (both SPKI prefixes are 12 bytes), base64url. */
+function rawPublicKey(key: KeyObject): string { return createPublicKey(key).export({ format: "der", type: "spki" }).subarray(12).toString("base64url"); }
+
+function reviewerKeyPair(seed: Buffer): { signing: KeyObject; dh: KeyObject; id: string; x25519Pub: string } {
+  const derive = (info: string) => Buffer.from(hkdfSync("sha256", seed, Buffer.alloc(0), Buffer.from(info), 32));
+  const signing = createPrivateKey({ key: Buffer.concat([ed25519Pkcs8Prefix, derive("multicode/v4/reviewer-sign")]), format: "der", type: "pkcs8" });
+  const dh = createPrivateKey({ key: Buffer.concat([x25519Pkcs8Prefix, derive("multicode/v4/reviewer-dh")]), format: "der", type: "pkcs8" });
+  return { signing, dh, id: rawPublicKey(signing), x25519Pub: rawPublicKey(dh) };
+}
+
+/** A new v2 reviewer invite: the `segment` to hand out, which nothing stores, and the public `key` the host keeps. */
+export function newReviewerInvite(createdAt = new Date()): { segment: string; key: ReviewerPublicKey } {
+  const seed = randomBytes(32);
+  const { id, x25519Pub } = reviewerKeyPair(seed);
+  return { segment: Buffer.concat([Buffer.from([reviewerSeedVersion]), seed]).toString("base64url"), key: { id, x25519Pub, createdAt: createdAt.toISOString() } };
+}
+
+/** The host's X25519 key for one challenge. Its public half travels as `SessionChallenge.reviewerDh`. */
+export interface ReviewerExchange { publicKey: string; privateKey: KeyObject }
+
+export function newReviewerExchange(): ReviewerExchange {
+  const { privateKey } = generateKeyPairSync("x25519");
+  return { privateKey, publicKey: rawPublicKey(privateKey) };
+}
+
+function rawKey(prefix: Buffer, raw: string): KeyObject {
+  const bytes = Buffer.from(raw, "base64url");
+  if (bytes.length !== 32) throw new Error("Malformed public key");
+  return createPublicKey({ key: Buffer.concat([prefix, bytes]), format: "der", type: "spki" });
+}
+
+/** What a v2 reviewer signs: the challenge, everything the host acts on in the hello, the host's key for this challenge, and the room. */
+function reviewerPayloadV2(code: string, challenge: string, sid: string, rejoinKey: string, name: string, reviewerDh: string): Buffer {
+  const canonical = canonicalRoomCode(code);
+  if (!canonical) throw new Error("Invalid room code");
+  return Buffer.from(["multicode/v4/reviewer", challenge, sid, rejoinKey, name, reviewerDh, canonical].join("\0"), "utf8");
+}
+
+function reviewerChannelKeyV2(shared: Buffer, challenge: string, sid: string, rejoinKey: string, reviewerDh: string): Buffer {
+  const salt = createHash("sha256").update([challenge, sid, rejoinKey, reviewerDh].join("\0"), "utf8").digest();
+  return Buffer.from(hkdfSync("sha256", shared, salt, Buffer.from("multicode/v4/reviewer-channel"), 32));
+}
+
+/**
+ * A v2 reviewer's answer to a challenge whose `reviewerDh` the host sent: the
+ * hello's `reviewer` field and the channel key. Undefined for a damaged `reviewerDh`.
+ */
+export function reviewerProofV2(credential: ReviewerCredential, challenge: string, sid: string, rejoinKey: string, name: string, reviewerDh: string): { reviewer: { v: 2; key: string; proof: string }; channelKey: Buffer } | undefined {
+  const seed = reviewerSeed(credential.secret);
+  if (!seed) throw new Error("Not a v2 reviewer invite");
+  const pair = reviewerKeyPair(seed);
+  try {
+    const shared = diffieHellman({ privateKey: pair.dh, publicKey: rawKey(x25519SpkiPrefix, reviewerDh) });
+    const proof = sign(null, reviewerPayloadV2(credential.code, challenge, sid, rejoinKey, name, reviewerDh), pair.signing).toString("base64url");
+    return { reviewer: { v: 2, key: pair.id, proof }, channelKey: reviewerChannelKeyV2(shared, challenge, sid, rejoinKey, reviewerDh) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The reviewer channel's key for `hello` when it proves an invite `verifier`
+ * accepts, else undefined. A v1 proof needs the v1 secret; a v2 proof needs
+ * one of the keys and the `exchange` of the challenge it answers. Either needs
+ * a verified rejoin key.
+ */
+export function reviewerChannelFor(hello: SessionHello, verifier: ReviewerVerifier, exchange?: ReviewerExchange): Buffer | undefined {
+  const rejoinKey = verifiedRejoinKey(hello);
+  const reviewer = hello.reviewer;
+  if (!reviewer || !rejoinKey) return undefined;
+  if (!("v" in reviewer)) {
+    const credential = verifier.secret ? { secret: verifier.secret, code: verifier.code } : undefined;
+    return credential && verifyReviewerProof(hello, credential) ? reviewerChannelKey(credential, hello.challenge, hello.sid, rejoinKey) : undefined;
+  }
+  const known = verifier.keys?.find((key) => key.id === reviewer.key);
+  if (!known || !exchange) return undefined;
+  try {
+    const payload = reviewerPayloadV2(verifier.code, hello.challenge, hello.sid, rejoinKey, hello.name, exchange.publicKey);
+    if (!verify(null, payload, rawKey(ed25519SpkiPrefix, reviewer.key), Buffer.from(reviewer.proof, "base64url"))) return undefined;
+    const shared = diffieHellman({ privateKey: exchange.privateKey, publicKey: rawKey(x25519SpkiPrefix, known.x25519Pub) });
+    return reviewerChannelKeyV2(shared, hello.challenge, hello.sid, rejoinKey, exchange.publicKey);
+  } catch {
+    return undefined;
+  }
+}
 
 export interface ParticipantHelloFields {
   name: string;
@@ -392,8 +517,9 @@ export class ParticipantSession {
       // The host trims the name before checking the reviewer proof, so prove the name it will see.
       const name = this.hello.name.trim();
       const rejoin = this.hello.rejoin ? signRejoin(this.hello.rejoin, challenge.challenge, this.sid) : undefined;
-      const reviewer = this.hello.reviewer && rejoin ? { proof: reviewerProof(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key, name) } : undefined;
-      if (this.hello.reviewer && rejoin) this.channelKey = reviewerChannelKey(this.hello.reviewer, challenge.challenge, this.sid, rejoin.key);
+      const answer = this.hello.reviewer && rejoin ? this.reviewerAnswer(this.hello.reviewer, challenge.challenge, challenge.reviewerDh, rejoin.key, name) : undefined;
+      this.channelKey = answer?.channelKey;
+      const reviewer = answer?.reviewer;
       const version = this.hello.client?.version;
       const hello: SentHello = {
         type: "session.hello",
@@ -429,6 +555,18 @@ export class ParticipantSession {
     return { messages: [] };
   }
 
+  /**
+   * The hello's reviewer proof and the channel key it opens. A v2 invite needs
+   * the host's `reviewerDh`: without one (an older host, or one holding only a
+   * v1 invite) it proves nothing, and the host admits this connection as anyone else.
+   */
+  private reviewerAnswer(credential: ReviewerCredential, challenge: string, reviewerDh: unknown, rejoinKey: string, name: string): { reviewer: SentHello["reviewer"]; channelKey: Buffer } | undefined {
+    if (!reviewerSeed(credential.secret)) {
+      return { reviewer: { proof: reviewerProof(credential, challenge, this.sid, rejoinKey, name) }, channelKey: reviewerChannelKey(credential, challenge, this.sid, rejoinKey) };
+    }
+    return typeof reviewerDh === "string" ? reviewerProofV2(credential, challenge, this.sid, rejoinKey, name, reviewerDh) : undefined;
+  }
+
   seal(message: RoomClientMessage): Uint8Array {
     if (!this.accepted) throw new Error("The room has not admitted this connection yet");
     return this.sealRaw(message);
@@ -446,7 +584,7 @@ export interface ParsedInvite {
   baseUrl: string;
   code: string;
   secret: string;
-  /** Present in a reviewer invite. */
+  /** Present in a reviewer invite: its third segment, a v1 secret or a v2 seed (see `reviewerSeed`). */
   reviewerSecret?: string;
   /** The URL to open for this room. */
   joinUrl: URL;

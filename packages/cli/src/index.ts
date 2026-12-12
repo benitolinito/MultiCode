@@ -48,7 +48,8 @@ const hostOptions = (command: Command) => command
   .option("--model <model>", "override the configured agent model")
   .option("--effort <effort>", "override the configured reasoning effort")
   .option("--name <name>", "host display name", defaultName)
-  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt");
+  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
+  .option("--legacy-reviewer-invite", "make the older kind of reviewer invite, for reviewers whose MultiCode is 0.4.18 or older");
 
 /** The options `room join` and `join` share. */
 const joinCommand = (command: Command, relayHelp: string) => command

@@ -50,6 +50,8 @@ export interface ClientRoot {
   clientFeatures: WireFeature[];
   /** What this version's host supports. */
   hostFeatures: WireFeature[];
+  /** Whether this version's host takes `--legacy-reviewer-invite` (it makes v2 reviewer invites otherwise). */
+  legacyReviewerInviteFlag: boolean;
   /** The protocol capabilities this version's VS Code client can announce. */
   protocolCapabilities: string[];
   join(invite: string, name: string, options: JoinOptions): CompatParticipant;
@@ -108,6 +110,7 @@ export async function loadClientRoot(root = repositoryRoot): Promise<ClientRoot>
     cliPath,
     clientFeatures,
     hostFeatures,
+    legacyReviewerInviteFlag: hostSource.includes("legacy-reviewer-invite"),
     protocolCapabilities,
     join: (invite, name, options) => {
       const messages = new EventLog<RoomServerMessage>();

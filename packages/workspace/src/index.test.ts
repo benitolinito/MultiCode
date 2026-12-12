@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
+  adoptUnchangedPortableCheckpoint,
   applyPortableWorkspaceCheckpoint,
   changedPathsBetween,
   closeDirectHostedWorkspace,
@@ -22,8 +23,10 @@ import {
   isStaleCheckoutLease,
   inspectManagedRoomWorktree,
   MirrorBundleEmptyError,
+  MirrorPrerequisiteMissingError,
   type MirrorTreeFilter,
   prepareDirectHostedWorkspace,
+  readMirrorState,
   releaseDirectCheckoutLease,
   sanitizeRoomId,
 } from "./index.js";
@@ -680,4 +683,166 @@ describe("checkpoint egress filter", () => {
     const freshState = await applyPortableWorkspaceCheckpoint({ dataDirectory: fresh, roomId, checkpoint: portable });
     expect((await readdir(freshState.root)).sort()).toEqual([".git", "file.txt", "notes.txt"]);
   });
+});
+
+describe("thin mirror bundles", () => {
+  /** Mirror the host's working tree as `sequence`: the mirror commit, its full bundle, and a thin one against `have`. */
+  const mirrorVersion = async (host: string, baseCommit: string, roomId: string, sequence: number, options: { have?: string; filterTree?: MirrorTreeFilter } = {}) => {
+    const ref = `refs/multicode/mirrors/${roomId}`;
+    const { commit, base } = await createMirrorCommit({ root: host, baseCommit, sourceTree: await captureTree(host), ...(options.filterTree ? { filterTree: options.filterTree } : {}) });
+    await execFileAsync("git", ["-C", host, "update-ref", ref, commit]);
+    const checkpoint = (bundle: Buffer) => ({ sequence, baseCommit, commit, ref, bundle: bundle.toString("base64"), createdAt: new Date().toISOString() });
+    const full = await createMirrorBundle({ root: host, ref, commit });
+    const thin = options.have ? await createMirrorBundle({ root: host, ref, commit, have: options.have }) : undefined;
+    return { commit, base, full, thin, checkpoint };
+  };
+  /** The mirror as a participant sees it: working tree (with modes), index, HEAD, and the marker without its per-mirror fields. */
+  const mirrorView = async (dataDirectory: string, roomId: string, root: string) => {
+    const { workspacePath: _path, creationNonce: _nonce, ...marker } = JSON.parse(await readFile(path.join(dataDirectory, "mirrors", roomId, ".multicode-mirror.json"), "utf8")) as Record<string, unknown>;
+    return { tree: await captureTree(root), index: await gitOutput(root, ["ls-files", "-s"]), head: await gitOutput(root, ["rev-parse", "HEAD"]), marker };
+  };
+  const dropping = (paths: string[]): MirrorTreeFilter => async (root, tree) => {
+    const scratch = await mkdtemp(path.join(tmpdir(), "multicode-test-drop-"));
+    const environment = { ...process.env, GIT_INDEX_FILE: path.join(scratch, "index") };
+    try {
+      await execFileAsync("git", ["-C", root, "read-tree", tree], { env: environment });
+      await execFileAsync("git", ["-C", root, "rm", "--cached", "-q", "--ignore-unmatch", "--", ...paths], { env: environment });
+      return (await execFileAsync("git", ["-C", root, "write-tree"], { env: environment })).stdout.trim();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  };
+  /** The objects of a (possibly thin) bundle's pack once indexed with --fix-thin in a copy of the client repository. */
+  const thinBundleObjects = async (bundle: Buffer, client: string): Promise<string[]> => {
+    const copy = await mkdtemp(path.join(tmpdir(), "multicode-thin-client-"));
+    await execFileAsync("git", ["clone", "-q", "--bare", "--no-local", client, copy]);
+    const packFile = path.join(copy, "incoming.pack");
+    await writeFile(packFile, bundle.subarray(bundle.indexOf("\n\n") + 2));
+    const { stdout } = await execFileAsync("sh", ["-c", 'git -C "$1" index-pack --stdin --fix-thin < "$2"', "sh", copy, packFile]);
+    const packHash = stdout.trim().split(/\s+/).pop() as string;
+    const { stdout: listing } = await execFileAsync("sh", ["-c", 'git -C "$1" show-index < "$1/objects/pack/pack-$2.idx"', "sh", copy, packHash]);
+    return listing.trim().split("\n").map((line) => line.split(" ")[1] as string);
+  };
+
+  it("gives the same worktree, index and marker as the full bundle, for edits, deletions, chmod and file-to-directory changes", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-thin-same-", { "file.txt": "base\n", "gone.txt": "gone\n", "script.sh": "echo hi\n", "node": "a file\n" });
+    const roomId = "thin-same";
+    await writeFile(path.join(host, "file.txt"), "one\n");
+    await writeFile(path.join(host, "big.bin"), randomBytes(256 * 1024));
+    const first = await mirrorVersion(host, baseCommit, roomId, 1);
+    const fullData = await mkdtemp(path.join(tmpdir(), "multicode-thin-same-full-"));
+    const thinData = await mkdtemp(path.join(tmpdir(), "multicode-thin-same-thin-"));
+    for (const dataDirectory of [fullData, thinData]) await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+
+    await writeFile(path.join(host, "file.txt"), "two\n");
+    await rm(path.join(host, "gone.txt"));
+    await chmod(path.join(host, "script.sh"), 0o755);
+    await rm(path.join(host, "node"));
+    await mkdir(path.join(host, "node"));
+    await writeFile(path.join(host, "node", "child.txt"), "now a directory\n");
+    const second = await mirrorVersion(host, baseCommit, roomId, 2, { have: first.commit });
+    if (!second.thin) throw new Error("Expected a thin bundle");
+    // The unchanged 256 KiB stays out of the thin bundle.
+    expect(second.thin.byteLength).toBeLessThan(16 * 1024);
+    expect(second.full.byteLength).toBeGreaterThan(256 * 1024);
+
+    const full = await applyPortableWorkspaceCheckpoint({ dataDirectory: fullData, roomId, checkpoint: second.checkpoint(second.full) });
+    const thin = await applyPortableWorkspaceCheckpoint({ dataDirectory: thinData, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
+    expect(thin.commit).toBe(second.commit);
+    expect(await mirrorView(thinData, roomId, thin.root)).toEqual(await mirrorView(fullData, roomId, full.root));
+    expect((await readdir(thin.root)).sort()).toEqual([".git", "big.bin", "file.txt", "node", "script.sh"]);
+  }, 30_000);
+
+  it("refuses a thin bundle before changing anything when the mirror lacks its `have`, though bundle verify passes", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-thin-missing-");
+    const roomId = "thin-missing";
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-data-"));
+    await writeFile(path.join(host, "file.txt"), "one\n");
+    const first = await mirrorVersion(host, baseCommit, roomId, 1);
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    await writeFile(path.join(host, "file.txt"), "two\n");
+    const second = await mirrorVersion(host, baseCommit, roomId, 2, { have: first.commit });
+    if (!second.thin) throw new Error("Expected a thin bundle");
+
+    // The fetch kept the bundle's pack: unpack it to loose objects, then drop the `have` commit and the ref to it.
+    await execFileAsync("git", ["-C", state.root, "update-ref", "-d", `refs/multicode/received/${roomId}`]);
+    const packDirectory = path.join(state.root, ".git", "objects", "pack");
+    const moved = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-packs-"));
+    for (const name of await readdir(packDirectory)) await rename(path.join(packDirectory, name), path.join(moved, name));
+    for (const name of (await readdir(moved)).filter((file) => file.endsWith(".pack"))) {
+      await execFileAsync("sh", ["-c", 'git -C "$1" unpack-objects -q < "$2"', "sh", state.root, path.join(moved, name)]);
+    }
+    const loose = path.join(state.root, ".git", "objects", first.commit.slice(0, 2), first.commit.slice(2));
+    await access(loose);
+    await rm(loose, { force: true });
+    const bundleDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-bundle-"));
+    await writeFile(path.join(bundleDirectory, "thin.bundle"), second.thin);
+    // Verify checks only the boundary, the mirror base, which is still there.
+    await execFileAsync("git", ["-C", state.root, "bundle", "verify", path.join(bundleDirectory, "thin.bundle")]);
+
+    const before = await mirrorView(dataDirectory, roomId, state.root);
+    await expect(applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
+    expect(await mirrorView(dataDirectory, roomId, state.root)).toEqual(before);
+    expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("one\n");
+    // A fresh mirror has no `have` at all, and gets no repository either.
+    const fresh = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-fresh-"));
+    await expect(applyPortableWorkspaceCheckpoint({ dataDirectory: fresh, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
+    await expect(access(path.join(fresh, "mirrors", roomId, "workspace"))).rejects.toThrow();
+  }, 30_000);
+
+  it("adopts an unchanged checkpoint on a clean mirror, bumping the sequence, and refuses a dirty mirror or another commit", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-thin-adopt-");
+    const roomId = "thin-adopt";
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-adopt-data-"));
+    expect(await readMirrorState({ dataDirectory, roomId })).toBeNull();
+    await writeFile(path.join(host, "file.txt"), "one\n");
+    const first = await mirrorVersion(host, baseCommit, roomId, 3);
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    expect(await readMirrorState({ dataDirectory, roomId })).toEqual({ sequence: 3, commit: first.commit, baseCommit: first.base });
+
+    // A restarted host announces the same commit under a new sequence.
+    expect(await adoptUnchangedPortableCheckpoint({ dataDirectory, roomId, sequence: 7, commit: first.commit })).toEqual({ roomId, root: state.root, sequence: 7, commit: first.commit });
+    expect(await readMirrorState({ dataDirectory, roomId })).toMatchObject({ sequence: 7, commit: first.commit });
+    // An older sequence leaves the marker alone.
+    expect((await adoptUnchangedPortableCheckpoint({ dataDirectory, roomId, sequence: 2, commit: first.commit })).sequence).toBe(7);
+
+    await expect(adoptUnchangedPortableCheckpoint({ dataDirectory, roomId, sequence: 8, commit: baseCommit })).rejects.toThrow(/another version/);
+    await writeFile(path.join(state.root, "file.txt"), "edited in the mirror\n");
+    await expect(adoptUnchangedPortableCheckpoint({ dataDirectory, roomId, sequence: 8, commit: first.commit })).rejects.toThrow(/local changes/);
+    expect(await readMirrorState({ dataDirectory, roomId })).toMatchObject({ sequence: 7 });
+  }, 30_000);
+
+  it("keeps withheld files out of full and thin bundles, also when the policy tightens between updates", async () => {
+    const tracked = `TOKEN=${randomBytes(16).toString("hex")}\n`;
+    const { host, baseCommit } = await initHostRepository("multicode-thin-egress-", { "file.txt": "base\n", "config.secret": tracked });
+    const roomId = "thin-egress";
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-egress-data-"));
+    const secrets = [tracked, `API_KEY=${randomBytes(16).toString("hex")}\n`, `API_KEY=${randomBytes(16).toString("hex")}\n`];
+    const blobOf = async (content: string) => {
+      const file = path.join(host, ".git", "probe");
+      await writeFile(file, content);
+      return gitOutput(host, ["hash-object", file]);
+    };
+    const secretBlobs = await Promise.all(secrets.map(blobOf));
+
+    await writeFile(path.join(host, ".env"), secrets[1] as string);
+    await writeFile(path.join(host, "file.txt"), "one\n");
+    const first = await mirrorVersion(host, baseCommit, roomId, 1, { filterTree: dropping([".env"]) });
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    for (const blob of secretBlobs.slice(1)) expect(await bundleObjects(first.full)).not.toContain(blob);
+
+    // Tightened: config.secret, shared until now (even in the base), is withheld too.
+    await writeFile(path.join(host, ".env"), secrets[2] as string);
+    await writeFile(path.join(host, "file.txt"), "two\n");
+    const second = await mirrorVersion(host, baseCommit, roomId, 2, { have: first.commit, filterTree: dropping([".env", "config.secret"]) });
+    if (!second.thin) throw new Error("Expected a thin bundle");
+    expect(second.base).not.toBe(first.base);
+    for (const objects of [await bundleObjects(second.full), await thinBundleObjects(second.thin, state.root)]) {
+      expect(objects).toContain(second.commit);
+      for (const blob of secretBlobs.slice(1)) expect(objects).not.toContain(blob);
+    }
+    expect(await bundleObjects(second.full)).not.toContain(secretBlobs[0]);
+    const applied = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
+    expect((await readdir(applied.root)).sort()).toEqual([".git", "file.txt"]);
+  }, 30_000);
 });

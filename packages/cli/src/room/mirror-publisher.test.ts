@@ -91,7 +91,7 @@ describe("MirrorPublisher", () => {
     expect(builds()).toEqual([await mirrorBase()]);
   });
 
-  it("announces a later change against the previous announced commit, without the repository's base, unlike the full bundle served on request", async () => {
+  it("announces a later change thin against the previous announced commit, unlike the full bundle served on request", async () => {
     const { publisher, announced, sent, change, builds, key, setDemand } = await harness();
     setDemand(true);
     await change({ "mid.bin": randomBytes(64 * 1024) });
@@ -99,18 +99,21 @@ describe("MirrorPublisher", () => {
     await change({ "a.txt": "changed\n" });
     const second = announced[1] as WorkspaceCheckpointDescriptor;
     expect(builds()[1]).toBe(first.commit);
-    // git leaves out what the mirror base holds (the 200 KiB), not yet what the previous version added (the 64 KiB).
-    expect(second.bundleBytes).toBeLessThan(80 * 1024);
+    // Neither what the mirror base holds (the 200 KiB) nor what the previous version added (the 64 KiB).
+    expect(second.bundleBytes).toBeLessThan(8 * 1024);
+    expect(second).not.toHaveProperty("prerequisite");
 
-    // A client holding the previous version is served the announce bundle from the cache.
+    // A client holding the previous version is served the announce bundle from the cache, naming its prerequisite.
     await publisher.bundleFor("p1", second.sequence, { have: first.commit });
     expect(builds()).toHaveLength(2);
     expect(sent[0]?.descriptor.bundleHash).toBe(second.bundleHash);
+    expect(sent[0]?.descriptor.prerequisite).toBe(first.commit);
 
     await publisher.bundleFor("p2", second.sequence);
     expect(builds()[2]).toBe("full");
     const full = sent[1] as SealedCheckpoint;
     expect(full.descriptor).toMatchObject({ sequence: second.sequence, commit: second.commit });
+    expect(full.descriptor).not.toHaveProperty("prerequisite");
     expect(full.descriptor.bundleBytes).toBeGreaterThan(260 * 1024);
     expect(decryptWorkspaceCheckpointBundle(key, second.sequence, full.bundle).subarray(0, 16).toString()).toMatch(/^# v[23] git bundle/);
   });
@@ -205,23 +208,70 @@ describe("MirrorPublisher", () => {
   });
 
   it("caps the cache, evicting full bundles first", async () => {
-    const { publisher, announced, sent, change, builds, mirrorBase, setDemand } = await harness({ cacheBytes: 450 * 1024 });
+    const { publisher, announced, sent, change, builds, setDemand } = await harness({ cacheBytes: 350 * 1024 });
     setDemand(true);
-    await change({ "mid.bin": randomBytes(100 * 1024) });
+    await change({ "a.txt": "one\n" });
     const first = announced[0] as WorkspaceCheckpointDescriptor;
-    const sequence = await change({ "a.txt": "two\n" });
-    const base = await mirrorBase();
+    await change({ "mid.bin": randomBytes(100 * 1024) });
+    const second = announced[1] as WorkspaceCheckpointDescriptor;
+    const sequence = await change({ "a.txt": "three\n" });
     await publisher.bundleFor("p1", sequence);
     await publisher.bundleFor("p1", sequence);
     expect(builds().filter((have) => have === "full")).toHaveLength(1);
-    // The announce bundle (about 100 KiB) and the full one (300 KiB) fit; one against the base (100 KiB) more does not, so the full one goes.
-    await publisher.bundleFor("p2", sequence, { have: base });
-    expect(builds().slice(2)).toEqual(["full", base]);
-    await publisher.bundleFor("p3", sequence, { have: first.commit });
-    await publisher.bundleFor("p2", sequence, { have: base });
-    expect(builds()).toHaveLength(4);
-    await publisher.bundleFor("p1", sequence);
+    // The announce bundle (a few bytes) and the full one (300 KiB) fit; one against the first version (100 KiB) more does not, so the full one goes.
+    await publisher.bundleFor("p2", sequence, { have: first.commit });
+    expect(builds().slice(3)).toEqual(["full", first.commit]);
+    await publisher.bundleFor("p3", sequence, { have: second.commit });
+    await publisher.bundleFor("p2", sequence, { have: first.commit });
     expect(builds()).toHaveLength(5);
+    await publisher.bundleFor("p1", sequence);
+    expect(builds()).toHaveLength(6);
     expect(sent).toHaveLength(6);
+  });
+
+  it("sends a full bundle for a `have` that is no mirror commit here, and a thin one for an older host's mirror commit", async () => {
+    const { root, publisher, announced, sent, change, builds, mirrorBase, setDemand } = await harness();
+    setDemand(true);
+    await change({ "a.txt": "one\n" });
+    const first = announced[0] as WorkspaceCheckpointDescriptor;
+    const sequence = await change({ "a.txt": "two\n" });
+    const base = await mirrorBase();
+    const identity = { GIT_AUTHOR_NAME: "MultiCode", GIT_AUTHOR_EMAIL: "multicode@localhost", GIT_COMMITTER_NAME: "MultiCode", GIT_COMMITTER_EMAIL: "multicode@localhost" };
+    const tree = await git(root, ["rev-parse", `${first.commit}^{tree}`]);
+    const commitTree = (...args: string[]) => git(root, ["commit-tree", "--no-gpg-sign", tree, ...args], identity);
+    const rejected = {
+      repository: await git(root, ["rev-parse", "HEAD"]),
+      base,
+      twoParents: await commitTree("-p", base, "-p", first.commit, "-m", "MultiCode mirror"),
+      hostChain: await commitTree("-p", base, "-m", "MultiCode checkpoint 4"),
+      otherAuthor: await git(root, ["commit-tree", "--no-gpg-sign", tree, "-p", base, "-m", "MultiCode mirror"]),
+      pruned: "0123456789abcdef".repeat(2) + "01234567",
+      announced: announced[1]?.commit as string,
+      malformed: "--output=/tmp/x",
+    };
+    for (const [name, have] of Object.entries(rejected)) {
+      const before = sent.length;
+      await publisher.bundleFor(name, sequence, { have });
+      expect(sent.slice(before).map((entry) => entry.descriptor.prerequisite ?? "full"), name).toEqual(["full"]);
+    }
+    expect(builds().filter((have) => have !== "full").slice(2)).toEqual([]);
+
+    const legacy = await commitTree("-p", base, "-m", "MultiCode mirror 7");
+    await publisher.bundleFor("legacy", sequence, { have: legacy });
+    expect(builds().at(-1)).toBe(legacy);
+    expect(sent.at(-1)?.descriptor.prerequisite).toBe(legacy);
+  });
+
+  it("falls back to the full bundle when the thin build fails", async () => {
+    const { publisher, announced, sent, change, builds, setDemand } = await harness();
+    setDemand(true);
+    await change({ "a.txt": "one\n" });
+    await change({ "a.txt": "two\n" });
+    const first = announced[0] as WorkspaceCheckpointDescriptor;
+    const sequence = await change({ "a.txt": "three\n" });
+    vi.mocked(createMirrorBundle).mockRejectedValueOnce(new Error("fatal: bad object"));
+    await publisher.bundleFor("p1", sequence, { have: first.commit });
+    expect(builds().slice(3)).toEqual([first.commit, "full"]);
+    expect(sent.map((entry) => entry.descriptor.prerequisite ?? "full")).toEqual(["full"]);
   });
 });

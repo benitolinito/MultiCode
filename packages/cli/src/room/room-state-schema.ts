@@ -162,6 +162,7 @@ function savedRoomSchema(warnings: string[]) {
     version: z.literal(currentRoomStateVersion),
     secret: z.string().regex(/^[A-Za-z0-9_-]{40,}$/),
     reviewerSecret: optional(z.string().min(1), "reviewer invite (a new one will be made)"),
+    reviewerKeys: optional(z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/), x25519Pub: z.string().regex(/^[A-Za-z0-9_-]{43}$/), createdAt: z.string() })), "reviewer invites (they stop working; a new one will be made)"),
     baseCommit: z.string().regex(objectIdPattern),
     agent: z.object({
       provider: z.enum(["codex", "claude"]),

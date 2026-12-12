@@ -154,7 +154,10 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
   await expect(oldHost.exited).resolves.toEqual({ code: 0, signal: null });
 
   const resumed = await newHost.invite();
-  expect(resumed).toMatchObject({ token: invite.token, reviewerToken: invite.reviewerToken, relayUrl: relay.url, resumed: true });
+  expect(resumed).toMatchObject({ token: invite.token, relayUrl: relay.url, resumed: true });
+  // The old process's reviewer invite seed was never saved, so the new one shows another; Grace's earlier invite still works (below).
+  expect(resumed.reviewerToken?.startsWith(`${invite.token}.`)).toBe(true);
+  expect(resumed.reviewerToken).not.toBe(invite.reviewerToken);
 
   // Everyone reconnects as a routine catch-up, keeps their ID and role, and the room keeps its epoch.
   for (const { who, welcome } of everyone) {
@@ -229,7 +232,10 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     host.signal("SIGKILL");
     await expect(host.exited).resolves.toEqual({ code: null, signal: "SIGKILL" });
     const restarted = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume"], { machine, cwd: repo });
-    await expect(restarted.invite()).resolves.toMatchObject({ token: invite.token, reviewerToken: invite.reviewerToken, resumed: true });
+    // A restarted host shows a new reviewer invite (no seed is saved); the earlier ones keep working.
+    const resumed = await restarted.invite();
+    expect(resumed).toMatchObject({ token: invite.token, resumed: true });
+    expect(resumed.reviewerToken?.startsWith(`${invite.token}.`)).toBe(true);
 
     for (const [{ who, welcome }, from] of [[alice, pausedAt.alice], [bob, pausedAt.bob]] as const) {
       const again = await who.welcome(from);

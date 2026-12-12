@@ -6,7 +6,7 @@ import { type AgentLaunchOptions, adapterFor, agentProvider, preflightAgentAuthe
 import { err, out, printAgentEvent } from "./output.js";
 import { type HostRoomOptions, ignoreBrokenPipes, installStopHandlers, prepareHostedWorkspace, prepareRoom, promptInput } from "./room-common.js";
 import { hostReporter } from "./room/host-reporter.js";
-import { HostedRoom, startAgent } from "./room/hosted-room.js";
+import { HostedRoom, startAgent, type HostedRoomOptions } from "./room/hosted-room.js";
 import { endPausedRoom, envelopeOf, launchOptions, loadAfterPausingHost, planResume } from "./room/resume.js";
 import { RoomStateStore } from "./room/room-state.js";
 import { uiEventsEnabled } from "./ui-events.js";
@@ -72,7 +72,7 @@ export async function endRoom(options: { session?: string }): Promise<void> {
  * --resume` in the same checkout carries it on with the same invite,
  * conversation, roles, and queue.
  */
-export async function hostRoom(requested: HostRoomOptions): Promise<void> {
+export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">): Promise<void> {
   if (requested.local && requested.relay) throw new Error("Use either --local or --relay, not both");
   // Bad mode flags fail before a paused room is looked at; the check runs again once a resumed room's agent is known.
   if (requested.agent) resolveAgentMode({ ...requested, agent: requested.agent });

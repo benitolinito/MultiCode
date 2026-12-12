@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { helloFloorRefusal, hostFeatures, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
+import { helloFloorRefusal, hostFeatures, newReviewerInvite, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "./index.js";
 import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
@@ -66,6 +66,29 @@ describe("RoomClient", () => {
     expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: "0.5.0", features: ["decision-digest-v1"] } });
     expect(helloFloorRefusal(host.hellos[0] as SessionHello)).toBeUndefined();
     expect([...hostFeatures(messages[0] as Extract<RoomServerMessage, { type: "room.welcome" }>)]).toEqual(["some-host-feature"]);
+  });
+
+  it("joins with a v2 reviewer invite as a reviewer, and as a participant with a notice where the host can't verify it", async () => {
+    const minted = newReviewerInvite();
+    const refused = "The host didn't accept this reviewer invite (it was replaced, or the host runs an older MultiCode), so you joined without reviewer rights.";
+    const v2Host = await startTestHost(secret, testWelcome, { code: testRoomCode, keys: [minted.key] });
+    cleanups.push(v2Host.close);
+    const reviewer = client(v2Host.url, `${secret}.${minted.segment}`);
+    reviewer.room.start();
+    await vi.waitFor(() => expect(reviewer.messages).toHaveLength(1));
+    expect(v2Host.hellos[0]?.reviewer).toMatchObject({ v: 2, key: minted.key.id });
+    expect(reviewer.notices).toEqual([]);
+    // Its own frames travel on the reviewer channel, which the host opens.
+    expect(reviewer.room.send({ type: "agent.interrupt.request" })).toBe(true);
+    await vi.waitFor(() => expect(v2Host.received).toEqual([{ type: "agent.interrupt.request" }]));
+
+    const olderHost = await startTestHost(secret);
+    cleanups.push(olderHost.close);
+    const participant = client(olderHost.url, `${secret}.${minted.segment}`);
+    participant.room.start();
+    await vi.waitFor(() => expect(participant.messages).toHaveLength(1));
+    expect(olderHost.hellos[0]?.reviewer).toBeUndefined();
+    expect(participant.notices).toEqual([{ kind: "error", message: refused }]);
   });
 
   it("refuses a message too large for the relay and keeps the connection", async () => {

@@ -215,15 +215,18 @@ export async function createMirrorCommit(options: {
 
 /**
  * Bundle `ref` (which the caller has pointed at `commit`), either in full or
- * incrementally against `have`. Throws MirrorBundleEmptyError when `have` is
- * `commit`, and MirrorTooLargeError when the encrypted bundle would exceed the relay limit.
+ * thin against `have`: without the objects of `have`'s tree. Mirror commits
+ * are siblings on the mirror base, so `^have` alone would exclude only the
+ * base's objects (the bundle's prerequisite stays the base either way).
+ * Throws MirrorBundleEmptyError when `have` is `commit`, and
+ * MirrorTooLargeError when the encrypted bundle would exceed the relay limit.
  */
 export async function createMirrorBundle(options: { root: string; ref: string; commit: string; have?: string }): Promise<Buffer> {
   if (options.have !== undefined && options.have === options.commit) throw new MirrorBundleEmptyError();
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-mirror-bundle-"));
   const bundlePath = path.join(temporaryDirectory, "workspace.bundle");
   try {
-    await git(options.root, ["bundle", "create", bundlePath, options.ref, ...(options.have ? [`^${options.have}`] : [])]);
+    await git(options.root, ["bundle", "create", bundlePath, options.ref, ...(options.have ? [`^${options.have}`, `^${options.have}^{tree}`] : [])]);
     const heads = await git(options.root, ["bundle", "list-heads", bundlePath]);
     const bundled = heads.split("\n").map((line) => line.trim().split(/\s+/)).find(([, name]) => name === options.ref)?.[0];
     if (bundled !== options.commit) throw new Error(`Mirror bundle ref ${options.ref} does not point at ${options.commit}`);
@@ -297,59 +300,155 @@ export interface MirroredWorkspaceMarker {
   baseCommit?: string;
 }
 
+/** Thrown when a thin workspace checkpoint arrives at a mirror that lacks the commit it was built against. */
+export class MirrorPrerequisiteMissingError extends Error {
+  readonly prerequisite: string;
+  constructor(prerequisite: string) {
+    super("Shared workspace mirror lacks the version this incremental workspace checkpoint was built against");
+    this.name = "MirrorPrerequisiteMissingError";
+    this.prerequisite = prerequisite;
+  }
+}
+
+const commitHashPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+function mirrorLocation(realDataDirectory: string, roomId: string): { workspacePath: string; markerPath: string } {
+  const roomDirectory = path.join(realDataDirectory, "mirrors", roomId);
+  return { workspacePath: path.join(roomDirectory, "workspace"), markerPath: path.join(roomDirectory, ".multicode-mirror.json") };
+}
+
+/** The mirror's marker, or undefined when there is none yet. Throws when the file is not a marker of this mirror. */
+async function readMirrorMarker(markerPath: string, roomId: string, workspacePath: string): Promise<MirroredWorkspaceMarker | undefined> {
+  let marker: MirroredWorkspaceMarker;
+  try {
+    marker = JSON.parse(await readFile(markerPath, "utf8")) as MirroredWorkspaceMarker;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (
+    (marker.version !== 1 && marker.version !== 2)
+    || marker.roomId !== roomId
+    || path.resolve(marker.workspacePath) !== workspacePath
+    || typeof marker.creationNonce !== "string"
+    || marker.creationNonce.length < 32
+    || (marker.version === 2 && (typeof marker.baseCommit !== "string" || !marker.baseCommit))
+  ) throw new Error("Invalid MultiCode mirror marker");
+  return marker;
+}
+
+async function writeMirrorMarker(markerPath: string, marker: MirroredWorkspaceMarker): Promise<void> {
+  const temporaryMarker = `${markerPath}.${randomBytes(12).toString("hex")}.tmp`;
+  await writeFile(temporaryMarker, JSON.stringify(marker, null, 2), { mode: 0o600 });
+  await rename(temporaryMarker, markerPath);
+}
+
+async function assertManagedRepository(workspacePath: string): Promise<void> {
+  if (await realpath(workspacePath) !== workspacePath) throw new Error("Refusing to use a shared workspace mirror outside its managed directory");
+  if (await realpath(path.join(workspacePath, ".git")) !== path.join(workspacePath, ".git")) throw new Error("Invalid shared workspace Git directory");
+}
+
+/** Throw unless the mirror is as the last apply left it: HEAD at the marker's base (v2) or commit (v1), and a working tree equal to marker.commit's. */
+async function assertMirrorUnchanged(workspacePath: string, marker: MirroredWorkspaceMarker): Promise<void> {
+  const currentCommit = await git(workspacePath, ["rev-parse", "HEAD"]);
+  const expectedHead = marker.version === 2 ? marker.baseCommit as string : marker.commit;
+  if (currentCommit !== expectedHead) throw new Error("Shared workspace mirror no longer matches its synchronized version");
+  // The tree's hash from the commit itself: capturing the working tree writes that tree again if it was lost.
+  const [currentTree, synchronizedTree] = await Promise.all([
+    captureWorkspaceTree(workspacePath),
+    git(workspacePath, ["cat-file", "commit", marker.commit]).then((raw) => /^tree ([0-9a-f]+)$/m.exec(raw)?.[1]),
+  ]);
+  if (currentTree !== synchronizedTree) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
+}
+
+/** An existing mirror of `roomId` with a valid marker, read without creating or changing anything. Undefined when there is none. */
+async function existingMirror(dataDirectory: string, roomId: string): Promise<{ workspacePath: string; markerPath: string; marker: MirroredWorkspaceMarker } | undefined> {
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(path.resolve(dataDirectory)), roomId);
+  const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
+  if (!marker) return undefined;
+  await assertManagedRepository(workspacePath);
+  return { workspacePath, markerPath, marker };
+}
+
+/**
+ * The version the room's mirror holds, for a `have` and the unchanged check:
+ * null when there is no mirror, its marker is invalid, HEAD moved, or the
+ * marker's commit is missing. Changes nothing.
+ */
+export async function readMirrorState(options: { dataDirectory: string; roomId: string }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
+  try {
+    const mirror = await existingMirror(options.dataDirectory, sanitizeRoomId(options.roomId));
+    if (!mirror) return null;
+    const { workspacePath, marker } = mirror;
+    const head = await git(workspacePath, ["rev-parse", "HEAD"]);
+    if (head !== (marker.version === 2 ? marker.baseCommit : marker.commit)) return null;
+    await git(workspacePath, ["cat-file", "-e", `${marker.commit}^{commit}`]);
+    return { sequence: marker.sequence, commit: marker.commit, ...(marker.baseCommit ? { baseCommit: marker.baseCommit } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Take checkpoint `sequence` as applied without a transfer, because the
+ * mirror already holds its `commit` (a host restarted over an unchanged
+ * tree). Requires the marker's commit to be `commit` and the mirror to be
+ * clean, as apply would; moves the marker to `sequence` when it is newer.
+ * Throws otherwise, and the caller then asks for the checkpoint.
+ */
+export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string }): Promise<MirroredWorkspaceState> {
+  const roomId = sanitizeRoomId(options.roomId);
+  const mirror = await existingMirror(options.dataDirectory, roomId);
+  if (!mirror) throw new Error("There is no shared workspace mirror to keep");
+  const { workspacePath, markerPath, marker } = mirror;
+  if (marker.commit !== options.commit) throw new Error("Shared workspace mirror holds another version than the workspace checkpoint");
+  await assertMirrorUnchanged(workspacePath, marker);
+  if (options.sequence > marker.sequence) await writeMirrorMarker(markerPath, { ...marker, sequence: options.sequence });
+  return { roomId, root: workspacePath, sequence: Math.max(options.sequence, marker.sequence), commit: marker.commit };
+}
+
 /**
  * Materialize a verified portable checkpoint into an isolated MultiCode-owned
  * repository. Existing participant checkouts are never used or modified.
+ * A thin bundle names the commit it was built against as `prerequisite`:
+ * bundle verify checks only its boundary (the mirror base), so apply checks
+ * that commit itself, and throws MirrorPrerequisiteMissingError before
+ * changing anything when the mirror lacks it.
  */
 export async function applyPortableWorkspaceCheckpoint(options: {
   dataDirectory: string;
   roomId: string;
   checkpoint: WorkspaceCheckpoint;
+  prerequisite?: string;
 }): Promise<MirroredWorkspaceState> {
   const roomId = sanitizeRoomId(options.roomId);
   const configuredDataDirectory = path.resolve(options.dataDirectory);
   await mkdir(configuredDataDirectory, { recursive: true, mode: 0o700 });
-  const roomDirectory = path.join(await realpath(configuredDataDirectory), "mirrors", roomId);
-  const workspacePath = path.join(roomDirectory, "workspace");
-  const markerPath = path.join(roomDirectory, ".multicode-mirror.json");
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId);
+  const { prerequisite } = options;
+  const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
+  if (prerequisite !== undefined && (!marker || !commitHashPattern.test(prerequisite))) throw new MirrorPrerequisiteMissingError(prerequisite);
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-mirror-apply-"));
   const bundlePath = path.join(temporaryDirectory, "workspace.bundle");
-  let marker: MirroredWorkspaceMarker | undefined;
   try {
-    try {
-      marker = JSON.parse(await readFile(markerPath, "utf8")) as MirroredWorkspaceMarker;
-      if (
-        (marker.version !== 1 && marker.version !== 2)
-        || marker.roomId !== roomId
-        || path.resolve(marker.workspacePath) !== workspacePath
-        || typeof marker.creationNonce !== "string"
-        || marker.creationNonce.length < 32
-        || (marker.version === 2 && (typeof marker.baseCommit !== "string" || !marker.baseCommit))
-      ) throw new Error("Invalid MultiCode mirror marker");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-
     await mkdir(workspacePath, { recursive: true, mode: 0o700 });
     if (await realpath(workspacePath) !== workspacePath) throw new Error("Refusing to use a shared workspace mirror outside its managed directory");
     try {
       await access(path.join(workspacePath, ".git"));
       if (await realpath(path.join(workspacePath, ".git")) !== path.join(workspacePath, ".git")) throw new Error("Invalid shared workspace Git directory");
     } catch {
+      if (prerequisite !== undefined) throw new MirrorPrerequisiteMissingError(prerequisite);
       const entries = await readdir(workspacePath);
       if (entries.length) throw new Error("Refusing to initialize a MultiCode mirror over existing files");
       await git(workspacePath, ["init"]);
     }
+    if (prerequisite !== undefined) {
+      const present = await git(workspacePath, ["cat-file", "-e", `${prerequisite}^{tree}`]).then(() => true, () => false);
+      if (!present) throw new MirrorPrerequisiteMissingError(prerequisite);
+    }
 
     if (marker) {
-      const currentCommit = await git(workspacePath, ["rev-parse", "HEAD"]);
-      const expectedHead = marker.version === 2 ? marker.baseCommit as string : marker.commit;
-      if (currentCommit !== expectedHead) throw new Error("Shared workspace mirror no longer matches its synchronized version");
-      const [currentTree, synchronizedTree] = await Promise.all([
-        captureWorkspaceTree(workspacePath),
-        git(workspacePath, ["rev-parse", `${marker.commit}^{tree}`]),
-      ]);
-      if (currentTree !== synchronizedTree) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
+      await assertMirrorUnchanged(workspacePath, marker);
       if (options.checkpoint.sequence <= marker.sequence) {
         return { roomId, root: workspacePath, sequence: marker.sequence, commit: marker.commit };
       }
@@ -384,9 +483,7 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       commit: receivedCommit,
       baseCommit: receivedBaseCommit,
     };
-    const temporaryMarker = `${markerPath}.${randomBytes(12).toString("hex")}.tmp`;
-    await writeFile(temporaryMarker, JSON.stringify(nextMarker, null, 2), { mode: 0o600 });
-    await rename(temporaryMarker, markerPath);
+    await writeMirrorMarker(markerPath, nextMarker);
     return { roomId, root: workspacePath, sequence: nextMarker.sequence, commit: nextMarker.commit };
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });

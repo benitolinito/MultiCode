@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, closeCode, decisionDigest, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { ParticipantSession, closeCode, decisionDigest, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -461,6 +461,43 @@ describe("RoomHost over the relay", () => {
     const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
     expect((await stale.welcome).selfId).toBe(selfId);
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+  });
+
+  it("makes a v2 reviewer invite a reviewer: digest-bound approvals count, room-key forgeries on its channel don't", async () => {
+    const minted = newReviewerInvite();
+    const warnings: string[] = [];
+    const { room, join, code, key, calls } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    room.setReviewerInvite({ code, keys: [minted.key] });
+    let sid = "";
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: minted.segment, code }, editHello: (hello) => { sid = String(hello.sid); } });
+    const { selfId } = await grace.welcome;
+    const capabilities = () => room.participants().find((participant) => participant.id === selfId)?.capabilities;
+    expect(capabilities()).toEqual(["viewer", "prompter", "reviewer"]);
+
+    const request = { type: "approval.requested" as const, threadId: "t", turnId: "u", requestId: 11, approvalKind: "command", details: { command: "npm test" } };
+    room.publishAgentEvent(request);
+    const shown = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as typeof request;
+    // A fellow invitee (one running the relay, say) forges frames on Grace's channel with the room key: neither end takes them.
+    grace.socket.send(sealFrame(key, { ch: `p:${sid}`, n: 1_000, m: { type: "approval.resolve", requestId: 11, decision: "decline", digest: decisionDigest(shown) } }));
+    await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith("Ignored a room frame from Grace"))).toBe(true));
+    grace.socket.emit("message", Buffer.from(sealFrame(key, { ch: `d:${sid}`, n: 1_000, m: { type: "room.error", message: "forged" } })), true);
+    grace.send({ type: "approval.resolve", requestId: 11, decision: "accept", digest: decisionDigest(shown) });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 11, decision: "accept" }]));
+    expect(grace.messages.some((message) => message.type === "room.error" && message.message === "forged")).toBe(false);
+
+    // Another invite (a restarted host's) leaves the first working; replacing them all takes the role away.
+    room.setReviewerInvite({ code, keys: [minted.key, newReviewerInvite().key] }, false);
+    expect(capabilities()).toContain("reviewer");
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(capabilities()).toBeUndefined());
+    await (await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: minted.segment, code } })).welcome;
+    expect(capabilities()).toContain("reviewer");
+    room.setReviewerInvite({ code, keys: [newReviewerInvite().key] });
+    await vi.waitFor(() => expect(capabilities()).toBeUndefined());
+    const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: minted.segment, code } });
+    expect((await stale.welcome).selfId).toBe(selfId);
+    expect(capabilities()).toEqual(["viewer", "prompter"]);
   });
 
   it("accepts an answer only while decisionTransition keeps the request open: a turn end closes it", async () => {

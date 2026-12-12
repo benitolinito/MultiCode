@@ -1,9 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createPrivateKey, createPublicKey, hkdfSync, randomBytes, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, sessionHelloSchema, type ParticipantHelloFields, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 import { decisionDigest, helloFloorRefusal, hostFeatures, hostOutdatedMessage, type ProtocolCapability } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -214,6 +214,191 @@ describe("reviewer invites", () => {
     expect(decisionDigest({ ...event, details: { command: "ls", cwd: "/w" } })).not.toBe(decisionDigest(event));
   });
 });
+
+describe("v2 reviewer invites", () => {
+  const minted = newReviewerInvite();
+  const credential = { secret: minted.segment, code };
+  const verifier: ReviewerVerifier = { code, keys: [minted.key] };
+
+  function handshakeWith(host: HostSession, participant: ParticipantSession, hostVerifier: ReviewerVerifier | undefined, offerExchange = true) {
+    const { challenge, frame, exchange } = host.challenge(offerExchange);
+    const { reply } = participant.receive(frame);
+    const accepted = host.acceptHello(challenge, reply as Uint8Array, hostVerifier, exchange);
+    participant.receive(host.accepted(accepted.channel));
+    return { ...accepted, plaintext: openFrame(key, reply as Uint8Array).m as Record<string, unknown> };
+  }
+
+  it("encodes the seed as a 44-character third segment that old parsers take for a plain secret", () => {
+    expect(minted.segment).toMatch(/^[A-Za-z0-9_-]{44}$/);
+    expect(reviewerSeed(minted.segment)).toHaveLength(32);
+    expect(reviewerSeed(newReviewerSecret())).toBeUndefined();
+    const token = `${code}.${secret}.${minted.segment}`;
+    expect(parseInvite(token, publicRelayUrl)).toMatchObject({ code, secret, reviewerSecret: minted.segment });
+    expect(frozenParseInvite(token)).toEqual({ code, secret, reviewerSecret: minted.segment });
+    expect(plainRoomToken(token)).toBe(`${code}.${secret}`);
+  });
+
+  it("admits a v2 reviewer on a channel of its own, with only public keys on the host", () => {
+    const host = new HostSession(key);
+    const grace = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    const { channel, reviewer: status, plaintext } = handshakeWith(host, grace, verifier);
+    expect(status).toBe("verified");
+    expect(grace.reviewerStatus).toBe("granted");
+    expect(plaintext.reviewer).toMatchObject({ v: 2, key: minted.key.id });
+    // Both ends derived the same channel key.
+    expect(channel.open(grace.seal({ type: "agent.interrupt.request" }))).toEqual({ type: "agent.interrupt.request" });
+    expect(grace.receive(channel.seal({ type: "prompt.removed", promptId: "p1" })).messages).toEqual([{ type: "prompt.removed", promptId: "p1" }]);
+    // A fellow invitee with the room key can't forge frames on it, in either direction.
+    expect(() => channel.open(sealFrame(key, { ch: `p:${channel.sid}`, n: 99, m: { type: "approval.resolve", requestId: 1, decision: "accept" } }))).toThrow(SessionKeyError);
+    expect(grace.receive(sealFrame(key, { ch: `d:${channel.sid}`, n: 99, m: { type: "room.error", message: "fake" } })).messages).toEqual([]);
+    // Nothing secret is in what the host keeps.
+    expect(JSON.stringify(verifier)).not.toContain(minted.segment);
+    expect(JSON.stringify(verifier)).not.toContain(Buffer.from(reviewerSeed(minted.segment) as Buffer).toString("base64url"));
+  });
+
+  it("refuses a revoked key, a v1 proof against a v2-only host, and a v2 proof against a v1-only host", () => {
+    const rotated: ReviewerVerifier = { code, keys: [newReviewerInvite().key] };
+    const revoked = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    expect(handshakeWith(new HostSession(key), revoked, rotated).reviewer).toBe("refused");
+    expect(revoked.reviewerStatus).toBe("refused");
+
+    const v1Client = new ParticipantSession(key, { name: "Rita", rejoin: newRejoinIdentity(), reviewer: { secret: newReviewerSecret(), code } });
+    expect(handshakeWith(new HostSession(key), v1Client, verifier).reviewer).toBe("refused");
+    expect(v1Client.reviewerStatus).toBe("refused");
+
+    const v1Host = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    expect(handshakeWith(new HostSession(key), v1Host, { secret: newReviewerSecret(), code }, false).reviewer).toBeUndefined();
+    expect(v1Host.reviewerStatus).toBe("refused");
+  });
+
+  it("keeps a saved v1 secret verifying alongside v2 keys until rotation drops it", () => {
+    const legacy = newReviewerSecret();
+    const v1 = () => new ParticipantSession(key, { name: "Rita", rejoin: newRejoinIdentity(), reviewer: { secret: legacy, code } });
+    expect(handshakeWith(new HostSession(key), v1(), { code, secret: legacy }, false).reviewer).toBe("verified");
+    expect(handshakeWith(new HostSession(key), v1(), { code, secret: legacy, keys: [minted.key] }).reviewer).toBe("verified");
+    expect(handshakeWith(new HostSession(key), new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential }), { code, secret: legacy, keys: [minted.key] }).reviewer).toBe("verified");
+    // After `--new`: only the new key.
+    expect(handshakeWith(new HostSession(key), v1(), { code, keys: [newReviewerInvite().key] }).reviewer).toBe("refused");
+  });
+
+  it("joins an older host as a participant: no proof without the host's reviewerDh, and old hosts drop a v2 value", () => {
+    const grace = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential });
+    const { reviewer: status, plaintext } = handshakeWith(new HostSession(key), grace, undefined, false);
+    expect(status).toBeUndefined();
+    expect(plaintext).not.toHaveProperty("reviewer");
+    expect(grace.accepted).toBe(true);
+    expect(grace.reviewerStatus).toBe("refused");
+    // A deployed host given a v2 hello anyway admits it without the reviewer field.
+    const { plaintext: v2Hello } = handshakeWith(new HostSession(key), new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity(), reviewer: credential }), verifier);
+    for (const [label, schema] of Object.entries(frozenHelloSchemas)) {
+      const parsed = schema.safeParse(v2Hello);
+      expect(parsed.success, label).toBe(true);
+      expect((parsed.data as Record<string, unknown> | undefined)?.reviewer).toBeUndefined();
+    }
+  });
+
+  it("refuses an old client's v1 proof made from a v2 segment", () => {
+    const identity = newRejoinIdentity();
+    const { challenge, frame, exchange } = new HostSession(key).challenge(true);
+    const sid = "s".repeat(22);
+    const rejoin = rejoinFor(identity, openFrame(key, frame).m as { challenge: string }, sid);
+    const hello = sessionHelloSchema.parse({ type: "session.hello", challenge, sid, name: "Grace", rejoin, reviewer: { proof: reviewerProof(credential, challenge, sid, rejoin.key, "Grace") } });
+    expect(reviewerChannelFor(hello, verifier, exchange)).toBeUndefined();
+  });
+
+  describe("binds the proof to the handshake", () => {
+    const identity = newRejoinIdentity();
+    const other = newRejoinIdentity();
+    const challenge = "c".repeat(32);
+    const sid = "s".repeat(22);
+    const exchange = new HostSession(key).challenge(true).exchange as ReviewerExchange;
+    const otherExchange = new HostSession(key).challenge(true).exchange as ReviewerExchange;
+    /** A hello for `challenge`/`sid` as Grace, whose v2 proof was made over `signed` instead. */
+    const helloSigned = (signed: { sid?: string; rejoinKey?: string; name?: string; reviewerDh?: string; code?: string } = {}) => {
+      const rejoin = rejoinFor(identity, { challenge }, sid);
+      const proof = reviewerProofV2({ secret: minted.segment, code: signed.code ?? code }, challenge, signed.sid ?? sid, signed.rejoinKey ?? rejoin.key, signed.name ?? "Grace", signed.reviewerDh ?? exchange.publicKey);
+      return sessionHelloSchema.parse({ type: "session.hello", challenge, sid, name: "Grace", rejoin, reviewer: proof?.reviewer });
+    };
+
+    it("verifies, and the participant's channel key equals the host's", () => {
+      const rejoin = rejoinFor(identity, { challenge }, sid);
+      const participant = reviewerProofV2(credential, challenge, sid, rejoin.key, "Grace", exchange.publicKey);
+      expect(reviewerChannelFor(helloSigned(), verifier, exchange)?.equals(participant?.channelKey as Buffer)).toBe(true);
+    });
+
+    it.each([
+      ["a different sid", { sid: "t".repeat(22) }],
+      ["a different rejoin key", { rejoinKey: rejoinFor(other, { challenge }, sid).key }],
+      ["a different name", { name: "Mallory" }],
+      ["a swapped reviewerDh", { reviewerDh: otherExchange.publicKey }],
+      ["another room", { code: "ABCDE-FGHJK" }],
+    ])("fails for %s", (_label, signed) => {
+      expect(reviewerChannelFor(helloSigned(signed), verifier, exchange)).toBeUndefined();
+    });
+
+    it("fails when the host answers with another challenge's key, or the key was revoked", () => {
+      expect(reviewerChannelFor(helloSigned(), verifier, otherExchange)).toBeUndefined();
+      expect(reviewerChannelFor(helloSigned(), verifier)).toBeUndefined();
+      expect(reviewerChannelFor(helloSigned(), { code, keys: [] })).toBeUndefined();
+    });
+  });
+
+  it("matches the golden vector (the v2 wire format is frozen)", () => {
+    const seed = Buffer.alloc(32, 0x11);
+    const segment = Buffer.concat([Buffer.from([2]), seed]).toString("base64url");
+    const rejoinIdentity = identityFrom(Buffer.alloc(32, 0x22));
+    const exchangeKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), Buffer.alloc(32, 0x33)]), format: "der", type: "pkcs8" });
+    const exchange: ReviewerExchange = { privateKey: exchangeKey, publicKey: createPublicKey(exchangeKey).export({ format: "der", type: "spki" }).subarray(12).toString("base64url") };
+    const challenge = "golden-challenge-0123456789abcd";
+    const sid = "golden-sid-012345";
+    const rejoin = rejoinFor(rejoinIdentity, { challenge }, sid);
+    const answer = reviewerProofV2({ secret: segment, code }, challenge, sid, rejoin.key, "Grace", exchange.publicKey);
+    const hello = sessionHelloSchema.parse({ type: "session.hello", challenge, sid, name: "Grace", rejoin, reviewer: answer?.reviewer });
+    // The keys come from the seed by HKDF-SHA256 (empty salt) with these labels.
+    const derived = (prefix: string, info: string) => createPublicKey(createPrivateKey({ key: Buffer.concat([Buffer.from(prefix, "hex"), Buffer.from(hkdfSync("sha256", seed, Buffer.alloc(0), Buffer.from(info), 32))]), format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(12).toString("base64url");
+    expect(derived("302e020100300506032b657004220420", "multicode/v4/reviewer-sign")).toBe(GOLDEN.id);
+    expect(derived("302e020100300506032b656e04220420", "multicode/v4/reviewer-dh")).toBe(GOLDEN.x25519Pub);
+    expect(segment).toBe(GOLDEN.segment);
+    expect(exchange.publicKey).toBe(GOLDEN.reviewerDh);
+    expect(answer?.reviewer).toEqual({ v: 2, key: GOLDEN.id, proof: GOLDEN.proof });
+    const host = reviewerChannelFor(hello, { code, keys: [{ id: GOLDEN.id, x25519Pub: GOLDEN.x25519Pub, createdAt: "2026-12-12T00:00:00.000Z" }] }, exchange);
+    expect(host?.toString("base64url")).toBe(GOLDEN.channelKey);
+    expect(answer?.channelKey.toString("base64url")).toBe(GOLDEN.channelKey);
+  });
+});
+
+/** Golden values for the v2 reviewer handshake. FROZEN: a change here breaks deployed clients and hosts. */
+const GOLDEN = {
+  segment: "AhERERERERERERERERERERERERERERERERERERERERER",
+  id: "1lJwYmQebGrR4yHw80jsdxX5TCy271NrDjw_s6UPsqI",
+  x25519Pub: "9r4uOXZyySQVwg11zyd13P5tF57-y1VN1AiqM7-4_RQ",
+  reviewerDh: "ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ",
+  proof: "SvMAl-emMYyKCzXWE22GVIst_3IZzmGqsXq7BnO5PI7Ec_W8vyJZQNe5TYOoB603m7UWwG_qTy27mPdPaTAVBQ",
+  channelKey: "Ftf4abL1hI1JNxgHH2V04B7719A_RuGcQWBpl4IWOKU",
+};
+
+/** An Ed25519 rejoin identity from a fixed 32-byte seed. */
+function identityFrom(seed: Buffer): RejoinIdentity {
+  const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+  return { privateKey, publicKey: createPublicKey(privateKey) };
+}
+
+/** A hello's `rejoin` field, as ParticipantSession signs it. */
+function rejoinFor(identity: RejoinIdentity, { challenge }: { challenge: string }, sid: string): { key: string; proof: string } {
+  return {
+    key: identity.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64url"),
+    proof: sign(null, Buffer.from(`multicode/v3/rejoin\0${challenge}\0${sid}`, "utf8"), identity.privateKey).toString("base64url"),
+  };
+}
+
+/** FROZEN: how deployed clients (through v0.4.x and 0.5) split an invite token. Never update it. */
+function frozenParseInvite(token: string): { code: string; secret: string; reviewerSecret?: string } {
+  const secretPattern = /^[A-Za-z0-9_-]{40,}$/;
+  const [rawCode, secret, reviewerSecret, ...rest] = token.split(".");
+  if (!rawCode || !secret || !secretPattern.test(secret)) throw new Error("The room token is incomplete: it needs the secret after the dot");
+  if (rest.length || (reviewerSecret !== undefined && !secretPattern.test(reviewerSecret))) throw new Error("The reviewer invite is incomplete or damaged");
+  return { code: rawCode, secret, ...(reviewerSecret ? { reviewerSecret } : {}) };
+}
 
 
 /**

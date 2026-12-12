@@ -2,6 +2,7 @@ import type { AgentPermissionMode, AgentProvider } from "@multicode/protocol";
 import { agentProvider, resolveAgentMode } from "../agent.js";
 import { err } from "../output.js";
 import type { HostRoomOptions } from "../room-common.js";
+import type { HostedRoomOptions } from "./hosted-room.js";
 import { emitSessionStatus, uiEventsEnabled } from "../ui-events.js";
 import { savedAgentMode, type LoadedRoom, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import type { SavedRoomEnvelope } from "./room-state-schema.js";
@@ -154,12 +155,12 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
  * starts in Codex's default, and the room is told so once (`announceMode`):
  * its next save records the mode.
  */
-export function launchOptions(requested: HostRoomOptions, provider: AgentProvider, saved?: SavedRoom): HostRoomOptions & { agent: AgentProvider } {
+export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom): HostedRoomOptions {
   const agent = saved?.agent;
   const flagged = Boolean(requested.agentMode || requested.claudeMode);
   const mode = agent && !flagged ? resumableAgentMode(provider, agent) : undefined;
   const legacy = provider === "codex" && agent !== undefined && !flagged && agent.permissionMode === undefined && agent.mode === undefined;
-  const options: HostRoomOptions & { agent: AgentProvider } = {
+  const options: HostedRoomOptions = {
     ...requested,
     agent: provider,
     ...(agent?.threadId ? { resumeSessionId: agent.threadId } : {}),

@@ -196,6 +196,7 @@ relay at all, that existed only for the capture. They grant nothing.
 | `pause-rich` | process | a reviewer by invite, a revoked reviewer, a queued prompt with a model and effort, prompt records with an author, a prompt limit, an undone turn, a turn still running with an open approval, a diff; paused |
 | `crash-mid-turn` | process | the last periodic save of a host killed with SIGKILL mid-turn, and the lease it never released |
 | `maximal` | in-process | every optional field, including `agent.permissionMode` and Claude-only ones the fake Codex never produces: `agent.mode`, turn costs (`usage[].costUsd`), a question and its answer |
+| `reviewer-keys` | in-process (hand-built from `minimal-relay`) | v2 reviewer invites: `reviewerKeys` (public keys only) and no `reviewerSecret`, as this build saves a new room |
 
 ### What the tests check
 

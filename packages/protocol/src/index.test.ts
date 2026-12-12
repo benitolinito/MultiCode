@@ -86,15 +86,27 @@ describe("room protocol", () => {
       expect(roomClientMessageSchema.safeParse({ ...progress, ...bad }).success).toBe(false);
     }
     expect(checkpointWindowChunks).toBeLessThanOrEqual(64);
+  });
+
+  it("parses a request's `have` (a 40 or 64 digit hex commit), reading a malformed one as absent", () => {
+    for (const have of ["a".repeat(40), "0123456789abcdef".repeat(4)]) {
+      expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 2, windowed: true, have })).toEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true, have });
+    }
+    for (const have of ["A".repeat(40), "a".repeat(39), "a".repeat(41), "a".repeat(63), `${"a".repeat(40)}\n`, 1, null]) {
+      expect(roomClientMessageSchema.parse({ type: "workspace.checkpoint.request", sequence: 2, have })).toEqual({ type: "workspace.checkpoint.request", sequence: 2 });
+    }
     expect(checkpointAckEvery).toBeLessThanOrEqual(Math.min(32, checkpointWindowChunks));
   });
 
   it("keeps the windowed fields additive: an older host's request schema strips them", () => {
     const olderRequest = z.object({ type: z.literal("workspace.checkpoint.request"), sequence: z.number().int().positive() });
-    expect(olderRequest.parse({ type: "workspace.checkpoint.request", sequence: 3, windowed: true, have: "abc" })).toEqual({ type: "workspace.checkpoint.request", sequence: 3 });
+    expect(olderRequest.parse({ type: "workspace.checkpoint.request", sequence: 3, windowed: true, have: "a".repeat(40) })).toEqual({ type: "workspace.checkpoint.request", sequence: 3 });
     // The descriptor schema a client checks `start` with accepts the transfer parameters.
     const descriptor = { sequence: 1, baseCommit: "base", commit: "c", ref: "refs/x", bundleBytes: 1, bundleHash: "a".repeat(64), chunkCount: 1, createdAt: new Date().toISOString() };
     expect(workspaceCheckpointDescriptorSchema.safeParse({ ...descriptor, transferId: "t", window: 12, ackEvery: 4 }).success).toBe(true);
+    // A thin transfer's `prerequisite` passes the client's check, which keeps unknown fields.
+    const thin = { type: "workspace.checkpoint.start", checkpoint: { ...descriptor, prerequisite: "b".repeat(40) } };
+    expect(checkRoomServerMessage(thin).ok).toBe(true);
   });
 });
 

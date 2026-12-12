@@ -1,5 +1,5 @@
 import chalk from "chalk";
-import { canonicalRoomCode, describeAgentPolicy, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { canonicalRoomCode, describeAgentPolicy, sessionStatusFdEnv, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "../ui-events.js";
 
@@ -45,7 +45,7 @@ export const hostReporter: HostReporter = {
  * says how participants reach it; `resumed` is set for a resumed room.
  */
 function reportReady(ready: {
-  hostName: string; code: string; token: string; reviewerToken: string; joinCommand: (invite: string) => string; agentConfig: AgentConfig;
+  hostName: string; code: string; token: string; reviewerToken: () => string; joinCommand: (invite: string) => string; agentConfig: AgentConfig;
   transport: { relayUrl: string } | { listenHost: string; port: number; publicUrl?: string }; resumed?: { reconnecting: number };
 }): void {
   const { code, token, transport, resumed } = ready;
@@ -60,7 +60,8 @@ function reportReady(ready: {
       agentConfig: ready.agentConfig,
     });
   }
-  if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, reviewerToken: ready.reviewerToken, ...(resumed ? { resumed: true } : {}) });
+  // Asked for only where it is shown: a resumed room mints a reviewer invite to show (its earlier ones' seeds were never saved).
+  if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, ...(process.env[sessionStatusFdEnv] ? { reviewerToken: ready.reviewerToken() } : {}), ...(resumed ? { resumed: true } : {}) });
   if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, command, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
   if (resumed) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalRoomCode(code) ?? code)}`)} ${out.muted(resumed.reconnecting ? `${resumed.reconnecting} ${resumed.reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
   console.log(`\n${out.label("Invite someone with")}`);
@@ -72,7 +73,7 @@ function reportReady(ready: {
   // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
   if (process.stdout.isTTY) {
     console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
-    console.log(`  ${out.command(`${ready.joinCommand(ready.reviewerToken)} --name 'Their name'`)}`);
+    console.log(`  ${out.command(`${ready.joinCommand(ready.reviewerToken())} --name 'Their name'`)}`);
   } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);
   if (localOnly) {
     console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);

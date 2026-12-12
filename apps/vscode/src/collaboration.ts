@@ -1,4 +1,3 @@
-import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
@@ -13,7 +12,7 @@ import type {
   WorkspaceAction,
   WorkspaceDiff,
 } from "@multicode/protocol";
-import { gitDiffArgs, gitRaw, MirrorReceiver, sanitizeRoomId, type MirroredWorkspaceState } from "@multicode/workspace";
+import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
 import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
 
 /** A synchronized mirror, with a note for the status bar when the checkpoint changed control files in an untrusted mirror. */
@@ -80,7 +79,8 @@ export class CollaborationBridge implements vscode.Disposable {
         onApplied: (workspace) => this.mirrorApplied(workspace),
         onDiagnostic: (event, details) => this.diagnostic(event, details),
         // Windowed transfers: progress goes only to hosts whose `start` carries a transfer ID.
-        features: { windowed: true },
+        // `have` lets hosts that read it send thin bundles; older hosts strip it and send full ones.
+        features: { windowed: true, have: true, skipUnchanged: true },
       })
       : undefined;
     this.disposables = [
@@ -314,27 +314,14 @@ export class CollaborationBridge implements vscode.Disposable {
     }
     if (message.type === "workspace.checkpoint.complete") {
       const receiver = this.checkpointReceiver();
-      this.previousMirrorCommit = await this.mirrorCommit();
+      // The commit the mirror held, from its marker, so a window reloaded into the mirror still compares against it.
+      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId
+        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId }))?.commit
+        : undefined;
       await receiver.complete(message.sequence);
       return;
     }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
-  }
-
-  /**
-   * The commit the mirror is synchronized to, from the marker that
-   * applyPortableWorkspaceCheckpoint keeps beside it (`mirrors/<room>/.multicode-mirror.json`,
-   * versions 1 and 2), so a window reloaded into the mirror still compares against it.
-   */
-  private async mirrorCommit(): Promise<string | undefined> {
-    if (!this.workspaceDataDirectory || !this.roomId) return undefined;
-    try {
-      const markerPath = path.join(await realpath(this.workspaceDataDirectory), "mirrors", sanitizeRoomId(this.roomId), ".multicode-mirror.json");
-      const marker = JSON.parse(await readFile(markerPath, "utf8")) as { commit?: unknown };
-      return typeof marker.commit === "string" && /^[0-9a-f]{40,64}$/.test(marker.commit) ? marker.commit : undefined;
-    } catch {
-      return undefined;
-    }
   }
 
   /**

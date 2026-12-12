@@ -1,0 +1,66 @@
+diff --git a/compat-fixtures/README.md b/compat-fixtures/README.md
+index f2cfb0d..0bc9c6e 100644
+--- a/compat-fixtures/README.md
++++ b/compat-fixtures/README.md
+@@ -196,6 +196,7 @@ relay at all, that existed only for the capture. They grant nothing.
+ | `pause-rich` | process | a reviewer by invite, a revoked reviewer, a queued prompt with a model and effort, prompt records with an author, a prompt limit, an undone turn, a turn still running with an open approval, a diff; paused |
+ | `crash-mid-turn` | process | the last periodic save of a host killed with SIGKILL mid-turn, and the lease it never released |
+ | `maximal` | in-process | every optional field, including `agent.permissionMode` and Claude-only ones the fake Codex never produces: `agent.mode`, turn costs (`usage[].costUsd`), a question and its answer |
++| `reviewer-keys` | in-process (hand-built from `minimal-relay`) | v2 reviewer invites: `reviewerKeys` (public keys only) and no `reviewerSecret`, as this build saves a new room |
+ 
+ ### What the tests check
+ 
+diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+index 9732ffd..a6b40f5 100644
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -48,7 +48,8 @@ const hostOptions = (command: Command) => command
+   .option("--model <model>", "override the configured agent model")
+   .option("--effort <effort>", "override the configured reasoning effort")
+   .option("--name <name>", "host display name", defaultName)
+-  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt");
++  .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
++  .option("--legacy-reviewer-invite", "make the older kind of reviewer invite, for reviewers whose MultiCode is 0.4.18 or older");
+ 
+ /** The options `room join` and `join` share. */
+ const joinCommand = (command: Command, relayHelp: string) => command
+diff --git a/packages/cli/src/room/room-state-schema.ts b/packages/cli/src/room/room-state-schema.ts
+index 4a4c722..b259ef1 100644
+--- a/packages/cli/src/room/room-state-schema.ts
++++ b/packages/cli/src/room/room-state-schema.ts
+@@ -162,6 +162,7 @@ function savedRoomSchema(warnings: string[]) {
+     version: z.literal(currentRoomStateVersion),
+     secret: z.string().regex(/^[A-Za-z0-9_-]{40,}$/),
+     reviewerSecret: optional(z.string().min(1), "reviewer invite (a new one will be made)"),
++    reviewerKeys: optional(z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/), x25519Pub: z.string().regex(/^[A-Za-z0-9_-]{43}$/), createdAt: z.string() })), "reviewer invites (they stop working; a new one will be made)"),
+     baseCommit: z.string().regex(objectIdPattern),
+     agent: z.object({
+       provider: z.enum(["codex", "claude"]),
+diff --git a/packages/e2e/src/host-resume.test.ts b/packages/e2e/src/host-resume.test.ts
+index c7649e0..41af665 100644
+--- a/packages/e2e/src/host-resume.test.ts
++++ b/packages/e2e/src/host-resume.test.ts
+@@ -154,7 +154,10 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
+   await expect(oldHost.exited).resolves.toEqual({ code: 0, signal: null });
+ 
+   const resumed = await newHost.invite();
+-  expect(resumed).toMatchObject({ token: invite.token, reviewerToken: invite.reviewerToken, relayUrl: relay.url, resumed: true });
++  expect(resumed).toMatchObject({ token: invite.token, relayUrl: relay.url, resumed: true });
++  // The old process's reviewer invite seed was never saved, so the new one shows another; Grace's earlier invite still works (below).
++  expect(resumed.reviewerToken?.startsWith(`${invite.token}.`)).toBe(true);
++  expect(resumed.reviewerToken).not.toBe(invite.reviewerToken);
+ 
+   // Everyone reconnects as a routine catch-up, keeps their ID and role, and the room keeps its epoch.
+   for (const { who, welcome } of everyone) {
+@@ -229,7 +232,10 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
+     host.signal("SIGKILL");
+     await expect(host.exited).resolves.toEqual({ code: null, signal: "SIGKILL" });
+     const restarted = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume"], { machine, cwd: repo });
+-    await expect(restarted.invite()).resolves.toMatchObject({ token: invite.token, reviewerToken: invite.reviewerToken, resumed: true });
++    // A restarted host shows a new reviewer invite (no seed is saved); the earlier ones keep working.
++    const resumed = await restarted.invite();
++    expect(resumed).toMatchObject({ token: invite.token, resumed: true });
++    expect(resumed.reviewerToken?.startsWith(`${invite.token}.`)).toBe(true);
+ 
+     for (const [{ who, welcome }, from] of [[alice, pausedAt.alice], [bob, pausedAt.bob]] as const) {
+       const again = await who.welcome(from);

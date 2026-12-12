@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
+import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type ReviewerVerifier, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 
 /**
  * Test helper, not part of the package: a minimal host that admits every
@@ -21,8 +21,8 @@ export const testWelcome: Extract<RoomServerMessage, { type: "room.welcome" }> =
   collabHistory: [],
 };
 
-/** `welcome`: what each admitted connection is greeted with. */
-export async function startTestHost(secret: string, welcome: RoomServerMessage = testWelcome) {
+/** `welcome`: what each admitted connection is greeted with. `reviewer`: the reviewer invites it accepts (none: as a host before reviewer invites). */
+export async function startTestHost(secret: string, welcome: RoomServerMessage = testWelcome, reviewer?: ReviewerVerifier) {
   const host = new HostSession(sessionKey(secret, testRoomCode));
   const server = new WebSocketServer({ port: 0 });
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
@@ -34,14 +34,14 @@ export async function startTestHost(secret: string, welcome: RoomServerMessage =
   server.on("connection", (socket, request) => {
     paths.push(request.url ?? "");
     sockets.push(socket);
-    const { challenge, frame } = host.challenge();
+    const { challenge, frame, exchange } = host.challenge(Boolean(reviewer?.keys?.length));
     let channel: HostChannel | undefined;
     socket.send(frame);
     socket.on("message", (data) => {
       const bytes = new Uint8Array(data as Buffer);
       if (!channel) {
         try {
-          const accepted = host.acceptHello(challenge, bytes);
+          const accepted = host.acceptHello(challenge, bytes, reviewer, exchange);
           channel = accepted.channel;
           hellos.push(accepted.hello);
         } catch {

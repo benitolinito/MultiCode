@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { RoomServerMessage } from "@multicode/protocol";
+import { newReviewerInvite, type RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { RoomStateStore, resumableForMs, roomStateWriterVersion, savedAgentMode, savedAgentModeFields, type LoadedRoom, type SavedRoom } from "./room-state.js";
 import { migrate, parseSavedRoom } from "./room-state-schema.js";
@@ -43,6 +43,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
     code: "K7MNP-4XQ2R",
     secret: "s".repeat(43),
     reviewerSecret: "v".repeat(43),
+    reviewerKeys: [{ id: "k".repeat(43), x25519Pub: "x".repeat(43), createdAt: "2026-12-12T00:00:00.000Z" }],
     transport: { kind: "local", listen: "0.0.0.0", port: 4321, publicUrl: "https://tunnel.example" },
     workspace,
     baseCommit: "a".repeat(64),
@@ -160,6 +161,16 @@ describe("RoomStateStore", () => {
     expect(loaded.room).toEqual({ ...room, reviewerSecret: "v".repeat(43) });
     expect(loaded.warnings).toEqual([]);
     expect(loaded.migratedFrom).toBeUndefined();
+  });
+
+  it("keeps only v2 reviewer invites' public keys: a seed never reaches the file", async () => {
+    const { store, workspace, room, file } = await setUp();
+    const { segment, key } = newReviewerInvite();
+    await store.save({ ...room, reviewerKeys: [key] }, 1_000);
+    const text = await readFile(file, "utf8");
+    expect(text).not.toContain(segment);
+    expect(text).not.toContain(Buffer.from(segment, "base64url").subarray(1).toString("base64url"));
+    expect(expectStatus(await store.load(workspace, 1_000), "ok").room.reviewerKeys).toEqual([key]);
   });
 
   it("round-trips a room with every field filled in, unchanged and without warnings", async () => {
@@ -296,6 +307,7 @@ describe("RoomStateStore", () => {
     ["prompt limit", "reset damaged prompt limit", (raw: Record<string, any>) => { raw.room.promptLimit = "five"; }, (room: SavedRoom) => expect(room.room.promptLimit).toBeNull()],
     ["transcript position", "reset damaged transcript position", (raw: Record<string, any>) => { raw.room.transcript.droppedThrough = -3; }, (room: SavedRoom) => expect(room.room.transcript.droppedThrough).toBe(0)],
     ["reviewer invite", "dropped damaged reviewer invite (a new one will be made)", (raw: Record<string, any>) => { raw.reviewerSecret = 42; }, (room: SavedRoom) => expect("reviewerSecret" in room).toBe(false)],
+    ["reviewer keys", "dropped damaged reviewer invites (they stop working; a new one will be made)", (raw: Record<string, any>) => { raw.reviewerKeys = [{ id: "short", x25519Pub: "x".repeat(43), createdAt: "now" }]; }, (room: SavedRoom) => expect("reviewerKeys" in room).toBe(false)],
     ["agent thread", "dropped damaged agent thread", (raw: Record<string, any>) => { raw.agent.threadId = { id: 1 }; }, (room: SavedRoom) => expect(room.agent).toEqual({ provider: "codex" })],
     ["capabilities", "dropped unknown capability \"admin\"", (raw: Record<string, any>) => {
       raw.room.returning = [["key", { id: "u1", capabilities: ["viewer", "admin", "reviewer"], reviewerByInvite: true }]];

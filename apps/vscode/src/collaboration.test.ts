@@ -457,7 +457,7 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
   it("warns once per checkpoint when a trusted mirror's settings change", async () => {
     const [first, second] = await hostCheckpointChain(steps);
     if (!first || !second) throw new Error("Expected two checkpoints");
-    const { host, synchronized, requests, announce, transfer, messages } = await mirroringBridge();
+    const { host, synchronized, requests, acks, announce, transfer, messages, diagnostics } = await mirroringBridge();
 
     announce(first.descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
@@ -470,6 +470,8 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
 
     announce(second.descriptor);
     await waitFor(() => expect(requests()).toHaveLength(2));
+    // The mirror names the version it holds, so a host that reads it can send a thin bundle.
+    expect(requests()[1]).toEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true, have: first.descriptor.commit });
     transfer(second.descriptor, second.chunks);
     await waitFor(() => expect(synchronized).toHaveLength(2));
     expect(warnings()).toHaveLength(1);
@@ -478,13 +480,14 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     expect(showWarningMessage.mock.calls[0]?.slice(1)).toEqual(["Review Changes", "Manage Workspace Trust"]);
     expect(synchronized[1]?.controlFilesNote).toBeUndefined();
 
-    // The host goes away and comes back: the same checkpoint is requested and applied again, without a second warning.
+    // The host goes away and comes back: the mirror already holds the checkpoint, so it is acknowledged with no transfer, and without a second warning.
     host.sockets.at(-1)?.send(JSON.stringify({ t: "host", status: "away" }));
     await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
     announce(second.descriptor);
-    await waitFor(() => expect(requests()).toHaveLength(3));
-    transfer(second.descriptor, second.chunks);
     await waitFor(() => expect(synchronized).toHaveLength(3));
+    expect(acks()).toEqual([1, 2, 2].map((sequence, index) => ({ type: "workspace.ack", sequence, commit: (index ? second : first).descriptor.commit })));
+    expect(requests()).toHaveLength(2);
+    expect(diagnostics).toContain("workspace.checkpoint_unchanged");
     expect(warnings()).toHaveLength(1);
   });
 

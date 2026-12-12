@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "@multicode/protocol";
+import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { z } from "zod";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
@@ -24,7 +24,14 @@ export interface SavedRoom {
   roomId: string;
   code: string;
   secret: string;
+  /** A v1 reviewer invite's secret: rooms saved before v2, or hosted with --legacy-reviewer-invite. Verified until the first `--new`. */
   reviewerSecret?: string;
+  /**
+   * The public keys of the room's v2 reviewer invites. Their seeds are never
+   * saved, so a copy of this file cannot make anyone a reviewer. Older CLIs
+   * ignore it (and mint a v1 invite on resume).
+   */
+  reviewerKeys?: ReviewerPublicKey[];
   transport:
     | { kind: "relay"; url: string; resumeToken: string }
     | { kind: "local"; listen: string; port: number; publicUrl?: string };

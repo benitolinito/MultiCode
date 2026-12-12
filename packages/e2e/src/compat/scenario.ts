@@ -96,7 +96,8 @@ export interface ProcessScenarioOptions {
 export async function runProcessScenario(options: ProcessScenarioOptions): Promise<ScenarioResult> {
   const { client, features, proxyUrl, machine, repo } = options;
   const has = (feature: WireFeature) => features.includes(feature);
-  const hostArgs = vscodeHostArgs("codex", "Hana", proxyUrl);
+  // A host that makes v2 reviewer invites is asked for the v1 kind: older clients are refused with a v2 invite, and capture-wire can only open v1 reviewer channels.
+  const hostArgs = [...vscodeHostArgs("codex", "Hana", proxyUrl), ...(options.host.legacyReviewerInviteFlag ? ["--legacy-reviewer-invite"] : [])];
   const hosts: HostProcess[] = [];
   const startHost = (args: string[]) => {
     const started = spawnHost(args, { machine, cwd: repo, cli: options.host.cliPath });

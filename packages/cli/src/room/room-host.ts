@@ -25,7 +25,8 @@ import {
   type KickKind,
   type ParticipantUsage,
   type QueuedPrompt,
-  type ReviewerCredential,
+  type ReviewerExchange,
+  type ReviewerVerifier,
   type RoomClientMessage,
   type RoomParticipant,
   type RoomServerMessage,
@@ -90,8 +91,8 @@ export interface RoomHostOptions {
   promptLimit?: number | null;
   /** How much conversation to keep for late joiners, in bytes. */
   transcriptBytes?: number;
-  /** The room's reviewer invite: who proves it is admitted as a reviewer, on a channel of their own. */
-  reviewer?: ReviewerCredential;
+  /** The room's reviewer invites (a v1 secret, v2 public keys): who proves one is admitted as a reviewer, on a channel of their own. */
+  reviewer?: ReviewerVerifier;
   /** This MultiCode's version (`productVersion`), told to participants in the welcome. Informational only. */
   hostVersion?: string;
   /** Carry on a room saved by an earlier run of the host; see `RoomHost.snapshot`. Holds dispatch like `holdDispatch`. */
@@ -107,7 +108,7 @@ export interface RoomHostOptions {
   onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
   /** A participant asked for the latest checkpoint; answer with `sendWorkspaceCheckpoint`. A rejection is shown to that participant only. */
-  onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean }) => Promise<void> | void;
+  onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean; have?: string }) => Promise<void> | void;
   /** A participant that mirrors the workspace (workspace-mirror-v1) was admitted. */
   onMirrorParticipant?: (participantId: string) => void;
   /** Every message the room broadcasts, for the host's own terminal and bookkeeping. */
@@ -116,7 +117,7 @@ export interface RoomHostOptions {
 }
 
 type Connection =
-  | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout> }
+  | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
   | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
 
 /**
@@ -194,7 +195,7 @@ export class RoomHost {
   private readonly transcript: RoomTranscript;
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
-  private reviewer: ReviewerCredential | undefined;
+  private reviewer: ReviewerVerifier | undefined;
   /** Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, and whether the request went out cut. */
   private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true }>();
   /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
@@ -415,12 +416,14 @@ export class RoomHost {
   }
 
   /**
-   * Replace the reviewer invite (after it leaked, say). Everyone whose reviewer
-   * role came from the old invite loses it; give the new invite to the people
-   * who should keep it.
+   * Replace the reviewer invites (after one leaked, say). Everyone whose
+   * reviewer role came from an old invite loses it; give the new invite to the
+   * people who should keep it. `revoke: false` only adds invites (another v2
+   * key), so the earlier ones keep working.
    */
-  setReviewerInvite(reviewer: ReviewerCredential | undefined): void {
+  setReviewerInvite(reviewer: ReviewerVerifier | undefined, revoke = true): void {
     this.reviewer = reviewer;
+    if (!revoke) return;
     for (const [conn, connection] of this.connections) {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
@@ -463,14 +466,15 @@ export class RoomHost {
 
   private opened(conn: number): void {
     if (this.closed || this.connections.has(conn)) return;
-    const { challenge, frame } = this.session.challenge();
+    // Only a room with v2 reviewer invites offers the key exchange they need.
+    const { challenge, frame, exchange } = this.session.challenge(Boolean(this.reviewer?.keys?.length));
     const timer = setTimeout(() => {
       if (this.connections.get(conn)?.stage !== "challenged") return;
       this.connections.delete(conn);
       this.options.transport.kick(conn, "The room handshake timed out", "removed"); // FROZEN: matched by deployed clients
     }, this.options.handshakeTimeoutMs ?? 15_000);
     timer.unref?.();
-    this.connections.set(conn, { stage: "challenged", challenge, timer });
+    this.connections.set(conn, { stage: "challenged", challenge, timer, ...(exchange ? { exchange } : {}) });
     this.options.transport.send(conn, frame);
   }
 
@@ -499,7 +503,7 @@ export class RoomHost {
     clearTimeout(connection.timer);
     let accepted: ReturnType<HostSession["acceptHello"]>;
     try {
-      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer);
+      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer, connection.exchange);
     } catch (error) {
       this.connections.delete(conn);
       this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed"); // FROZEN: matched by deployed clients
@@ -629,7 +633,7 @@ export class RoomHost {
         if (!allow("checkpoint", 30)) return;
         const windowed = message.windowed === true;
         connection.windowedCheckpoints = windowed;
-        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence, { windowed })).catch(failWith(""));
+        void Promise.resolve(this.options.onCheckpointRequest(participant.id, message.sequence, { windowed, ...(message.have ? { have: message.have } : {}) })).catch(failWith(""));
         return;
       }
       case "workspace.checkpoint.progress": {

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "roomId": "{{ROOM_ID}}",
+  "code": "{{CODE}}",
+  "secret": "{{SECRET}}",
+  "reviewerKeys": [
+    {
+      "id": "1ZaG60AoEi2Zt2DTHn3cLy1LhrzkZ9J1FJZO33O5Ewk",
+      "x25519Pub": "IeoOOuT0BQbnzYVeKpjtrbWGYf_2NsYtAneC4wPSaRk",
+      "createdAt": "2026-12-12T08:00:00.000Z"
+    },
+    {
+      "id": "ScucmCFNWI6INYw34-iPVGrplWIuYm3eobn0XB1FUgg",
+      "x25519Pub": "hzS-l_Fa6ojwR2bovNKf0fZmAtpSUL4Y9PvJDsdvHSU",
+      "createdAt": "2026-12-12T09:30:00.000Z"
+    }
+  ],
+  "transport": {
+    "kind": "relay",
+    "url": "{{RELAY_URL}}",
+    "resumeToken": "{{RESUME_TOKEN}}"
+  },
+  "workspace": "{{WORKSPACE}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "agent": {
+    "provider": "codex",
+    "threadId": "thr-72719-1",
+    "model": "fake-model",
+    "effort": "medium",
+    "permissionMode": "sandboxed"
+  },
+  "hostName": "Hana",
+  "pid": "{{PID}}",
+  "checkpoint": {
+    "sequence": 1,
+    "parent": "{{COMMIT_1}}"
+  },
+  "room": {
+    "epoch": "AVhBQMG5I_1TT3V3",
+    "transcript": {
+      "seq": 1,
+      "droppedThrough": 0,
+      "entries": [
+        {
+          "seq": 1,
+          "at": 1796964761738,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.started",
+              "threadId": "thr-72719-1"
+            },
+            "seq": 1
+          }
+        }
+      ]
+    },
+    "returning": [
+      [
+        "ZY3ivIZ5zdZAhDPgipsQMeuA8chH2HAxU35v3guNFkw",
+        {
+          "id": "4356d64f-c607-4cd1-b994-238f34d02468",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ]
+        }
+      ]
+    ],
+    "queue": [],
+    "usage": [],
+    "promptRecords": [],
+    "promptLimit": null
+  },
+  "turns": {
+    "turns": [],
+    "completed": [],
+    "active": []
+  },
+  "writer": {
+    "version": "0.4.18"
+  }
+}

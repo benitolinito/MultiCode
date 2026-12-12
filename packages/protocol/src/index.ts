@@ -319,6 +319,12 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     sequence: z.number().int().positive(),
     /** The client acknowledges chunks with `workspace.checkpoint.progress`. Optional and additive: older hosts strip it. */
     windowed: z.literal(true).optional().catch(undefined),
+    /**
+     * The mirror commit the client holds, so the host may send a thin bundle
+     * against it (its `start` then names it as `prerequisite`). Optional and
+     * additive: older hosts strip it, and a malformed one reads as absent.
+     */
+    have: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/).optional().catch(undefined),
   }),
   /**
    * How many chunks of transfer `transferId` arrived. Sent only for a `start`
@@ -452,6 +458,11 @@ export interface WorkspaceCheckpointDescriptor {
   window?: number;
   /** Report progress after every this many chunks, and at the last one (1..32). */
   ackEvery?: number;
+  /**
+   * On `start` only: the bundle is thin, built against this commit (the
+   * `have` of the request), which the client must hold to apply it.
+   */
+  prerequisite?: string;
 }
 
 /** The window a host offers a windowed checkpoint transfer: 12 sealed chunks stay under the relays' 2.5 MiB slow-reader budget. */

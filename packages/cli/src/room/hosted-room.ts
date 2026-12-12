@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
-import { canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, HostCommand, HostStatus } from "@multicode/protocol";
+import { canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, HostCommand, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
@@ -44,7 +44,15 @@ export function stopPlan(pausing: boolean, restored: boolean, running: boolean, 
 }
 
 export type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded";
-export type HostedRoomOptions = HostRoomOptions & { agent: AgentProvider };
+export type HostedRoomOptions = HostRoomOptions & {
+  agent: AgentProvider;
+  /** --legacy-reviewer-invite: mint v1 reviewer invites, which clients that predate v2 understand, for this room. */
+  legacyReviewerInvite?: boolean;
+};
+
+/** v2 reviewer keys a room keeps; minting one more drops the oldest. Each restart that shows an invite mints one. */
+const maxReviewerKeys = 32;
+
 export interface HostedRoomDeps {
   store: RoomStateStore;
   reporter: HostReporter;
@@ -91,7 +99,10 @@ export class HostedRoom implements HostEngine {
   private saver: RoomSaver | undefined;
   private release: (keep: boolean) => Promise<void> = async () => undefined;
   private secret!: string;
-  private reviewerSecret!: string;
+  /** The reviewer invites the room accepts: a v1 secret (saved by an older host, or --legacy-reviewer-invite) and v2 public keys. Saved. */
+  private reviewer: { secret?: string; keys: ReviewerPublicKey[] } = { keys: [] };
+  /** The v2 invite this process minted. Never saved, so only this process can print it again. */
+  private reviewerSegment: string | undefined;
   private adapter!: AgentAdapter;
   private turns!: TurnHistory;
   private checkpoints!: CheckpointPublisher;
@@ -142,7 +153,9 @@ export class HostedRoom implements HostEngine {
     const filePolicy = agentPolicyOptions(workspacePath).then((policy) => AgentPolicy.create({ workspace: workspacePath, ...policy }));
     filePolicy.catch(() => undefined);
     const secret = this.secret = saved?.secret ?? roomSecret();
-    this.reviewerSecret = saved?.reviewerSecret ?? newReviewerSecret();
+    // A resumed room keeps its invites: a v1 secret until the first `--new`, v2 keys whose seeds died with the old process.
+    this.reviewer = { ...(saved?.reviewerSecret ? { secret: saved.reviewerSecret } : {}), keys: [...(saved?.reviewerKeys ?? [])] };
+    if (!saved) this.mintReviewerInvite(true);
     const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
     const adapter = this.adapter = await (this.deps.createAdapter ?? ((launch, id) => adapterFor(launch, { roomId: id })))(options, roomId);
     // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
@@ -163,7 +176,7 @@ export class HostedRoom implements HostEngine {
       key: sessionKey(secret, code),
       transport: this.composite ?? this.transport,
       promptLimit: parsePromptLimit(options.promptLimit),
-      reviewer: { secret: this.reviewerSecret, code },
+      reviewer: this.reviewerVerifier,
       hostVersion: productVersion,
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
@@ -185,7 +198,7 @@ export class HostedRoom implements HostEngine {
       // The adapter stamps the name only if this call is the one that settles the request.
       onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
-      onCheckpointRequest: async (participantId, sequence, { windowed }) => this.mirror?.bundleFor(participantId, sequence, { windowed }),
+      onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
       onRoomEvent: reporter.roomEvent,
       onWarning: reporter.warn,
@@ -280,7 +293,7 @@ export class HostedRoom implements HostEngine {
     await this.saver?.saveNow();
     const { code, listenHost, boundPort: port, publicUrl } = this;
     reporter.ready({
-      hostName: this.options.name, code, token: this.token, reviewerToken: this.reviewerToken, joinCommand: (invite) => this.joinCommand(invite), agentConfig: this.adapter.configuration(),
+      hostName: this.options.name, code, token: this.token, reviewerToken: () => this.reviewerToken(), joinCommand: (invite) => this.joinCommand(invite), agentConfig: this.adapter.configuration(),
       transport: relay ? { relayUrl: this.relayUrl } : { listenHost, port, ...(publicUrl ? { publicUrl } : {}) },
       ...(saved ? { resumed: { reconnecting: this.reconnecting } } : {}),
     });
@@ -303,15 +316,45 @@ export class HostedRoom implements HostEngine {
     return openPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...(title !== undefined ? { title } : {}), draft });
   }
 
+  /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */
   reviewerInvite(rotate: boolean): { token: string; command: string } {
     if (rotate) {
-      this.reviewerSecret = newReviewerSecret();
-      this.room.setReviewerInvite({ secret: this.reviewerSecret, code: this.code });
+      this.mintReviewerInvite(true);
+      this.room.setReviewerInvite(this.reviewerVerifier);
       void this.saver?.saveNow();
       // The host's own client was a reviewer by the old invite: it reconnects with the new one.
-      this.deps.reporter.status({ kind: "reviewer-invite", reviewerToken: this.reviewerToken });
+      this.deps.reporter.status({ kind: "reviewer-invite", reviewerToken: this.reviewerToken() });
     }
-    return { token: this.reviewerToken, command: this.joinCommand(this.reviewerToken) };
+    const token = this.reviewerToken();
+    return { token, command: this.joinCommand(token) };
+  }
+
+  private get reviewerVerifier(): ReviewerVerifier { return { code: this.code, ...this.reviewer }; }
+
+  /** A new reviewer invite: v2 unless --legacy-reviewer-invite. `replace` drops every earlier one; otherwise they keep working. */
+  private mintReviewerInvite(replace: boolean): void {
+    if (this.options.legacyReviewerInvite) {
+      this.reviewerSegment = undefined;
+      this.reviewer = { secret: newReviewerSecret(), keys: replace ? [] : this.reviewer.keys };
+      return;
+    }
+    const { segment, key } = newReviewerInvite();
+    this.reviewerSegment = segment;
+    this.reviewer = replace ? { keys: [key] } : { ...this.reviewer, keys: [...this.reviewer.keys, key].slice(-maxReviewerKeys) };
+  }
+
+  /**
+   * The reviewer invite to hand out: this process's v2 invite, else the saved
+   * v1 secret. A resumed v2 room has neither (no seed is ever saved), so it
+   * mints one more, and the invites printed before the restart keep working.
+   */
+  private reviewerToken(): string {
+    if (!this.reviewerSegment && !this.reviewer.secret) {
+      this.mintReviewerInvite(false);
+      this.room.setReviewerInvite(this.reviewerVerifier, false);
+      void this.saver?.saveNow();
+    }
+    return `${this.token}.${this.reviewerSegment ?? this.reviewer.secret}`;
   }
 
   /** `end` from IPC or stdin: wait 50 ms, so the reply flushes, then end the room. */
@@ -355,7 +398,9 @@ export class HostedRoom implements HostEngine {
       roomId: this.roomId,
       code: canonicalRoomCode(this.code) ?? this.code,
       secret: this.secret,
-      reviewerSecret: this.reviewerSecret,
+      ...(this.reviewer.secret ? { reviewerSecret: this.reviewer.secret } : {}),
+      // Only public keys: the seeds are never saved (see `reviewerSegment`).
+      ...(this.reviewer.keys.length ? { reviewerKeys: this.reviewer.keys.map((key) => ({ ...key })) } : {}),
       // Until the relay takes the room back, keep the saved token, so a failed reopen leaves the room resumable.
       transport: relay
         ? { kind: "relay", url: this.relayUrl, resumeToken: relay.credentials.resumeToken || (saved?.transport.kind === "relay" ? saved.transport.resumeToken : "") }
@@ -395,7 +440,6 @@ export class HostedRoom implements HostEngine {
   }
 
   private get token(): string { return `${this.code}.${this.secret}`; }
-  private get reviewerToken(): string { return `${this.token}.${this.reviewerSecret}`; }
   private joinCommand(invite: string): string {
     const { relayUrl, publicUrl } = this;
     if (!this.relay) return `multicode join '${inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token: invite })}'`;

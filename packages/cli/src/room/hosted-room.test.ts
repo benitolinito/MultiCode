@@ -5,7 +5,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { hostUiEnv, newRejoinIdentity, parseInvite, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { HostControlClient } from "@multicode/session-core";
@@ -361,7 +361,7 @@ describe("HostedRoom", () => {
         return seen;
       };
       const welcomes = (seen: { messages: RoomServerMessage[] }) => seen.messages.filter((message) => message.type === "room.welcome").length;
-      const ui = watch(loopbackUrl, readies[0]?.reviewerToken as string, "Ada");
+      const ui = watch(loopbackUrl, readies[0]?.reviewerToken() as string, "Ada");
       // Participants reach the relay itself, not through the host's proxy.
       const grace = watch(relayUrl, readies[0]?.token as string, "Grace");
       await vi.waitFor(() => { expect(welcomes(ui)).toBe(1); expect(welcomes(grace)).toBe(1); }, { timeout: 5_000 });
@@ -426,6 +426,94 @@ describe("HostedRoom", () => {
     await room.start();
     const { token } = room.reviewerInvite(true);
     expect(statuses).toContainEqual({ kind: "reviewer-invite", reviewerToken: token });
+  });
+
+  describe("reviewer invites", () => {
+    /** Join with `token` as `name` and wait to be admitted; true when the room made them a reviewer. */
+    const joinsAsReviewer = async (room: HostedRoom, token: string, name: string) => {
+      const client = new RoomClient({ invite: parseInvite(token, relayUrl), hello: { name, rejoin: newRejoinIdentity(), history: {} }, reconnectDelayMs: 100, onMessage: () => undefined });
+      clients.push(client);
+      client.start();
+      let admitted: string[] | undefined;
+      await vi.waitFor(() => { admitted = room.room.participants().find((participant) => participant.name === name)?.capabilities; expect(admitted).toBeDefined(); }, { timeout: 5_000 });
+      client.close();
+      return (admitted as string[]).includes("reviewer");
+    };
+    const segmentOf = (token: string) => token.split(".")[2] as string;
+
+    it("mints a v2 invite for a new room and saves only its public key", async () => {
+      await freshRepo();
+      const room = await open(scriptedAgent());
+      await room.start();
+      const { token } = room.reviewerInvite(false);
+      expect(reviewerSeed(segmentOf(token))).toBeDefined();
+      expect(room.reviewerInvite(false).token).toBe(token);
+      expect(readies[0]?.reviewerToken()).toBe(token);
+      expect(await joinsAsReviewer(room, token, "Grace")).toBe(true);
+      await room.pause();
+      const saved = await savedRoom();
+      expect(saved.reviewerSecret).toBeUndefined();
+      expect(saved.reviewerKeys).toHaveLength(1);
+      const file = await readFile(path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId, "room-state.json"), "utf8");
+      expect(file).not.toContain(segmentOf(token));
+      expect(file).not.toContain((reviewerSeed(segmentOf(token)) as Buffer).toString("base64url"));
+    });
+
+    it("mints a v1 invite with --legacy-reviewer-invite", async () => {
+      await freshRepo();
+      const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: relayUrl, agent: "codex" as const, legacyReviewerInvite: true };
+      const room = await HostedRoom.open(undefined, requested, { store, reporter, createAdapter: async () => scriptedAgent().adapter });
+      rooms.push(room);
+      await room.start();
+      const { token } = room.reviewerInvite(false);
+      expect(segmentOf(token)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(await joinsAsReviewer(room, token, "Grace")).toBe(true);
+      await room.pause();
+      expect(await savedRoom()).toMatchObject({ reviewerSecret: segmentOf(token) });
+      expect((await savedRoom()).reviewerKeys).toBeUndefined();
+    });
+
+    it("after a restart mints one more v2 invite, and the earlier ones keep working until --new", async () => {
+      await freshRepo();
+      const first = await open(scriptedAgent());
+      await first.start();
+      const before = first.reviewerInvite(false).token;
+      await first.pause();
+      const resumed = await open(scriptedAgent(), await savedRoom());
+      await resumed.start();
+      const after = resumed.reviewerInvite(false).token;
+      expect(after).not.toBe(before);
+      expect(resumed.reviewerInvite(false).token).toBe(after);
+      expect(await joinsAsReviewer(resumed, before, "Grace")).toBe(true);
+      expect(await joinsAsReviewer(resumed, after, "Rita")).toBe(true);
+      const rotated = resumed.reviewerInvite(true).token;
+      expect(await joinsAsReviewer(resumed, before, "Bob")).toBe(false);
+      expect(await joinsAsReviewer(resumed, rotated, "Carol")).toBe(true);
+      await resumed.pause();
+      expect((await savedRoom()).reviewerKeys).toHaveLength(1);
+    });
+
+    it("keeps a v1 invite an older host saved until --new, which replaces it with v2", async () => {
+      await freshRepo();
+      const first = await open(scriptedAgent());
+      await first.start();
+      await first.pause();
+      const legacySecret = newReviewerSecret();
+      // As an older CLI saved it: a v1 secret and no keys.
+      const { reviewerKeys: _dropped, ...older } = await savedRoom();
+      const resumed = await open(scriptedAgent(), { ...older, reviewerSecret: legacySecret });
+      await resumed.start();
+      const { token } = resumed.reviewerInvite(false);
+      expect(segmentOf(token)).toBe(legacySecret);
+      expect(await joinsAsReviewer(resumed, token, "Grace")).toBe(true);
+      const rotated = resumed.reviewerInvite(true).token;
+      expect(reviewerSeed(segmentOf(rotated))).toBeDefined();
+      expect(await joinsAsReviewer(resumed, token, "Rita")).toBe(false);
+      await resumed.pause();
+      const saved = await savedRoom();
+      expect(saved.reviewerSecret).toBeUndefined();
+      expect(saved.reviewerKeys).toHaveLength(1);
+    });
   });
 
   it("(f) stops as hostRoom's shutdown() did", () => {
