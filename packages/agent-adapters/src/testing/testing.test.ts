@@ -318,6 +318,24 @@ describe("playClaude", () => {
     await second.stop();
   });
 
+  it("returns a recorded mode answer, so the adapter records the mode Claude Code reported", async () => {
+    const { workspace: cwd } = await workspace();
+    const player = playClaude(claudeTimeline([
+      { k: "call", method: "supportedModels", result: [claudeModel] },
+      { k: "call", method: "setPermissionMode", args: ["acceptEdits"], result: { mode: "plan" } },
+      { k: "call", method: "setPermissionMode", args: ["default"] },
+    ]), { workspace: cwd });
+    const adapter = claudeAdapter(player);
+    await adapter.start({ cwd });
+    await adapter.setPermissionMode("auto-edit");
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    // A recorded call without a result is an answer that names no mode.
+    await adapter.setPermissionMode("ask");
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    player.assertConsumed();
+    await adapter.stop();
+  });
+
   it("ends the stream on an end entry, so an exit mid-turn completes the turn", async () => {
     const { workspace: cwd } = await workspace();
     const player = playClaude(claudeTimeline([
@@ -620,6 +638,8 @@ describe("recorder", () => {
     void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal: controller.signal, toolUseID: "toolu_1", requestId: "perm_1" });
     controller.abort();
     await query.setModel("claude-test");
+    fake.query.answerPermissionMode = async () => ({ mode: "plan" });
+    await expect(query.setPermissionMode("acceptEdits")).resolves.toEqual({ mode: "plan" });
     await query.interrupt();
     query.close();
     expect(entries).toEqual([
@@ -627,6 +647,8 @@ describe("recorder", () => {
       { k: "permission", id: "perm_1", toolName: "Bash", input: { command: "ls" }, options: { toolUseID: "toolu_1", requestId: "perm_1" } },
       { k: "abort", id: "perm_1" },
       { k: "call", method: "setModel", args: ["claude-test"] },
+      // The answer names the mode Claude Code reports in effect.
+      { k: "call", method: "setPermissionMode", args: ["acceptEdits"], result: { mode: "plan" } },
       { k: "call", method: "interrupt" },
       { k: "call", method: "close" },
     ]);

@@ -271,10 +271,12 @@ export async function changeAgentMode(adapter: AgentAdapter, value: unknown, pub
   const modes = agentModesOf(config);
   if (!modes.includes(mode)) throw new Error(`${config.displayName} has no ${mode} mode; use ${modes.join(", ")}`);
   await adapter.setPermissionMode(mode);
+  // The agent can keep a narrower mode than the one asked for (Claude Code names the mode in effect); report that one.
+  const applied = adapter.configuration().permissionMode ?? mode;
   markAgentConfigPublished(adapter);
   publish();
-  console.error(err.info("◆", `Agent mode: ${mode}`));
-  return { mode };
+  console.error(err.info("◆", `Agent mode: ${applied}`));
+  return { mode: applied };
 }
 
 export function claudeAuthDetail(source: string, detail?: string): string {
