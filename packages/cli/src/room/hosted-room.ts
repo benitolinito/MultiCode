@@ -5,7 +5,7 @@ import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGone
 import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
-import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
+import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
@@ -413,7 +413,8 @@ export class HostedRoom implements HostEngine {
         : { kind: "local", listen: this.listenHost, port: this.boundPort, ...(publicUrl ? { publicUrl } : {}) },
       workspace: this.workspacePath,
       baseCommit: (this.hosted as DirectHostedWorkspace).baseCommit,
-      agent: { provider, ...(this.threadId ? { threadId: this.threadId } : {}), ...room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, options) },
+      // The sandbox the agent runs in, one adapterFor kept from the conversation --resume continued included.
+      agent: { provider, ...(this.threadId ? { threadId: this.threadId } : {}), ...room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, launchedClaudeSandbox(this.adapter, options)) },
       hostName: options.name,
       pid: process.pid,
       checkpoint: this.checkpoints.state,

@@ -108,8 +108,8 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const transcriptMessage = z.custom<RoomServerMessage>((message) =>
   isObject(message) && typeof message.type === "string" && (message.type !== "agent.event" || (isObject(message.event) && typeof message.event.type === "string")));
 
-/** An allowlist as the CLI saves it: parseSandboxDomains' checked, lowercased list, without repeats. */
-function isCheckedDomainList(domains: string[]): boolean {
+/** An allowlist as the CLI saves it: parseSandboxDomains' checked, lowercased list, without repeats. Also checks the conversation record's (agent-session.ts). */
+export function isCheckedDomainList(domains: string[]): boolean {
   try {
     const checked = parseSandboxDomains(domains);
     return checked.length === domains.length && checked.every((domain, index) => domain === domains[index]);

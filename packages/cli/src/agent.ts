@@ -29,7 +29,7 @@ import {
   type ClaudeAuthMode,
 } from "./claude-auth.js";
 import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
-import { readLastAgentSession, recordAgentSession } from "./agent-session.js";
+import { type LastAgentSession, readLastAgentConversation, recordAgentSession } from "./agent-session.js";
 import { err, out } from "./output.js";
 
 export function agentProvider(value: string): AgentProvider {
@@ -183,46 +183,109 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
   return mode;
 }
 
+/** Where the launch reports a Claude sandbox it carried on or dropped: the host's terminal (stderr) by default. */
+export interface LaunchNotices { info(line: string): void; warn(line: string): void }
+
+export const terminalNotices: LaunchNotices = {
+  info: (line) => console.error(err.info("◆", line)),
+  warn: (line) => console.error(err.warning(line)),
+};
+
+/** How the notices of keptClaudeSandbox name where the sandbox came from, and how to start without it. */
+const sandboxSources = {
+  room: { from: "the paused room", restart: "start a new room" },
+  conversation: { from: "the previous conversation", restart: "start a new conversation (without --resume)" },
+} as const;
+
+/**
+ * The Claude sandbox an agent that carries on earlier work runs in, as launch
+ * options to add: a resumed paused room's saved sandbox, or the one recorded
+ * with the conversation --resume continues in a new room. Like the model and
+ * mode, the flags choose otherwise: --claude-sandbox replaces it and its
+ * domains (already in `requested`), and --no-claude-sandbox turns it off.
+ * With neither, it carries on, so a host who resumes without retyping the
+ * flag never gets Claude unsandboxed by accident. A damaged one (`damaged`)
+ * carries on with no allowed domains.
+ */
+export function keptClaudeSandbox(requested: Pick<AgentLaunchOptions, "claudeSandbox">, kept: { allowedDomains: readonly string[]; damaged?: boolean } | undefined, source: keyof typeof sandboxSources, notices: LaunchNotices): Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain"> {
+  const { from, restart } = sandboxSources[source];
+  if (!kept || requested.claudeSandbox === true) return {};
+  if (requested.claudeSandbox === false) {
+    notices.warn(`Turned off the Claude sandbox ${from} was started with (--no-claude-sandbox): approved shell commands run without it.`);
+    return {};
+  }
+  const turnOff = `To turn it off, ${restart} or pass --no-claude-sandbox.`;
+  if (kept.damaged) notices.warn(`Kept the Claude sandbox from ${from} with no allowed domains: its recorded settings were damaged. ${turnOff}`);
+  else notices.info(`Kept the Claude sandbox from ${from}${kept.allowedDomains.length ? ` (allowed domains: ${kept.allowedDomains.join(", ")})` : ""}. ${turnOff}`);
+  return { claudeSandbox: true, claudeSandboxAllowDomain: [...kept.allowedDomains] };
+}
+
+/** The allowed domains of the Claude sandbox each adapter adapterFor built runs in (none: no sandbox), as rememberAgentSession records it. */
+const adapterSandboxes = new WeakMap<AgentAdapter, readonly string[] | null>();
+
+/**
+ * The Claude sandbox `adapter` runs in, as launch options: what adapterFor
+ * decided, a sandbox kept from the conversation --resume continued included.
+ * An adapter adapterFor did not build (a test's stand-in) has `launch`'s.
+ */
+export function launchedClaudeSandbox(adapter: AgentAdapter, launch: Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain">): Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain"> {
+  if (!adapterSandboxes.has(adapter)) return launch;
+  const domains = adapterSandboxes.get(adapter);
+  return domains ? { claudeSandbox: true, claudeSandboxAllowDomain: [...domains] } : {};
+}
+
 /**
  * Starts the room's agent. `diagnostics.roomId` labels its lines in the
  * host's agent log, where its stderr goes instead of the room.
+ *
+ * --resume continues the workspace's recorded conversation (a paused room
+ * passes its own as `resumeSessionId` instead); for Claude it also keeps the
+ * sandbox recorded with it (see keptClaudeSandbox), decided here with the
+ * conversation so the adapter and the room's policy statement both have it.
  */
-export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roomId?: string } = {}): Promise<AgentAdapter> {
+export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roomId?: string } = {}, notices: LaunchNotices = terminalNotices): Promise<AgentAdapter> {
   const provider = agentProvider(options.agent);
   const executable = agentExecutable(provider, options.agentExecutable);
   const onDiagnostic = agentDiagnostics(provider, diagnostics.roomId ? { roomId: diagnostics.roomId } : {}).sink;
+  const name = provider === "claude" ? "Claude" : "Codex";
   let resumeSessionId = options.resumeSessionId;
-  if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${provider === "claude" ? "Claude" : "Codex"} conversation`)} ${out.muted(resumeSessionId)}`));
+  let recorded: LastAgentSession | undefined;
+  if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
   else if (options.resume || options.resumeClaude) {
-    const name = provider === "claude" ? "Claude" : "Codex";
-    resumeSessionId = await readLastAgentSession(provider, process.cwd());
+    recorded = await readLastAgentConversation(provider, process.cwd());
+    resumeSessionId = recorded?.sessionId;
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
     else console.log(out.muted(`No previous ${name} conversation for this workspace; starting a new one.`));
   }
-  const permissionMode = resolveAgentMode(options);
+  const launch: AgentLaunchOptions = provider === "claude" ? { ...options, ...keptClaudeSandbox(options, recorded?.claudeSandbox, "conversation", notices) } : options;
+  const permissionMode = resolveAgentMode(launch);
   const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    return hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    const codex = hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    adapterSandboxes.set(codex, null);
+    return codex;
   }
   const steering = claudeSteering();
-  const allowedDomains = options.claudeSandbox ? parseSandboxDomains(options.claudeSandboxAllowDomain ?? []) : [];
-  if (options.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
+  const allowedDomains = launch.claudeSandbox ? parseSandboxDomains(launch.claudeSandboxAllowDomain ?? []) : [];
+  if (launch.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
   for (const warning of sandboxDomainWarnings(allowedDomains)) console.error(err.warning(warning));
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
-  return hostAgent = createAgentAdapter({
+  const adapter = hostAgent = createAgentAdapter({
     provider,
     executablePath: executable,
-    environment: claudeEnvironment(claudeAuthMode(options.claudeAuth), process.env),
+    environment: claudeEnvironment(claudeAuthMode(launch.claudeAuth), process.env),
     onDiagnostic,
     // The sandbox rides in the policy options, which the adapter factory passes through whole.
-    policy: { ...policy, ...(options.claudeSandbox ? { claudeSandbox: true, ...(allowedDomains.length ? { claudeSandboxAllowedDomains: allowedDomains } : {}) } : {}) },
+    policy: { ...policy, ...(launch.claudeSandbox ? { claudeSandbox: true, ...(allowedDomains.length ? { claudeSandboxAllowedDomains: allowedDomains } : {}) } : {}) },
     ...(permissionMode ? { permissionMode } : {}),
     claude: {
-      ...(options.claudeProjectSettings ? { loadProjectSettings: true } : {}),
+      ...(launch.claudeProjectSettings ? { loadProjectSettings: true } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
       steering,
     },
   });
+  adapterSandboxes.set(adapter, launch.claudeSandbox ? allowedDomains : null);
+  return adapter;
 }
 
 /** Opts the host into Claude in-loop steering while it is dogfooded. There is no UI for it. */
@@ -238,9 +301,10 @@ export function claudeSteering(environment: NodeJS.ProcessEnv = process.env): "i
   return environment[claudeSteeringVariable]?.trim().toLowerCase() === "inject" ? "inject" : "interrupt";
 }
 
-/** Records a started conversation so `--resume` can continue it. */
+/** Records a started conversation, with the Claude sandbox its adapter runs in, so `--resume` can continue it in that sandbox. */
 export async function rememberAgentSession(adapter: AgentAdapter, threadId: string): Promise<void> {
-  await recordAgentSession(adapter.provider, process.cwd(), threadId).catch((error: unknown) => {
+  const domains = adapterSandboxes.get(adapter);
+  await recordAgentSession(adapter.provider, process.cwd(), threadId, domains ? { claudeSandbox: { allowedDomains: domains } } : {}).catch((error: unknown) => {
     console.error(err.warning(`Could not record the conversation for --resume: ${error instanceof Error ? error.message : String(error)}`));
   });
 }
