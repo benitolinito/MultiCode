@@ -172,7 +172,9 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
 
   // The queued prompt runs on the new Codex process, in the same thread.
   for (const { who } of everyone) {
-    await who.messages.waitFor((message) => agentEvent(message)?.type === "agent.message.completed" && (agentEvent(message) as { text: string }).text === `fake reply: ${bobText}`, { from: pausedAt[who.name], what: `${who.name} to see Bob's prompt answered` })
+    // Live, or inside the history a participant catches up with: the resumed host may answer before everyone has reconnected.
+    const answered = (message: RoomServerMessage) => { const event = agentEvent(message); return event?.type === "agent.message.completed" && event.text === `fake reply: ${bobText}`; };
+    await who.messages.waitFor((message) => answered(message) || (message.type === "room.history" && message.entries.some((entry) => answered(entry.message))), { from: pausedAt[who.name], what: `${who.name} to see Bob's prompt answered` })
       .catch(async (error: unknown) => {
         // What the resumed host and the fake Codex did, so a failure on another platform explains itself.
         const codex = await readFile(machine.codexLog, "utf8").catch(() => "");
