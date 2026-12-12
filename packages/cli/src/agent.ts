@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, resolveWindowsCommand } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -17,7 +17,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
-import { execAgentFile, findWindowsExecutable } from "./agent-exec.js";
+import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
@@ -55,9 +55,9 @@ export async function resolveExecutable(command: string, environment: NodeJS.Pro
   // On Windows, as Windows looks it up: through PATHEXT, never npm's extensionless shell script beside `claude.cmd`.
   if (command.includes("/") || command.includes("\\")) {
     const resolved = path.resolve(command);
-    return process.platform === "win32" ? await findWindowsExecutable(resolved, { environment }) ?? resolved : resolved;
+    return process.platform === "win32" ? resolveWindowsCommand(resolved, environment) ?? resolved : resolved;
   }
-  if (process.platform === "win32") return await findWindowsExecutable(command, { environment }) ?? command;
+  if (process.platform === "win32") return resolveWindowsCommand(command, environment) ?? command;
   for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
     const candidate = path.join(directory, command);
     if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;

@@ -376,18 +376,41 @@ const outsideSandbox = "Commands that need network or files outside the sandbox 
 // that reaches a secret some other way is not stopped.
 const secretApprovals = "Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking)";
 
+/** Why Codex runs without the full MultiCode profile. Host-local: the room sees only codexPartialWarnings' text. */
+export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "command-line-too-long" | "thread-mismatch" | "self-test" | "unverified";
+
+const readsHostFiles = "Anyone who can prompt can read the host's files";
+
+/**
+ * The room's warning for partial Codex enforcement, by cause: what the room
+ * can rely on and why, without the host's paths or Codex's output (the
+ * host's log and `multicode doctor` have those). Only an older Codex is
+ * fixed by updating it.
+ */
+const codexPartialWarnings: Record<CodexSandboxCause, string> = {
+  "not-configured": `${readsHostFiles}; MultiCode's read sandbox is not set up for this Codex`,
+  unsupported: `${readsHostFiles}; the host's Codex does not offer MultiCode's read sandbox (an older Codex needs an update)`,
+  rejected: `${readsHostFiles}; the host's Codex would not start with MultiCode's read sandbox (the host's agent log says why)`,
+  "command-line-too-long": `${readsHostFiles}; the command line that starts Codex with MultiCode's read sandbox is longer than Windows allows, so Codex runs without it`,
+  "thread-mismatch": `${readsHostFiles}; Codex did not apply MultiCode's read sandbox to this conversation`,
+  "self-test": `${readsHostFiles}; MultiCode's read sandbox failed its check on the host's system`,
+  unverified: "Anyone who can prompt may be able to read the host's files; MultiCode can't verify Codex's read sandbox on Windows",
+};
+
 /**
  * What runs without approval for a provider and mode, as host-rendered
  * strings: the statement the room shows and the README's "What the agent may
  * do" table. Each claim must hold on the host that sends it, so Claude never
  * promises that room secrets are unreachable (an approved shell command runs
  * unsandboxed) unless its Bash sandbox is on (`claudeShell`), and partial
- * Codex enforcement says what the older sandbox lets through.
+ * Codex enforcement says what the older sandbox lets through and, given
+ * `codexCause`, why it is partial.
  */
-export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed"): AgentPolicySummary {
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed", codexCause?: CodexSandboxCause): AgentPolicySummary {
   if (provider === "codex") {
     const partial = enforcement === "partial";
-    const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
+    const partialWarning = codexCause ? codexPartialWarnings[codexCause] : `${readsHostFiles}; Codex runs without MultiCode's read sandbox`;
+    const warnings = [...(partial ? [partialWarning] : []), ...extraWarnings];
     if (mode === "ask" || mode === "auto-edit" || mode === "plan") return codexModeSummary(mode, enforcement, warnings);
     return {
       version: 1,
@@ -458,7 +481,7 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
   { label: "Codex, Ask before changes", provider: "codex", mode: "ask" },
   { label: "Codex, Auto-edit", provider: "codex", mode: "auto-edit" },
   { label: "Codex, Plan only", provider: "codex", mode: "plan" },
-  { label: "Codex, Sandboxed, without MultiCode's sandbox profile (older Codex)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
+  { label: "Codex, Sandboxed, without MultiCode's sandbox profile or with it unverified (older Codex, Windows)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
 ];
 
 /**

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
+import { WindowsCommandLineTooLong } from "./windows-spawn.js";
 import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
 /** Every event until the adapter's stream ends. */
@@ -912,7 +913,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "unsupported" });
     // The room is told, through the policy statement's warning.
-    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("update Codex")] });
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "partial", warnings: [expect.stringContaining("an older Codex needs an update")] });
+    expect(adapter.sandboxStatus().reason).toMatch(/\(this Codex has no permission profiles: update Codex to restore the read sandbox\)$/);
     await adapter.stop();
   });
 
@@ -958,6 +960,28 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
     // The first process's exit is not the room's business.
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("starts Codex without the flags, and says why, when Windows would refuse the profile's command line", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const spawned: Array<readonly string[]> = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      spawned.push(args);
+      if (spawned.length === 1) throw new WindowsCommandLineTooLong("C:\\npm\\codex.cmd", 9_300, 8_191, true);
+      return fake.spawn(command, args, options);
+    };
+    const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
+    const status = adapter.sandboxStatus();
+    expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
+    expect(status.reason).toMatch(/^Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows.*\(The command line to start C:\\npm\\codex\.cmd through cmd\.exe is 9300 characters, and cmd\.exe allows 8191\..*; the profile lists \d+ paths/);
+    expect(status.reason).not.toMatch(/update Codex/i);
+    expect(adapter.configuration().policy?.warnings).toEqual([expect.stringContaining("is longer than Windows allows, so Codex runs without it")]);
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: Codex could not be started/)]);
+    await adapter.stop();
   });
 
   it("starts Codex again without the flags when initialize fails on a config error", async () => {
@@ -1193,7 +1217,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     it("starts the thread in its mode and reports the mode, its choices and its statement", async () => {
       const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: legacy, permissionMode: "plan" });
       expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" });
-      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", []) });
+      expect(adapter.configuration()).toMatchObject({ permissionMode: "plan", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"], policy: agentPolicySummary("codex", "plan", "partial", [], "unsandboxed", "unsupported") });
       await adapter.setPermissionMode("auto-edit");
       expect(adapter.configuration()).toMatchObject({ permissionMode: "auto-edit", policy: { withoutApproval: expect.arrayContaining(["File edits inside the workspace (not protected paths)"]) } });
       await expect(adapter.setPermissionMode("bypass" as AgentPermissionMode)).rejects.toThrow("Mode must be ask, auto-edit, or plan");

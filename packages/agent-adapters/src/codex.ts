@@ -21,9 +21,9 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
 import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
-import { windowsEnvironmentValue, windowsLaunch } from "./windows-spawn.js";
+import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
 // these imports must stay `import type` so no bundle ever includes them.
 import type {
@@ -869,8 +869,10 @@ const configErrorPattern = /invalid type|unknown (field|variant)|missing field|i
 /** A Codex that exited before answering initialize; start() may retry it without the profile. */
 class CodexEarlyExit extends Error {}
 
-/** Why Codex runs without the full MultiCode profile. */
-export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "thread-mismatch" | "self-test" | "unverified";
+/** A profile probe or self-test request Codex did not answer in time. */
+class CodexProbeTimeout extends Error {}
+
+export type { CodexSandboxCause } from "./policy.js";
 
 /**
  * How much of MultiCode's policy Codex enforces in this process. Host-local:
@@ -888,8 +890,9 @@ export interface CodexSandboxStatus {
 
 const sandboxReasons: Record<CodexSandboxCause, string> = {
   "not-configured": "MultiCode's permission profile is not configured for this Codex adapter",
-  unsupported: "This Codex has no permission profiles, so its commands can read MultiCode's room secrets and the host's credentials. Update Codex to restore the read sandbox",
-  rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Update Codex to restore the read sandbox",
+  unsupported: "Codex does not offer MultiCode's permission profile, so its commands can read MultiCode's room secrets and the host's credentials",
+  rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Codex's output in the host's agent log says why; a Codex too old for permission profiles needs an update",
+  "command-line-too-long": "Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows, so MultiCode started it with its older sandbox, whose commands can read MultiCode's room secrets",
   "thread-mismatch": "Codex did not apply MultiCode's permission profile to the conversation and runs with its older sandbox, so its commands can read MultiCode's room secrets",
   "self-test": "Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system",
   unverified: "MultiCode can't check Codex's sandbox on Windows, so Codex's commands may be able to read MultiCode's room secrets or change protected files",
@@ -999,9 +1002,10 @@ export interface CodexProcess {
 export type CodexSpawn = (command: string, args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => CodexProcess;
 
 /**
- * Starts Codex. On Windows it finds `codex.cmd` (npm's shim) as well as `codex.exe`, runs a batch file through
- * cmd.exe (see windowsLaunch), hides the console window a GUI host would otherwise flash, and stops the whole
- * process tree: killing only cmd.exe or npm's node wrapper would leave Codex running.
+ * Starts Codex. On Windows it finds `codex.cmd` (npm's shim) as well as `codex.exe` and starts the shim's target
+ * without cmd.exe where it can (see windowsLaunch, which throws WindowsCommandLineTooLong for a line Windows would
+ * refuse), hides the console window a GUI host would otherwise flash, and stops the whole process tree: killing
+ * only cmd.exe or npm's node wrapper would leave Codex running.
  */
 export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
   const windows = process.platform === "win32";
@@ -1013,18 +1017,11 @@ export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
     windowsHide: true,
     ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
-  const kill = (signal?: NodeJS.Signals) => {
-    if (!windows || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) { child.kill(signal); return; }
-    const systemRoot = windowsEnvironmentValue(process.env, "SystemRoot");
-    const taskkill = spawn(systemRoot ? path.win32.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    taskkill.on("error", () => { child.kill(signal); });
-    taskkill.on("exit", (code) => { if (code !== 0) child.kill(signal); });
-  };
   return {
     stdin: child.stdin,
     stdout: child.stdout,
     stderr: child.stderr,
-    kill,
+    kill: (signal) => { killProcessTree(child, signal); },
     onExit: (listener) => { child.on("exit", listener); },
     onError: (listener) => { child.on("error", listener); },
   };
@@ -1231,7 +1228,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
       await this.initialize();
       return;
     }
-    const first = this.launch(cwd, profile.flags);
+    let first: CodexProcess;
+    try {
+      first = this.launch(cwd, profile.flags);
+    } catch (error) {
+      // Windows would refuse the command line before Codex ran: say so, rather than blame Codex's version.
+      if (!(error instanceof WindowsCommandLineTooLong)) throw error;
+      this.degrade("command-line-too-long", `${error.message}; the profile lists ${profile.filesystem.length} paths, including each nested protected directory and credential-like file found in the workspace`);
+      this.launch(cwd, []);
+      await this.initialize();
+      return;
+    }
     this.retryable = first;
     try {
       await this.initialize();
@@ -1249,8 +1256,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       await this.initialize();
       return;
     }
-    if (!await this.profileListed(cwd)) {
-      this.degrade("unsupported");
+    const unlisted = await this.profileUnavailable(cwd);
+    if (unlisted) {
+      this.degrade("unsupported", unlisted);
       return;
     }
     this.profileActive = true;
@@ -1300,14 +1308,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.notify("initialized", {});
   }
 
-  /** Whether this Codex lists MultiCode's profile as selectable. Method-not-found means an older Codex. */
-  private async profileListed(cwd: string): Promise<boolean> {
+  /** Why this Codex does not offer MultiCode's profile as selectable; undefined when it does. An error means an older Codex. */
+  private async profileUnavailable(cwd: string): Promise<string | undefined> {
+    let entries: unknown[];
     try {
       const result = await this.probe("permissionProfile/list", { cwd } satisfies PermissionProfileListParams);
-      return (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.id === codexRoomProfileId && object(entry)?.allowed === true);
-    } catch {
-      return false;
+      entries = Array.isArray(result.data) ? result.data : [];
+    } catch (error) {
+      if (error instanceof CodexProbeTimeout) return error.message;
+      return `this Codex has no permission profiles: update Codex to restore the read sandbox`;
     }
+    const entry = entries.map(object).find((candidate) => candidate?.id === codexRoomProfileId);
+    if (!entry) return "Codex did not list it";
+    return entry.allowed === true ? undefined : "Codex lists it as not allowed, as its requirements (such as an administrator's) can";
   }
 
   /**
@@ -1372,7 +1385,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       return await Promise.race([
         this.request(method, params),
-        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new CodexProbeTimeout(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
       ]);
     } finally {
       clearTimeout(timer);
@@ -1486,7 +1499,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       permissionModes: [...codexPermissionModes],
       // Settled by start(): the profile probe and self-test run before the thread opens.
       // Without a policy nothing screens approvals, so there is no statement to make.
-      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings) } : {}),
+      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings, "unsandboxed", this.sandbox.cause) } : {}),
       models: this.config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),

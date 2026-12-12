@@ -8,6 +8,7 @@ import {
   assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
   claudeApprovalRequest,
+  claudeCodeExecutable,
   claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
@@ -896,6 +897,29 @@ describe("Claude in-loop steering (inject mode)", () => {
     await adapter.steer({ promptId: "00000000-0000-4000-8000-0000000005e2", text: "And format" });
     expect(query.interrupts).toBe(1);
     await adapter.stop();
+  });
+});
+
+describe("claudeCodeExecutable", () => {
+  const npm = "C:\\Users\\Ada\\AppData\\Roaming\\npm";
+  const node = "C:\\Program Files\\nodejs\\node.exe";
+  const environment = { Path: `${npm};C:\\Program Files\\nodejs` };
+  const files = (...names: string[]) => (candidate: string) => names.includes(candidate);
+
+  it("passes the configured executable through outside Windows", () => {
+    expect(claudeCodeExecutable("claude", { PATH: "/usr/bin" }, "linux", { exists: () => true })).toBe("claude");
+  });
+
+  it("gives the Agent SDK, which cannot run a batch file, the .exe or npm shim's script on Windows", () => {
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.exe`) })).toBe(`${npm}\\claude.exe`);
+    const script = `${npm}\\node_modules\\@anthropic-ai\\claude-code\\cli.js`;
+    const shim = "@\"%~dp0\\node.exe\" \"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`, script, node), readText: () => shim })).toBe(script);
+    const native = `${npm}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`, native), readText: () => "@\"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n" })).toBe(native);
+    // Not found, or a batch file it cannot see through: as configured, so the SDK reports it.
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: () => false })).toBe("claude");
+    expect(claudeCodeExecutable("claude", environment, "win32", { exists: files(`${npm}\\claude.cmd`), readText: () => "@call other.bat %*" })).toBe("claude");
   });
 });
 

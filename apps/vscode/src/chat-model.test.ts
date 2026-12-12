@@ -788,7 +788,7 @@ describe("ChatModel agent policy statement", () => {
     withoutApproval: [mode === "auto-edit" ? "File edits inside the workspace (not protected paths)" : "Reading workspace files"],
     alwaysAsks: ["Shell commands"],
     neverAllowed: [],
-    ...(enforcement === "partial" ? { warnings: ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] } : {}),
+    ...(enforcement === "partial" ? { warnings: ["Anyone who can prompt can read the host's files; the host's Codex does not offer MultiCode's read sandbox (an older Codex needs an update)"] } : {}),
   });
   const config = (statement?: AgentPolicySummary, permissionMode?: "ask" | "auto-edit"): AgentConfig => ({
     provider: "claude", displayName: "Claude", models: [], capabilities, ...(permissionMode ? { permissionMode } : {}), ...(statement ? { policy: statement } : {}),
@@ -799,7 +799,7 @@ describe("ChatModel agent policy statement", () => {
     const model = new ChatModel();
     model.start("join");
     model.handle({ ...welcome(), agentConfig: config(policy("partial")) } as RoomServerMessage);
-    expect(model.snapshot().agentConfig?.policy?.warnings).toEqual([expect.stringContaining("update Codex")]);
+    expect(model.snapshot().agentConfig?.policy?.warnings).toEqual([expect.stringContaining("an older Codex needs an update")]);
     expect(warnings(model)).toHaveLength(1);
     model.handle({ type: "agent.config", config: config(policy("partial")) });
     expect(warnings(model)).toHaveLength(1);

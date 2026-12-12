@@ -3,9 +3,11 @@ export type { CodexAppServerAdapterOptions, CodexFileChange, CodexNormalizationS
 export { ClaudeAgentAdapter, assertToolPathsWithinWorkspace, claudeModels, claudePermissionMode, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude.js";
 export type { ClaudeAgentAdapterOptions, ClaudePermissionMode, ClaudeNormalizationState, ClaudeQuery, ClaudeQueryFactory } from "./claude.js";
 export { AgentPolicy, agentPolicySummary, ancestorIdentities, credentialPathNames, resolveRealTarget } from "./policy.js";
-export type { AgentPolicyOptions, AgentPolicySummary, PolicyAccess, PolicyOperation, PolicyRule, PolicyVerdict } from "./policy.js";
+export type { AgentPolicyOptions, AgentPolicySummary, CodexSandboxCause, PolicyAccess, PolicyOperation, PolicyRule, PolicyVerdict } from "./policy.js";
 export { createAgentAdapter } from "./factory.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
 export { redactSecrets, stripAnsi, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
 export { agentVersionContracts, checkAgentVersion, compareVersions, parseAgentVersion } from "./versions.js";
 export type { AgentVersionCheck, AgentVersionStatus } from "./versions.js";
+export { WindowsCommandLineTooLong, killProcessTree, resolveWindowsCommand, windowsLaunch } from "./windows-spawn.js";
+export type { KillableProcess, TaskkillSpawn, WindowsFileAccess, WindowsLaunch } from "./windows-spawn.js";

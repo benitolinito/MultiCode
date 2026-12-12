@@ -40,6 +40,7 @@ import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactS
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
+import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -191,6 +192,19 @@ export interface ClaudeAgentAdapterOptions {
  */
 export function claudeSandboxSettings(policy: AgentPolicy): SandboxSettings {
   return { enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true, filesystem: { denyRead: policy.sandboxDenyRead() } };
+}
+
+/**
+ * The Claude Code the Agent SDK should start. The SDK spawns the path as given, runs a `.js` file with node, and
+ * cannot run a batch file. So on Windows, where `claude` finds only `claude.exe` on PATH, it gets the resolved .exe,
+ * or the script (or .exe) behind npm's `claude.cmd` shim; anything else as configured, for the SDK to report.
+ */
+export function claudeCodeExecutable(configured: string, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, io: WindowsFileAccess = {}): string {
+  if (platform !== "win32") return configured;
+  const resolved = resolveWindowsCommand(configured, environment, io.exists);
+  if (!resolved || !/\.(bat|cmd)$/i.test(resolved)) return resolved ?? configured;
+  const target = npmShimTarget(resolved, environment, io);
+  return target?.args[0] ?? target?.file ?? configured;
 }
 
 const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
@@ -915,7 +929,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
       ...(options.model ? { model: options.model } : {}),
       ...(effort ? { effort } : {}),
-      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
+      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
     };

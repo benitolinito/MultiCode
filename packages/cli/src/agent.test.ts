@@ -282,7 +282,7 @@ lines.on("line", (line) => {
     const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-doctor-sandbox-")));
     process.env.HOME = home;
     await expect(codexSandboxCheck(await fakeCodex(home, "listed"), "codex-cli 9.9.9", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, detail: "MultiCode profile enforced" });
-    await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: "not available (codex-cli 0.1.0); update Codex to restore the read sandbox" });
+    await expect(codexSandboxCheck(await fakeCodex(home, "missing"), "codex-cli 0.1.0", home)).resolves.toEqual({ name: "Codex sandbox", ok: true, warn: true, detail: expect.stringMatching(/^not available \(codex-cli 0\.1\.0\): Codex does not offer MultiCode's permission profile.*\(this Codex has no permission profiles: update Codex to restore the read sandbox\)$/) });
   });
 });
 

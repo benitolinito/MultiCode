@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -218,6 +218,22 @@ describe("agentPolicySummary", () => {
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
   });
 
+  it("says why Codex enforcement is partial, and advises an update only for an older Codex", () => {
+    const causes: CodexSandboxCause[] = ["not-configured", "unsupported", "rejected", "command-line-too-long", "thread-mismatch", "self-test", "unverified"];
+    const warnings = causes.map((cause) => {
+      const summary = agentPolicySummary("codex", "ask", "partial", ["scan"], "unsandboxed", cause);
+      expect(summary.warnings).toHaveLength(2);
+      expect(summary.warnings?.[1]).toBe("scan");
+      return summary.warnings?.[0] ?? "";
+    });
+    expect(new Set(warnings).size).toBe(causes.length);
+    expect(warnings.filter((warning) => /update/i.test(warning))).toEqual([expect.stringContaining("an older Codex needs an update")]);
+    expect(warnings[causes.indexOf("unverified")]).toBe("Anyone who can prompt may be able to read the host's files; MultiCode can't verify Codex's read sandbox on Windows");
+    expect(warnings[causes.indexOf("command-line-too-long")]).toContain("is longer than Windows allows, so Codex runs without it");
+    // Full enforcement has no cause to report.
+    expect(agentPolicySummary("codex", undefined, "full", [], "unsandboxed", "unverified").warnings).toBeUndefined();
+  });
+
   it("states each provider, mode and enforcement", () => {
     const statements = Object.fromEntries([
       ...["ask", "auto-edit", "plan"].map((mode) => [`claude ${mode}`, agentPolicySummary("claude", mode)] as const),
@@ -303,7 +319,7 @@ describe("agentPolicySummary", () => {
           ],
           "version": 1,
           "warnings": [
-            "Anyone who can prompt can read the host's files; update Codex to restore the read sandbox",
+            "Anyone who can prompt can read the host's files; Codex runs without MultiCode's read sandbox",
           ],
           "withoutApproval": [
             "File edits inside the workspace, including tool settings such as .vscode and .claude",
