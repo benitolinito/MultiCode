@@ -241,6 +241,24 @@ describe("claudeSteering", () => {
       const args = await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["Registry.npmjs.org", "*.example.com"] });
       expect(args).toContain("\"network\":{\"allowedDomains\":[\"registry.npmjs.org\",\"*.example.com\"],\"strictAllowlist\":true");
     });
+
+    it("prints a warning after the Claude sandbox line for a wildcard over shared hosting", async () => {
+      delete process.env[claudeSteeringVariable];
+      const printed: string[] = [];
+      const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => { printed.push(`log ${String(line)}`); });
+      const error = vi.spyOn(console, "error").mockImplementation((line: unknown) => { printed.push(`error ${String(line)}`); });
+      try {
+        await claudeArguments({ claudeSandbox: true, claudeSandboxAllowDomain: ["*.github.io", "registry.npmjs.org"] });
+      } finally {
+        log.mockRestore();
+        error.mockRestore();
+      }
+      const sandboxLine = printed.findIndex((line) => line.startsWith("log ") && line.includes("Claude sandbox:"));
+      const warningLine = printed.findIndex((line) => line.startsWith("error ") && line.includes("Sandbox domain *.github.io: anyone can publish a site under github.io"));
+      expect(sandboxLine).toBeGreaterThanOrEqual(0);
+      expect(warningLine).toBe(sandboxLine + 1);
+      expect(printed.filter((line) => line.includes("Sandbox domain"))).toHaveLength(1);
+    });
   });
 });
 

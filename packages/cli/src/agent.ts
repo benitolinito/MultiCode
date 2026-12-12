@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseSandboxDomains, resolveWindowsCommand } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseSandboxDomains, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -200,6 +200,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const steering = claudeSteering();
   const allowedDomains = options.claudeSandbox ? parseSandboxDomains(options.claudeSandboxAllowDomain ?? []) : [];
   if (options.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
+  for (const warning of sandboxDomainWarnings(allowedDomains)) console.error(err.warning(warning));
   if (steering === "inject") console.log(out.muted(`Claude steering: in-loop when the Claude Code version supports it (${claudeSteeringVariable}=inject)`));
   return hostAgent = createAgentAdapter({
     provider,
