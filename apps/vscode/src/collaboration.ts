@@ -394,8 +394,9 @@ export class CollaborationBridge implements vscode.Disposable {
     this.onDiagnostic?.(event, details);
   }
 
+  /** The relay or host address for logs; the path secret of the host's loopback listener is left out. */
   private safeRelayLabel(relayUrl: string): string {
-    try { const url = new URL(relayUrl); return `${url.protocol}//${url.host}${url.pathname}`; }
+    try { const url = new URL(relayUrl); return `${url.protocol}//${url.host}${url.pathname.replace(/^\/host-ui\/[^/]*/, "/host-ui/…")}`; }
     catch { return "invalid-relay-url"; }
   }
 

@@ -1,7 +1,8 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
-import { canCompactAgent, formatCost, formatTokens, usageTotals } from "@multicode/protocol";
-import { ownUsage, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
+import { formatCost, formatTokens, usageTotals } from "@multicode/protocol";
+import { canCompact, contextView, promptAllowance } from "@multicode/protocol/room-reducer";
+import { policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
 import { colorFor, nextCursor, previousCursor, truncate } from "./text.js";
 
 export interface Draft { text: string; cursor: number }
@@ -77,15 +78,14 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
   const { room } = state, config = room.agentConfig;
   const agent = config ? [config.displayName, state.billing, config.model, config.effort ? `${config.effort} effort` : undefined, config.permissionMode ? `${config.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
   const people = room.participants.length ? `${room.participants.length} in room` : "";
-  const mine = ownUsage(state);
-  const totals = usageTotals(room.usage);
-  // The host sees what the room has cost; a limited participant sees how many prompts they have left.
+  const totals = usageTotals(room.usage), allowance = promptAllowance(room);
+  // The host sees what the room has cost; a limited participant sees how many prompts they have used.
   const spend = room.localRole === "host"
     ? (totals.costUsd !== undefined ? formatCost(totals.costUsd) : totals.tokens ? `${formatTokens(totals.tokens)} tokens` : "")
-    : room.promptLimit ? `${mine?.prompts ?? 0}/${room.promptLimit} prompts` : "";
+    : allowance.limited ? `${allowance.used}/${allowance.limit} prompts` : "";
   const right = [spend, people, room.roomCode].filter(Boolean).join(" · ");
   // As in Claude Code: say nothing until the context is getting full.
-  const contextLeft = room.context ? Math.max(0, 100 - Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) : undefined;
+  const context = contextView(room), contextLeft = context && 100 - context.percentUsed;
   // A lasting notice while the agent's sandbox is weaker than usual (the statement itself is in the transcript).
   const policyWarning = policyNotice(state);
   return (
@@ -94,7 +94,7 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
         <Text wrap="truncate-end"><Text color={connection[0]}>●</Text> <Text dimColor>{connection[1]}{agent ? ` · ${agent}` : ""}</Text></Text>
         <Text dimColor>{right}</Text>
       </Box>
-      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompactAgent(config) ? " · /compact to free space" : ""}</Text> : null}
+      {contextLeft !== undefined && contextLeft <= 40 ? <Text {...(contextLeft <= 15 ? { color: "yellow" } : { dimColor: true })}>Context left until auto-compact: {contextLeft}%{canCompact(room) ? " · /compact to free space" : ""}</Text> : null}
       {policyWarning ? <Text color="yellow" wrap="truncate-end">⚠ {policyWarning}</Text> : null}
       {notice ? <Text color="yellow">{notice}</Text> : null}
     </Box>

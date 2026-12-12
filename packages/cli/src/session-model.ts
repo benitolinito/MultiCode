@@ -1,6 +1,5 @@
 import {
   approvalOutcome,
-  canCompactAgent,
   describeAgentPolicy,
   reasoningHeadline,
   type AgentConfig,
@@ -12,7 +11,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { can, canCompact, decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -106,10 +105,8 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
 
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
-    if (command.requires && !can({ room }, command.requires)) return false;
-    if (command.name === "/mode" && !room.agentConfig?.permissionMode) return false;
-    if (command.name === "/compact" && !canCompactAgent(room.agentConfig)) return false;
-    return true;
+    if (command.requires && !can(room, command.requires)) return false;
+    return command.name === "/mode" ? Boolean(room.agentConfig?.permissionMode) : command.name !== "/compact" || canCompact(room);
   });
 }
 
@@ -125,18 +122,6 @@ export function append(state: SessionState, ...items: NewItem[]): SessionState {
   let nextId = state.nextId;
   const added = items.map((item) => ({ ...item, id: nextId++ }) as TranscriptItem);
   return { ...state, transcript: [...state.transcript, ...added], nextId };
-}
-
-export function self({ room }: Pick<SessionState, "room">): RoomParticipant | undefined {
-  return room.participants.find((participant) => participant.id === room.selfId);
-}
-
-export function can(state: Pick<SessionState, "room">, capability: NonNullable<SlashCommand["requires"]>): boolean {
-  if (state.room.localRole === "host") return true;
-  // Host commands run on the host's own stdin; a participant's process cannot run them.
-  if (capability === "host") return false;
-  const capabilities = self(state)?.capabilities ?? [];
-  return capabilities.includes(capability) || capabilities.includes("host");
 }
 
 const maxToolOutput = 8_000;
@@ -307,10 +292,4 @@ export function latestThinking(state: Pick<SessionState, "transcript">): Extract
     if (item?.kind === "thinking") return item;
   }
   return undefined;
-}
-
-/** This person's usage, for the status line. */
-export function ownUsage(state: Pick<SessionState, "room">): ParticipantUsage | undefined {
-  const name = self(state)?.name;
-  return name ? state.room.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()) : undefined;
 }

@@ -142,6 +142,16 @@ describe("CollaborationBridge", () => {
     expect(bridge.sendPrompt("after the room ended")).toBe(false);
   });
 
+  it("logs the host's loopback address without its path secret", () => {
+    const diagnostics: Array<[string, Record<string, unknown>]> = [];
+    const bridge = new CollaborationBridge(undefined, undefined, undefined, undefined, (event, details) => { diagnostics.push([event, details]); });
+    cleanups.push(() => bridge.dispose());
+    const pathSecret = randomBytes(32).toString("base64url");
+    bridge.connect(`ws://127.0.0.1:9/host-ui/${pathSecret}`, `${code}.${secret}`, "Ada", { mirrorWorkspace: false });
+    expect(diagnostics.find(([event]) => event === "connection.requested")?.[1]).toMatchObject({ relay: "ws://127.0.0.1:9/host-ui/…" });
+    expect(JSON.stringify(diagnostics)).not.toContain(pathSecret);
+  });
+
   it("mirrors the workspace only when asked to", async () => {
     const acceptHello = vi.spyOn(HostSession.prototype, "acceptHello");
     cleanups.push(() => acceptHello.mockRestore());

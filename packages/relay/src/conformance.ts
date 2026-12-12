@@ -28,14 +28,102 @@ export interface RelayCapabilities {
 
 type Received = { text: unknown } | { binary: Uint8Array };
 
+/** What a participant's socket got when it was dropped: the relay's error controls, then the close. */
+export interface DropSequence { controls: Array<{ message: string; fatal?: boolean; code?: number }>; close: { code: number; reason: string } }
+/** How a client ended the connection: left the room, reconnected showing the reason, or reconnected silently. */
+export type OldClientOutcome = "fatal" | "notice" | "silent";
+
+const legacyFatalReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
+
+/**
+ * FROZEN copies of how deployed clients decide on a dropped connection. Never
+ * edit them: they stand for clients in the field.
+ * - 0.4.18: packages/room-client/src/index.ts at v0.4.18 (a7aacab). Every
+ *   fatal control is final, and its routine regex lacks "The host restarted".
+ * - HEAD: the same file at a52f921, what git-clone users ran before the
+ *   close-code table: a fatal control with a routine reason is ignored.
+ */
+export const oldClients: Record<"0.4.18 client" | "HEAD client", (sequence: DropSequence) => OldClientOutcome> = {
+  "0.4.18 client": (sequence) => {
+    const routine = /^(The host reconnected|Replaced by a newer connection)/;
+    if (sequence.controls.some((control) => control.fatal)) return "fatal";
+    const reason = sequence.close.reason.slice(0, 200);
+    if (reason && legacyFatalReason.test(reason)) return "fatal";
+    return reason && !routine.test(reason) ? "notice" : "silent";
+  },
+  "HEAD client": (sequence) => {
+    const routine = /^(The host reconnected|The host restarted|Replaced by a newer connection)/;
+    if (sequence.controls.some((control) => control.fatal && !routine.test(control.message))) return "fatal";
+    const reason = sequence.close.reason.slice(0, 200);
+    if (reason && legacyFatalReason.test(reason)) return "fatal";
+    return reason && !routine.test(reason) ? "notice" : "silent";
+  },
+};
+
+/** Why a relay drops a participant, as the conformance cases provoke it. */
+type DropScenario = { kick: { reason: string; fatal?: boolean } } | "binary" | "rateLimit" | "tooLarge" | "tooSlow" | "notFound" | "full" | "hostEnded" | "hostGone";
+
+const legacyRefuse = (message: string, code: number): DropSequence => ({ controls: [{ message, fatal: true }], close: { code, reason: message.slice(0, 120) } });
+const legacyPlain = (code: number, reason: string): DropSequence => ({ controls: [], close: { code, reason } });
+
+/**
+ * FROZEN: what each relay sent for a scenario at a52f921, before the
+ * close-code table (apps/relay-worker/src/index.ts and
+ * packages/relay/src/server.ts there). `reason` is the new relay's close
+ * reason, for texts that depend on the relay's options.
+ */
+const headRelays: Record<"HEAD Worker" | "HEAD Node", (scenario: DropScenario, reason: string) => DropSequence | undefined> = {
+  "HEAD Worker": (scenario, reason) => {
+    if (typeof scenario === "object") return scenario.kick.fatal === false ? legacyPlain(4003, scenario.kick.reason) : legacyRefuse(scenario.kick.reason, 4003);
+    return {
+      binary: legacyRefuse("Room messages must be binary", 4006),
+      rateLimit: legacyRefuse("Rate limit exceeded", 4008),
+      tooLarge: legacyRefuse("Message is too large", 4009),
+      tooSlow: undefined,
+      notFound: legacyRefuse(reason, 4004),
+      full: legacyRefuse(reason, 4004),
+      hostEnded: legacyRefuse("The host ended the room", 4005),
+      hostGone: legacyRefuse("The host did not reconnect", 4005),
+    }[scenario];
+  },
+  "HEAD Node": (scenario, reason) => {
+    if (typeof scenario === "object") return scenario.kick.fatal === false ? legacyPlain(4003, scenario.kick.reason) : legacyRefuse(scenario.kick.reason, 4003);
+    return {
+      binary: legacyPlain(1003, "Room messages must be binary"),
+      rateLimit: legacyPlain(1008, "Rate limit exceeded"),
+      tooLarge: legacyPlain(1009, "Message is too large"),
+      tooSlow: legacyPlain(1013, "Connection is too slow to keep up with the room"),
+      notFound: legacyRefuse(reason, 4004),
+      full: legacyRefuse(reason, 4004),
+      hostEnded: legacyRefuse("The host ended the room", 4005),
+      hostGone: legacyRefuse("The host did not reconnect", 1001),
+    }[scenario];
+  },
+};
+
+/**
+ * The only outcomes the close-code table changes for old clients. Worker:
+ * being rate-limited or sending one oversized frame reconnects instead of
+ * leaving the room. Node: a text frame (a broken client) is refused, as the
+ * Worker always did.
+ */
+const newRelayChanges: Record<keyof typeof headRelays, Partial<Record<Exclude<DropScenario, object>, OldClientOutcome>>> = {
+  "HEAD Worker": { rateLimit: "notice", tooLarge: "notice" },
+  "HEAD Node": { binary: "fatal" },
+};
+
 export class Peer {
   private readonly received: Received[] = [];
   private readonly waiters: Array<() => void> = [];
+  /** Every text message received, in order, including those already taken. */
+  readonly log: unknown[] = [];
   closed: Promise<{ code: number; reason: string }>;
 
   constructor(readonly socket: WebSocket) {
     socket.on("message", (data, isBinary) => {
-      this.received.push(isBinary ? { binary: new Uint8Array(data as Buffer) } : { text: JSON.parse(data.toString()) as unknown });
+      const value: Received = isBinary ? { binary: new Uint8Array(data as Buffer) } : { text: JSON.parse(data.toString()) as unknown };
+      if ("text" in value) this.log.push(value.text);
+      this.received.push(value);
       for (const waiter of this.waiters.splice(0)) waiter();
     });
     this.closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
@@ -126,6 +214,25 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
   const openConn = async (host: Peer) => (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
   const errors = (peer: Peer) => peer.texts().filter((message) => message.t === "error");
 
+  /**
+   * New relay + old clients: each frozen client decides on what this relay
+   * sent exactly as it did on the same scenario at a52f921, except for the
+   * changes `newRelayChanges` names.
+   */
+  async function expectOldClientsUnchanged(peer: Peer, scenario: DropScenario): Promise<void> {
+    const close = await peer.closed;
+    const controls = peer.log.filter((value): value is DropSequence["controls"][number] => (value as { t?: unknown }).t === "error");
+    const observed: DropSequence = { controls, close };
+    for (const [relayName, relay] of Object.entries(headRelays) as Array<[keyof typeof headRelays, (typeof headRelays)[keyof typeof headRelays]]>) {
+      const before = relay(scenario, close.reason);
+      if (!before) continue;
+      const changed = typeof scenario === "string" ? newRelayChanges[relayName][scenario] : undefined;
+      for (const [clientName, decide] of Object.entries(oldClients)) {
+        expect(decide(observed), `${clientName}, ${relayName} → this relay: ${JSON.stringify(scenario)}`).toBe(changed ?? decide(before));
+      }
+    }
+  }
+
   it("forwards opaque frames between a host and its participants", async () => {
     const { base, open, host: createHost } = await relay();
     expect(await (await fetch(`${base.replace(/^ws/, "http")}/health`)).json()).toMatchObject({ ok: true });
@@ -149,6 +256,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     host.send({ t: "kick", conn: bobConn, reason: "Invalid room key" });
     expect(await bob.control("error")).toEqual({ t: "error", message: "Invalid room key", fatal: true, code: closeCode.kicked });
     expect(await bob.closed).toEqual({ code: closeCode.kicked, reason: "Invalid room key" });
+    await expectOldClientsUnchanged(bob, { kick: { reason: "Invalid room key" } });
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: bobConn });
 
     // Asked to reconnect: closed with the reason, but not told the room is over.
@@ -157,11 +265,13 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     host.send({ t: "kick", conn: carolConn, reason: "The host reconnected; catching you up", fatal: false });
     expect(await carol.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
     expect(carol.texts().filter((message) => message.t === "error")).toEqual([]);
+    await expectOldClientsUnchanged(carol, { kick: { reason: "The host reconnected; catching you up", fatal: false } });
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: carolConn });
 
     alice.socket.send("not binary");
     expect(await alice.closed).toEqual({ code: closeCode.binaryOnly, reason: "Room messages must be binary" });
     expect(errors(alice)).toEqual([{ t: "error", message: "Room messages must be binary", fatal: true, code: closeCode.binaryOnly }]);
+    await expectOldClientsUnchanged(alice, "binary");
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
   });
 
@@ -199,9 +309,11 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     resumed.socket.close(1000, "Host stopped room");
     expect(await alice.control("error")).toEqual({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended });
     expect(await alice.closed).toEqual({ code: closeCode.ended, reason: "The host ended the room" });
+    await expectOldClientsUnchanged(alice, "hostEnded");
     const late = await open(`/v3/rooms/${created.code}`);
     expect(await late.control("error")).toMatchObject({ message: expect.stringMatching(/Room not found/), fatal: true, code: closeCode.notFound });
     expect((await late.closed).code).toBe(closeCode.notFound);
+    await expectOldClientsUnchanged(late, "notFound");
   });
 
   it("closes a room whose host never comes back", async () => {
@@ -212,6 +324,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     host.socket.terminate();
     expect(await alice.control("error")).toEqual({ t: "error", message: "The host did not reconnect", fatal: true, code: closeCode.ended });
     expect(await alice.closed).toEqual({ code: closeCode.ended, reason: "The host did not reconnect" });
+    await expectOldClientsUnchanged(alice, "hostGone");
     // Too late: even the right token cannot bring the room back.
     const late = await resume(created.code);
     late.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
@@ -232,11 +345,13 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const bob = await open(`/v3/rooms/${created.code}`);
     expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/), fatal: true, code: closeCode.full });
     expect((await bob.closed).code).toBe(closeCode.full);
+    await expectOldClientsUnchanged(bob, "full");
 
     for (let index = 0; index < 400; index += 1) alice.socket.send(bytes(index % 256));
     // A plain close: the participant reconnects with a fresh allowance.
     expect(await alice.closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
     expect(errors(alice)).toEqual([]);
+    await expectOldClientsUnchanged(alice, "rateLimit");
     // Ending the room frees the network's room slot.
     await endRoom(host);
     // End the new room too, so the next test sharing this relay starts with a free slot.
@@ -255,6 +370,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const { host: resumed } = await resumeHost(created);
     resumed.socket.close(1000, "Host stopped room");
     expect(await alice.control("error")).toMatchObject({ message: "The host ended the room", fatal: true });
+    await expectOldClientsUnchanged(alice, "hostEnded");
     await resumed.closed;
     await endRoom((await createWhenFree()).host);
   });
@@ -323,6 +439,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     resumed.send({ t: "kick", conn: aliceConn, reason: "The host reconnected; catching you up", fatal: false });
     expect(await alice.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
     expect(errors(alice)).toEqual([]);
+    await expectOldClientsUnchanged(alice, { kick: { reason: "The host reconnected; catching you up", fatal: false } });
     expect(await resumed.control("close")).toEqual({ t: "close", conn: aliceConn });
   });
 
@@ -392,6 +509,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
       // A fatal kick is announced with the same code; a reconnect kick is a plain close.
       expect(errors(targets[index]!.target), JSON.stringify(kick)).toEqual(kick.fatal === false ? [] : [{ t: "error", message: "Kicked for the test", fatal: true, code }]);
     });
+    for (const [index, { kick }] of cases.entries()) await expectOldClientsUnchanged(targets[index]!.target, { kick: { reason: "Kicked for the test", ...(kick.fatal === false ? { fatal: false } : {}) } });
     const told: number[] = [];
     for (const _ of cases) told.push((await host.control<Extract<RelayControl, { t: "close" }>>("close")).conn);
     expect(told.sort((a, b) => a - b)).toEqual(targets.map(({ conn }) => conn).sort((a, b) => a - b));
@@ -517,6 +635,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
 
     const closed = await alice.closed;
     expect(closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
+    await expectOldClientsUnchanged(alice, "tooSlow");
     expect(alice.texts().filter((message) => message.t === "error" && (message as { fatal?: boolean }).fatal === true)).toEqual([]);
     expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
@@ -536,6 +655,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     alice.socket.send(new Uint8Array(maxSealedPayloadBytes + 1));
     expect(await alice.closed).toEqual({ code: closeCode.tooLarge, reason: "Message is too large" });
     expect(errors(alice)).toEqual([]);
+    await expectOldClientsUnchanged(alice, "tooLarge");
     expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
     // The host is still connected and still gets frames.
     const bob = await open(`/v3/rooms/${created.code}`);

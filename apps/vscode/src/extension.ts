@@ -9,6 +9,7 @@ import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCr
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, pickHostAgent, registerCommands, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
+import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { inviteShareText } from "./invite.js";
@@ -32,6 +33,8 @@ export interface RoomSessionState {
   sessionId?: string | undefined;
   /** Host mode only, from the host's `workspace` event: every host action goes over its control socket. */
   hostControl?: HostControl | undefined;
+  /** Host mode only: whether its own client joins over the host's loopback listener or the relay. */
+  hostConnection?: HostConnectionChoice | undefined;
   /** The room's workspace is known, so the bridge may connect. */
   ready: boolean;
   pending?: Connection | undefined;
@@ -58,6 +61,7 @@ export class MultiCodeController implements vscode.Disposable {
   private readonly process: RoomProcess;
   private readonly handoffs: HandoffStore;
   private reviewerGrantPending = false;
+  private bridgeStatus: "connecting" | "connected" | "reconnecting" | "disconnected" = "disconnected";
   /** Keeps the host room's handoff marked alive, so a reload can tell a room it just paused from an old one. */
   private aliveTimer: ReturnType<typeof setInterval> | undefined;
   private fileIndex: { root: string; files: string[]; at: number } | undefined;
@@ -99,6 +103,7 @@ export class MultiCodeController implements vscode.Disposable {
         this.agentProvider = message.config.provider;
         if (this.state.workspace) void this.handoffs.setProvider(this.state.workspace, message.config.provider);
       }
+      if (message.type === "room.welcome") this.state.hostConnection?.welcome();
       if (message.type === "room.welcome" && this.state.mode === "host") {
         const self = message.participants.find((participant) => participant.id === message.selfId);
         if (self && !self.capabilities.includes("reviewer")) void this.grantHostReviewer(self.id);
@@ -115,7 +120,9 @@ export class MultiCodeController implements vscode.Disposable {
     this.setIdle();
     this.status.show();
     context.subscriptions.push(this.collaboration.onDidChangeStatus((status) => {
-      if (this.state.ready) this.status.text = status === "connected" ? `$(people) MultiCode: ${this.state.roomCode?.slice(0, 11) ?? "connected"}` : `$(sync~spin) MultiCode: ${status}`;
+      this.bridgeStatus = status;
+      this.state.hostConnection?.bridgeStatus(status);
+      this.showConnection();
     }));
   }
 
@@ -369,6 +376,7 @@ export class MultiCodeController implements vscode.Disposable {
   async openPreview(): Promise<void> { await this.collaboration.showPreview(); }
 
   dispose(): void {
+    this.state.hostConnection?.dispose();
     // Pauses a hosted room, which the next window resumes, without its exit forgetting the room's handoff on the way out.
     this.process.pause();
     if (this.aliveTimer) clearInterval(this.aliveTimer);
@@ -376,7 +384,8 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   private startSession(mode: "host" | "join", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; tooltip?: string | undefined; roomCode?: string } = {}): void {
-    this.state = { ready: false, mode, roomCode: launch.roomCode };
+    this.state.hostConnection?.dispose();
+    this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined };
     this.collaboration.disconnect();
     this.output.clear();
     this.output.appendLine(`$ multicode ${args.join(" ")}\n`);
@@ -398,6 +407,8 @@ export class MultiCodeController implements vscode.Disposable {
     } else if (event.kind === "workspace") {
       Object.assign(state, { workspace: event.path, sessionId: event.sessionId, hostControl: new HostControl(event.sessionId), ready: true } satisfies Partial<RoomSessionState>);
       this.connectWhenSafe();
+    } else if (event.kind === "loopback") {
+      state.hostConnection?.loopbackAnnounced(event.url);
     } else if (event.kind === "invite" && event.token !== state.roomCode) {
       const label = event.token.slice(0, 11);
       Object.assign(state, { roomCode: event.token, reviewerToken: event.reviewerToken } satisfies Partial<RoomSessionState>);
@@ -413,7 +424,15 @@ export class MultiCodeController implements vscode.Disposable {
       }
       // The host's own client joins as a reviewer, on a channel nobody else in the room can forge.
       state.pending = { relay: event.relayUrl, token: event.reviewerToken ?? event.token, name: this.displayName(), role: "participant" };
+      state.hostConnection?.invite(event.relayUrl, state.pending.token);
       this.connectWhenSafe();
+    } else if (event.kind === "reviewer-invite") {
+      state.reviewerToken = event.reviewerToken;
+      state.hostConnection?.reviewerInvite(event.reviewerToken);
+    } else if (event.kind === "relay") {
+      if (!state.hostConnection?.relayChanged(event.state)) return;
+      this.showConnection();
+      if (event.state !== "connected") this.chat.handle({ type: "room.error", message: event.state === "lost" ? "The relay closed the room, so participants can't reach it." : "Participants can't reach the room; reconnecting to the relay." });
     } else if (event.kind === "resume-failed") {
       state.resumeFailure = event.reason;
     } else if (event.kind === "agent-version") {
@@ -451,11 +470,30 @@ export class MultiCodeController implements vscode.Disposable {
     if (!connection) return;
     state.pending = undefined;
     state.active = connection;
-    this.collaboration.connect(connection.relay, connection.token, connection.name, { role: connection.role, mirrorWorkspace: state.mode !== "host" });
+    if (state.hostConnection) state.hostConnection.connect();
+    else this.collaboration.connect(connection.relay, connection.token, connection.name, { role: connection.role, mirrorWorkspace: state.mode !== "host" });
+    // Saves `connection.relay`, never the host's loopback address.
     void this.persistHandoff();
     if (state.mode !== "host") return;
     if (this.aliveTimer) clearInterval(this.aliveTimer);
     this.aliveTimer = setInterval(() => { if (this.process.running && this.state.workspace) void this.handoffs.touch(this.state.workspace); }, 30_000);
+  }
+
+  private newHostConnection(): HostConnectionChoice {
+    const choice: HostConnectionChoice = new HostConnectionChoice({
+      connect: (target) => {
+        if (this.state.hostConnection === choice) this.collaboration.connect(target.url, target.token, this.state.active?.name ?? this.displayName(), { mirrorWorkspace: false });
+      },
+      log: (message) => this.output.appendLine(`\n${message}`),
+    });
+    return choice;
+  }
+
+  /** The status bar for a ready room: the bridge's status, or on loopback whether participants can reach the room. */
+  private showConnection(): void {
+    if (!this.state.ready) return;
+    const label = this.state.hostConnection?.label(this.bridgeStatus) ?? this.bridgeStatus;
+    this.status.text = label === "connected" ? `$(people) MultiCode: ${this.state.roomCode?.slice(0, 11) ?? "connected"}` : `$(${label === "relay lost" ? "warning" : "sync~spin"}) MultiCode: ${label}`;
   }
 
   private async workspaceSynchronized(workspace: SynchronizedWorkspace): Promise<void> {
@@ -533,6 +571,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** Forget the current room and return the status bar to idle. Call forgetHandoff first: it needs the room's workspace. */
   private clearRoom(): void {
+    this.state.hostConnection?.dispose();
     this.collaboration.disconnect();
     if (this.aliveTimer) clearInterval(this.aliveTimer);
     this.aliveTimer = undefined;

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { RoomHost, type RoomHostOptions } from "./room-host.js";
-import { DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
+import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
 const secret = randomBytes(32).toString("base64url");
 
@@ -620,6 +620,68 @@ describe("RoomHost over a direct connection", () => {
   });
 });
 
+describe("RoomHost over the relay and a loopback listener", () => {
+  const cleanups: Array<() => unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  /** The way HostedRoom serves a VS Code host: the relay plus a gated loopback listener for the host's own UI. */
+  async function setUp(restore?: RoomHostOptions["restore"]) {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    const relayUrl = `ws://127.0.0.1:${port}`;
+    const relayTransport = new RelayTransport(relayUrl);
+    const { code } = await relayTransport.open();
+    const pathSecret = randomBytes(32).toString("base64url");
+    const loopback = new DirectTransport(code, { pathSecret, loopbackOnly: true });
+    const composite = new CompositeTransport([{ origin: "relay", transport: relayTransport }, { origin: "loopback", transport: loopback }]);
+    const key = sessionKey(secret, code);
+    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport: composite, ...callbacks().options, ...(restore ? { restore } : {}) });
+    const { port: loopbackPort } = await loopback.listen();
+    cleanups.push(() => relay.close(), () => relayTransport.close(), () => loopback.close());
+    const join = async (via: "relay" | "loopback", name: string, extra: HelloExtra = {}) => {
+      const base = via === "relay" ? relayUrl : `ws://127.0.0.1:${loopbackPort}/host-ui/${pathSecret}`;
+      const client = await Client.join(roomJoinUrl(base, code), key, name, undefined, undefined, extra);
+      cleanups.push(() => client.socket.terminate());
+      return client;
+    };
+    return { room, composite, join };
+  }
+
+  it("resyncs only the connections the filter picks: the relay's, not the loopback's", async () => {
+    const { room, composite, join } = await setUp();
+    const ui = await join("loopback", "Ada");
+    const grace = await join("relay", "Grace");
+    await Promise.all([ui.welcome, grace.welcome]);
+    room.resync((conn) => composite.origin(conn) !== "loopback");
+    expect(await grace.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(ui.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("never lets an admitted participant hold 'host', on any origin, whatever capabilities it is given or restored with", async () => {
+    const { room, join } = await setUp();
+    const identity = newRejoinIdentity();
+    const ui = await join("loopback", "Ada", { rejoin: identity });
+    const grace = await join("relay", "Grace");
+    const noHost = () => expect(room.participants().filter((participant) => participant.capabilities.includes("host"))).toEqual([]);
+    for (const client of [ui, grace]) {
+      const { selfId, participants } = await client.welcome;
+      expect(participants.filter((participant) => participant.capabilities.includes("host")).map((participant) => participant.id)).not.toContain(selfId);
+      room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer", "host"]);
+      expect((await client.next("participant.capabilities", (message) => message.participantId === selfId)).capabilities).not.toContain("host");
+    }
+    noHost();
+
+    // Saved state edited to remember 'host' still admits without it.
+    const snapshot = room.snapshot();
+    for (const [, remembered] of snapshot.returning) remembered.capabilities.push("host");
+    const restored = await setUp(snapshot);
+    const again = await restored.join("loopback", "Ada", { rejoin: identity });
+    expect((await again.welcome).participants.find((participant) => participant.name === "Ada" && !participant.host)?.capabilities).toEqual(["viewer", "prompter", "reviewer"]);
+    expect(restored.room.participants().filter((participant) => participant.capabilities.includes("host"))).toEqual([]);
+  });
+});
+
 /** A RoomClient (the real client library) and everything it reported. */
 function watchedClient(baseUrl: string, code: string, reviewerSecret?: string) {
   const seen = { statuses: [] as RoomClientStatus[], notices: [] as RoomClientNotice[], fatals: [] as string[], welcomes: 0 };
@@ -768,7 +830,7 @@ describe("DirectTransport close codes", () => {
   afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
   async function listen(maxConnections?: number) {
-    const transport = new DirectTransport(code, maxConnections);
+    const transport = new DirectTransport(code, maxConnections === undefined ? {} : { maxConnections });
     const conns: number[] = [];
     transport.attach({ open: (conn) => { conns.push(conn); }, data: () => undefined, close: () => undefined });
     const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });

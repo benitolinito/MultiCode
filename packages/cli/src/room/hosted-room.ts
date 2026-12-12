@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
-import { canonicalRoomCode, generateRoomCode, isRoomGoneClose, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import { canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, HostCommand, HostStatus } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
@@ -17,7 +18,7 @@ import { restoringPausedRoom } from "./resume.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, type RoomStateStore, type SavedRoom } from "./room-state.js";
-import { DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
+import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
 
 /** Start the agent in `cwd`, remember its session and show its thread; returns the thread. */
 export async function startAgent(adapter: AgentAdapter, cwd: string, options: { model?: string; effort?: string }, reporter: Pick<HostReporter, "info">): Promise<string> {
@@ -61,6 +62,11 @@ export interface HostedRoomDeps {
  * - Saving on change starts once stopping could keep the room: at once for a resumed room (its state is on disk), once a new room is running.
  * - Stopping runs once (see `stopPlan`). Forgetting comes before anything slow, so a cut-short stop never comes back paused.
  * - The room outlives an exited agent: `done` settles only on `end()`, `pause()`, or a lost or superseded relay room.
+ *
+ * Started by VS Code (`MULTICODE_HOST_UI=loopback` with the status fd), the
+ * room is also served on a gated 127.0.0.1 listener for the host's own UI,
+ * which so keeps seeing the agent while the relay is down. Its address is per
+ * process and never saved or logged; it grants nothing (host commands stay on IPC).
  */
 export class HostedRoom implements HostEngine {
   state: "opening" | "running" | "stopping" | "closed" = "opening";
@@ -72,6 +78,8 @@ export class HostedRoom implements HostEngine {
   private stopping: Promise<void> | undefined;
   private readonly roomId: string;
   private readonly direct: DirectTransport | undefined;
+  private loopback: DirectTransport | undefined;
+  private composite: CompositeTransport | undefined;
   private readonly listenHost: string;
   private readonly publicUrl: string | undefined;
   private boundPort: number;
@@ -141,12 +149,17 @@ export class HostedRoom implements HostEngine {
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     this.threadId = saved?.agent.threadId;
     const saver = this.saver = new RoomSaver(store, () => this.snapshot(), reporter.warn);
+    const pathSecret = process.env[hostUiEnv] === "loopback" && process.env[sessionStatusFdEnv] ? randomBytes(32).toString("base64url") : undefined;
+    if (pathSecret) {
+      this.loopback = new DirectTransport(canonicalRoomCode(code) as string, { pathSecret, loopbackOnly: true });
+      this.composite = new CompositeTransport([{ origin: this.relay ? "relay" : "direct", transport: this.transport }, { origin: "loopback", transport: this.loopback }]);
+    }
 
     const room = this.room = await restoringPausedRoom(store, saved, () => new RoomHost({
       roomId,
       hostName: options.name,
       key: sessionKey(secret, code),
-      transport: this.transport,
+      transport: this.composite ?? this.transport,
       promptLimit: parsePromptLimit(options.promptLimit),
       reviewer: { secret: this.reviewerSecret, code },
       hostVersion: productVersion,
@@ -174,6 +187,14 @@ export class HostedRoom implements HostEngine {
       onRoomEvent: reporter.roomEvent,
       onWarning: reporter.warn,
     }));
+    // Announced before `invite`, so the host's UI knows to join here first. Without it the UI joins through the relay, so a failed bind is only a warning.
+    if (this.loopback) {
+      try {
+        reporter.status({ kind: "loopback", url: `ws://127.0.0.1:${(await this.loopback.listen()).port}/host-ui/${pathSecret}` });
+      } catch (error) {
+        reporter.warn(`The local listener for this window's room view could not start (${error instanceof Error ? error.message : String(error)}); it joins through the relay instead.`);
+      }
+    }
     this.checkpoints = new CheckpointPublisher({ authority, room, safety, snapshotter, workspacePath, roomId, baseCommit, key: roomContentKeys(secret, code).checkpoint, ...(saved ? { start: saved.checkpoint } : {}) });
     if (saved) saver.enable();
 
@@ -204,7 +225,9 @@ export class HostedRoom implements HostEngine {
     };
 
     this.pump().catch((error: unknown) => this.fail(error));
-    this.relay?.onResumed(() => room.resync());
+    // A loopback client never lost anything, so only the relay's are asked to catch up.
+    this.relay?.onResumed(() => room.resync((conn) => this.composite?.origin(conn) !== "loopback"));
+    this.relay?.onConnectionChange((state) => reporter.status({ kind: "relay", state }));
     this.relay?.onLost((error) => {
       if (error instanceof RoomSuperseded) {
         reporter.warn(`Another MultiCode host took over room ${code}; this one is stopping. Its changes stay in the checkout.`);
@@ -273,7 +296,13 @@ export class HostedRoom implements HostEngine {
   }
 
   reviewerInvite(rotate: boolean): { token: string; command: string } {
-    if (rotate) { this.reviewerSecret = newReviewerSecret(); this.room.setReviewerInvite({ secret: this.reviewerSecret, code: this.code }); void this.saver?.saveNow(); }
+    if (rotate) {
+      this.reviewerSecret = newReviewerSecret();
+      this.room.setReviewerInvite({ secret: this.reviewerSecret, code: this.code });
+      void this.saver?.saveNow();
+      // The host's own client was a reviewer by the old invite: it reconnects with the new one.
+      this.deps.reporter.status({ kind: "reviewer-invite", reviewerToken: this.reviewerToken });
+    }
     return { token: this.reviewerToken, command: this.joinCommand(this.reviewerToken) };
   }
 
@@ -297,6 +326,7 @@ export class HostedRoom implements HostEngine {
       else if (forget) await this.forget();
       await this.release(keep);
       if (!superseded) await (keep ? this.transport.pause() : this.transport.close());
+      await (keep ? this.loopback?.pause() : this.loopback?.close());
       // Releasing the checkout must not be blocked by the git config tripwire.
       this.safety?.close();
       // A host that took over this checkout holds a lease with its own nonce, which releasing refuses to touch.

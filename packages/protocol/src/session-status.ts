@@ -8,6 +8,13 @@ import { z } from "zod";
  */
 export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
 
+/**
+ * Set to `loopback` by a parent that shows the host's own room view (the VS
+ * Code extension): the host then also listens on 127.0.0.1 for that view and
+ * announces the address with a `loopback` event. Only read with the status fd set.
+ */
+export const hostUiEnv = "MULTICODE_HOST_UI";
+
 export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
   z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
@@ -27,6 +34,16 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
    * room still runs. `message` is the text to show, including how to update.
    */
   z.object({ kind: z.literal("agent-version"), provider: z.enum(["codex", "claude"]), version: z.string(), status: z.literal("older"), message: z.string() }),
+  /**
+   * Host started with `MULTICODE_HOST_UI=loopback`: the room is also served at
+   * `url` (`ws://127.0.0.1:<port>/host-ui/<secret>`, per process, never saved),
+   * for the host's own client. Sent before `invite`.
+   */
+  z.object({ kind: z.literal("loopback"), url: z.string().min(1) }),
+  /** Host: the relay connection changed; `lost` means the room is gone for remote participants. */
+  z.object({ kind: z.literal("relay"), state: z.enum(["connected", "reconnecting", "lost"]) }),
+  /** Host: the reviewer invite was rotated, so the host's own client reconnects with the new one. */
+  z.object({ kind: z.literal("reviewer-invite"), reviewerToken: z.string().min(1) }),
 ]);
 
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;

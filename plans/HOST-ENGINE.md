@@ -265,13 +265,13 @@ Update this table as each item lands.
 | remove-yjs-vestiges | landed (W01) |
 | host-command-schema | in progress (W06) |
 | unified-host-engine (this document) | written (W06) |
-| session-core-ipc-client | planned (W09) |
-| execute-host-command | planned (W17) |
-| vscode-host-control | planned (W18) |
-| hosted-room phase A | planned (W18) |
-| extension-split | planned (W19) |
-| hosted-room phase B | planned (W19) |
-| loopback-transport | planned (W22) |
+| session-core-ipc-client | landed (W09) |
+| execute-host-command | landed (W17) |
+| vscode-host-control | landed (W18) |
+| hosted-room phase A | landed (W18) |
+| extension-split | landed (W19) |
+| hosted-room phase B | landed (W19) |
+| loopback-transport | landed (W22) |
 | command-permission-table | planned (W27) |
 | host-commands-over-room | dropped (section 6) |
 | tui-host-loopback | dropped (section 6) |

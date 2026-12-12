@@ -15,6 +15,7 @@ status("not json");
 status(JSON.stringify({ kind: "joined", roomCode: "K7MNP-4XQ2R" }));
 status(JSON.stringify({ kind: "from-a-newer-cli" }));
 status(JSON.stringify({ kind: "resume-failed", reason: process.env.ROOM_TEST_ENV ?? "unset" }));
+status(JSON.stringify({ kind: "resume-failed", reason: "host-ui:" + (process.env.MULTICODE_HOST_UI ?? "unset") }));
 if (behaviour === "exit") process.exit(Number(code));
 if (behaviour === "refuse") { process.stderr.write("error: unknown option '" + code + "'\\n"); process.exit(1); }
 process.on("SIGINT", () => process.stdout.write("got SIGINT\\n"));
@@ -30,7 +31,7 @@ afterEach(() => {
   for (const room of running.splice(0)) room.pause("SIGKILL");
 });
 
-function launch(args: string[], env?: NodeJS.ProcessEnv) {
+function launch(args: string[], env?: NodeJS.ProcessEnv, mode: "host" | "join" = "host") {
   const statuses: SessionStatusEvent[] = [];
   const exits: RoomProcessExit[] = [];
   let output = "";
@@ -40,7 +41,7 @@ function launch(args: string[], env?: NodeJS.ProcessEnv) {
     { onStatus: (event) => statuses.push(event), onExit: (exit) => exits.push(exit), onError: (error) => { throw error; } },
   );
   running.push(room);
-  room.start("host", args, directory, env ? { env } : {});
+  room.start(mode, args, directory, env ? { env } : {});
   // Polls with setImmediate, which the stop() test leaves real while it fakes setTimeout.
   const until = async (done: () => boolean) => {
     const deadline = Date.now() + 10_000;
@@ -56,10 +57,16 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
   it("parses status events from fd 3, ignores malformed lines, and passes the caller's env through", async () => {
     const child = launch(["exit", "3"], { ROOM_TEST_ENV: "passed" });
     await child.until(() => child.exits.length > 0);
-    expect(child.statuses).toEqual([{ kind: "joined", roomCode: "K7MNP-4XQ2R" }, { kind: "resume-failed", reason: "passed" }]);
+    expect(child.statuses).toEqual([{ kind: "joined", roomCode: "K7MNP-4XQ2R" }, { kind: "resume-failed", reason: "passed" }, { kind: "resume-failed", reason: "host-ui:loopback" }]);
     expect(child.exits).toEqual([{ code: 3, signal: null, stopping: false }]);
     expect(child.room.running).toBe(false);
     expect(child.output()).toContain("MultiCode host session ended (code 3).");
+  });
+
+  it("asks only a host for the loopback room view", async () => {
+    const child = launch(["exit", "0"], undefined, "join");
+    await child.until(() => child.exits.length > 0);
+    expect(child.statuses).toContainEqual({ kind: "resume-failed", reason: "host-ui:unset" });
   });
 
   it("tells the host to update a CLI that refuses a flag a setting added", async () => {

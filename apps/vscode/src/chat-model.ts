@@ -1,7 +1,7 @@
-import { approvalOutcome, approvalText, canCompactAgent, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
-import type { AgentConfig, QueuedPrompt, RoomAlert, RoomParticipant, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
-import { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, planView, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
-import type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
+import { approvalOutcome, approvalText, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
+import { activeTurnIds, alertContext, can, canCompact, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
 export type { AgentStatusView, ChatSnapshot, ConnectionState, ParticipantView, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -223,64 +223,26 @@ export class ChatModel {
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
   alertFor(message: RoomServerMessage, now = Date.now()): RoomAlert | undefined {
-    const self = this.self();
-    return roomAlert(message, {
-      selfId: this.room.selfId,
-      selfName: self?.name,
-      canReview: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
-      activePrompt: this.room.activePrompt,
-      activeStartedAt: this.room.activePromptStartedAt,
-    }, now);
+    return roomAlert(message, alertContext(this.room), now);
   }
 
-  private self(): RoomParticipant | undefined {
-    return this.room.participants.find((participant) => participant.id === this.room.selfId);
-  }
-
-  private usageBadge(selfName: string | undefined, totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
-    const { promptLimit, participants, usage } = this.room;
-    const self = selfName ? participants.find((participant) => participant.name.toLocaleLowerCase() === selfName) : undefined;
-    if (promptLimit && this.mode !== "host" && !self?.capabilities.includes("reviewer")) {
-      const used = usage.find((entry) => entry.name.toLocaleLowerCase() === selfName)?.prompts ?? 0;
-      const left = Math.max(0, promptLimit - used);
-      return { text: `${used}/${promptLimit}`, title: `You've used ${used} of your ${promptCount(promptLimit)} in this room; ${left} left.`, ...(left <= Math.max(1, Math.floor(promptLimit / 5)) ? { warn: true } : {}) };
-    }
+  /** The composer's chip: your prompts against the limit when one applies to you, or else what the room has cost. */
+  private usageBadge(totals: ReturnType<typeof usageTotals>): ChatSnapshot["usageBadge"] {
+    const { limited, used, limit, left, warn } = promptAllowance(this.room);
+    if (limited && limit) return { text: `${used}/${limit}`, title: `You've used ${used} of your ${promptCount(limit)} in this room; ${left} left.`, ...(warn ? { warn } : {}) };
     if (!totals.prompts) return undefined;
     return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
   }
 
   snapshot(): ChatSnapshot {
-    const byName = new Map<string, ParticipantView>();
-    const { room } = this, self = this.self();
-    const selfName = self?.name.toLocaleLowerCase();
-    const usageByName = new Map(room.usage.map((entry) => [entry.name.toLocaleLowerCase(), entry]));
-    for (const participant of room.participants) {
-      const key = participant.name.toLocaleLowerCase();
-      const current = byName.get(key);
-      const usage = usageByName.get(key);
-      const host = Boolean(current?.host || participant.host);
-      byName.set(key, {
-        name: participant.name,
-        host,
-        synced: Boolean(current?.synced || participant.synced),
-        ids: [...(current?.ids ?? []), participant.id],
-        canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
-        canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
-        ...(key === selfName ? { self: true } : {}),
-        ...(usage ? { usage: describeUsage(usage, host ? null : room.promptLimit) } : {}),
-      });
-    }
-    const totals = usageTotals(room.usage);
-    const usageBadge = this.usageBadge(selfName, totals);
-    const plan = planView(room), undoable = undoableTurnId(room);
-    const canManageQueue = this.mode === "host" || Boolean(self?.capabilities.includes("prompter"));
-    const context = room.context ? { ...room.context, percentUsed: Math.min(100, Math.round((room.context.usedTokens / room.context.windowTokens) * 100)) } : undefined;
+    const { room } = this, totals = usageTotals(room.usage), usageBadge = this.usageBadge(totals);
+    const plan = planView(room), undoable = undoableTurnId(room), context = contextView(room);
     return {
       connection: this.connection,
       ...(this.mode ? { mode: this.mode } : {}),
       ...(room.roomId ? { roomId: room.roomId } : {}),
       ...(this.roomLabel ? { roomLabel: this.roomLabel } : {}),
-      participants: [...byName.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name)),
+      participants: participantGroups(room).map(({ usage, ...group }) => ({ ...group, ...(usage ? { usage: describeUsage(usage, group.host ? null : room.promptLimit) } : {}) })),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
       ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
       ...(usageBadge ? { usageBadge } : {}),
@@ -294,9 +256,9 @@ export class ChatModel {
         ...(item.input ? { input: { ...item.input, questions: item.input.questions.map((question) => ({ ...question, options: question.options.map((option) => ({ ...option })) })), ...(item.input.answers ? { answers: { ...item.input.answers } } : {}) } } : {}),
         ...(item.changes ? { changes: { ...item.changes, files: item.changes.files.map((file) => ({ ...file })) } } : {}),
       })),
-      canApprove: this.mode === "host" || Boolean(self?.capabilities.includes("reviewer")),
-      canManageQueue,
-      canCompact: canCompactAgent(room.agentConfig) && canManageQueue,
+      canApprove: can(room, "reviewer"),
+      canManageQueue: can(room, "prompter"),
+      canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...room.undoneTurnIds],

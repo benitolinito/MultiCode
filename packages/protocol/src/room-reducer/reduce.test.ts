@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
-import { activeTurnIds, createRoomView, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
+import { activeTurnIds, alertContext, createRoomView, participantGroups, promptAllowance, self, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "2026-01-01T00:00:00.000Z", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 
@@ -532,5 +534,49 @@ describe("reduceRoom family 5: streamed text and running tools", () => {
 
   it("says when the agent started or reported an error", () => {
     expect(kinds(run([[agentEvent({ type: "agent.started", threadId: "t" })], [agentEvent({ type: "agent.error", message: "boom" })]]).facts)).toEqual(["agentStarted", "agentError"]);
+  });
+});
+
+/**
+ * The golden conversation (fixtures/conversation.json): a welcome with replayed
+ * history, a queued prompt, an approval, an interrupt, an undo and an agent
+ * exit. Its facts are snapshotted (minus each `received` fact's view), so any
+ * change in what the reducer says about a real conversation shows up in review.
+ */
+describe("golden conversation", () => {
+  const conversation = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/conversation.json"), "utf8")) as Array<{ now: number; message: RoomServerMessage }>;
+  const compact = (fact: RoomFact) => fact.kind === "received" ? { kind: fact.kind, at: fact.at, replayed: fact.replayed, type: fact.message.type } : fact;
+
+  it("yields the same facts and view as before", () => {
+    let view = createRoomView();
+    const facts: unknown[] = [];
+    for (const { now, message } of conversation) {
+      const result = reduceRoom(view, message, now);
+      facts.push(...result.facts.map(compact));
+      view = result.view;
+    }
+    expect(facts).toMatchSnapshot();
+    expect(view).toMatchSnapshot();
+    expect({ self: self(view)?.id, groups: participantGroups(view), allowance: promptAllowance(view), alert: alertContext(view) }).toMatchSnapshot();
+  });
+
+  // The 0.4.18 captures (compat-fixtures/wire): what each participant of real older hosts received, folded the same way.
+  const wire = path.resolve(import.meta.dirname, "../../../../compat-fixtures/wire");
+  const captures = (JSON.parse(readFileSync(path.join(wire, "manifest.json"), "utf8")) as { captures: Array<{ label: string; sameAs?: string }> }).captures.filter((entry) => !entry.sameAs);
+  it.each(captures.flatMap(({ label }) => ["Bob", "Grace", "Carol"].map((who) => [label, who] as const)))("folds capture %s as %s", (label, who) => {
+    const frames = readFileSync(path.join(wire, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as { dir: string; who?: string; deliver?: boolean; plaintext: RoomServerMessage });
+    let view = createRoomView();
+    const kinds = new Set<string>();
+    for (const frame of frames) {
+      if (frame.dir !== "h2c" || !frame.deliver || frame.who !== who || frame.plaintext.type.startsWith("session.")) continue;
+      const result = reduceRoom(view, frame.plaintext, 0);
+      expect(result.facts[0]).toMatchObject({ kind: "received", message: frame.plaintext });
+      for (const fact of result.facts) kinds.add(fact.kind);
+      view = result.view;
+    }
+    expect([...kinds]).toEqual(expect.arrayContaining(["joined", "promptStarted", "approvalRequested", "approvalResolved", "turnEnded"]));
+    expect(view).toMatchObject({ localRole: "participant", approvals: [], questions: [], activePrompt: null, queue: [] });
+    expect(self(view)?.name).toBe(who);
+    expect(participantGroups(view).filter((group) => group.self)).toHaveLength(1);
   });
 });

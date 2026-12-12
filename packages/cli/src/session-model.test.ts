@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
-import { filesFromPatch, livePlan, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
-import { applyLogLine, applyUiEvent, availableCommands, can, initialSession, latestThinking, liveThinking, ownUsage, policyNotice, undoRequest, type SessionState } from "./session-model.js";
+import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
+import { applyLogLine, applyUiEvent, availableCommands, initialSession, latestThinking, liveThinking, policyNotice, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -267,10 +267,10 @@ describe("session model", () => {
     expect(state.room.localRole).toBe("participant");
     expect(state.room.roomCode).toBe("ABCDE-FGHJK");
     expect(state.room.queue).toHaveLength(1);
-    expect(can(state, "prompter")).toBe(false);
+    expect(can(state.room, "prompter")).toBe(false);
     state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
-    expect(can(state, "prompter")).toBe(true);
-    expect(can(state, "reviewer")).toBe(false);
+    expect(can(state.room, "prompter")).toBe(true);
+    expect(can(state.room, "reviewer")).toBe(false);
     expect(state.transcript.at(-1)).toMatchObject({ kind: "event", text: "You are now a prompter" });
     state = room(state, { type: "prompt.removed", promptId: "Later" });
     expect(state.room.queue).toEqual([]);
@@ -301,7 +301,7 @@ describe("session model", () => {
   it("follows room usage and announces prompt limit changes", () => {
     let state = hosting();
     state = room(state, { type: "room.usage", usage: [{ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 }], promptLimit: null });
-    expect(ownUsage(state)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
+    expect(selfUsage(state.room)).toEqual({ name: "Ada", prompts: 2, tokens: 4_000, costUsd: 0.12 });
     const before = state.transcript.length;
     state = room(state, { type: "room.usage", usage: state.room.usage, promptLimit: 5 });
     expect(state.room.promptLimit).toBe(5);

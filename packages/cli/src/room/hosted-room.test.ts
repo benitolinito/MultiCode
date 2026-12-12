@@ -1,19 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createConnection, createServer, type Socket } from "node:net";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { newRejoinIdentity, parseInvite, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { hostUiEnv, newRejoinIdentity, parseInvite, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
-import { RoomClient } from "@multicode/room-client";
+import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { HostControlClient } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
 import { launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
-import { RelayTransport } from "./transports.js";
+import { DirectTransport, RelayTransport } from "./transports.js";
 
 const run = promisify(execFile);
 // Short on purpose: the control socket lives under HOME, and a Unix socket path must fit in about 104 bytes.
@@ -76,7 +77,9 @@ describe("HostedRoom", () => {
   const readies: Parameters<HostReporter["ready"]>[0][] = [];
   const statuses: SessionStatusEvent[] = [];
   const takeovers: RelayTransport[] = [];
-  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); } };
+  /** Status kinds and `ready`, in the order they were reported. */
+  const order: string[] = [];
+  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); order.push(event.kind); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
 
   beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
   afterAll(async () => {
@@ -96,6 +99,9 @@ describe("HostedRoom", () => {
     for (const takeover of takeovers.splice(0)) await takeover.close();
     readies.length = 0;
     statuses.length = 0;
+    order.length = 0;
+    delete process.env[hostUiEnv];
+    delete process.env[sessionStatusFdEnv];
     process.chdir(cwd);
   });
 
@@ -248,6 +254,119 @@ describe("HostedRoom", () => {
     const { leasePath, before, after } = await supersede(() => undefined);
     expect(after).toEqual(before);
     await expect(readFile(leasePath)).rejects.toThrow();
+  });
+
+  /** As VS Code starts the host. The status fd is 1 here, which is never written to (fds up to 2 are ignored), as the test reporter takes the events. */
+  function asVsCodeHost(): void {
+    process.env[hostUiEnv] = "loopback";
+    process.env[sessionStatusFdEnv] = "1";
+  }
+
+  /** A TCP proxy to the relay whose connections can be cut, and refused until restored. */
+  async function cuttableProxy(target: string) {
+    const { port: targetPort } = new URL(target);
+    const sockets = new Set<Socket>();
+    let cut = false;
+    const server = createServer((socket) => {
+      if (cut) { socket.destroy(); return; }
+      const upstream = createConnection({ host: "127.0.0.1", port: Number(targetPort) });
+      for (const end of [socket, upstream]) { sockets.add(end); end.on("error", () => undefined); end.once("close", () => sockets.delete(end)); }
+      socket.pipe(upstream).pipe(socket);
+      socket.once("close", () => upstream.destroy());
+      upstream.once("close", () => socket.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as { port: number };
+    return {
+      url: `ws://127.0.0.1:${address.port}`,
+      cut: () => { cut = true; for (const socket of sockets) socket.destroy(); },
+      restore: () => { cut = false; },
+      close: () => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
+    };
+  }
+
+  it("(loopback f) announces the loopback listener before the invite, and has none without the env var", async () => {
+    await freshRepo();
+    const plain = await open(scriptedAgent());
+    await plain.start();
+    expect(order).not.toContain("loopback");
+    expect((plain as unknown as { loopback?: unknown }).loopback).toBeUndefined();
+    await plain.stop();
+    order.length = 0;
+
+    asVsCodeHost();
+    const room = await open(scriptedAgent());
+    await room.start();
+    expect(order.filter((kind) => kind === "loopback" || kind === "ready")).toEqual(["loopback", "ready"]);
+    const loopback = statuses.find((event) => event.kind === "loopback");
+    expect(loopback?.kind === "loopback" && loopback.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/host-ui\/[A-Za-z0-9_-]{43}$/);
+    // Never saved.
+    const saved = JSON.stringify(await savedRoom());
+    expect(saved).not.toContain((loopback?.kind === "loopback" ? loopback.url : "").split("/host-ui/")[1]);
+  });
+
+  it("(loopback) still hosts, through the relay only, when the loopback listener cannot bind", async () => {
+    await freshRepo();
+    asVsCodeHost();
+    const listen = vi.spyOn(DirectTransport.prototype, "listen").mockRejectedValueOnce(Object.assign(new Error("listen EACCES: permission denied 127.0.0.1"), { code: "EACCES" }));
+    try {
+      const room = await open(scriptedAgent());
+      await room.start();
+      expect(order).not.toContain("loopback");
+      expect(order).toContain("ready");
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it("(loopback e) keeps the loopback client fed while the relay is cut, then resyncs only the relay client", { timeout: 30_000 }, async () => {
+    await freshRepo();
+    asVsCodeHost();
+    const proxy = await cuttableProxy(relayUrl);
+    try {
+      const room = await open(scriptedAgent(), undefined, proxy.url);
+      await room.start();
+      const loopbackUrl = (statuses.find((event) => event.kind === "loopback") as Extract<SessionStatusEvent, { kind: "loopback" }>).url;
+      const watch = (base: string, token: string, name: string) => {
+        const seen = { messages: [] as RoomServerMessage[], statuses: [] as RoomClientStatus[] };
+        const client = new RoomClient({ invite: parseInvite(token, base), hello: { name }, reconnectDelayMs: 100, onMessage: (message) => { seen.messages.push(message); }, onStatus: (status) => { seen.statuses.push(status); } });
+        clients.push(client);
+        client.start();
+        return seen;
+      };
+      const welcomes = (seen: { messages: RoomServerMessage[] }) => seen.messages.filter((message) => message.type === "room.welcome").length;
+      const ui = watch(loopbackUrl, readies[0]?.reviewerToken as string, "Ada");
+      // Participants reach the relay itself, not through the host's proxy.
+      const grace = watch(relayUrl, readies[0]?.token as string, "Grace");
+      await vi.waitFor(() => { expect(welcomes(ui)).toBe(1); expect(welcomes(grace)).toBe(1); }, { timeout: 5_000 });
+      expect(room.room.participants().find((participant) => participant.name === "Ada")?.capabilities).toContain("reviewer");
+
+      proxy.cut();
+      await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "reconnecting" }), { timeout: 5_000 });
+      await room.execute({ type: "prompt", text: "during the outage" });
+      await vi.waitFor(() => expect(ui.messages).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })), { timeout: 5_000 });
+      expect(grace.messages).not.toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) }));
+
+      proxy.restore();
+      await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "connected" }), { timeout: 15_000 });
+      await vi.waitFor(() => expect(welcomes(grace)).toBe(2), { timeout: 5_000 });
+      // Caught up from history on its reconnect.
+      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })));
+      expect(welcomes(ui)).toBe(1);
+      expect(ui.statuses).not.toContain("reconnecting");
+    } finally {
+      for (const client of clients.splice(0)) client.close();
+      for (const room of rooms.splice(0)) await room.stop();
+      await proxy.close();
+    }
+  });
+
+  it("(loopback) tells the host UI to reconnect when the reviewer invite rotates", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    const { token } = room.reviewerInvite(true);
+    expect(statuses).toContainEqual({ kind: "reviewer-invite", reviewerToken: token });
   });
 
   it("(f) stops as hostRoom's shutdown() did", () => {

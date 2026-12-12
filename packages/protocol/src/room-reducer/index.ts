@@ -29,6 +29,7 @@
  *   so their bundles exercise its resolution.
  */
 export { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, hostingView, isTurnRunning, isWorking, livePlan, newPolicyWarnings, planView, promptLimitNotice, reduceRoom, roleName, sameParticipantName, undoAuthor, undoableTurnId, unwrapShellCommand, welcomeLimitNotice, workspaceActionSummary, workspaceActionText } from "./reduce.js";
+export { alertContext, can, canCompact, contextView, participantGroups, promptAllowance, self, selfUsage, type ParticipantGroup } from "./selectors.js";
 export type { DecisionExpiry, LocalRole, OpenStream, PendingApproval, PendingQuestion, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 export { canCompactAgent } from "../agent-config.js";
 export { approvalOutcome, approvalText, approvalView, decisionKey, decisionTransition, trackDecisions, type ApprovalKind, type ApprovalView, type DecisionKey } from "../approval-view.js";

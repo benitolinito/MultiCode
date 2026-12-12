@@ -396,11 +396,13 @@ export class RoomHost {
    * up from history to reconnect, so each gets exactly what it missed. Call
    * this before the transport flushes its backlog, so those participants don't
    * receive part of it first. Older clients stay and get the backlog.
+   * `only` limits it to the connections that went through the relay (a
+   * loopback client never lost anything).
    */
-  resync(): void {
+  resync(only: (conn: number) => boolean = () => true): void {
     for (const [conn, connection] of this.connections) {
       // The relay reports the close, which announces the departure as usual.
-      if (connection.stage === "admitted" && connection.history) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up"); // FROZEN: matched by deployed clients
+      if (connection.stage === "admitted" && connection.history && only(conn)) this.options.transport.kick(conn, "The host reconnected; catching you up", "catch-up"); // FROZEN: matched by deployed clients
     }
   }
 
@@ -491,7 +493,8 @@ export class RoomHost {
       return;
     }
     const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;
-    let capabilities: RoomParticipant["capabilities"] = remembered ? [...remembered.capabilities] : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
+    // Host authority is local IPC only: no connection holds 'host', whatever saved state says.
+    let capabilities: RoomParticipant["capabilities"] = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
     // An invite reviewer proves the invite on every connection; without the proof, the role isn't theirs on this one.
     if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
     if (reviewerByInvite) capabilities = [...new Set<RoomParticipant["capabilities"][number]>([...capabilities, "viewer", "reviewer"])];

@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import type { AgentProvider, RoomAlert } from "@multicode/protocol";
-import { isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
+import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { append, availableCommands, can, initialSession, latestThinking, liveThinking, undoRequest, type SlashCommand } from "../session-model.js";
+import { append, availableCommands, initialSession, latestThinking, liveThinking, undoRequest, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
@@ -60,8 +60,8 @@ export function InteractiveCli({
     const current = state.requestId === questionId ? state.progress : freshProgress;
     return { requestId: questionId, progress: typeof next === "function" ? next(current) : next };
   });
-  const canApprove = can(session, "reviewer");
-  const canPrompt = can(session, "prompter");
+  const canApprove = can(session.room, "reviewer");
+  const canPrompt = can(session.room, "prompter");
   const working = isWorking(session.room) || Boolean(session.room.tools.length || session.room.streams.length), thinking = liveThinking(session);
   const ended = session.connection === "ended", plan = livePlan(session.room);
   const currentQuestion = pendingQuestion?.questions[question.index];

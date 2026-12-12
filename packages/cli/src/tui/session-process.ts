@@ -3,7 +3,8 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { roomAlert, type RoomAlert } from "@multicode/protocol";
-import { append, applyLogLine, applyUiEvent, can, initialSession, self, type SessionState } from "../session-model.js";
+import { alertContext } from "@multicode/protocol/room-reducer";
+import { append, applyLogLine, applyUiEvent, initialSession, type SessionState } from "../session-model.js";
 import { encodeUiInput, uiEventsFdEnv, type UiEvent } from "../ui-events.js";
 import { sanitizeTerminalOutput } from "./text.js";
 
@@ -100,13 +101,7 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
       let event: UiEvent;
       try { event = JSON.parse(line) as UiEvent; } catch { return state; }
       if (event.kind === "room") {
-        const alert = roomAlert(event.message, {
-          selfId: state.room.selfId,
-          selfName: self(state)?.name,
-          canReview: can(state, "reviewer"),
-          activePrompt: state.room.activePrompt,
-          activeStartedAt: state.room.activePromptStartedAt,
-        });
+        const alert = roomAlert(event.message, alertContext(state.room));
         if (alert) queueMicrotask(() => onAlert(alert));
       }
       return applyUiEvent(state, event);

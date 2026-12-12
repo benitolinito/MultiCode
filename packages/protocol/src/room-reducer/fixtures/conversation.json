@@ -1,0 +1,29 @@
+[
+  { "now": 1000, "message": { "type": "room.welcome", "roomId": "ABCDEFGHJK", "selfId": "p_2", "epoch": "e1", "history": true, "activePrompt": null, "queue": [], "latestDiff": null, "latestCheckpoint": null, "collabHistory": [], "promptLimit": 3, "usage": [{ "name": "Ada", "prompts": 1, "tokens": 4000 }, { "name": "grace", "prompts": 1, "tokens": 1000 }], "participants": [
+    { "id": "host", "name": "Ada", "joinedAt": "2026-01-01T00:00:00.000Z", "host": true, "synced": true, "capabilities": ["viewer", "prompter", "reviewer", "host"] },
+    { "id": "p_1", "name": "Grace", "joinedAt": "2026-01-01T00:00:01.000Z", "host": false, "synced": true, "capabilities": ["viewer", "prompter"] },
+    { "id": "p_2", "name": "Grace", "joinedAt": "2026-01-01T00:00:02.000Z", "host": false, "synced": true, "capabilities": ["viewer", "prompter"] },
+    { "id": "p_3", "name": "Ben", "joinedAt": "2026-01-01T00:00:03.000Z", "host": false, "synced": true, "capabilities": ["viewer", "prompter", "reviewer"] }
+  ] } },
+  { "now": 1100, "message": { "type": "room.history", "epoch": "e1", "done": true, "entries": [
+    { "seq": 1, "at": 500, "message": { "type": "prompt.started", "prompt": { "promptId": "q1", "participantId": "host", "participantName": "Ada", "text": "Add tests", "submittedAt": "2026-01-01T00:00:00.000Z" } } },
+    { "seq": 2, "at": 510, "message": { "type": "agent.event", "event": { "type": "turn.started", "threadId": "t", "turnId": "turn_1" } } },
+    { "seq": 3, "at": 520, "message": { "type": "agent.event", "event": { "type": "agent.message.completed", "threadId": "t", "turnId": "turn_1", "itemId": "m1", "text": "Added tests." } } },
+    { "seq": 4, "at": 600, "message": { "type": "agent.event", "event": { "type": "turn.completed", "threadId": "t", "turnId": "turn_1", "status": "completed" } } },
+    { "seq": 5, "at": 610, "message": { "type": "agent.event", "event": { "type": "workspace.undoable", "turnId": "turn_1", "author": "Ada" } } }
+  ] } },
+  { "now": 2000, "message": { "type": "prompt.queued", "position": 1, "prompt": { "promptId": "q2", "participantId": "p_2", "participantName": "Grace", "text": "Fix the bug @Ben", "submittedAt": "2026-01-01T00:00:02.000Z" } } },
+  { "now": 2100, "message": { "type": "prompt.started", "prompt": { "promptId": "q2", "participantId": "p_2", "participantName": "Grace", "text": "Fix the bug @Ben", "submittedAt": "2026-01-01T00:00:02.000Z" } } },
+  { "now": 2110, "message": { "type": "agent.event", "event": { "type": "turn.started", "threadId": "t", "turnId": "turn_2" } } },
+  { "now": 2200, "message": { "type": "agent.event", "event": { "type": "command.started", "threadId": "t", "turnId": "turn_2", "itemId": "c1", "command": "/bin/zsh -lc 'npm test'" } } },
+  { "now": 2300, "message": { "type": "agent.event", "event": { "type": "approval.requested", "requestId": 7, "approvalKind": "claude.tool.Bash", "details": { "toolName": "Bash", "input": { "command": "rm -rf dist" } } } } },
+  { "now": 2400, "message": { "type": "agent.event", "event": { "type": "approval.resolved", "requestId": 7, "decision": "accept", "actorName": "Ben" } } },
+  { "now": 2500, "message": { "type": "agent.event", "event": { "type": "command.exited", "threadId": "t", "turnId": "turn_2", "itemId": "c1", "exitCode": 0, "output": "ok" } } },
+  { "now": 2600, "message": { "type": "agent.interrupt.requested", "participantId": "p_2", "name": "Grace" } },
+  { "now": 2700, "message": { "type": "agent.event", "event": { "type": "turn.completed", "threadId": "t", "turnId": "turn_2", "status": "interrupted" } } },
+  { "now": 2800, "message": { "type": "agent.event", "event": { "type": "workspace.undoable", "turnId": "turn_2", "author": "Grace" } } },
+  { "now": 2900, "message": { "type": "agent.event", "event": { "type": "workspace.action.applied", "action": "undo-turn", "actorName": "Ben", "turnId": "turn_2", "paths": ["src/a.ts"], "skipped": [] } } },
+  { "now": 3000, "message": { "type": "room.usage", "promptLimit": 3, "usage": [{ "name": "Ada", "prompts": 1, "tokens": 4000 }, { "name": "Grace", "prompts": 2, "tokens": 3000, "costUsd": 0.02 }] } },
+  { "now": 3100, "message": { "type": "agent.event", "event": { "type": "agent.started", "threadId": "t" } } },
+  { "now": 3200, "message": { "type": "agent.event", "event": { "type": "agent.exited", "exitCode": 1, "signal": null } } }
+]

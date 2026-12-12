@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { parseSessionStatusEvent } from "./session-status.js";
 
@@ -15,5 +16,41 @@ describe("parseSessionStatusEvent", () => {
   it("still drops unknown kinds and non-JSON lines", () => {
     expect(parseSessionStatusEvent(JSON.stringify({ kind: "future", detail: 1 }))).toBeUndefined();
     expect(parseSessionStatusEvent("not json")).toBeUndefined();
+  });
+});
+
+/** The schema as released before the loopback, relay and reviewer-invite kinds: what an older extension parses with. */
+const previousSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
+  z.object({ kind: z.literal("invite"), token: z.string().min(1), relayUrl: z.string().min(1), reviewerToken: z.string().min(1).optional(), resumed: z.boolean().optional() }),
+  z.object({ kind: z.literal("resume-failed"), reason: z.string() }),
+  z.object({ kind: z.literal("joined"), roomCode: z.string().min(1) }),
+  z.object({ kind: z.literal("agent-version"), provider: z.enum(["codex", "claude"]), version: z.string(), status: z.literal("older"), message: z.string() }),
+]);
+function parseWithPreviousSchema(line: string): unknown {
+  try {
+    const parsed = previousSchema.safeParse(JSON.parse(line));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+describe("host UI status kinds", () => {
+  const added = [
+    { kind: "loopback", url: "ws://127.0.0.1:49152/host-ui/c2VjcmV0" },
+    { kind: "relay", state: "reconnecting" },
+    { kind: "reviewer-invite", reviewerToken: "K7MNP-4XQ2R.r.secret" },
+  ];
+
+  it("parses the new kinds", () => {
+    for (const event of added) expect(parseSessionStatusEvent(JSON.stringify(event))).toEqual(event);
+    expect(parseSessionStatusEvent(JSON.stringify({ kind: "relay", state: "gone" }))).toBeUndefined();
+  });
+
+  it("is ignored by the previous schema an older extension parses with, without throwing", () => {
+    for (const event of added) expect(parseWithPreviousSchema(JSON.stringify(event))).toBeUndefined();
+    const invite = { kind: "invite", token: "K7MNP-4XQ2R.s", relayUrl: "wss://relay" };
+    expect(parseWithPreviousSchema(JSON.stringify(invite))).toEqual(invite);
   });
 });

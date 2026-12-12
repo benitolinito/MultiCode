@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import {
   closeCode,
@@ -56,6 +57,8 @@ function refuse(socket: WebSocket, message: string, code: number): void {
   socket.close(code, closeReason(message));
 }
 
+export type RelayConnectionState = "connected" | "reconnecting" | "lost";
+
 interface Backlog {
   messages: Array<[WebSocket.RawData, boolean]>;
   release(): void;
@@ -78,6 +81,7 @@ export class RelayTransport implements RoomTransport {
   superseded = false;
   private readonly lostHandlers: Array<(error: Error) => void> = [];
   private readonly resumedHandlers: Array<() => void> = [];
+  private readonly connectionHandlers: Array<(state: RelayConnectionState) => void> = [];
 
   /**
    * `resumeWindowMs`: how long to keep trying to resume after the connection
@@ -128,6 +132,11 @@ export class RelayTransport implements RoomTransport {
 
   /** Called after a resume, before frames held during the outage are sent; see `RoomHost.resync`. */
   onResumed(handler: () => void): void { this.resumedHandlers.push(handler); }
+
+  /** Called when the relay connection drops ('reconnecting'), is resumed ('connected') or cannot be resumed ('lost'). */
+  onConnectionChange(handler: (state: RelayConnectionState) => void): void { this.connectionHandlers.push(handler); }
+
+  private connectionChanged(state: RelayConnectionState): void { for (const handler of this.connectionHandlers) handler(state); }
 
   send(conn: number, frame: Uint8Array): void { this.write(encodePipeData(pipeOp.direct, conn, frame)); }
   broadcast(frame: Uint8Array): void { this.write(encodePipeData(pipeOp.broadcast, 0, frame)); }
@@ -192,10 +201,14 @@ export class RelayTransport implements RoomTransport {
     socket.on("message", receive);
     socket.once("close", (code: number) => {
       if (this.socket !== socket || this.stopping) return;
-      const lost = (error: unknown) => { for (const handler of this.lostHandlers) handler(error instanceof Error ? error : new Error(String(error))); };
+      const lost = (error: unknown) => {
+        this.connectionChanged("lost");
+        for (const handler of this.lostHandlers) handler(error instanceof Error ? error : new Error(String(error)));
+      };
       // A host never resumes while its own socket is open, so 4000 on it always means another resumer.
       if (code === closeCode.hostReplaced) { this.superseded = true; lost(new RoomSuperseded()); return; }
       this.onStatus("Relay connection interrupted; resuming the room…");
+      this.connectionChanged("reconnecting");
       void this.resume().catch(lost);
     });
   }
@@ -216,6 +229,7 @@ export class RelayTransport implements RoomTransport {
         for (const handler of this.resumedHandlers) handler();
         while (socket.readyState === WebSocket.OPEN && this.pending.length) socket.send(this.pending.shift() as Uint8Array | string);
         this.onStatus("Room resumed.");
+        this.connectionChanged("connected");
         return;
       } catch (error) {
         lastError = error;
@@ -289,32 +303,69 @@ export class RelayTransport implements RoomTransport {
   }
 }
 
+export interface DirectTransportOptions {
+  /**
+   * Only accept `/host-ui/<pathSecret>/v3/rooms/<code>`, with no Origin header
+   * and a Host header of exactly `127.0.0.1:<port>`. It keeps out unsolicited
+   * local connections (a browser page, say); it grants nothing, as every
+   * connection still proves the room secret in the handshake.
+   */
+  pathSecret?: string;
+  /** Listen on 127.0.0.1 on a free port, whatever `listen` is given. */
+  loopbackOnly?: boolean;
+  /** Defaults to 4 for a loopback listener and to a relay's room size otherwise. */
+  maxConnections?: number;
+}
+
 /**
  * Hosts a room directly: participants on the local network (or through a
  * tunnel the host runs) connect to this machine. Frames are the same sealed
- * session frames a relay would carry.
+ * session frames a relay would carry. With `loopbackOnly` and `pathSecret` it
+ * is the listener the host's own UI joins through (see `CompositeTransport`).
  */
 export class DirectTransport implements RoomTransport {
   private server: WebSocketServer | undefined;
   private events: RoomTransportEvents | undefined;
   private readonly sockets = new Map<number, WebSocket>();
   private nextConnection = 1;
+  private boundPort = 0;
+  private readonly maxConnections: number;
 
-  constructor(private readonly code: string, private readonly maxConnections = relayDefaults.maxParticipantsPerRoom) {}
+  constructor(private readonly code: string, private readonly options: DirectTransportOptions = {}) {
+    this.maxConnections = options.maxConnections ?? (options.loopbackOnly ? 4 : relayDefaults.maxParticipantsPerRoom);
+  }
 
-  async listen(options: { host: string; port: number }): Promise<{ port: number }> {
+  async listen(options: { host: string; port: number } = { host: "127.0.0.1", port: 0 }): Promise<{ port: number }> {
+    const { host, port } = this.options.loopbackOnly ? { host: "127.0.0.1", port: 0 } : options;
     const server = new WebSocketServer({
-      host: options.host,
-      port: options.port,
+      host,
+      port,
       maxPayload: maxPipeFrameBytes,
       perMessageDeflate: false,
-      verifyClient: (info: { req: IncomingMessage }) => roomCodeFromPath(new URL(info.req.url ?? "/", "http://host.invalid").pathname) === this.code,
+      verifyClient: (info: { req: IncomingMessage }) => this.admits(info.req),
     });
     this.server = server;
     server.on("connection", (socket) => this.accept(socket));
-    await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
+    await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); }).catch((error: unknown) => {
+      // Never listened, so there is nothing for close() or pause() to shut down.
+      if (this.server === server) this.server = undefined;
+      throw error;
+    });
     const address = server.address();
-    return { port: typeof address === "object" && address ? address.port : options.port };
+    this.boundPort = typeof address === "object" && address ? address.port : port;
+    return { port: this.boundPort };
+  }
+
+  private admits(request: IncomingMessage): boolean {
+    const pathname = new URL(request.url ?? "/", "http://host.invalid").pathname;
+    const { pathSecret } = this.options;
+    if (pathSecret === undefined) return roomCodeFromPath(pathname) === this.code;
+    const match = /^\/host-ui\/([^/]+)(\/v3\/rooms\/[^/]+)$/.exec(pathname);
+    if (!match || roomCodeFromPath(match[2] as string) !== this.code) return false;
+    const given = Buffer.from(match[1] as string);
+    const expected = Buffer.from(pathSecret);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return false;
+    return request.headers.origin === undefined && request.headers.host === `127.0.0.1:${this.boundPort}`;
   }
 
   attach(events: RoomTransportEvents): void { this.events = events; }
@@ -384,5 +435,64 @@ export class DirectTransport implements RoomTransport {
     if (socket.readyState !== WebSocket.OPEN) return;
     if (socket.bufferedAmount > maxBufferedBytes) { socket.close(closeCode.tooSlow, "Connection is too slow to keep up with the room"); return; }
     socket.send(frame);
+  }
+}
+
+export type TransportOrigin = "relay" | "direct" | "loopback";
+
+/**
+ * One room served through several transports at once (the relay, plus the
+ * loopback listener the host's own UI joins through). Each part numbers its
+ * connections itself; this gives every one a room-wide number. Frames are
+ * sealed per connection, so the parts carry the same bytes.
+ */
+export class CompositeTransport implements RoomTransport {
+  private events: RoomTransportEvents | undefined;
+  private nextConnection = 1;
+  private readonly toGlobal = new Map<string, number>();
+  private readonly toLocal = new Map<number, { part: number; local: number }>();
+
+  constructor(private readonly parts: ReadonlyArray<{ origin: TransportOrigin; transport: RoomTransport }>) {
+    parts.forEach(({ transport }, part) => transport.attach({
+      open: (local) => {
+        const key = `${part}:${local}`;
+        if (this.toGlobal.has(key)) return;
+        const conn = this.nextConnection++;
+        this.toGlobal.set(key, conn);
+        this.toLocal.set(conn, { part, local });
+        this.events?.open(conn);
+      },
+      // Data for a connection this never opened (or already closed) is dropped.
+      data: (local, frame) => { const conn = this.toGlobal.get(`${part}:${local}`); if (conn !== undefined) this.events?.data(conn, frame); },
+      close: (local) => {
+        const key = `${part}:${local}`;
+        const conn = this.toGlobal.get(key);
+        if (conn === undefined) return;
+        this.toGlobal.delete(key);
+        this.toLocal.delete(conn);
+        this.events?.close(conn);
+      },
+    }));
+  }
+
+  attach(events: RoomTransportEvents): void { this.events = events; }
+
+  /** Which part a connection came through; undefined once it closed. */
+  origin(conn: number): TransportOrigin | undefined {
+    const local = this.toLocal.get(conn);
+    return local ? this.parts[local.part]?.origin : undefined;
+  }
+
+  send(conn: number, frame: Uint8Array): void {
+    const local = this.toLocal.get(conn);
+    if (local) this.parts[local.part]?.transport.send(local.local, frame);
+  }
+
+  /** Every part gets it; the relay part holds it while it is resuming. */
+  broadcast(frame: Uint8Array): void { for (const { transport } of this.parts) transport.broadcast(frame); }
+
+  kick(conn: number, reason: string, kind: KickKind): void {
+    const local = this.toLocal.get(conn);
+    if (local) this.parts[local.part]?.transport.kick(local.local, reason, kind);
   }
 }

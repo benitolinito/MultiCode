@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
+import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
 import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
@@ -22,14 +22,18 @@ export class RoomProcess {
 
   get running(): boolean { return this.child !== undefined; }
 
-  /** `env` is added to the CLI environment, for the caller's own switches. */
+  /**
+   * `env` is added to the CLI environment, for the caller's own switches. A
+   * host is asked for a loopback listener for this window's own room view
+   * (`hostUiEnv`); a CLI that predates it ignores the variable.
+   */
   start(mode: "host" | "join", args: readonly string[], cwd: string, options: { credentials?: AgentCredentials | undefined; env?: NodeJS.ProcessEnv } = {}): void {
     const command = this.cli.command();
     this.stopping = false;
     // The CLI reports the room's state as JSON lines on fd 3 (see `sessionStatusFdEnv`); stdout and stderr are its text log.
     const child = spawn(command.executable, [...command.prefixArgs, ...args], {
       cwd,
-      env: { ...this.cli.environment(options.credentials), ...options.env, [sessionStatusFdEnv]: "3" },
+      env: { ...this.cli.environment(options.credentials), ...(mode === "host" ? { [hostUiEnv]: "loopback" } : {}), ...options.env, [sessionStatusFdEnv]: "3" },
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     this.child = child;
