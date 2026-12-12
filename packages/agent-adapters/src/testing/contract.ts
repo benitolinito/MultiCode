@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { AgentAdapter, AgentCapabilities, AgentConfig, AgentEvent, ApprovalDecision } from "@multicode/protocol";
+import { type AgentAdapter, type AgentCapabilities, type AgentConfig, type AgentEvent, type AgentPermissionMode, agentModesOf, type ApprovalDecision } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertEventInvariants } from "./invariants.js";
 import { runScenario, type Scenario, type Step, step } from "./scenarios.js";
@@ -30,6 +30,7 @@ export const contractCases = [
   "stop",
   "question",
   "compact",
+  "plan-approval",
 ] as const;
 export type ContractCase = typeof contractCases[number];
 
@@ -42,7 +43,11 @@ export const contractPrompts = {
   steer: "Stop counting and reply with only the word steered.",
   question: "Ask me whether I prefer tabs or spaces, then reply with only my choice.",
   compact: "/compact",
+  plan: "Plan how to add a --verbose flag to the CLI. Do not change anything until the plan is approved.",
 } as const;
+
+/** The plan every plan timeline's agent proposes, which the approval must carry. */
+export const contractPlan = "1. Add a --verbose flag to the argument parser\n2. Log each step when it is set";
 
 /** The timelines a harness supplies. Optional ones belong to capabilities an adapter may lack. */
 export interface ContractTimelines<T extends Timeline> {
@@ -64,13 +69,31 @@ export interface ContractTimelines<T extends Timeline> {
   question?: T;
   /** The compact prompt compacts the conversation in a turn of its own. Required if the adapter reports compaction. */
   compact?: T;
+  /**
+   * In plan mode the plan prompt ends in contractPlan, which the agent asks
+   * the room to approve; the room answers `decision`. Accept: the agent
+   * leaves plan mode and implements the plan in the same turn. Decline: it
+   * stays in plan mode, as the harness's planDeclined says. Cancel: the turn
+   * ends interrupted. Required if the adapter lists plan among its modes.
+   */
+  plan?(decision: ApprovalDecision): T;
 }
+
+/**
+ * What a declined plan does to its turn, where the agents differ. Codex
+ * ends the turn still planning (the plan was its whole turn, so it is not
+ * asked again); Claude hears the refusal as ExitPlanMode's tool result and
+ * goes on in the same turn, still in plan mode.
+ */
+export type PlanDeclined = "ends-turn" | "continues-turn";
 
 export interface AdapterContractHarness<T extends Timeline = Timeline> {
   provider: T["meta"]["provider"];
-  /** An adapter wired to a player of `timeline`. The timeline has already been through JSONL. */
-  create(timeline: T, context: PlayerOptions): { adapter: AgentAdapter; player: ReplayPlayer };
+  /** An adapter wired to a player of `timeline`, started in `permissionMode` when given. The timeline has already been through JSONL. */
+  create(timeline: T, context: PlayerOptions, options?: { permissionMode?: AgentPermissionMode }): { adapter: AgentAdapter; player: ReplayPlayer };
   timelines: ContractTimelines<T>;
+  /** Required with timelines.plan. */
+  planDeclined?: PlanDeclined;
   /** Cases this adapter fails today; each runs as it.fails. Name the bug beside the entry. */
   knownGaps?: ReadonlySet<ContractCase>;
 }
@@ -115,6 +138,9 @@ export const contractScenarios = {
     step.start(), step.prompt(), step.answer("firstOption"), step.waitFor("turn.completed"), step.stop(),
   ], ["structuredQuestions"]),
   compact: contractScenario("compact", [contractPrompts.compact], [step.start(), step.prompt(), step.waitFor("turn.completed"), step.stop()], ["compaction"]),
+  plan: (decision: ApprovalDecision) => contractScenario(`plan ${decision}`, [contractPrompts.plan], [
+    step.start(), step.prompt(), step.approve(decision), step.waitFor("turn.completed"), step.stop(),
+  ], ["approvals"]),
 };
 
 /** What the adapter returned and did, seen through instrument(). */
@@ -132,6 +158,8 @@ interface Probe {
 /** Checks run inside a scenario step, against the adapter itself, while the agent is still in that state. */
 interface ProbeHooks {
   afterFirstPrompt?(adapter: AgentAdapter): Promise<void>;
+  /** While the first approval the room answers is still pending. */
+  beforeFirstApproval?(adapter: AgentAdapter, requestId: string | number): Promise<void>;
   afterFirstApproval?(adapter: AgentAdapter, requestId: string | number, decision: ApprovalDecision): Promise<void>;
   /** Before the scenario's stop (not later ones). */
   beforeStop?(adapter: AgentAdapter): Promise<void>;
@@ -168,6 +196,7 @@ function instrument(inner: AgentAdapter, hooks: ProbeHooks): { adapter: AgentAda
     },
     interrupt: () => inner.interrupt(),
     resolveApproval: async (requestId, decision) => {
+      if (approvals === 0) await hooks.beforeFirstApproval?.(inner, requestId);
       await inner.resolveApproval(requestId, decision);
       approvals += 1;
       if (approvals === 1) await hooks.afterFirstApproval?.(inner, requestId, decision);
@@ -243,7 +272,7 @@ export function describeAdapterContract<T extends Timeline>(harness: AdapterCont
    * the format, then plays it to a fresh adapter through the scenario and
    * checks the player consumed it and the events keep the invariants.
    */
-  const play = async (timeline: T, scenario: Scenario, options: { hooks?: ProbeHooks; allowErrors?: boolean } = {}): Promise<Run> => {
+  const play = async (timeline: T, scenario: Scenario, options: { hooks?: ProbeHooks; allowErrors?: boolean; permissionMode?: AgentPermissionMode } = {}): Promise<Run> => {
     const directories = await replayDirectories();
     cleanups.push(() => directories.cleanup());
     const file = path.join(directories.root, `${timeline.meta.scenario}.jsonl`);
@@ -252,7 +281,8 @@ export function describeAdapterContract<T extends Timeline>(harness: AdapterCont
     expect(replayed, "the timeline should round-trip through JSONL").toEqual(timeline);
     if (replayed.meta.provider !== provider) throw new Error(`The ${provider} harness was given a ${replayed.meta.provider} timeline`);
 
-    const { adapter, player } = harness.create(replayed as T, { workspace: directories.workspace, home: directories.home, tmp: directories.tmp });
+    const context = { workspace: directories.workspace, home: directories.home, tmp: directories.tmp };
+    const { adapter, player } = harness.create(replayed as T, context, options.permissionMode ? { permissionMode: options.permissionMode } : undefined);
     cleanups.push(() => adapter.stop());
     const instrumented = instrument(adapter, options.hooks ?? {});
     const events = await runScenario(instrumented.adapter, scenario, { provider, cwd: directories.workspace, player, waitTimeoutMs: 2_000 });
@@ -426,5 +456,62 @@ export function describeAdapterContract<T extends Timeline>(harness: AdapterCont
       expect(turnId).toEqual(expect.any(String));
       expect(ofType(run.events, "turn.completed")).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
     });
+
+    for (const decision of ["accept", "decline", "cancel"] as const) {
+      const titles = {
+        accept: "asks the room to approve a plan, then leaves plan mode and implements it in the same turn",
+        decline: "stays in plan mode when the room declines a plan",
+        cancel: "ends the turn interrupted when the room stops it at the plan",
+      };
+      contractCase("plan-approval", timelines.plan ? titles[decision] : `does not list plan among its modes, having no plan timeline (${decision})`, async () => {
+        if (!timelines.plan) {
+          const run = await play(timelines.reply, contractScenarios.reply);
+          expect(agentModesOf(run.probe.configuration), `${provider} lists plan, so its harness needs a plan timeline`).not.toContain("plan");
+          return;
+        }
+        const declined = harness.planDeclined;
+        if (!declined) throw new Error(`The ${provider} harness has a plan timeline but no planDeclined`);
+        const run = await play(timelines.plan(decision), contractScenarios.plan(decision), {
+          permissionMode: "plan",
+          hooks: {
+            beforeFirstApproval: async (adapter) => {
+              expect(adapter.configuration().permissionMode, "plan mode until the plan is answered").toBe("plan");
+              // The room's turn is still running while its plan waits.
+              await expect(adapter.sendPrompt({ promptId: randomUUID(), text: contractPrompts.second })).rejects.toThrow(/active/i);
+            },
+            afterFirstApproval: async (adapter, requestId, answered) => {
+              expect(adapter.configuration().permissionMode, "an approved plan leaves plan mode; any other answer keeps it").toBe(answered === "accept" ? "ask" : "plan");
+              await expect(adapter.resolveApproval(requestId, answered)).rejects.toThrow(/no longer pending/);
+            },
+          },
+        });
+        expect(run.probe.configuration?.permissionMode).toBe("plan");
+        const turnId = run.probe.prompts[0]?.turnId;
+        const requests = ofType(run.events, "approval.requested");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.request, "the approval should carry the plan").toEqual(expect.objectContaining({ kind: "plan", plan: contractPlan }));
+        const requestId = String(requests[0]?.requestId);
+        const startedAt = indexOf(run.events, (event) => event.type === "turn.started" && event.turnId === turnId);
+        const requestedAt = indexOf(run.events, (event) => event.type === "approval.requested");
+        const resolvedAt = indexOf(run.events, (event) => event.type === "approval.resolved");
+        const completedAt = indexOf(run.events, isCompletionOf(turnId));
+        expect(startedAt, "turn.started for the prompt's turn").toBeGreaterThanOrEqual(0);
+        expect(requestedAt, "the plan approval inside the turn").toBeGreaterThan(startedAt);
+        expect(ofType(run.events, "approval.resolved").map((resolution) => ({ requestId: String(resolution.requestId), decision: resolution.decision }))).toEqual([{ requestId, decision }]);
+        expect(resolvedAt, "the answer before the turn completes").toBeLessThan(completedAt);
+        // Whatever the answer, it is one room turn: started and completed once.
+        expect(ofType(run.events, "turn.started").map((event) => event.turnId)).toEqual([turnId]);
+        expect(ofType(run.events, "turn.completed")).toEqual([expect.objectContaining({ turnId, status: decision === "cancel" ? "interrupted" : "completed" })]);
+        expect(ofType(run.events, "agent.error")).toEqual([]);
+        expect(run.adapter.configuration().permissionMode).toBe(decision === "accept" ? "ask" : "plan");
+
+        const repliesAfterAnswer = run.events.slice(resolvedAt + 1, completedAt).filter((event) => event.type === "agent.message.completed" && event.turnId === turnId);
+        if (decision === "accept") expect(repliesAfterAnswer.length, "the agent should implement the plan in the same turn").toBeGreaterThan(0);
+        if (decision === "decline") {
+          if (declined === "continues-turn") expect(repliesAfterAnswer.length, "the agent should go on planning in the same turn").toBeGreaterThan(0);
+          else expect(repliesAfterAnswer, "a declined plan should end the turn").toEqual([]);
+        }
+      });
+    }
   });
 }

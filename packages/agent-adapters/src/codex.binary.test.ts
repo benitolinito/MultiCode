@@ -76,7 +76,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     const approvals = () => agent.events.all.flatMap((event) => event.type === "approval.requested" ? [event] : []);
     const completed = () => agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
-    return { server, workspace, agent, raw, failure, approvals, completed };
+    return { server, workspace, agent, raw, failure, approvals, completed, turnId };
   }
 
   const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
@@ -129,14 +129,49 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(existsSync(path.join(plan.workspace.cwd, "planned.txt")), plan.failure()).toBe(false);
   }, timeout);
 
-  it("accepts the plan collaboration mode and produces a plan item", async () => {
-    const run = await inMode("plan", [{ output: [{ type: "text", text: "Here is the plan.\n<proposed_plan>\n1. Add the test\n</proposed_plan>" }] }]);
-    const completed = await run.completed();
-    expect(completed.status, run.failure()).toBe("completed");
-    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+  /**
+   * Plan approval end to end (codex.ts holdForPlan): the plan Codex writes in
+   * the plan collaboration mode holds the room turn behind a codex-plan
+   * approval. All model traffic goes to the loopback fake, so no quota is spent.
+   */
+  const planned = "Here is the plan.\n<proposed_plan>\n1. Add the test\n</proposed_plan>";
+
+  async function heldPlan(script: OpenAIScriptEntry[] = []) {
+    const run = await inMode("plan", [{ output: [{ type: "text", text: planned }] }, ...script]);
+    const approval = await run.agent.events.waitFor("approval.requested");
     // Codex's built-in plan instructions (developer_instructions: null) reached the model, and its plan came back as a plan item.
     expect(requestMentions(run.server.openai.mainRequests()[0]!, "Plan Mode"), run.failure()).toBe(true);
     expect(run.raw.join(""), run.failure()).toMatch(/"type":"plan"/);
+    expect(approval.requestId, run.failure()).toBe(`codex-plan:${run.turnId}`);
+    expect(approval.request, run.failure()).toEqual(expect.objectContaining({ kind: "plan", plan: expect.stringContaining("1. Add the test") }));
+    // Codex's turn ended, but the room's turn is held open for the answer.
+    expect(run.agent.events.all.filter((event) => event.type === "turn.completed"), run.failure()).toEqual([]);
+    return { ...run, approval };
+  }
+
+  it("holds a plan from the plan collaboration mode for approval, and implements it in the same turn on accept", async () => {
+    const run = await heldPlan([{ output: [{ type: "text", text: "Implemented." }] }]);
+    await run.agent.adapter.resolveApproval(run.approval.requestId, "accept");
+    expect(run.agent.adapter.configuration().permissionMode).toBe("ask");
+    const completed = await run.completed();
+    expect(completed.status, run.failure()).toBe("completed");
+    const main = run.server.openai.mainRequests();
+    expect(main.length, run.failure()).toBe(2);
+    expect(requestMentions(main[1]!, "Implement the plan."), run.failure()).toBe(true);
+    const events = run.agent.events.all;
+    expect(events.filter((event) => event.type === "turn.started").map((event) => event.turnId), run.failure()).toEqual([run.turnId]);
+    expect(events.flatMap((event) => event.type === "agent.message.completed" && event.turnId === run.turnId ? [event.text] : []), run.failure()).toContain("Implemented.");
+    expect(events.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+  }, timeout);
+
+  it("ends the held turn still in plan mode when the plan is declined, without asking the model again", async () => {
+    const run = await heldPlan();
+    await run.agent.adapter.resolveApproval(run.approval.requestId, "decline");
+    const completed = await run.completed();
+    expect(completed.status, run.failure()).toBe("completed");
+    expect(run.agent.adapter.configuration().permissionMode).toBe("plan");
+    expect(run.server.openai.mainRequests().length, run.failure()).toBe(1);
+    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 
   it("records whether an MCP tool call asks in ask mode", async () => {
