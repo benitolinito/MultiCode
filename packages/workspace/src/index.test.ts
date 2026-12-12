@@ -15,7 +15,6 @@ import {
   createMirrorBundle,
   createMirrorCommit,
   createWorkspaceCheckpoint,
-  createPortableWorkspaceCheckpoint,
   decryptWorkspaceCheckpointBundle,
   egressConsent,
   encryptWorkspaceCheckpointBundle,
@@ -118,7 +117,7 @@ describe("portable workspace mirrors", () => {
     await writeFile(path.join(host, "new.txt"), "visible to both users\n");
     const internal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-room", sequence: 1, baseCommit });
     if (!internal) throw new Error("Expected internal checkpoint");
-    const portable = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "portable-room", sequence: 1, baseCommit, sourceCommit: internal.commit });
+    const portable = await mirrorCheckpoint({ cwd: host, roomId: "portable-room", sequence: 1, baseCommit, sourceCommit: internal.commit });
 
     const key = Buffer.alloc(32, 7);
     const encrypted = encryptWorkspaceCheckpointBundle(key, portable.sequence, Buffer.from(portable.bundle, "base64"));
@@ -150,13 +149,13 @@ describe("portable workspace mirrors", () => {
     await writeFile(path.join(host, "file.txt"), "one\n");
     const firstInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 1, baseCommit });
     if (!firstInternal) throw new Error("Expected first checkpoint");
-    const first = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 1, baseCommit, sourceCommit: firstInternal.commit });
+    const first = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 1, baseCommit, sourceCommit: firstInternal.commit });
     const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId: "portable-update", checkpoint: first });
 
     await writeFile(path.join(host, "file.txt"), "two\n");
     const secondInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 2, baseCommit, parentCommit: firstInternal.commit });
     if (!secondInternal) throw new Error("Expected second checkpoint");
-    const second = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 2, baseCommit, sourceCommit: secondInternal.commit });
+    const second = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 2, baseCommit, sourceCommit: secondInternal.commit });
     await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId: "portable-update", checkpoint: second });
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("two\n");
     expect((await execFileAsync("git", ["-C", state.root, "status", "--short"])).stdout).toBe(" M file.txt\n");
@@ -166,7 +165,7 @@ describe("portable workspace mirrors", () => {
     await writeFile(path.join(host, "file.txt"), "three\n");
     const thirdInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, parentCommit: secondInternal.commit });
     if (!thirdInternal) throw new Error("Expected third checkpoint");
-    const third = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, sourceCommit: thirdInternal.commit });
+    const third = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, sourceCommit: thirdInternal.commit });
     await expect(applyPortableWorkspaceCheckpoint({ dataDirectory, roomId: "portable-update", checkpoint: third })).rejects.toThrow(/local changes/);
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("participant edit\n");
   });
@@ -187,7 +186,7 @@ describe("portable workspace mirrors", () => {
       const internal = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
       if (!internal) throw new Error(`Expected checkpoint ${sequence}`);
       parentCommit = internal.commit;
-      return createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit });
+      return mirrorCheckpoint({ cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit });
     };
 
     await writeFile(path.join(host, "added.txt"), "temporary\n");
@@ -269,7 +268,7 @@ describe("direct host workspace", () => {
       force: true,
     });
     if (!checkpoint) throw new Error("Expected a host checkpoint");
-    const portable = await createPortableWorkspaceCheckpoint({
+    const portable = await mirrorCheckpoint({
       cwd: hosted.workspacePath,
       roomId: hosted.roomId,
       sequence: checkpoint.sequence,
@@ -405,6 +404,15 @@ async function bundleObjects(bundle: Buffer): Promise<string[]> {
   return listing.split("\n").map((line) => line.split(" ")[0] as string);
 }
 
+/** A full mirror checkpoint made the way the host's mirror publisher makes one: the mirror commit, the room's mirror ref pointed at it, and a full bundle. */
+async function mirrorCheckpoint(options: { cwd: string; roomId: string; sequence: number; baseCommit: string; sourceCommit: string }) {
+  const ref = `refs/multicode/mirrors/${sanitizeRoomId(options.roomId)}`;
+  const { commit } = await createMirrorCommit({ root: options.cwd, baseCommit: options.baseCommit, sourceTree: options.sourceCommit });
+  await execFileAsync("git", ["-C", options.cwd, "update-ref", ref, commit]);
+  const bundle = await createMirrorBundle({ root: options.cwd, ref, commit });
+  return { sequence: options.sequence, baseCommit: options.baseCommit, commit, ref, bundle: bundle.toString("base64"), createdAt: new Date().toISOString() };
+}
+
 /** The portable mirror exactly as hosts before deterministic mirrors built it (wall-clock dates, sequence in the message). */
 async function legacyPortableCheckpoint(options: { cwd: string; roomId: string; sequence: number; baseCommit: string; sourceCommit: string }) {
   const identity = { ...process.env, GIT_AUTHOR_NAME: "MultiCode", GIT_AUTHOR_EMAIL: "multicode@localhost", GIT_COMMITTER_NAME: "MultiCode", GIT_COMMITTER_EMAIL: "multicode@localhost" };
@@ -475,9 +483,9 @@ describe("deterministic mirror commits", () => {
     await writeFile(path.join(host, "file.txt"), "changed\n");
     const internal = await createWorkspaceCheckpoint({ cwd: host, roomId: "mirror-same", sequence: 1, baseCommit });
     if (!internal) throw new Error("Expected checkpoint");
-    const first = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "mirror-same", sequence: 1, baseCommit, sourceCommit: internal.commit });
+    const first = await mirrorCheckpoint({ cwd: host, roomId: "mirror-same", sequence: 1, baseCommit, sourceCommit: internal.commit });
     await new Promise((resolve) => setTimeout(resolve, 1_100));
-    const second = await createPortableWorkspaceCheckpoint({ cwd: host, roomId: "mirror-same", sequence: 2, baseCommit, sourceCommit: internal.commit });
+    const second = await mirrorCheckpoint({ cwd: host, roomId: "mirror-same", sequence: 2, baseCommit, sourceCommit: internal.commit });
     expect(second.commit).toBe(first.commit);
     expect(await gitOutput(host, ["rev-parse", `${second.commit}^`])).toBe(await gitOutput(host, ["rev-parse", `${first.commit}^`]));
     const direct = await createMirrorCommit({ root: host, baseCommit, sourceTree: internal.commit });
@@ -588,7 +596,7 @@ describe("deterministic mirror commits", () => {
       if (!internal) throw new Error(`Expected checkpoint ${sequence}`);
       parentCommit = internal.commit;
       const options = { cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit };
-      return legacy ? legacyPortableCheckpoint(options) : createPortableWorkspaceCheckpoint(options);
+      return legacy ? legacyPortableCheckpoint(options) : mirrorCheckpoint(options);
     };
 
     const expectMirror = async (root: string, sequence: number) => {
@@ -667,13 +675,13 @@ describe("checkpoint egress filter", () => {
     await writeFile(path.join(host, "notes.txt"), "one\n");
     // An older host shared everything it captured.
     const unfiltered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, filterTree: (_root, tree) => tree });
-    const legacy = await createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, sourceCommit: unfiltered!.commit });
+    const legacy = await mirrorCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, sourceCommit: unfiltered!.commit });
     const state = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: legacy });
     expect(await readFile(path.join(state.root, ".env.local"), "utf8")).toBe("SECRET=1\n");
 
     await writeFile(path.join(host, "notes.txt"), "two\n");
     const filtered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, parentCommit: unfiltered!.commit });
-    const portable = await createPortableWorkspaceCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, sourceCommit: filtered!.commit });
+    const portable = await mirrorCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, sourceCommit: filtered!.commit });
     await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: portable });
     expect(await readFile(path.join(state.root, "notes.txt"), "utf8")).toBe("two\n");
     await expect(access(path.join(state.root, ".env.local"))).rejects.toThrow();

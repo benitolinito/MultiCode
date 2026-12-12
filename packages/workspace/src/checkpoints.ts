@@ -238,41 +238,6 @@ export async function createMirrorBundle(options: { root: string; ref: string; c
   }
 }
 
-/**
- * Create a self-contained snapshot bundle for participants that do not have a
- * clone of the host repository. The bundle contains a synthetic base commit
- * and a synthetic current commit, exposing the shared diff without disclosing
- * any of the host repository's history.
- */
-export async function createPortableWorkspaceCheckpoint(options: {
-  cwd: string;
-  roomId: string;
-  sequence: number;
-  baseCommit: string;
-  sourceCommit: string;
-  filterTree?: MirrorTreeFilter;
-}): Promise<WorkspaceCheckpoint> {
-  const repository = await inspectRepository(options.cwd);
-  const roomId = sanitizeRoomId(options.roomId);
-  const checkpointRef = `refs/multicode/mirrors/${roomId}`;
-  const { commit } = await createMirrorCommit({
-    root: repository.root,
-    baseCommit: options.baseCommit,
-    sourceTree: options.sourceCommit,
-    ...(options.filterTree ? { filterTree: options.filterTree } : {}),
-  });
-  await git(repository.root, ["update-ref", checkpointRef, commit]);
-  const bundle = await createMirrorBundle({ root: repository.root, ref: checkpointRef, commit });
-  return {
-    sequence: options.sequence,
-    baseCommit: options.baseCommit,
-    commit,
-    ref: checkpointRef,
-    bundle: bundle.toString("base64"),
-    createdAt: new Date().toISOString(),
-  };
-}
-
 /** AES-GCM envelope: version byte, 12-byte nonce, 16-byte tag, ciphertext. */
 export function encryptWorkspaceCheckpointBundle(key: Buffer, sequence: number, bundle: Buffer): Buffer {
   const nonce = randomBytes(12);
