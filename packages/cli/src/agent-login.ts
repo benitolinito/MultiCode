@@ -26,6 +26,21 @@ export interface AgentLogin {
   label: string;
   /** For Claude: the --claude-auth mode that uses this login without changing it. */
   claudeAuth?: ClaudeAuthMode;
+  /**
+   * For Claude, from detectAgentLogin: what `claude auth status` itself said.
+   * The VS Code extension checks a fixed API-key or Claude.ai choice with
+   * these facts rather than this classification, and gets them here so that
+   * only the CLI runs Claude (through execAgentFile, which handles Windows).
+   */
+  claudeStatus?: ClaudeStatusFacts;
+  /** For Claude, from detectAgentLogin: why `claude auth status` could not be read, when it could not. */
+  claudeStatusError?: string;
+}
+
+/** `claude auth status --json` fields, each present only when it has the expected type. */
+export interface ClaudeStatusFacts {
+  loggedIn?: boolean;
+  authMethod?: string;
 }
 
 const cloudProviders: Record<string, string> = { bedrock: "Amazon Bedrock", vertex: "Google Vertex AI", foundry: "Microsoft Foundry" };
@@ -123,16 +138,35 @@ function run(executable: string, args: string[], environment: NodeJS.ProcessEnv,
   });
 }
 
+/**
+ * The raw facts of a parsed `claude auth status --json`, or, when it did not
+ * parse to an object, why: Claude's own output if it failed, else that the
+ * status was unreadable.
+ */
+export function claudeStatusFacts(status: unknown, output: string, exitCode: number | null): Pick<AgentLogin, "claudeStatus" | "claudeStatusError"> {
+  if (!status || typeof status !== "object" || Array.isArray(status)) {
+    const failure = exitCode !== 0 ? output.trim().slice(0, 1_000) || `Claude exited with code ${exitCode ?? "unknown"}` : "Claude returned an unreadable authentication status";
+    return { claudeStatusError: failure };
+  }
+  const record = status as Record<string, unknown>;
+  return {
+    claudeStatus: {
+      ...(typeof record.loggedIn === "boolean" ? { loggedIn: record.loggedIn } : {}),
+      ...(typeof record.authMethod === "string" ? { authMethod: record.authMethod } : {}),
+    },
+  };
+}
+
 /** Asks the agent CLI how it is signed in. Throws only when the CLI cannot be run. */
 export async function detectAgentLogin(provider: AgentProvider, executable: string, source: NodeJS.ProcessEnv = process.env, settingsFiles?: string[]): Promise<AgentLogin> {
   if (provider === "codex") {
     const { output, exitCode } = await run(executable, ["login", "status"], source, 10_000);
     return classifyCodexLogin(output, exitCode);
   }
-  const { output } = await run(executable, ["auth", "status", "--json"], source, 10_000);
+  const { output, exitCode } = await run(executable, ["auth", "status", "--json"], source, 10_000);
   let status: unknown;
   try { status = JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)); } catch { status = undefined; }
-  return classifyClaudeLogin(status, claudeEffectiveEnvironment(source, settingsFiles));
+  return { ...classifyClaudeLogin(status, claudeEffectiveEnvironment(source, settingsFiles)), ...claudeStatusFacts(status, output, exitCode) };
 }
 
 /** What a host agrees to when a room runs on their chat plan. */
