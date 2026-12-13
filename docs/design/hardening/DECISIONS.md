@@ -32,5 +32,5 @@ These settle every `needs_user_decision` item in the cluster specs. Implementers
 
 - Do not create a new non-test source file under about 50 lines unless at least two modules import it. Small helpers live in the module that uses them.
 - A task that consolidates or replaces logic deletes the old copies in the same task. A compat fallback that must stay is named in a comment.
-- Consolidation tasks (marked `consolidate` in `waves.json`) must reduce non-test source lines in the files they own. Each wave gate reports the wave's net source-line change.
+- Consolidation tasks (marked `consolidate` in the wave plan, `plans/hardening/waves.json`, kept at the git tag `archive/plans`) must reduce non-test source lines in the files they own. Each wave gate reports the wave's net source-line change.
 - **Wave 30, final cleanup:** merge tiny single-use files, including those added in waves 1–4 such as `host-prompt.ts`, `redact.ts` and `diagnostics.ts`. Confirm no duplicated room-state, approval or host-command logic remains, and report the net line change for the whole effort.

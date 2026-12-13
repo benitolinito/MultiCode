@@ -11,7 +11,7 @@
  *
  * `npm run compat:capture` runs this file; without `room-state` first it
  * hands its arguments to the wire capture (capture-wire.js). Build this tree
- * first (plans/hardening/build-locked.sh or `npm run build`).
+ * first (scripts/build-locked.sh or `npm run build`).
  *
  * Process scenarios run the real host binary with a fake Codex against an
  * in-process relay (or `--local`) and stop it with SIGTERM (a pause) or

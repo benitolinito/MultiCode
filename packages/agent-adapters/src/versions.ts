@@ -4,7 +4,7 @@ import type { AgentProvider } from "@multicode/protocol";
  * Which agent CLI versions MultiCode works with. MultiCode runs the user's own
  * `claude` and `codex` from PATH on purpose, not the Agent SDK's per-platform
  * binary: the VSIX cannot ship that binary, so this keeps CLI and VSIX hosts on
- * the same Claude and on the user's own login and updates (plans/hardening/
+ * the same Claude and on the user's own login and updates (docs/design/hardening/
  * adapter-tests.md, bundled-claude-binary). The binary that talks to MultiCode
  * can therefore be older or newer than the one it was built and tested against.
  * This contract is how it says so.

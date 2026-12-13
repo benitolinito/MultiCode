@@ -14,7 +14,7 @@
  * `git archive` into a temporary directory and built with `npm ci` and
  * `npx tsc -b packages/cli packages/room-client`, so this checkout is never
  * touched. `--host-root` and `--client-root` use checkouts that are already
- * built. This tree must be built first (plans/hardening/build-locked.sh or
+ * built. This tree must be built first (scripts/build-locked.sh or
  * `npm run build`).
  */
 import { execFile } from "node:child_process";

@@ -14,7 +14,7 @@
  * semantic facts. Clients keep handling the types no family owns yet from
  * `received`, so moving a family is a switch-case move, not a data-flow change.
  *
- * Rejected alternatives (see plans/hardening/room-reducer.md):
+ * Rejected alternatives (see docs/design/hardening/room-reducer.md):
  * - One transcript type for both clients. Ink's <Static> needs append-only
  *   items, while the webview upserts and reorders; facts serve both.
  * - Homing the reducer in room-client: it would drag ws in, and the webview
