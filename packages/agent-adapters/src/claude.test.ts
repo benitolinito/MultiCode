@@ -14,6 +14,8 @@ import {
   claudePermissionMode,
   type ClaudePermissionMode,
   claudeSandboxUnavailableReason,
+  claudeSkillShellApprovalRequest,
+  claudeSkillShellHookSince,
   claudeToolAccesses,
   createClaudeNormalizationState,
   grepGlobMayMatchSensitive,
@@ -663,7 +665,8 @@ describe("ClaudeAgentAdapter", () => {
     expect(fake.options().effort).toBe("low");
     await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000a", text: "Hi", effort: "extreme" })).rejects.toThrow(/Unsupported Claude effort/);
     await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000b", text: "Hi", effort: "high" });
-    expect(fake.query.flagChanges).toEqual([{ effortLevel: "high" }]);
+    // The first change, at start, turns skill shell on (see "Claude skill and slash-command shell").
+    expect(fake.query.flagChanges).toEqual([{ disableSkillShellExecution: false }, { effortLevel: "high" }]);
     await adapter.stop();
   });
 
@@ -1396,5 +1399,249 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     await expect(claudeSandboxUnavailableReason("linux", { PATH: bin })).resolves.toBeUndefined();
     await expect(claudeSandboxUnavailableReason("win32", {})).resolves.toMatch(/not win32/);
     if (process.platform === "darwin") await expect(claudeSandboxUnavailableReason("darwin", {})).resolves.toBeUndefined();
+  });
+});
+
+describe("Claude skill and slash-command shell", () => {
+  type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
+  type Output = { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string; permissionDecisionReason?: string } };
+
+  /** An adapter on `query`, the PreSkillShellCommand hook it registered, and what the host and room heard. */
+  async function skillShell(name: string, query = new FakeQuery(), options: { initializationTimeoutMs?: number; loadProjectSettings?: boolean } = {}, projectSettings?: string) {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), `multicode-claude-skill-${name}-`)));
+    const cwd = path.join(base, "workspace");
+    await mkdir(path.join(cwd, ".claude"), { recursive: true });
+    if (projectSettings !== undefined) await writeFile(path.join(cwd, ".claude", "settings.json"), projectSettings);
+    const fake = fakeQueryFactory(query);
+    const diagnostics: AgentDiagnostic[] = [];
+    // `home` keeps ~/.multicode inside the test's own directory.
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, policy: { home: base }, onDiagnostic: (entry) => { diagnostics.push(entry); }, ...options });
+    const { threadId } = await adapter.start({ cwd });
+    const events: AgentEvent[] = [];
+    const listening = (async () => { for await (const event of adapter.events()) events.push(event); })();
+    const matcher = (fake.options().hooks?.PreSkillShellCommand as HookCallbackMatcher[] | undefined)?.[0];
+    const guard = matcher?.hooks[0];
+    if (!guard) throw new Error("the PreSkillShellCommand hook was not passed to the SDK");
+    /** Claude Code asks the hook about `command`, written into /deploy. */
+    const run = (command: string, signal = new AbortController().signal, extra: Record<string, unknown> = {}) => guard({
+      session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreSkillShellCommand", tool_name: "Bash", tool_input: { command },
+      tool_use_id: "skill-shell-1", command_name: "deploy", command_source: "projectSettings", invoked_by: "user", ...extra,
+    } as Parameters<typeof guard>[0], "skill-shell-1", { signal }) as Promise<Output>;
+    const requested = () => events.find((event): event is Requested => event.type === "approval.requested");
+    /** Waits until the room is asked; it waits by the clock, since the policy check reads the disk first. */
+    const asked = async (): Promise<Requested> => {
+      const deadline = Date.now() + 5_000;
+      for (let request = requested(); ; request = requested()) {
+        if (request) return request;
+        if (Date.now() > deadline) throw new Error("the room was never asked");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    const finish = async () => { await adapter.stop(); await listening; return events; };
+    return { adapter, fake, matcher, diagnostics, events, requested, run, asked, finish };
+  }
+  const notices = (diagnostics: AgentDiagnostic[]) => diagnostics.filter((entry) => entry.level === "notice");
+  const decision = (permissionDecision: "allow" | "deny", permissionDecisionReason: unknown) => ({ hookSpecificOutput: { hookEventName: "PreSkillShellCommand", permissionDecision, permissionDecisionReason } });
+
+  it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
+    const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true });
+    // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
+    expect(matcher?.timeout).toBe(24 * 60 * 60);
+    expect(matcher?.onFailure).toBeUndefined();
+    expect(fake.query.flagChanges).toEqual([{ disableSkillShellExecution: false }]);
+    expect(notices(diagnostics)).toEqual([]);
+    await finish();
+  });
+
+  it("keeps skill shell off on a Claude Code that will not run the hook, and tells the host", async () => {
+    const cases: Array<{ label: string; setup: (query: FakeQuery) => void; why: RegExp }> = [
+      { label: "an SDK without initializationResult", setup: (query) => { delete query.initializationResult; }, why: /does not say which version/ },
+      { label: "no version", setup: (query) => { query.initializationResult = async () => ({ hooks_applied: true }); }, why: /does not say which version/ },
+      { label: "the supported minimum", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.minimum, hooks_applied: true }); }, why: new RegExp(`Claude Code ${agentVersionContracts.claude.minimum} cannot ask MultiCode`) },
+      { label: "hooks not registered", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: "2.1.346", hooks_applied: false }); }, why: /did not confirm it registered/ },
+      { label: "hooks_applied absent", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: "2.1.346" }); }, why: /did not confirm it registered/ },
+      { label: "a failed initializationResult", setup: (query) => { query.initializationResult = async () => { throw new Error("not answered"); }; }, why: /does not say which version/ },
+      { label: "a refused applyFlagSettings", setup: (query) => { query.applyFlagSettings = async () => { throw new Error("unknown setting"); }; }, why: /refused to turn them on \(unknown setting\)/ },
+    ];
+    for (const { label, setup, why } of cases) {
+      const query = new FakeQuery();
+      setup(query);
+      const { fake, diagnostics, finish } = await skillShell("off", query);
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true });
+      expect(fake.query.flagChanges, label).toEqual([]);
+      expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
+      expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);
+      await finish();
+    }
+  });
+
+  it("keeps skill shell off when the loaded project settings turn it off, since MultiCode's setting would outrank theirs", async () => {
+    const cases: Array<{ settings: string | undefined; load: boolean; flags: unknown[]; notice?: RegExp }> = [
+      { settings: '{ "disableSkillShellExecution": true }', load: true, flags: [], notice: /the project's \.claude\/settings\.json turns them off/ },
+      { settings: "{ not json", load: true, flags: [], notice: /could not read the project's \.claude\/settings\.json/ },
+      { settings: '{ "disableSkillShellExecution": false }', load: true, flags: [{ disableSkillShellExecution: false }] },
+      { settings: undefined, load: true, flags: [{ disableSkillShellExecution: false }] },
+      // Not loaded, so not Claude Code's to apply either.
+      { settings: '{ "disableSkillShellExecution": true }', load: false, flags: [{ disableSkillShellExecution: false }] },
+    ];
+    for (const { settings, load, flags, notice } of cases) {
+      const label = `${settings ?? "no settings"}, loaded: ${load}`;
+      const { fake, diagnostics, finish } = await skillShell("project", new FakeQuery(), { loadProjectSettings: load }, settings);
+      expect(fake.query.flagChanges, label).toEqual(flags);
+      expect(notices(diagnostics), label).toEqual(notice ? [{ level: "notice", text: expect.stringMatching(notice) }] : []);
+      await finish();
+    }
+  });
+
+  it("keeps skill shell off when Claude Code does not answer in time, and still starts", async () => {
+    const query = new FakeQuery();
+    query.initializationResult = () => new Promise(() => undefined);
+    const { fake, diagnostics, finish } = await skillShell("late", query, { initializationTimeoutMs: 50 });
+    expect(fake.query.flagChanges).toEqual([]);
+    expect(notices(diagnostics)).toEqual([{ level: "notice", text: expect.stringMatching(/did not answer in time/) }]);
+    await finish();
+  });
+
+  it("asks the room about a command from /deploy, shown as such, and allows it when the room approves", async () => {
+    const { adapter, run, asked, finish } = await skillShell("approve");
+    const answer = run("touch out.txt");
+    const request = await asked();
+    expect(request).toMatchObject({
+      approvalKind: "claude.skill-shell",
+      details: { toolName: "Bash", displayName: "Shell command from /deploy", input: { command: "touch out.txt" }, summary: "touch out.txt", suggestions: [] },
+      request: { kind: "command", toolName: "Bash", command: "touch out.txt", title: "Allow /deploy to run a shell command?", reason: expect.stringMatching(/written into the skill or slash command \/deploy, started by a room member.*not as a tool call/) },
+    });
+    expect(request.details.policy).toBeUndefined();
+    await adapter.resolveApproval(request.requestId, "accept", { actorName: "Ana" });
+    await expect(answer).resolves.toEqual(decision("allow", "Approved by the room"));
+    const events = await finish();
+    expect(events.filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: request.requestId, decision: "accept", actorName: "Ana" }]);
+  });
+
+  it("refuses the command when the room declines", async () => {
+    const { adapter, run, asked, finish } = await skillShell("decline");
+    const answer = run("touch out.txt", undefined, { invoked_by: "claude" });
+    const request = await asked();
+    expect(request.request?.reason).toMatch(/started by Claude\./);
+    await adapter.resolveApproval(request.requestId, "decline");
+    await expect(answer).resolves.toEqual(decision("deny", "Tool use declined by user"));
+    await finish();
+  });
+
+  it("refuses without asking when the agent policy refuses the command", async () => {
+    const { run, finish } = await skillShell("policy-deny");
+    await expect(run("cat ~/.multicode/sessions/x/token")).resolves.toEqual(decision("deny", expect.stringMatching(/^MultiCode's agent policy refuses this command: it command names a path in/)));
+    const events = await finish();
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+  });
+
+  it("asks with the policy's reason when the policy asks", async () => {
+    const { adapter, run, asked, finish } = await skillShell("policy-ask");
+    const answer = run("cat .env");
+    const request = await asked();
+    expect(request.details.policy).toMatchObject({ rule: "protected-command", sessionGrantable: false });
+    const why = (request.details.policy as { why: string }).why;
+    expect(request.request?.reason).toBe(`${why} This shell command is written into the skill or slash command /deploy, started by a room member. It runs as /deploy loads, not as a tool call.`);
+    await adapter.resolveApproval(request.requestId, "decline");
+    await expect(answer).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await finish();
+  });
+
+  it("refuses every command while Claude Code reports an unsafe mode, and asks again once the mode is set", async () => {
+    const query = new FakeQuery();
+    const answers: Array<"bypassPermissions" | "default"> = ["bypassPermissions", "default"];
+    query.answerPermissionMode = async () => ({ mode: answers.shift() ?? "default" });
+    const { adapter, run, asked, finish } = await skillShell("unsafe", query);
+    await expect(adapter.setPermissionMode("ask")).rejects.toThrow(/every shell command in a skill or slash command/);
+    await expect(run("ls")).resolves.toEqual(decision("deny", expect.stringContaining("permission mode bypassPermissions")));
+    await adapter.setPermissionMode("ask");
+    const answer = run("ls");
+    const request = await asked();
+    await adapter.resolveApproval(request.requestId, "accept");
+    await expect(answer).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "allow" } });
+    const events = await finish();
+    expect(events.filter((event) => event.type === "approval.requested")).toHaveLength(1);
+  });
+
+  it("refuses a command the room approved after the mode became unsafe", async () => {
+    const query = new FakeQuery();
+    query.answerPermissionMode = async () => ({ mode: "bypassPermissions" });
+    const { adapter, run, asked, finish } = await skillShell("unsafe-late", query);
+    const answer = run("ls");
+    const request = await asked();
+    await expect(adapter.setPermissionMode("ask")).rejects.toThrow();
+    await adapter.resolveApproval(request.requestId, "accept");
+    await expect(answer).resolves.toEqual(decision("deny", expect.stringContaining("bypassPermissions")));
+    await finish();
+  });
+
+  it("settles a pending approval as refused when Claude Code aborts the hook, and tells the room it was withdrawn", async () => {
+    const { adapter, run, asked, finish } = await skillShell("abort");
+    const controller = new AbortController();
+    const answer = run("touch out.txt", controller.signal);
+    const request = await asked();
+    controller.abort();
+    await expect(answer).resolves.toEqual(decision("deny", "Permission request aborted"));
+    await expect(adapter.resolveApproval(request.requestId, "accept")).rejects.toThrow(/no longer pending/);
+    // Aborted before the room was asked: nothing is announced.
+    await expect(run("touch early.txt", AbortSignal.abort())).resolves.toEqual(decision("deny", "Interrupted"));
+    const events = await finish();
+    expect(events.filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: request.requestId, decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" }]);
+    expect(events.filter((event) => event.type === "approval.requested")).toHaveLength(1);
+  });
+
+  it("refuses a pending command when the turn is interrupted", async () => {
+    const { adapter, fake, run, asked, finish } = await skillShell("interrupt");
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text: "/deploy" });
+    const answer = run("touch out.txt");
+    const request = await asked();
+    await adapter.interrupt();
+    expect(fake.query.interrupts).toBe(1);
+    await expect(answer).resolves.toEqual(decision("deny", "Turn interrupted"));
+    const events = await finish();
+    expect(events.find((event) => event.type === "approval.resolved")).toMatchObject({ requestId: request.requestId, withdrawn: true, reason: "Turn interrupted" });
+  });
+
+  it("refuses a command nobody answered before Claude Code's hook timeout", async () => {
+    const { run, requested, finish } = await skillShell("deadline");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const answer = run("touch out.txt");
+      let settled = false;
+      void answer.then(() => { settled = true; });
+      // setImmediate is not faked: let the policy check and the announcement finish.
+      for (let turn = 0; turn < 10_000 && !requested(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(requested()).toBeDefined();
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 61_000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      await expect(answer).resolves.toEqual(decision("deny", "Permission request aborted"));
+    } finally {
+      vi.useRealTimers();
+    }
+    const requestId = requested()?.requestId;
+    const events = await finish();
+    expect(events.find((event) => event.type === "approval.resolved")).toEqual({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: "Nobody answered in time" });
+  });
+
+  it("refuses, and never throws, when it cannot read the hook's input", async () => {
+    const { run, finish } = await skillShell("malformed");
+    await expect(run("ls", undefined, { tool_input: {} })).resolves.toEqual(decision("deny", "MultiCode could not read this command."));
+    await expect(run("ls", undefined, { command_name: undefined })).resolves.toEqual(decision("deny", expect.stringMatching(/^MultiCode could not check this command/)));
+    await finish();
+  });
+
+  it("gates on a version newer than the supported minimum and no newer than the SDK's", () => {
+    expect(compareVersions(claudeSkillShellHookSince, agentVersionContracts.claude.minimum)).toBeGreaterThan(0);
+    expect(compareVersions(claudeSkillShellHookSince, agentVersionContracts.claude.builtAgainst)).toBeLessThanOrEqual(0);
+  });
+
+  it("builds the room's request from the hook input", () => {
+    expect(claudeSkillShellApprovalRequest({ tool_name: "PowerShell", command_name: "/build", invoked_by: "other" }, "Get-ChildItem")).toEqual({
+      kind: "command", title: "Allow /build to run a shell command?", toolName: "PowerShell", command: "Get-ChildItem",
+      reason: "This shell command is written into the skill or slash command /build. It runs as /build loads, not as a tool call.",
+    });
   });
 });
