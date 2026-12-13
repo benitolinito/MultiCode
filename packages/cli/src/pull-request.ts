@@ -4,9 +4,7 @@ import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffA
 import type { PullRequestResult } from "@multicode/protocol";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
 
-export type { PullRequestResult };
-
-export interface PullRequestOptions {
+interface PullRequestOptions {
   cwd: string;
   prompts: PromptRecord[];
   title?: string;

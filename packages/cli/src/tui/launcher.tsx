@@ -26,7 +26,7 @@ export const choices: Array<{ value: SessionChoice; title: string; description: 
   { value: "join", title: "Join a room", description: "Connect with a teammate's room token" },
 ];
 
-export function Welcome({ cwd }: { cwd?: string | undefined }): React.JSX.Element {
+function Welcome({ cwd }: { cwd?: string | undefined }): React.JSX.Element {
   return (
     <Box borderStyle="round" borderColor="cyan" paddingX={1} flexDirection="column" marginBottom={1}>
       <Text><Text color="cyan">✻</Text> <Text bold>MultiCode</Text></Text>
@@ -68,7 +68,7 @@ export function CheckingLogin({ provider, cwd }: { provider: AgentProvider; cwd?
   );
 }
 
-export const consentOptions = ["Yes, host with my plan", "No, go back"];
+const consentOptions = ["Yes, host with my plan", "No, go back"];
 
 export function PlanConsent({ login, selected, cwd }: { login: AgentLogin; selected: number; cwd?: string | undefined }): React.JSX.Element {
   const text = planConsentText(login);

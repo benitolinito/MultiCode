@@ -1,7 +1,7 @@
 import { decisionKey, fitAgentEvent, trackDecisions, type AgentEvent, type DecisionKey, type RoomServerMessage, type TranscriptEntry } from "@multicode/protocol";
 
 /** Roughly what a late joiner is sent, in UTF-8 bytes: small enough for the relay's per-socket buffer. */
-export const defaultTranscriptBytes = 1_500_000;
+const defaultTranscriptBytes = 1_500_000;
 
 /** How much of the transcript goes in one `room.history` message, in UTF-8 bytes: well under a sealed frame. */
 const chunkBytes = 150_000;

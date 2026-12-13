@@ -22,10 +22,10 @@ const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 
 /** The fake Codex CLI; see the comment at its top. tsc does not copy it to dist, so it is always the source file. */
-export const fakeCodexPath = path.join(repositoryRoot, "packages/e2e/src/harness/fake-codex.mjs");
+const fakeCodexPath = path.join(repositoryRoot, "packages/e2e/src/harness/fake-codex.mjs");
 
 /** The CLI under test: MULTICODE_E2E_CLI (e.g. apps/vscode/dist/multicode-cli.mjs), or the tsc output. */
-export function cliPath(): string {
+function cliPath(): string {
   const configured = process.env.MULTICODE_E2E_CLI?.trim();
   return configured ? path.resolve(repositoryRoot, configured) : path.join(repositoryRoot, "packages/cli/dist/index.js");
 }
@@ -228,7 +228,7 @@ export async function readSavedRoom(machine: Machine): Promise<SavedRoomFile | u
 }
 
 /** The parts of the saved room (room-state.json, version 1) the tests look at. */
-export interface SavedRoomFile {
+interface SavedRoomFile {
   version: number;
   roomId: string;
   code: string;
@@ -241,7 +241,7 @@ export interface SavedRoomFile {
 // ---------------------------------------------------------------------------
 // The fake Codex's log
 
-export interface CodexLogEntry {
+interface CodexLogEntry {
   pid: number;
   at: number;
   argv?: string[];

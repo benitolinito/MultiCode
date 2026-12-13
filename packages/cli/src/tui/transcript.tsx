@@ -8,7 +8,7 @@ import { Gutter, Result } from "./gutter.js";
 import { PlanList } from "./live.js";
 import { colorFor, formatDuration, outputPreview, truncate } from "./text.js";
 
-export function ToolHeader({ name, detail, width, color, symbol }: { name: string; detail: string; width: number; color: string; symbol: string }): React.JSX.Element {
+function ToolHeader({ name, detail, width, color, symbol }: { name: string; detail: string; width: number; color: string; symbol: string }): React.JSX.Element {
   return (
     <Box>
       <Gutter symbol={symbol} color={color} />
@@ -171,6 +171,6 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
   }
 }
 
-export function ParticipantLine({ participant, self }: { participant: RoomParticipant; self: boolean }): React.JSX.Element {
+function ParticipantLine({ participant, self }: { participant: RoomParticipant; self: boolean }): React.JSX.Element {
   return <Text><Text color={colorFor(participant.name)} bold>{participant.name}</Text>{self ? <Text dimColor> (you)</Text> : null} <Text dimColor>{roleName(participant)}</Text></Text>;
 }

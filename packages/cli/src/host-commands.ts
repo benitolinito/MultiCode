@@ -52,8 +52,8 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
 }
 
 /** How the terminal shows a slash command's result, when it is not the command's plain result. */
-export type SlashView = "participants" | "limit";
-export type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: string } | { error: string };
+type SlashView = "participants" | "limit";
+type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: string } | { error: string };
 
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
 export function parseSlashCommand(text: string): SlashCommand {

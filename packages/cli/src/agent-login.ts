@@ -50,7 +50,7 @@ const planNames: Record<string, string> = { pro: "Pro", max: "Max", team: "Team"
 const truthy = (value: string | undefined) => Boolean(value?.trim()) && !/^(0|false|no|off)$/i.test(value?.trim() ?? "");
 
 /** Settings files whose `env` block Claude Code applies to itself, lowest precedence first. */
-export function claudeSettingsFiles(source: NodeJS.ProcessEnv = process.env, platform = process.platform): string[] {
+function claudeSettingsFiles(source: NodeJS.ProcessEnv = process.env, platform = process.platform): string[] {
   const configDirectory = source.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), ".claude");
   const managed = platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json"
     : platform === "win32" ? "C:\\Program Files\\ClaudeCode\\managed-settings.json"

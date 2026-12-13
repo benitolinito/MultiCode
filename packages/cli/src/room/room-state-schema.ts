@@ -79,7 +79,7 @@ export const savedRoomEnvelopeSchema = z.object({
 export type SavedRoomEnvelope = z.output<typeof savedRoomEnvelopeSchema>;
 
 /** Applies to a raw file of one version and returns it in the next version's format. */
-export type RoomStateMigration = (raw: Record<string, unknown>) => Record<string, unknown>;
+type RoomStateMigration = (raw: Record<string, unknown>) => Record<string, unknown>;
 
 /** Migration steps by the version they read. */
 export const migrations: Readonly<Record<number, RoomStateMigration>> = {
@@ -264,14 +264,14 @@ function describeIssues(error: z.ZodError): string {
   return error.issues.slice(0, 3).map((issue) => `${issue.path.length ? issue.path.join(".") : "file"}: ${issue.message}`).join("; ");
 }
 
-export type ParsedEnvelope = { ok: true; envelope: SavedRoomEnvelope } | { ok: false; reason: string };
+type ParsedEnvelope = { ok: true; envelope: SavedRoomEnvelope } | { ok: false; reason: string };
 
 export function parseSavedRoomEnvelope(raw: unknown): ParsedEnvelope {
   const parsed = savedRoomEnvelopeSchema.safeParse(raw);
   return parsed.success ? { ok: true, envelope: parsed.data } : { ok: false, reason: describeIssues(parsed.error) };
 }
 
-export type ParsedRoom =
+type ParsedRoom =
   | { ok: true; room: SavedRoom; warnings: string[]; migratedFrom?: number }
   | { ok: false; reason: string };
 

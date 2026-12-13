@@ -21,7 +21,7 @@ export type ProxyEvent =
   /** `by`: which end closed first. The proxy passes the same code and reason on to the other end. */
   | { kind: "close"; side: "host" | "client"; conn: number; by: "relay" | "peer"; code: number; reason: string };
 
-export interface RecordingProxy {
+interface RecordingProxy {
   /** The URL to give hosts and participants instead of the relay's. */
   url: string;
   events: ProxyEvent[];

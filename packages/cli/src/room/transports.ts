@@ -95,7 +95,7 @@ function refuse(socket: WebSocket, message: string, code: number): void {
   socket.close(code, closeReason(message));
 }
 
-export type RelayConnectionState = "connected" | "reconnecting" | "lost";
+type RelayConnectionState = "connected" | "reconnecting" | "lost";
 
 interface Backlog {
   messages: Array<[WebSocket.RawData, boolean]>;
@@ -365,7 +365,7 @@ export class RelayTransport implements RoomTransport {
   }
 }
 
-export interface DirectTransportOptions {
+interface DirectTransportOptions {
   /**
    * Only accept `/host-ui/<pathSecret>/v3/rooms/<code>`, with no Origin header
    * and a Host header of exactly `127.0.0.1:<port>`. It keeps out unsolicited
@@ -506,7 +506,7 @@ export class DirectTransport implements RoomTransport {
   }
 }
 
-export type TransportOrigin = "relay" | "direct" | "loopback";
+type TransportOrigin = "relay" | "direct" | "loopback";
 
 /**
  * One room served through several transports at once (the relay, plus the

@@ -92,7 +92,7 @@ export function sessionGrantSubject(event: Requested): Subject | undefined {
 const grantKey = (subject: Subject): string => JSON.stringify([subject.command, subject.cwd ?? null, subject.outside ?? false]);
 const where = (subject: Subject): string => subject.cwd ? ` in ${subject.cwd}` : "";
 
-export interface SessionGrantHost {
+interface SessionGrantHost {
   /** The adapter's resolveApproval. */
   resolveApproval(requestId: string | number, decision: ApprovalDecision, options: ResolveDecisionOptions): Promise<void>;
   /** Tell the whole room (and the host's terminal) about a grant or a revoke. */

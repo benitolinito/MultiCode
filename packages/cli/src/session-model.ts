@@ -65,7 +65,7 @@ export interface SessionState {
 /** `command`: the room command it runs, whose role (protocol's roomCommands) says who may use it; none for what stays in this terminal. */
 export interface SlashCommand { name: string; args?: string; description: string; command?: RoomCommandId }
 
-export const slashCommands: SlashCommand[] = [
+const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn", command: "stop" },
   { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", command: "undo" },

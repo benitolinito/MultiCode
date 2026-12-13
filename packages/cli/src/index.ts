@@ -13,15 +13,6 @@ import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
 
-/** The options `room join` and `join` share. */
-const joinCommand = (command: Command, relayHelp: string) => command
-  .option("--name <name>", "participant display name", defaultName)
-  .option("--relay <url>", relayHelp)
-  .option("--viewer", "follow the agent without prompt permissions")
-  .option("--bootstrap-only", "validate the room and hand the connection to another client")
-  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
-  .action(joinRoom);
-
 const program = new Command()
   .name("multicode")
   .description("Collaborate around a local coding-agent session")
@@ -71,8 +62,6 @@ hostOptions(room
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action(hostRoom);
 
-joinCommand(room.command("join").description("Join a shared agent room using an invite URL").argument("<invite-or-code>", "room code or invite URL printed by the host"), "central relay URL (or set MULTICODE_RELAY_URL)");
-
 hostOptions(program
   .command("host")
   .description(`Start a shared agent room through ${defaultRelayUrl}`))
@@ -80,7 +69,16 @@ hostOptions(program
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action((options) => hostRoom({ ...options, listen: "127.0.0.1", port: "7337" }));
 
-joinCommand(program.command("join").description(`Join a shared room through ${defaultRelayUrl}`).argument("<full-token>", "complete room token printed by the host"), "override the central relay URL");
+program
+  .command("join")
+  .description(`Join a shared room through ${defaultRelayUrl}`)
+  .argument("<full-token>", "complete room token printed by the host")
+  .option("--name <name>", "participant display name", defaultName)
+  .option("--relay <url>", "override the central relay URL")
+  .option("--viewer", "follow the agent without prompt permissions")
+  .option("--bootstrap-only", "validate the room and hand the connection to another client")
+  .option("--no-credit", "don't share your git name and email with the host for co-author credit")
+  .action(joinRoom);
 
 program
   .command("cleanup")

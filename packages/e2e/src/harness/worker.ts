@@ -53,7 +53,7 @@ export function stopCommand(pid: number, platform: NodeJS.Platform = process.pla
 }
 
 /** The Worker's tunable limits, passed as `--var`s; the same names as the conformance suite's RelayUnderTestOptions. */
-export interface WorkerOptions {
+interface WorkerOptions {
   hostResumeWindowMs?: number;
   maxRoomsPerIp?: number;
   maxParticipantsPerRoom?: number;

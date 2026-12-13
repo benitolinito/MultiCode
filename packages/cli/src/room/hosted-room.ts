@@ -45,7 +45,7 @@ export function stopPlan(pausing: boolean, restored: boolean, running: boolean, 
   return { keep, forget: !keep && (!restored || running || relayConnected) };
 }
 
-export type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded";
+type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded";
 export type HostedRoomOptions = HostRoomOptions & {
   agent: AgentProvider;
   /** --legacy-reviewer-invite: mint v1 reviewer invites, which clients that predate v2 understand, for this room. */
@@ -55,7 +55,7 @@ export type HostedRoomOptions = HostRoomOptions & {
 /** v2 reviewer keys a room keeps; minting one more drops the oldest. Each restart that shows an invite mints one. */
 const maxReviewerKeys = 32;
 
-export interface HostedRoomDeps {
+interface HostedRoomDeps {
   store: RoomStateStore;
   reporter: HostReporter;
   /** Creates the agent; `adapterFor` unless a test scripts one. */

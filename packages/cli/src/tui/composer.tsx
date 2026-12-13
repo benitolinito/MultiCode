@@ -10,7 +10,7 @@ export interface Draft { text: string; cursor: number }
 export const emptyDraft: Draft = { text: "", cursor: 0 };
 
 /** The keys the composer reads; ink's Key satisfies it. */
-export type DraftKey = Partial<Pick<Key, "leftArrow" | "rightArrow" | "home" | "end" | "ctrl" | "meta" | "backspace" | "delete">>;
+type DraftKey = Partial<Pick<Key, "leftArrow" | "rightArrow" | "home" | "end" | "ctrl" | "meta" | "backspace" | "delete">>;
 
 /**
  * Applies one editing key to the draft. Returns the same `draft` reference when

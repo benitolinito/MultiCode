@@ -55,7 +55,7 @@ interface DoctorCheck {
  * The agent CLI line: its version against the contract. An older binary is a
  * warning with the update command; a newer one is noted for bug reports.
  */
-export function agentCliCheck(provider: AgentProvider, executable: string, check: (AgentVersionCheck & { output: string }) | undefined): DoctorCheck {
+function agentCliCheck(provider: AgentProvider, executable: string, check: (AgentVersionCheck & { output: string }) | undefined): DoctorCheck {
   const name = `${provider === "claude" ? "Claude" : "Codex"} CLI`;
   const contract = agentVersionContracts[provider];
   if (!check) return { name, ok: false, detail: `not found (${executable})` };
