@@ -10,7 +10,7 @@ The public relay defaults to `wss://multicode-relay.blin97198.workers.dev`, so t
 
 Only the host needs the repository, Git, and the selected coding-agent CLI. Participants can join from VS Code or the MultiCode CLI without cloning the project.
 
-The quickest start is the VS Code extension, which includes the MultiCode CLI. The CLI is not on npm yet; to use it on its own, install it from this repository (see [CLI setup](#cli-setup)).
+The quickest start is the VS Code extension, which includes the MultiCode CLI. To use the CLI on its own, install it from npm with `npm i -g @benitolinito/multicode` (see [CLI setup](#cli-setup)).
 
 ## How it works
 
@@ -184,9 +184,20 @@ Settings cover the default agent and approval modes, Claude authentication and s
 
 ## CLI setup
 
-The MultiCode CLI is not published to npm yet (it will be `@benitolinito/multicode`). Install it from this repository. Don't run `npm install -g multicode` or `npx multicode`: the `multicode` package on npm is an unrelated project. Inside the clone, use the linked `multicode` or `npm run multicode -- <command>`.
+The MultiCode CLI needs Node.js 22.5 or newer. Install it from npm:
+
+```bash
+npm i -g @benitolinito/multicode
+multicode --version
+```
+
+To run it once without installing, use `npx @benitolinito/multicode <command>`. To update, run `npm i -g @benitolinito/multicode@latest`. The package is scoped: don't run `npm install -g multicode` or `npx multicode`, because the unscoped `multicode` package on npm is an unrelated project. The npm package is a single bundled file with no dependencies, built from the same source as the CLI in the VS Code extension. It does not include the agents: hosting needs Codex or Claude Code installed separately (see below).
 
 If you only use VS Code, you can skip this section: the extension includes the CLI.
+
+### From source
+
+To work on MultiCode, or to run an unreleased commit, install the CLI from a clone of this repository instead:
 
 ```bash
 git clone https://github.com/benitolinito/MultiCode
@@ -202,7 +213,9 @@ Or, from the clone, run the install, build, and link as one command:
 npm run setup:cli
 ```
 
-`npm link` puts `multicode` on your `PATH`, pointing at this checkout. Without it, run `node /path/to/MultiCode/packages/cli/dist/index.js` wherever this README says `multicode`. To update, run `git pull`, then `npm install && npm run build`. `multicode --version` prints the version.
+`npm link` puts `multicode` on your `PATH`, pointing at this checkout (uninstall the npm package first, or the two compete for the name). Without it, run `node /path/to/MultiCode/packages/cli/dist/index.js` wherever this README says `multicode`, or use `npm run multicode -- <command>` inside the clone. To update, run `git pull`, then `npm install && npm run build`. `multicode --version` prints the version, and the first line of `multicode doctor` says which install is running (npm, the VS Code extension, or a source checkout).
+
+### First run
 
 Check the hosting environment from the repository you want the agent to modify:
 
@@ -485,7 +498,6 @@ compatibility rules in [RELEASING.md](RELEASING.md#3-compatibility-rules).
 
 ## Current limitations
 
-- The CLI is not on npm yet; install it from this repository ([CLI setup](#cli-setup)) or use the VS Code extension, which includes it.
 - MultiCode's Open VSX listing is still waiting on Open VSX's checks. Until it appears, install the VSIX from GitHub Releases in Cursor, Windsurf and other editors that use Open VSX.
 - Claude support is experimental and needs the Claude Code CLI installed separately. Platform-specific Claude binaries are not bundled in the VSIX.
 - Hosting on a Claude.ai plan needs Anthropic's approval for third-party tools; MultiCode asks before using one, and API keys, cloud providers, or a company gateway avoid the question.
