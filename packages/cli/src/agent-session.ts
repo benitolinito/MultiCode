@@ -64,10 +64,6 @@ export async function readLastAgentConversation(provider: AgentProvider, workspa
   return { sessionId: record.sessionId, ...(sandboxed ? { claudeSandbox: recordedSandbox(record.claudeSandbox) } : {}) };
 }
 
-export async function readLastAgentSession(provider: AgentProvider, workspace: string, dataDirectory = defaultDataDirectory()): Promise<string | undefined> {
-  return (await readLastAgentConversation(provider, workspace, dataDirectory))?.sessionId;
-}
-
 /**
  * Records `sessionId` as the workspace's last conversation, with the Claude
  * sandbox it runs in; a conversation without one records none, so turning

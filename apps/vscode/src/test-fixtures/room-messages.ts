@@ -98,8 +98,6 @@ export function queuedPrompt(promptId: string, text: string, by: RoomParticipant
 
 export const promptStarted = (prompt: QueuedPrompt): RoomServerMessage => ({ type: "prompt.started", prompt });
 export const promptQueued = (prompt: QueuedPrompt, position = 1): RoomServerMessage => ({ type: "prompt.queued", prompt, position });
-export const participantJoined = (person: RoomParticipant): RoomServerMessage => ({ type: "participant.joined", participant: person });
-export const agentConfigMessage = (config: AgentConfig): RoomServerMessage => ({ type: "agent.config", config });
 
 export const agentEvent = (event: AgentEvent): RoomServerMessage => ({ type: "agent.event", event });
 export const turnStarted = (turnId: string) => agentEvent({ type: "turn.started", threadId, turnId });

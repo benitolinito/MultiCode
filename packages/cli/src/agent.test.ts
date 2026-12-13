@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
 import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
-import { type LastAgentSession, readLastAgentConversation, readLastAgentSession } from "./agent-session.js";
+import { type LastAgentSession, readLastAgentConversation } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
 import { launchOptions } from "./room/resume.js";
@@ -163,8 +163,8 @@ describe("rememberAgentSession", () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     await rememberAgentSession(fakeAdapter("codex", false), "thr_remembered");
-    expect(await readLastAgentSession("codex", process.cwd(), path.join(home, ".multicode"))).toBe("thr_remembered");
-    expect(await readLastAgentSession("claude", process.cwd(), path.join(home, ".multicode"))).toBeUndefined();
+    expect((await readLastAgentConversation("codex", process.cwd(), path.join(home, ".multicode")))?.sessionId).toBe("thr_remembered");
+    expect((await readLastAgentConversation("claude", process.cwd(), path.join(home, ".multicode")))?.sessionId).toBeUndefined();
   });
 });
 

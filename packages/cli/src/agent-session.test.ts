@@ -3,9 +3,11 @@ import { mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { readLastAgentConversation, readLastAgentSession, recordAgentSession } from "./agent-session.js";
+import { readLastAgentConversation, recordAgentSession } from "./agent-session.js";
 
 const claudeId = "00000000-0000-4000-8000-000000000001";
+
+const lastSessionId = async (...args: Parameters<typeof readLastAgentConversation>) => (await readLastAgentConversation(...args))?.sessionId;
 
 /** The record file for `workspace`, as recordAgentSession names it. */
 async function recordFile(data: string, provider: "claude" | "codex", workspace: string): Promise<string> {
@@ -17,17 +19,17 @@ describe("agent session records", () => {
     const data = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-data-"));
     const first = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-a-"));
     const second = await mkdtemp(path.join(tmpdir(), "multicode-agent-session-b-"));
-    await expect(readLastAgentSession("claude", first, data)).resolves.toBeUndefined();
+    await expect(lastSessionId("claude", first, data)).resolves.toBeUndefined();
     await recordAgentSession("claude", first, claudeId, {}, data);
     await recordAgentSession("claude", first, "00000000-0000-4000-8000-000000000002", {}, data);
-    await expect(readLastAgentSession("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
-    await expect(readLastAgentSession("claude", second, data)).resolves.toBeUndefined();
+    await expect(lastSessionId("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
+    await expect(lastSessionId("claude", second, data)).resolves.toBeUndefined();
     await expect(recordAgentSession("claude", first, "not-a-uuid", {}, data)).rejects.toThrow(/UUID/);
 
     await recordAgentSession("codex", first, "019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b", {}, data);
-    await expect(readLastAgentSession("codex", first, data)).resolves.toBe("019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b");
+    await expect(lastSessionId("codex", first, data)).resolves.toBe("019b2c4e-8f3a-7d21-9c4b-2a6e5f8d1c3b");
     // Each agent keeps its own record, so one never resumes the other's conversation.
-    await expect(readLastAgentSession("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
+    await expect(lastSessionId("claude", first, data)).resolves.toBe("00000000-0000-4000-8000-000000000002");
   });
 
   it("records a Claude conversation's sandbox and its checked domains, and none once a conversation runs without it", async () => {
@@ -37,7 +39,7 @@ describe("agent session records", () => {
     const written = JSON.parse(await readFile(await recordFile(data, "claude", workspace), "utf8")) as Record<string, unknown>;
     // An additive field: 0.4.18 reads sessionId alone, as before.
     expect(written).toEqual({ sessionId: claudeId, updatedAt: 5, claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } });
-    await expect(readLastAgentSession("claude", workspace, data)).resolves.toBe(claudeId);
+    await expect(lastSessionId("claude", workspace, data)).resolves.toBe(claudeId);
     await expect(readLastAgentConversation("claude", workspace, data)).resolves.toEqual({ sessionId: claudeId, claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } });
 
     await recordAgentSession("claude", workspace, claudeId, { claudeSandbox: { allowedDomains: [] } }, data);
