@@ -1,0 +1,40 @@
+{"i":0,"side":"host","conn":1,"open":"/v3/host"}
+{"i":1,"side":"host","conn":1,"dir":"h2r","control":{"t":"create"}}
+{"i":2,"side":"host","conn":1,"dir":"r2h","control":{"t":"created","code":"D2ACF-9LJ2L","resumeToken":"SPRWi7HJxfj1xa-lQ6MREEbIiVDOkhCxCm0cGXql61I"}}
+{"i":5,"side":"client","conn":2,"who":"Bob","open":"/v3/rooms/D2ACF-9LJ2L"}
+{"i":6,"side":"host","conn":1,"dir":"r2h","control":{"t":"open","conn":1}}
+{"i":21,"side":"client","conn":3,"who":"Grace","open":"/v3/rooms/D2ACF-9LJ2L"}
+{"i":22,"side":"host","conn":1,"dir":"r2h","control":{"t":"open","conn":2}}
+{"i":219,"side":"host","conn":1,"close":{"code":4020,"reason":"The host is restarting"},"by":"peer"}
+{"i":220,"side":"client","conn":2,"who":"Bob","dir":"h2c","control":{"t":"host","status":"away","waitMs":600000}}
+{"i":221,"side":"client","conn":3,"who":"Grace","dir":"h2c","control":{"t":"host","status":"away","waitMs":600000}}
+{"i":222,"side":"host","conn":4,"open":"/v3/host?room=D2ACF-9LJ2L"}
+{"i":223,"side":"host","conn":4,"dir":"h2r","control":{"t":"resume","code":"D2ACF-9LJ2L","resumeToken":"SPRWi7HJxfj1xa-lQ6MREEbIiVDOkhCxCm0cGXql61I"}}
+{"i":224,"side":"host","conn":4,"dir":"r2h","control":{"t":"resumed","code":"D2ACF-9LJ2L","conns":[1,2]}}
+{"i":225,"side":"client","conn":2,"who":"Bob","dir":"h2c","control":{"t":"host","status":"back"}}
+{"i":226,"side":"client","conn":3,"who":"Grace","dir":"h2c","control":{"t":"host","status":"back"}}
+{"i":227,"side":"host","conn":4,"dir":"h2r","control":{"t":"kick","conn":1,"reason":"The host reconnected after a restart; catching you up","fatal":false,"code":4021}}
+{"i":228,"side":"host","conn":4,"dir":"h2r","control":{"t":"kick","conn":2,"reason":"The host reconnected after a restart; catching you up","fatal":false,"code":4021}}
+{"i":229,"side":"client","conn":3,"who":"Grace","close":{"code":4021,"reason":"The host reconnected after a restart; catching you up"},"by":"relay","outcome":"routine"}
+{"i":230,"side":"client","conn":2,"who":"Bob","close":{"code":4021,"reason":"The host reconnected after a restart; catching you up"},"by":"relay","outcome":"routine"}
+{"i":231,"side":"host","conn":4,"dir":"r2h","control":{"t":"close","conn":1}}
+{"i":232,"side":"host","conn":4,"dir":"r2h","control":{"t":"close","conn":2}}
+{"i":236,"side":"client","conn":5,"who":"Bob","open":"/v3/rooms/D2ACF-9LJ2L"}
+{"i":237,"side":"client","conn":6,"who":"Grace","open":"/v3/rooms/D2ACF-9LJ2L"}
+{"i":238,"side":"host","conn":4,"dir":"r2h","control":{"t":"open","conn":3}}
+{"i":239,"side":"host","conn":4,"dir":"r2h","control":{"t":"open","conn":4}}
+{"i":308,"side":"client","conn":7,"who":"Carol","open":"/v3/rooms/D2ACF-9LJ2L"}
+{"i":309,"side":"host","conn":4,"dir":"r2h","control":{"t":"open","conn":5}}
+{"i":324,"side":"host","conn":4,"dir":"h2r","control":{"t":"kick","conn":3,"reason":"The host ended the room","code":4005}}
+{"i":325,"side":"host","conn":4,"dir":"h2r","control":{"t":"kick","conn":4,"reason":"The host ended the room","code":4005}}
+{"i":326,"side":"host","conn":4,"dir":"h2r","control":{"t":"kick","conn":5,"reason":"The host ended the room","code":4005}}
+{"i":327,"side":"client","conn":5,"who":"Bob","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true,"code":4005}}
+{"i":328,"side":"client","conn":6,"who":"Grace","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true,"code":4005}}
+{"i":329,"side":"client","conn":7,"who":"Carol","dir":"h2c","control":{"t":"error","message":"The host ended the room","fatal":true,"code":4005}}
+{"i":330,"side":"client","conn":5,"who":"Bob","close":{"code":4005,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
+{"i":331,"side":"host","conn":4,"dir":"r2h","control":{"t":"close","conn":5}}
+{"i":332,"side":"host","conn":4,"dir":"r2h","control":{"t":"close","conn":4}}
+{"i":333,"side":"host","conn":4,"dir":"r2h","control":{"t":"close","conn":3}}
+{"i":334,"side":"host","conn":4,"close":{"code":1000,"reason":"Host stopped room"},"by":"peer"}
+{"i":335,"side":"client","conn":7,"who":"Carol","close":{"code":4005,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
+{"i":336,"side":"client","conn":6,"who":"Grace","close":{"code":4005,"reason":"The host ended the room"},"by":"relay","outcome":"fatal"}
