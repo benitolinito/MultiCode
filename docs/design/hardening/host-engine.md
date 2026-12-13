@@ -428,7 +428,7 @@ Manual:
 
 **Rationale.** Agree with dropping it. A room-message admin path would make host control (including `pr`, which runs git push, and mode changes) depend on origin tagging in CompositeTransport being right. A bug there would turn a relay connection into host control. The IPC socket already authenticates the host with a filesystem boundary (a 0600 token in a 0700 directory, a 0600 socket or the per-room pipe). The CLI subcommands need it anyway, and after vscode-host-control the extension reaches it cheaply. RoomHost.setParticipantCapabilities already strips 'host' (room-host.ts:309). The supporting test moved into loopback-transport (test d), and the decision is recorded in unified-host-engine's doc, so this item has no files of its own.
 
-**Design.** None. The decision is recorded in plans/HOST-ENGINE.md (unified-host-engine): 'RoomHost never grants the host capability to any connection; host authority is local IPC only.' It is enforced by loopback-transport test (d).
+**Design.** None. The decision is recorded in docs/design/HOST-ENGINE.md (unified-host-engine): 'RoomHost never grants the host capability to any connection; host authority is local IPC only.' It is enforced by loopback-transport test (d).
 
 **Compatibility.** N/A
 
@@ -446,7 +446,7 @@ Manual:
 (b) a detached or reattachable host
 (c) the shared reducer wants a single input shape, in which case the child should first emit a synthetic welcome on the fd
 
-**Design.** None. The triggers are recorded in plans/HOST-ENGINE.md.
+**Design.** None. The triggers are recorded in docs/design/HOST-ENGINE.md.
 
 **Compatibility.** No change.
 
@@ -498,7 +498,7 @@ If someone downgrades the extension, an old version restoring a new secret-less 
 - **Decision:** implement_modified
 - **Risk:** low
 - **Depends on:** none
-- **Files:** plans/HOST-ENGINE.md
+- **Files:** docs/design/HOST-ENGINE.md
 
 **Rationale.** The engine half of the missed item is right, and the items above deliver it. Its channel arithmetic is not. A spawned host still has to tell its parent where the room is before any socket exists, which is the status fd. The TUI keeps its fd stream, as tui-host-loopback explains. The honest end state is one engine with three host-local surfaces, each with one job:
 - the status fd for bootstrap and lifecycle
@@ -506,7 +506,7 @@ If someone downgrades the extension, an old version restoring a new secret-less 
 - commands: IPC for VS Code and the CLI, stdin slash text for the TUI and the terminal, all parsed into one HostCommand
 Modification: the doc is written FIRST, together with host-command-schema, as the contract reviewers check each later PR against, and its status section is updated as the items land. It therefore depends on nothing, whereas the earlier spec made it depend on every item including room-reducer.
 
-**Design.** plans/HOST-ENGINE.md:
+**Design.** docs/design/HOST-ENGINE.md:
 - The three surfaces and what each carries.
 - 'Host authority = the local IPC token only; RoomHost never grants host.'
 - Compatibility rules:

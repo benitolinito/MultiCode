@@ -5,8 +5,8 @@ extension, the Ink TUI, the `multicode` CLI subcommands and a plain terminal), a
 older hosts, CLIs, relays and saved rooms working while that changes.
 
 Reviewers check each host-engine PR against this document. Each item updates the status table at the
-end when it lands. The detailed specs are in `plans/hardening/host-engine.md`, and the owner's decisions
-in `plans/hardening/DECISIONS.md` override anything here.
+end when it lands. The detailed specs are in `docs/design/hardening/host-engine.md`, and the owner's decisions
+in `docs/design/hardening/DECISIONS.md` override anything here.
 
 Line numbers below are from commit 36070f0 and will drift.
 
@@ -209,7 +209,7 @@ drifting apart is room-reducer's job. The TUI's host commands already go through
 
 ## 7. Order
 
-The dependency order from the spec, mapped to the waves in `plans/hardening/plan.json`:
+The dependency order from the spec, mapped to the hardening waves (the wave plan, `plans/hardening/plan.json`, is kept at the git tag `archive/plans`):
 
 | Step | Item | Wave |
 |------|------|------|
@@ -232,7 +232,7 @@ protocol subpath.
 
 ## 8. Tests
 
-The union of the items' tests, as specified in `plans/hardening/host-engine.md`. Each layer has these
+The union of the items' tests, as specified in `docs/design/hardening/host-engine.md`. Each layer has these
 anchors:
 
 - **Wire freeze:**

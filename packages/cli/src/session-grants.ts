@@ -1,7 +1,7 @@
 import { approvalView, sessionGrantOptionId, type AgentEvent, type ApprovalDecision, type ApprovalOption, type ApprovalScope, type ResolveDecisionOptions, type SessionGrant } from "@multicode/protocol";
 
 /*
- * "Allow this command for the session", managed by the host (owner decision, plans/hardening/DECISIONS.md).
+ * "Allow this command for the session", managed by the host (owner decision, docs/design/hardening/DECISIONS.md).
  *
  * - Only the host or a reviewer grants, by accepting a request that offered it; RoomHost checks the offer remotely.
  * - A grant is one exact command in one exact directory: never a prefix or pattern.

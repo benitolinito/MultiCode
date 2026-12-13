@@ -8,7 +8,7 @@ export type RelayState = "connected" | "reconnecting" | "lost";
 type BridgeStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 /**
- * Where the host's own client joins its room (see plans/HOST-ENGINE.md):
+ * Where the host's own client joins its room (see docs/design/HOST-ENGINE.md):
  * - the host's 127.0.0.1 listener when the host announced one (a `loopback`
  *   event before `invite`), so the window keeps seeing the agent while the relay is down;
  * - the relay, today's path, when nothing was announced (compat fallback: a
