@@ -1531,7 +1531,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("refuses without asking when the agent policy refuses the command", async () => {
     const { run, finish } = await skillShell("policy-deny");
-    await expect(run("cat ~/.multicode/sessions/x/token")).resolves.toEqual(decision("deny", expect.stringMatching(/^MultiCode's agent policy refuses this command: it command names a path in/)));
+    await expect(run("cat ~/.multicode/sessions/x/token")).resolves.toEqual(decision("deny", expect.stringMatching(/^MultiCode's agent policy refuses this shell command: Bash command names a path in/)));
     const events = await finish();
     expect(events.some((event) => event.type === "approval.requested")).toBe(false);
   });

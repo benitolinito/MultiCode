@@ -41,6 +41,10 @@ What Claude Code 2.1.337 does with them (read from the source embedded in the bi
 - cli session-grants.test.ts: a skill-shell request is grantable like Bash (not PowerShell, not `npm test`), and an existing Bash grant answers it.
 - claude.live.test.ts "shell commands in a project slash command": decline (fact skillShellHookAsksRoom), accept runs it, project settings off, no version (fact skillShellOffWithoutVersion).
 
+## Review
+- Nit, fixed: a policy refusal read "refuses this command: it command names a path in ...". It now reuses `refusal("Bash", verdict)`: "MultiCode's agent policy refuses this shell command: Bash command names a path in ...". The unit test now expects that text.
+- Nit, fixed in docs: these commands always ask the room, even read-only ones a Bash call would run without asking (the task spec said to allow those). Kept on purpose (see above); the CHANGELOG and README now say so plainly, and that a session grant still covers them. The "allowed without asking" case is covered by the session-grant test in cli session-grants.test.ts.
+
 ## Runs
 - `sh plans/hardening/build-locked.sh`: ok. `npm run typecheck`: ok. `npm run lint`: ok.
 - `npx vitest run --maxWorkers=3`: 126 files passed, 6 skipped; 2485 passed, 1 expected fail, 64 skipped, 1 todo. No timeouts.

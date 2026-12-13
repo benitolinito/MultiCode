@@ -1615,7 +1615,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (command === undefined) return skillShellDecision("deny", "MultiCode could not read this command.");
     // Checked as Bash for every shell, PowerShell included: the policy's command check is lexical.
     const verdict = await this.policyVerdict("Bash", { command });
-    if (verdict?.decision === "deny") return skillShellDecision("deny", `MultiCode's agent policy refuses this command: it ${verdict.message ?? "is not allowed"}.`);
+    if (verdict?.decision === "deny") return skillShellDecision("deny", `MultiCode's agent policy refuses this shell command: ${refusal("Bash", verdict)}.`);
     if (signal.aborted) return skillShellDecision("deny", "Interrupted");
     if (this.droppingRun) return skillShellDecision("deny", "Turn interrupted");
     const policy = verdict?.decision === "ask" ? verdict : undefined;
