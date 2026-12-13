@@ -904,6 +904,26 @@ describe("Claude permission mode answers", () => {
       }
     });
 
+    it("names the mode the host set meanwhile when Claude Code then refuses to leave plan mode", async () => {
+      const held = heldAnswer();
+      const setup = await answering(async (mode) => mode === "default" ? held.answer() : { mode }, "plan");
+      const { adapter, diagnostics, finish } = setup;
+      const { plan } = await planAsked(setup);
+      const resolving = adapter.resolveApproval("plan-request", "accept", { actorName: "Ana" });
+      await adapter.setPermissionMode("auto-edit");
+      held.reject(new Error("Cannot set permission mode to default"));
+      await expect(resolving).rejects.toThrow(/could not leave plan mode/);
+      // The plan still does not go ahead, and nothing claims Claude is in plan mode.
+      const answer = await within(plan);
+      expect(answer).toEqual({ behavior: "deny", message: expect.stringMatching(/auto-edit mode.*do not start on it/) });
+      expect(JSON.stringify(answer)).not.toMatch(/still in plan mode/);
+      expect(adapter.configuration().permissionMode).toBe("auto-edit");
+      expect(diagnostics).toEqual([{ level: "notice", text: expect.stringMatching(/could not leave plan mode.*in auto-edit mode, which the host set meanwhile/) }]);
+      const events = await finish();
+      expect(modeStatuses(events)).toEqual([expect.objectContaining({ tone: "warning", text: expect.not.stringMatching(/still in plan mode/) })]);
+      expect(resolutions(events)).toEqual([expect.objectContaining({ requestId: "plan-request", decision: "cancel", withdrawn: true })]);
+    });
+
     it("refuses the plan when the turn is interrupted while Claude Code answers", async () => {
       const held = heldAnswer();
       const setup = await answering(held.answer, "plan");

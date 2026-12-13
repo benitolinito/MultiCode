@@ -1418,9 +1418,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * answer finds it no longer pending, while an abort, interrupt, turn end,
    * exit or stop settles it as it would any open request (refused, and
    * withdrawn for the room). When Claude Code refuses the mode change, Claude
-   * stays in plan mode: ExitPlanMode is refused, the room sees the request
-   * withdrawn and is told why, and Claude can present the plan again. In
-   * either case the plan does not go ahead, and this rejects.
+   * stays in plan mode (or in the mode the host set meanwhile): ExitPlanMode
+   * is refused, the room sees the request withdrawn and is told why, and
+   * Claude can present the plan again. In either case the plan does not go
+   * ahead, and this rejects.
    */
   private async approvePlan(id: string, pending: PendingPermission, options: ResolveDecisionOptions | undefined): Promise<void> {
     pending.answered = true;
@@ -1444,10 +1445,17 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       return;
     }
     const reason = `MultiCode could not leave plan mode for the approved plan: ${failure}`;
-    pending.resolve({ behavior: "deny", message: `The plan was approved, but Claude Code could not leave plan mode (${failure}), so you are still in plan mode: do not start on the plan. Tell the user, and call ExitPlanMode again if they ask you to.` });
+    // The host may have set another mode (/mode) while Claude Code answered: say the mode actually recorded, not plan.
+    const mode = this.permissionMode;
+    const stillPlan = mode === "plan";
+    pending.resolve({ behavior: "deny", message: stillPlan
+      ? `The plan was approved, but Claude Code could not leave plan mode (${failure}), so you are still in plan mode: do not start on the plan. Tell the user, and call ExitPlanMode again if they ask you to.`
+      : `The plan was approved, but Claude Code could not leave plan mode for it (${failure}). The user has since put you in ${mode} mode, but the plan was not approved to go ahead: do not start on it. Tell the user, and start on it only if they ask you to.` });
     // No decision went through, so the request is withdrawn rather than answered by the approver.
     this.emit({ type: "approval.resolved", requestId: id, decision: "cancel", withdrawn: true, reason });
-    this.modeWarning(`${reason}. Claude is still in plan mode and has not started on the plan; approve it again when Claude presents it again.`);
+    this.modeWarning(stillPlan
+      ? `${reason}. Claude is still in plan mode and has not started on the plan; approve it again when Claude presents it again.`
+      : `${reason}. Claude has not started on the plan; it is in ${mode} mode, which the host set meanwhile.`);
     throw new Error(reason);
   }
 
