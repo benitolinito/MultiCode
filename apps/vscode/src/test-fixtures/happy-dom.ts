@@ -9,7 +9,7 @@
  * Returns the teardown, which restores the globals.
  */
 export async function installHappyDom(): Promise<() => Promise<void>> {
-  const { builtinEnvironments } = await import("vitest/environments");
+  const { builtinEnvironments } = await import("vitest/runtime");
   const environment = await builtinEnvironments["happy-dom"].setup(globalThis, {});
   return () => Promise.resolve(environment.teardown(globalThis));
 }
