@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.5.4
+
+- **Claude rooms now run in the mode they show.** Claude Code started every MultiCode room in its default mode, whatever mode the room was set to. A plan room could edit files (each edit still asked the room), and an auto-edit room asked before every edit. MultiCode now asks Claude Code for the room's mode as soon as it starts and checks it again at the start of every turn. If Claude Code won't take the room's mode, the room is warned. If it reports a mode that lets Claude do more than the room's mode, MultiCode refuses Claude's tool calls until that is sorted out.
+- When you resume a Claude room, Claude now sees the current CLAUDE.md. Before, it kept the version from the room's first message.
+- CLI commands that don't open the interactive view, such as `multicode doctor` and `multicode --help`, start faster.
+
 ## 0.5.3
 
 - The MultiCode icon in the activity bar is now the interlocking brackets from the Marketplace icon, in place of the speech bubble.

@@ -2,7 +2,7 @@
   "name": "multicode",
   "displayName": "MultiCode",
   "description": "Share one Codex or Claude Code session with your team: queue prompts, steer the agent, watch it work live, and review its changes together. End-to-end encrypted.",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "publisher": "benitolinito",
   "license": "MIT",
