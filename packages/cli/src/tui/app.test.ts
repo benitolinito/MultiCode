@@ -4,11 +4,11 @@ import React from "react";
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
 import type { RoomAlert } from "@multicode/protocol";
-import type { AgentLogin } from "./agent-login.js";
-import type { UiEvent } from "./ui-events.js";
-import { InteractiveCli } from "./tui/app.js";
-import { lineReader } from "./tui/session-process.js";
-import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./tui/text.js";
+import type { AgentLogin } from "../agent-login.js";
+import type { UiEvent } from "../ui-events.js";
+import { InteractiveCli } from "./app.js";
+import { lineReader } from "./session-process.js";
+import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./text.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
