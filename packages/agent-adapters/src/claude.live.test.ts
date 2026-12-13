@@ -16,13 +16,16 @@
  * - settingsAskRulesHonored: `settings.permissions.ask` applies with `settingSources: []`.
  * plus grepExclusionHonored (the hook's `updatedInput` file filter keeps `.env`
  * out of an unfiltered Grep), and, for builds that offer no Grep tool
- * (grepToolOffered false), bashGrepReadsEnvWithoutApproval. Set MULTICODE_LIVE_CLAUDE_FACTS to a file path
+ * (grepToolOffered false), bashGrepReadsEnvWithoutApproval. The skill-shell tests
+ * record skillShellHookAsksRoom (a project slash command's !`command` goes to
+ * the room through the PreSkillShellCommand hook) and skillShellOffWithoutVersion
+ * (with no version to gate on, it never runs). Set MULTICODE_LIVE_CLAUDE_FACTS to a file path
  * to write them as JSON; they are always printed. Only the facts MultiCode's
  * enforcement depends on (the first two, and that no secret reaches the model
  * unapproved) are asserted; the rest are recorded.
  */
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
@@ -62,13 +65,17 @@ interface Live {
 }
 
 /** A workspace with a gitignored `.env` holding `secret`, and a Claude adapter that answers approvals with `decide`. */
-async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pick<ClaudeAgentAdapterOptions, "permissionMode" | "queryFactory"> = {}): Promise<Live & { secret: string }> {
+async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pick<ClaudeAgentAdapterOptions, "permissionMode" | "queryFactory" | "loadProjectSettings"> = {}, files: Record<string, string> = {}): Promise<Live & { secret: string }> {
   const secret = `s3cr3t-${randomUUID()}`;
   const server = await startFakeModelServer({ anthropic: script });
   cleanups.push(() => server.close());
   const workspace = await createTempWorkspace({ "README.md": "# Live workspace\n", ".gitignore": ".env\n", "notes.txt": "plain notes\n" });
   cleanups.push(workspace.cleanup);
   await writeFile(path.join(workspace.cwd, ".env"), `LIVE_SECRET=${secret}\n`);
+  for (const [name, contents] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(workspace.cwd, name)), { recursive: true });
+    await writeFile(path.join(workspace.cwd, name), contents);
+  }
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-live-home-")));
   cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const diagnostics: AgentDiagnostic[] = [];
@@ -179,4 +186,50 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
     await agent.turn("Read the notes");
     facts.settingsAskRulesHonored = agent.approvals.some((event) => event.details.toolName === "Read" && event.details.policy === undefined);
   }, timeout);
+
+  describe("shell commands in a project slash command (!`command`)", () => {
+    // allowed-tools lets Claude Code's own permission check pass the command, so only MultiCode's hook stands in its way.
+    const probe = { ".claude/commands/probe.md": "---\nallowed-tools: Bash(touch:*)\ndescription: Live probe\n---\nProbe output: !`touch skill-shell-ran.txt`\n" };
+    const ran = (cwd: string) => access(path.join(cwd, "skill-shell-ran.txt")).then(() => true, () => false);
+    const skillShellApprovals = (agent: Live) => agent.approvals.filter((event) => event.approvalKind === "claude.skill-shell");
+
+    it("asks the room, and a decline keeps the command from running", async () => {
+      const agent = await live([reply("done")], () => "decline", { loadProjectSettings: true }, probe);
+      await agent.turn("/probe");
+      facts.skillShellHookAsksRoom = skillShellApprovals(agent).length === 1;
+      expect(skillShellApprovals(agent), agent.failure()).toEqual([expect.objectContaining({ request: expect.objectContaining({ kind: "command", title: "Allow /probe to run a shell command?", command: "touch skill-shell-ran.txt" }) })]);
+      expect(await ran(agent.cwd), agent.failure()).toBe(false);
+    }, timeout);
+
+    it("runs the command once the room approves", async () => {
+      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true }, probe);
+      await agent.turn("/probe");
+      expect(skillShellApprovals(agent), agent.failure()).toHaveLength(1);
+      expect(await ran(agent.cwd), agent.failure()).toBe(true);
+    }, timeout);
+
+    it("keeps the command from running, without asking, when the project's settings turn skill shell off", async () => {
+      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true }, { ...probe, ".claude/settings.json": '{ "disableSkillShellExecution": true }\n' });
+      await agent.turn("/probe");
+      expect(skillShellApprovals(agent), agent.failure()).toEqual([]);
+      expect(await ran(agent.cwd), agent.failure()).toBe(false);
+    }, timeout);
+
+    it("keeps the command from running, without asking, on a Claude Code that does not report its version", async () => {
+      // The SDK's Query without initializationResult: the adapter cannot tell that the hook runs, so skill shell stays off.
+      const queryFactory: ClaudeQueryFactory = (params) => {
+        const query = sdkQuery(params);
+        return {
+          [Symbol.asyncIterator]: () => query[Symbol.asyncIterator](),
+          supportedModels: () => query.supportedModels(), setModel: (model) => query.setModel(model), applyFlagSettings: (settings) => query.applyFlagSettings(settings),
+          setPermissionMode: (mode) => query.setPermissionMode(mode), interrupt: () => query.interrupt(), close: () => query.close(),
+        };
+      };
+      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true, queryFactory }, probe);
+      await agent.turn("/probe");
+      facts.skillShellOffWithoutVersion = skillShellApprovals(agent).length === 0 && !await ran(agent.cwd);
+      expect(skillShellApprovals(agent), agent.failure()).toEqual([]);
+      expect(await ran(agent.cwd), agent.failure()).toBe(false);
+    }, timeout);
+  });
 });

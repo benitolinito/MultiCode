@@ -69,7 +69,7 @@ function matcherApplies(matcher: string | undefined, target: string | undefined)
  * - 'prompt' waits for the adapter's next user message, which must have the recorded content and origin.
  * - Ordered 'call' entries (interrupt, setModel, applyFlagSettings, setPermissionMode, close) wait for
  *   that invocation, with the recorded args when recorded; the call then returns the recorded result.
- *   supportedModels and getContextUsage are answered whenever they come, from the next recorded result
+ *   supportedModels, getContextUsage and initializationResult are answered whenever they come, from the next recorded result
  *   for the method; with none left they reject, as an older Claude Code that does not answer them.
  * - 'permission' calls the adapter's canUseTool with a fresh AbortController and the expanded input,
  *   without waiting; 'permission.result' waits for it and checks `behavior` (and `interrupt` when
@@ -134,6 +134,8 @@ export function playClaude(timeline: ClaudeTimeline, options: PlayerOptions): Cl
     [Symbol.asyncIterator]: () => frames[Symbol.asyncIterator](),
     supportedModels: async () => await unorderedCall("supportedModels") as ModelInfo[],
     getContextUsage: async () => await unorderedCall("getContextUsage") as Awaited<ReturnType<NonNullable<ClaudeQuery["getContextUsage"]>>>,
+    // Fixtures recorded before the adapter asked have none: that reads as an older Claude Code, so skill shell stays off.
+    initializationResult: async () => await unorderedCall("initializationResult") as Awaited<ReturnType<NonNullable<ClaudeQuery["initializationResult"]>>>,
     setModel: async (model) => { await orderedCall("setModel", [model]); },
     applyFlagSettings: (settings) => orderedCall("applyFlagSettings", [settings]),
     // The recorded answer names the mode Claude Code reported in effect (none from older SDKs).

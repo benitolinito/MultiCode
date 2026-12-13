@@ -43,7 +43,7 @@ export type CodexEntry =
 /** Control calls whose order the player checks. */
 export const orderedClaudeCalls = ["interrupt", "setModel", "applyFlagSettings", "setPermissionMode", "close"] as const;
 /** Control calls answered from the next recorded result for the method, whenever they come. */
-export const unorderedClaudeCalls = ["supportedModels", "getContextUsage"] as const;
+export const unorderedClaudeCalls = ["supportedModels", "getContextUsage", "initializationResult"] as const;
 export type ClaudeCallMethod = typeof orderedClaudeCalls[number] | typeof unorderedClaudeCalls[number];
 
 export type ClaudeEntry =

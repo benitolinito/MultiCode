@@ -1,5 +1,6 @@
 import type { ModelInfo, Options, PermissionMode, SDKControlSetPermissionModeResponse, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQuery, ClaudeQueryFactory } from "../claude.js";
+import { agentVersionContracts } from "../versions.js";
 
 /** An async stream the test feeds by hand. */
 export class FixtureStream<T> implements AsyncIterable<T> {
@@ -46,6 +47,11 @@ export class FakeQuery implements ClaudeQuery {
   getContextUsage?: NonNullable<ClaudeQuery["getContextUsage"]>;
 
   supportedModels: () => Promise<ModelInfo[]> = async () => this.models;
+  /**
+   * Claude Code's initialize answer. By default a version that runs MultiCode's skill-shell hook, which registered
+   * it; set it to undefined for an SDK or Claude Code that does not report one.
+   */
+  initializationResult?: NonNullable<ClaudeQuery["initializationResult"]> = async () => ({ claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true });
   async setModel(model?: string): Promise<void> { this.modelChanges.push(model); }
   async applyFlagSettings(settings: unknown): Promise<void> { this.flagChanges.push(settings); }
   async setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | undefined> {

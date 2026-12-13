@@ -163,7 +163,7 @@ export function teeClaudeQueryFactory(real: ClaudeQueryFactory, sink: EntrySink<
     const query = real({ prompt, options: teedOptions });
 
     // An ordered call is recorded when it is made, which is its place in the order; an unordered one
-    // (supportedModels, getContextUsage) only once it settles, since replay answers it whenever it comes.
+    // (supportedModels, getContextUsage, initializationResult) only once it settles, since replay answers it whenever it comes.
     const call = async <T>(method: ClaudeCallMethod, args: unknown[] | undefined, run: () => Promise<T>): Promise<T> => {
       const entry: Extract<ClaudeEntry, { k: "call" }> = { k: "call", method, ...(args ? { args } : {}) };
       const ordered = !(unorderedClaudeCalls as readonly string[]).includes(method);
@@ -208,6 +208,12 @@ export function teeClaudeQueryFactory(real: ClaudeQueryFactory, sink: EntrySink<
     };
 
     const getContextUsage = query.getContextUsage?.bind(query);
+    const initializationResult = query.initializationResult?.bind(query);
+    // Only what the adapter reads: the whole answer names the account, its models and its commands.
+    const initialization = initializationResult && (async () => {
+      const { claude_code_version, hooks_applied } = await initializationResult();
+      return { ...(claude_code_version !== undefined ? { claude_code_version } : {}), ...(hooks_applied !== undefined ? { hooks_applied } : {}) };
+    });
     const teed: ClaudeQuery = {
       [Symbol.asyncIterator]: frames,
       supportedModels: () => call("supportedModels", undefined, () => query.supportedModels()),
@@ -221,6 +227,7 @@ export function teeClaudeQueryFactory(real: ClaudeQueryFactory, sink: EntrySink<
         query.close();
       },
       ...(getContextUsage ? { getContextUsage: () => call("getContextUsage", undefined, getContextUsage) } : {}),
+      ...(initialization ? { initializationResult: () => call("initializationResult", undefined, initialization) } : {}),
     };
     return teed;
   };
