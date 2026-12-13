@@ -1,4 +1,4 @@
-export interface WorkspaceFileReference {
+interface WorkspaceFileReference {
   file: string;
   line?: number;
   column?: number;

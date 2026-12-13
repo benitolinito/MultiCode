@@ -18,12 +18,12 @@ import type {
 } from "@multicode/protocol";
 
 export const roomId = "ABCDE-23456";
-export const threadId = "thread-1";
+const threadId = "thread-1";
 /** Fixed clock for the harness: messages carry this time unless told otherwise. */
 export const fixedNow = Date.parse("2026-12-10T12:00:00.000Z");
 const at = (offsetMs = 0) => new Date(fixedNow + offsetMs).toISOString();
 
-export function participant(id: string, name: string, capabilities: Capability[] = ["viewer"], extra: Partial<RoomParticipant> = {}): RoomParticipant {
+function participant(id: string, name: string, capabilities: Capability[] = ["viewer"], extra: Partial<RoomParticipant> = {}): RoomParticipant {
   return { id, name, joinedAt: at(), host: false, synced: true, capabilities, ...extra };
 }
 
@@ -32,7 +32,7 @@ export const prompterPerson = participant("grace", "Grace", ["viewer", "prompter
 export const reviewerPerson = participant("rev", "Rita", ["viewer", "reviewer"]);
 export const viewerPerson = participant("linus", "Linus", ["viewer"]);
 
-export function model(name: string, efforts: string[], extra: Partial<AgentModel> = {}): AgentModel {
+function model(name: string, efforts: string[], extra: Partial<AgentModel> = {}): AgentModel {
   return {
     id: name,
     model: name,
@@ -99,7 +99,7 @@ export function queuedPrompt(promptId: string, text: string, by: RoomParticipant
 export const promptStarted = (prompt: QueuedPrompt): RoomServerMessage => ({ type: "prompt.started", prompt });
 export const promptQueued = (prompt: QueuedPrompt, position = 1): RoomServerMessage => ({ type: "prompt.queued", prompt, position });
 
-export const agentEvent = (event: AgentEvent): RoomServerMessage => ({ type: "agent.event", event });
+const agentEvent = (event: AgentEvent): RoomServerMessage => ({ type: "agent.event", event });
 export const turnStarted = (turnId: string) => agentEvent({ type: "turn.started", threadId, turnId });
 export const turnCompleted = (turnId: string) => agentEvent({ type: "turn.completed", threadId, turnId, status: "completed" });
 export const reasoning = (turnId: string, itemId: string, text: string) => agentEvent({ type: "agent.reasoning.completed", threadId, turnId, itemId, text });

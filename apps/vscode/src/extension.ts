@@ -11,7 +11,7 @@ import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequ
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
-import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
+import { hostingRepositoryWarning } from "./host-workspace.js";
 import { inviteShareText } from "./invite.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
@@ -25,7 +25,7 @@ import { inspectManagedRoomWorktree, inspectRepository } from "@multicode/worksp
 
 type Connection = { relay: string; token: string; name: string; role: "viewer" | "participant" };
 /** Everything about the current room. clearRoom replaces it whole. */
-export interface RoomSessionState {
+interface RoomSessionState {
   mode?: "host" | "join" | undefined;
   roomCode?: string | undefined;
   /** The host's reviewer invite, for its own client. */
@@ -132,7 +132,6 @@ export class MultiCodeController implements vscode.Disposable {
   async host(): Promise<void> {
     if (!this.ensureIdle() || !await this.trustedToHost()) return;
     await this.refreshAuthor();
-    await this.signIn.migrateClaudeAuthentication();
     const cwd = await this.ensureDirectWorkspace(this.workspaceDirectory());
     if (!cwd) return;
     try {
@@ -585,7 +584,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   private async ensureDirectWorkspace(directory: string): Promise<string | undefined> {
     const managed = await inspectManagedRoomWorktree(directory).catch(() => null);
-    const original = managed?.repositoryRoot ?? await resolveHostingDirectory(directory);
+    const original = managed?.repositoryRoot ?? directory;
     if (path.resolve(original) === path.resolve(directory)) return original;
     if (managed?.version === 2) {
       try {
@@ -627,7 +626,6 @@ export function activate(context: vscode.ExtensionContext): void {
     return;
   }
   const controller = new MultiCodeController(context);
-  void controller.signIn.migrateClaudeAuthentication().catch((error: unknown) => vscode.window.showWarningMessage(`MultiCode could not migrate Claude authentication settings: ${errorText(error)}`));
   void noticeWorkspaceExecutables(context.globalState).catch(() => undefined);
   void controller.restoreWorkspaceSession().catch((error: unknown) => vscode.window.showWarningMessage(`MultiCode could not restore this room connection: ${errorText(error)}`));
   context.subscriptions.push(controller, vscode.window.registerWebviewViewProvider(MultiCodeChatView.viewType, controller.chat, { webviewOptions: { retainContextWhenHidden: true } }));

@@ -4,7 +4,7 @@
 export const loopbackWelcomeMs = 5_000;
 
 export interface HostConnectionTarget { via: "loopback" | "relay"; url: string; token: string }
-export type RelayState = "connected" | "reconnecting" | "lost";
+type RelayState = "connected" | "reconnecting" | "lost";
 type BridgeStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 /**
