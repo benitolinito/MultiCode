@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Shell commands in Claude skills and slash commands ask the room.** A skill or custom slash command can run shell commands (`` !`command` ``) as it loads. These were not tool calls, so they ran without asking. Now each one asks the room first, like any shell command, and the prompt names the command it comes from. They need Claude Code 2.1.337 or newer. With an older Claude Code they don't run at all, and the host is told why.
+
 ## 0.5.0
 
 ### Before you update
