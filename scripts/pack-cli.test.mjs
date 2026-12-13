@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { binPath, buildPackage, checkPackage, npmManifest, packPackage, productVersionOf, repositoryUrl } from "./pack-cli.mjs";
+import { binPath, buildPackage, checkPackage, npmManifest, packPackage, productVersionOf, removeOldTarballs, repositoryUrl } from "./pack-cli.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (file) => readFileSync(join(root, file), "utf8");
@@ -112,6 +112,24 @@ describe("checkPackage", () => {
       `${binPath} is missing`,
       expect.stringMatching(/relative link docs\/setup.md/),
     ]);
+  });
+});
+
+describe("removeOldTarballs", () => {
+  it("deletes earlier versions' tarballs and leaves everything else", () => {
+    const out = mkdtempSync(join(tmpdir(), "pack-cli-out-"));
+    try {
+      for (const name of ["benitolinito-multicode-0.5.1.tgz", "benitolinito-multicode-0.5.2.tgz", "other-1.0.0.tgz", "notes.txt"]) writeFileSync(join(out, name), "");
+      mkdirSync(join(out, "package"));
+      expect(removeOldTarballs(out).sort()).toEqual(["benitolinito-multicode-0.5.1.tgz", "benitolinito-multicode-0.5.2.tgz"]);
+      expect(readdirSync(out).sort()).toEqual(["notes.txt", "other-1.0.0.tgz", "package"]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("does nothing when the folder does not exist yet", () => {
+    expect(removeOldTarballs(join(tmpdir(), "pack-cli-missing-folder-that-is-not-there"))).toEqual([]);
   });
 });
 

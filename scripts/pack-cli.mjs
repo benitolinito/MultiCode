@@ -16,7 +16,7 @@
 //   --no-tsc   skip `tsc -b` (the @multicode/* packages resolve through their dist/ exports)
 //   --no-pack  write the package folder only
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -145,6 +145,17 @@ export function packPackage(dir, destination, { dryRun = false } = {}) {
   return { tarball: join(destination, packed.filename), files: packed.files.map((file) => file.path).sort(), size: packed.size };
 }
 
+/**
+ * Deletes the tarballs an earlier `pack:cli` left in `out`, so after a version
+ * bump the folder holds only the new one (scripts/smoke-npm.mjs wants exactly one).
+ */
+export function removeOldTarballs(out) {
+  if (!existsSync(out)) return [];
+  const old = readdirSync(out).filter((name) => /^benitolinito-multicode-.*\.tgz$/.test(name));
+  for (const name of old) rmSync(join(out, name), { force: true });
+  return old;
+}
+
 function isMain() {
   if (!process.argv[1]) return false;
   try {
@@ -164,6 +175,7 @@ async function main(argv) {
   const { dir, version } = await buildPackage({ tsc: !argv.includes("--no-tsc") });
   console.log(`pack-cli: wrote ${packageName}@${version} to ${dir}`);
   if (argv.includes("--no-pack")) return 0;
+  removeOldTarballs(out);
   const { tarball, files, size } = packPackage(dir, out);
   console.log(`pack-cli: packed ${files.join(", ")} (${(size / 1024 / 1024).toFixed(1)} MB) into ${tarball}`);
   return 0;
