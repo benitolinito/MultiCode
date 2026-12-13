@@ -118,11 +118,19 @@ step skips a version npm already has. A Trusted Publisher can only be added to
 a package that exists, so **while the package is not on npm, the step skips
 with a warning** and the release goes on without npm.
 
-**One-time setup: the first publish, by hand.**
+**One-time setup: the first publish, by hand.** Do it right after the change
+that added the npm package is merged, at the version `main` is on (0.5.1),
+not at the next release: the README and the CHANGELOG already give
+`npm i -g @benitolinito/multicode`, which fails with a 404 until the package
+exists, and a release run before then skips npm.
 
-1. Take the tarball of a release run: download the `multicode-npm-<run_number>`
-   artifact from the workflow run of the release commit (it passed the smoke
-   tests), or check out that commit and run `npm run pack:cli`.
+1. Take the tarball of any `main` build run whose version is not on npm yet,
+   such as the run of the merge commit: download its `multicode-npm-<run_number>`
+   artifact (it passed the smoke tests), or check out that commit and run
+   `npm run pack:cli` followed by `node scripts/smoke-npm.mjs packages/cli/npm`.
+   A version that already has a GitHub Release (like 0.5.1) is fine: the
+   release job skips released versions, so CI will not try to publish it
+   again.
 2. Publish it from an npm account that will own the package, signed in with
    `npm login`:
 
