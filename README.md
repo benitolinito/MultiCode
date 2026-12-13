@@ -461,18 +461,18 @@ Releases, relay deploys and the compatibility rules for protocol and saved-state
 changes are in [RELEASING.md](RELEASING.md). What changed in each version is in
 [apps/vscode/CHANGELOG.md](apps/vscode/CHANGELOG.md).
 
-| Package                     | Responsibility                                                                                       |
-| --------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `@multicode/cli`            | Host daemon/controller and authenticated thin-client commands                                        |
-| `@multicode/protocol`       | Shared schemas and event types                                                                       |
-| `@multicode/session-core`   | The host's room secret and the authenticated local socket for CLI and VS Code control                |
-| `@multicode/workspace`      | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup                   |
-| `@multicode/agent-adapters` | Provider-neutral Codex app-server and Claude Agent SDK integration                                   |
-| `@multicode/room-client`    | Participant connection to a room for the CLI and VS Code: the sealed session and reconnects          |
-| `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
-| `@multicode/e2e`            | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`)                      |
-| `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
-| `multicode`                 | VS Code commands, session output, and status-bar controls                                            |
+| Directory | Responsibility |
+| --- | --- |
+| [`packages/cli`](packages/cli) | The `multicode` command: host daemon/controller and authenticated thin-client commands |
+| [`packages/protocol`](packages/protocol) | Shared schemas and event types |
+| [`packages/session-core`](packages/session-core) | The host's room secret and the authenticated local socket for CLI and VS Code control |
+| [`packages/workspace`](packages/workspace) | Host checkout leases, participant mirrors, checkpoints, and legacy-worktree cleanup |
+| [`packages/agent-adapters`](packages/agent-adapters) | Provider-neutral Codex app-server and Claude Agent SDK integration |
+| [`packages/room-client`](packages/room-client) | Participant connection to a room for the CLI and VS Code: the sealed session and reconnects |
+| [`packages/relay`](packages/relay) | Forwarding-only WebSocket relay for encrypted room traffic (Node) |
+| [`packages/e2e`](packages/e2e) | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`) |
+| [`apps/relay-worker`](apps/relay-worker) | The same relay on Cloudflare Workers and Durable Objects |
+| [`apps/vscode`](apps/vscode) | The VS Code extension: commands, session output, and status-bar controls |
 
 ## Contributing
 
