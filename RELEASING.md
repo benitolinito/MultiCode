@@ -53,13 +53,20 @@ workflow runs. Its jobs:
 - **Unit tests (macos-latest)** (`test-macos`).
 - **Publish GitHub Release** (`release`): runs only on a push to `main`, and
   needs `build`, `test-macos` and `smoke`. The Windows jobs (**Smoke-test VSIX
-  (windows-latest, Node 22)**, **Unit tests (windows-latest)**) and
-  **Lint workflows** run, but do not gate a release.
+  (windows-latest, Node 22)**, **Unit tests (windows-latest)**), **VS Code
+  e2e (1.96.0 / stable)**, which installs the VSIX in real VS Code,
+  **Cross-version compatibility (N-1)**, which runs only when room protocol
+  code changed (or there is no earlier commit to compare with), and **Lint
+  workflows** run, but do not gate a release.
+
+Every run keeps the VSIX and its release notes as the Actions artifact
+`multicode-<run_number>` for 14 days.
 
 The release job publishes to the Visual Studio Marketplace first (Trusted
-Publishing, no stored token), then Open VSX (skipped while the `OVSX_PAT`
-secret is unset), and creates the GitHub Release `vx.y.z` with the VSIX
-last. The Marketplace goes first because it is the store most likely to
+Publishing, no stored token), then Open VSX (with the `OVSX_PAT` repository
+secret, a token of a member of the `benitolinito` namespace; the step skips
+itself if the secret is ever removed), and creates the GitHub Release `vx.y.z`
+with the VSIX last. The Marketplace goes first because it is the store most likely to
 refuse a version; when it does, nothing is published anywhere. The GitHub
 Release is the "fully shipped" marker: when it exists, the release job skips
 every step, so further commits at the same version publish nothing and only
@@ -77,45 +84,46 @@ The extension ID is `benitolinito.multicode`: the `publisher` and `name` in
 `apps/vscode/package.json`, with the display name "MultiCode". It replaces
 `benitolinito1.multicode-vscode` ("MultiCode — Shared Codex & Claude
 Sessions"), which VS Code treats as a different extension and which gets no
-further releases.
+further releases. `apps/vscode/src/old-publisher.ts` still handles machines
+that have the old extension installed.
 
 **Names are unique across the whole Marketplace.** VS Code's publishing docs
 say an extension's `name`, and its `displayName`, must be unique for every
 extension, not just within one publisher, and that removing an extension
 reserves its name permanently, even for its own publisher. That is why the
-new listing uses a new `name` and `displayName` instead of the old ones. The
-`benitolinito1` listing stays listed, deprecated, and is never removed.
+new listing uses a new `name` and `displayName` instead of the old ones.
 
-One-time owner steps for the new ID, in this order:
+Done:
 
-- **Visual Studio Marketplace.** On the `benitolinito` publisher, add a
-  Trusted Publishing policy for the repository `benitolinito/MultiCode` and
-  the workflow `build-vscode-extension.yml`. The release job publishes with
-  `vsce publish --oidc`, so no token is stored.
-- **Open VSX.** Create the `benitolinito` namespace (it must equal the
-  publisher), and store a token of one of its members as the `OVSX_PAT`
-  repository secret. Until the secret exists, the Open VSX step is skipped.
-- **The first release under the new ID** tries Trusted Publishing like any
-  other release. If the Marketplace step fails because the extension does
-  not exist yet (or because of a name conflict), nothing has been published
-  anywhere, since the Marketplace runs first. Then:
-  1. Download the VSIX artifact (`multicode-vscode-<run number>`) from that
-     workflow run.
-  2. Upload the `.vsix` from it once by hand on the `benitolinito`
-     publisher's page at <https://marketplace.visualstudio.com/manage>
-     (**New extension** > **Visual Studio Code**).
-  3. Use **Re-run failed jobs** on the same workflow run, while the artifact
-     is still kept (14 days). The Marketplace step skips the version that now
-     exists, and Open VSX and the GitHub Release complete.
+- **Visual Studio Marketplace.** The `benitolinito` publisher has a Trusted
+  Publishing policy for the repository `benitolinito/MultiCode` and the
+  workflow `build-vscode-extension.yml`. The release job publishes with
+  `vsce publish --oidc`, and no token is stored. 0.5.0 was the first release
+  under the new ID and published this way:
+  <https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode>.
+- **Open VSX.** The `benitolinito` namespace exists (it must equal the
+  publisher), and the `OVSX_PAT` secret is set, so releases publish there
+  automatically. 0.5.0 has been uploaded.
+- **The old listing.** `benitolinito1.multicode-vscode` has been removed from
+  the Marketplace. Its name stays reserved, which is fine: nothing is
+  published under it again.
 
-  Later releases publish through Trusted Publishing with no manual step. If
-  the hand upload is refused because the name or display name exists, stop:
-  the listing needs a different `name` and `displayName`, which changes the
-  extension ID everywhere it appears (grep for `benitolinito.multicode`).
-- **After the first release under the new ID,** ask Microsoft to mark
-  `benitolinito1.multicode-vscode` as deprecated, with
-  `benitolinito.multicode` as its replacement, so people on the old listing
-  are pointed to the new one. Deprecate it; never remove it.
+Still open:
+
+- **Open VSX namespace verification**
+  ([EclipseFdn/open-vsx.org#17169](https://github.com/EclipseFdn/open-vsx.org/issues/17169)).
+  Until it is done, the 0.5.0 listing at
+  <https://open-vsx.org/extension/benitolinito/multicode> is still waiting on
+  Open VSX's checks.
+- **A Marketplace deprecation entry** for `benitolinito1.multicode-vscode`,
+  pointing to `benitolinito.multicode`
+  ([microsoft/vsmarketplace#2384](https://github.com/microsoft/vsmarketplace/issues/2384)),
+  so VS Code tells people who still have the old extension to switch.
+
+If the Marketplace ever refuses a publish because a `name` or `displayName`
+exists (only possible after changing either), nothing has been published
+anywhere, because the Marketplace runs first. Changing them changes the
+extension ID everywhere it appears (grep for `benitolinito.multicode`).
 
 ## 2. Relay deploys
 

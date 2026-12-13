@@ -56,9 +56,9 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 ext install benitolinito.multicode
 ```
 
-**Cursor, Windsurf, and other VS Code-based editors** install extensions from Open VSX. MultiCode 0.5.0 has been uploaded there and will appear at <https://open-vsx.org/extension/benitolinito/multicode> once Open VSX finishes its checks of the new `benitolinito` namespace. Until then, download `multicode-<version>.vsix` from the latest [GitHub release](https://github.com/benitolinito/MultiCode/releases/latest) and install it with **Extensions: Install from VSIX...** in the Command Palette.
+**Cursor, Windsurf, and other VS Code-based editors** install extensions from Open VSX. The MultiCode listing there is coming: it will appear at <https://open-vsx.org/extension/benitolinito/multicode> once Open VSX finishes its checks. Until then, download `multicode-<version>.vsix` from the latest [GitHub release](https://github.com/benitolinito/MultiCode/releases/latest) and install it with **Extensions: Install from VSIX...** in the Command Palette.
 
-**Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`. That listing has been removed from the Marketplace and gets no more updates, and VS Code won't switch you over by itself. Install `benitolinito.multicode`; while the old one is still installed, the new one stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in MultiCode does not, so enter it again with **MultiCode: Configure Claude API Key**.
+**Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`. That listing has been removed from the Marketplace, and VS Code won't switch you over by itself. Install `benitolinito.multicode`; while the old one is still installed, the new one stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in MultiCode does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
 You can also build and install the extension from this checkout:
 
