@@ -80,6 +80,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       extension-version: ${{ steps.extension-version.outputs.version }}
+      vsce-version: ${{ steps.vsce-version.outputs.version }}
 
     steps:
       - name: Check out repository
@@ -126,6 +127,19 @@ jobs:
       - name: List packed files
         working-directory: apps/vscode
         run: npx vsce ls --no-dependencies
+
+      # The release job publishes with the vsce that packaged the VSIX: the
+      # version in package-lock.json, which Dependabot keeps up to date.
+      - name: Read vsce version
+        id: vsce-version
+        working-directory: apps/vscode
+        run: |
+          vsce_version="$(npx vsce --version)"
+          if ! [[ "$vsce_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::npx vsce --version gave '$vsce_version'" >&2
+            exit 1
+          fi
+          echo "version=$vsce_version" >> "$GITHUB_OUTPUT"
 
       # `Run tests` ran the e2e package against the tsc output; this runs it
       # against the CLI bundle that ships in the VSIX.
@@ -472,7 +486,10 @@ jobs:
         if: steps.release.outputs.shipped == 'false'
         # Authenticates with the Trusted Publishing policy on the benitolinito
         # publisher (repository benitolinito/MultiCode, this workflow file).
-        run: npx --yes @vscode/vsce@4.1.1 publish --packagePath release/*.vsix --oidc --skip-duplicate
+        # Uses the vsce version that packaged the VSIX (see the build job).
+        env:
+          VSCE_VERSION: ${{ needs.build.outputs.vsce-version }}
+        run: npx --yes "@vscode/vsce@${VSCE_VERSION:?build job gave no vsce version}" publish --packagePath release/*.vsix --oidc --skip-duplicate
 
       # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
       # The VSIX's publisher is the Open VSX namespace, so OVSX_PAT must belong to

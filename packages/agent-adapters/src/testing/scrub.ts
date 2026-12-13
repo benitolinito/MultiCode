@@ -193,6 +193,11 @@ function scrubClaudeStructure(entry: ClaudeEntry): ClaudeEntry {
     case "hook":
       return "transcript_path" in entry.input ? { ...entry, input: { ...entry.input, transcript_path: "{{home}}/.claude/projects/workspace/transcript.jsonl" } } : entry;
     case "call": {
+      if (entry.method === "initializationResult" && isObject(entry.result)) {
+        // The adapter reads only these; the rest names the account, its models and its commands.
+        const { claude_code_version, hooks_applied } = entry.result;
+        return { ...entry, result: { claude_code_version, hooks_applied } };
+      }
       if (entry.method !== "getContextUsage" || !isObject(entry.result)) return entry;
       // The adapter reads only these; the rest lists memory files, MCP tools and skills.
       const { totalTokens, maxTokens, rawMaxTokens } = entry.result;
