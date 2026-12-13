@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ApprovalOption } from "@multicode/protocol";
 
 /**
@@ -29,3 +30,18 @@ export function compactPreview(value: unknown, maximum = 200): string {
 export const planApprovalOptions = (): ApprovalOption[] => [
   { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
 ];
+
+/**
+ * A path as the room sees it: relative to the workspace when it is lexically inside `cwd`, otherwise as given;
+ * a relative path always uses `/` separators. The room and its clients (on any OS) compare and display these,
+ * and build `diff --git a/<path>` headers from them, so a Windows host must send `src/a.ts`, not `src\a.ts`.
+ * `paths` is the path module, injectable so tests exercise the Windows rules on any OS.
+ */
+export function roomPath(cwd: string | undefined, filePath: string, paths: typeof path.posix = path): string {
+  const slashed = (relative: string) => paths.sep === "/" ? relative : relative.split(paths.sep).join("/");
+  if (!paths.isAbsolute(filePath)) return slashed(filePath);
+  if (!cwd) return filePath;
+  const relative = paths.relative(cwd, filePath);
+  if (!relative || relative === ".." || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative)) return filePath;
+  return slashed(relative);
+}

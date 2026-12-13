@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { inviteShareText, marketplaceExtensionUrl } from "./invite.js";
 
@@ -10,5 +12,12 @@ describe("inviteShareText", () => {
     expect(invitation).toContain("MultiCode: Join Room");
     expect(invitation).toContain(token);
     expect(invitation).not.toContain("FXSGG-NC3GC\n");
+  });
+});
+
+describe("marketplaceExtensionUrl", () => {
+  it("links to the extension ID the manifest publishes", () => {
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { publisher: string; name: string };
+    expect(marketplaceExtensionUrl).toBe(`https://marketplace.visualstudio.com/items?itemName=${manifest.publisher}.${manifest.name}`);
   });
 });

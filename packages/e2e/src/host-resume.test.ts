@@ -172,7 +172,14 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
 
   // The queued prompt runs on the new Codex process, in the same thread.
   for (const { who } of everyone) {
-    await who.messages.waitFor((message) => agentEvent(message)?.type === "agent.message.completed" && (agentEvent(message) as { text: string }).text === `fake reply: ${bobText}`, { from: pausedAt[who.name], what: `${who.name} to see Bob's prompt answered` });
+    // Live, or inside the history a participant catches up with: the resumed host may answer before everyone has reconnected.
+    const answered = (message: RoomServerMessage) => { const event = agentEvent(message); return event?.type === "agent.message.completed" && event.text === `fake reply: ${bobText}`; };
+    await who.messages.waitFor((message) => answered(message) || (message.type === "room.history" && message.entries.some((entry) => answered(entry.message))), { from: pausedAt[who.name], what: `${who.name} to see Bob's prompt answered` })
+      .catch(async (error: unknown) => {
+        // What the resumed host and the fake Codex did, so a failure on another platform explains itself.
+        const codex = await readFile(machine.codexLog, "utf8").catch(() => "");
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\nResumed host stderr:\n${newHost.stderr().slice(-3000)}\nFake Codex log (tail):\n${codex.split("\n").slice(-40).join("\n")}`, { cause: error });
+      });
   }
   const log = await readCodexLog(machine.codexLog);
   const [oldCodex, newCodex] = appServerPids(log);
@@ -343,7 +350,8 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
 
   it("9b. a saved state from a newer build is refused under --resume-room-only and left paused", async () => {
     const { relay, machine, repo, invite, alice, file } = await pausedRoom();
-    await editSavedRoom(file, (raw) => { raw.version = 2; raw.writer = { version: "9.9.9" }; });
+    // Version 3: newer than any format this build reads (v2 holds a sandboxed Claude room).
+    await editSavedRoom(file, (raw) => { raw.version = 3; raw.writer = { version: "9.9.9" }; });
 
     const old = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
     await expect(old.status.waitFor((event) => event.kind === "resume-failed", { what: "resume-failed" })).resolves.toMatchObject({
@@ -353,7 +361,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     await expect(old.exited).resolves.toEqual({ code: 0, signal: null });
     expect(old.status.items.map((event) => event.kind)).toEqual(["resume-failed"]);
     // Neither deleted nor overwritten, and the room is still paused on the relay.
-    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, writer: { version: "9.9.9" } });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 3, writer: { version: "9.9.9" } });
     expect(alice.who.fatal.items).toEqual([]);
     expect(await relay.rooms()).toBe(1);
 

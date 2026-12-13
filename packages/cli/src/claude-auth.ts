@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execAgentFile } from "./agent-exec.js";
 
 export type ClaudeAuthMode = "subscription" | "api-key" | "auto";
 
@@ -81,7 +81,7 @@ export function parseClaudeAuthStatus(value: unknown): ClaudeAuthStatus {
 
 export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 5_000): Promise<ClaudeAuthStatus> {
   const stdout = await new Promise<string>((resolve, reject) => {
-    execFile(executable, ["auth", "status", "--json"], { encoding: "utf8", env: environment, timeout: timeoutMs }, (error, output) => {
+    execAgentFile(executable, ["auth", "status", "--json"], { encoding: "utf8", env: environment, timeout: timeoutMs }, (error, output) => {
       if (output.trim()) {
         try { JSON.parse(output); resolve(output); return; }
         catch { /* Use the process error below when the output is not valid status JSON. */ }

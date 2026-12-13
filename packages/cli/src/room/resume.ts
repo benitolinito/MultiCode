@@ -1,5 +1,5 @@
 import type { AgentPermissionMode, AgentProvider } from "@multicode/protocol";
-import { agentProvider, resolveAgentMode } from "../agent.js";
+import { agentProvider, keptClaudeSandbox, type LaunchNotices, resolveAgentMode, terminalNotices } from "../agent.js";
 import { err } from "../output.js";
 import type { HostRoomOptions } from "../room-common.js";
 import type { HostedRoomOptions } from "./hosted-room.js";
@@ -149,13 +149,13 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
 
 /**
  * The agent launch options for a room: a resumed room's agent carries on its
- * thread, model, effort and approval mode unless the flags choose otherwise,
- * and drops the initial prompt (the queue was saved with the room; it would
- * run again on every restart). A Codex room saved before Codex had modes
- * starts in Codex's default, and the room is told so once (`announceMode`):
- * its next save records the mode.
+ * thread, model, effort, approval mode and Claude sandbox unless the flags
+ * choose otherwise, and drops the initial prompt (the queue was saved with
+ * the room; it would run again on every restart). A Codex room saved before
+ * Codex had modes starts in Codex's default, and the room is told so once
+ * (`announceMode`): its next save records the mode.
  */
-export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom): HostedRoomOptions {
+export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom, notices: LaunchNotices = terminalNotices): HostedRoomOptions {
   const agent = saved?.agent;
   const flagged = Boolean(requested.agentMode || requested.claudeMode);
   const mode = agent && !flagged ? resumableAgentMode(provider, agent) : undefined;
@@ -168,6 +168,8 @@ export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOption
     ...(agent?.effort && !requested.effort ? { effort: agent.effort } : {}),
     ...(mode ? { agentMode: mode } : {}),
     ...(legacy ? { announceMode: true } : {}),
+    // A Codex room never has one. The sandbox recorded with the conversation is adapterFor's, for --resume in a new room.
+    ...keptClaudeSandbox(requested, provider === "claude" && agent?.provider === "claude" ? agent.claudeSandbox : undefined, "room", notices),
   };
   if (saved) delete options.prompt;
   return options;

@@ -1,8 +1,10 @@
 import type {
   ModelInfo,
+  PermissionMode,
   PermissionResult,
   SDKAssistantMessage,
   SDKCompactBoundaryMessage,
+  SDKControlSetPermissionModeResponse,
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultError,
@@ -55,6 +57,14 @@ export function supportedModels(models: ModelInfo[] = syntheticModels): ClaudeEn
 
 /** The adapter's interrupt(), answered. */
 export const interruptCall: ClaudeEntry = { k: "call", method: "interrupt" };
+/**
+ * The adapter's setPermissionMode on the live query (an approved plan switches
+ * to `default`), answered with the mode now in effect as `claude -p` names it.
+ * Pass `null` for an answer that names no mode, as older SDKs give.
+ */
+export function setPermissionModeCall(mode: PermissionMode, answer: SDKControlSetPermissionModeResponse | null = { mode }): ClaudeEntry {
+  return { k: "call", method: "setPermissionMode", args: [mode], ...(answer ? { result: answer } : {}) };
+}
 /** The adapter's stop() closing the query. */
 export const closeCall: ClaudeEntry = { k: "call", method: "close" };
 
@@ -103,17 +113,18 @@ function betaMessage(id: string, content: BetaMessage["content"]): BetaMessage {
   };
 }
 
-export function claudeInit(cwd = "{{workspace}}"): ClaudeEntry {
+/** Claude Code's init frame. `permissionMode` is the mode the adapter started it in (plan offers ExitPlanMode). */
+export function claudeInit(cwd = "{{workspace}}", permissionMode: PermissionMode = "default"): ClaudeEntry {
   return frame({
     type: "system",
     subtype: "init",
     apiKeySource: "none",
     claude_code_version: "synthetic",
     cwd,
-    tools: ["Bash", "Read", "Edit", "Write", "AskUserQuestion"],
+    tools: ["Bash", "Read", "Edit", "Write", "AskUserQuestion", ...(permissionMode === "plan" ? ["ExitPlanMode"] : [])],
     mcp_servers: [],
     model: syntheticClaudeModel,
-    permissionMode: "default",
+    permissionMode,
     slash_commands: ["compact"],
     output_style: "default",
     skills: [],
@@ -216,7 +227,7 @@ export function permissionResult(requestId: string, outcome: PermissionResult): 
 
 export function claudeTimeline(scenario: string, entries: ClaudeEntry[]): ClaudeTimeline {
   return {
-    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.239", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
+    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.337", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
     entries,
   };
 }

@@ -94,7 +94,7 @@ export function main(argv, { root = fileURLToPath(new URL("..", import.meta.url)
     return 1;
   }
 
-  if (npm(["version", next, "--workspace", "multicode-vscode", "--no-git-tag-version"], root) !== 0) {
+  if (npm(["version", next, "--workspace", "multicode", "--no-git-tag-version"], root) !== 0) {
     err.write("npm version failed; nothing else was changed\n");
     return 1;
   }

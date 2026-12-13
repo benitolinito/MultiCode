@@ -13,8 +13,9 @@ import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, resolveHostingDirectory } from "./host-workspace.js";
 import { inviteShareText } from "./invite.js";
+import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
-import { RoomProcess, type RoomProcessExit, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -175,7 +176,7 @@ export class MultiCodeController implements vscode.Disposable {
       if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
       // Machine-scoped, so a workspace's settings cannot turn it off. An older CLI refuses the flag; RoomProcess explains that.
-      if (config.get<boolean>("claudeSandbox", false)) args.push("--claude-sandbox");
+      args.push(...claudeSandboxArguments(config.get<boolean>("claudeSandbox", false), config.get<unknown>("claudeSandboxAllowedDomains", [])));
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
     if (provider === "codex") args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
@@ -620,6 +621,11 @@ export class MultiCodeController implements vscode.Disposable {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // With the benitolinito1 copy still installed, its commands and views would clash with ours; it keeps running until it is uninstalled.
+  if (oldPublisherInstalled(context)) {
+    void offerOldPublisherUninstall().catch((error: unknown) => vscode.window.showErrorMessage(`MultiCode could not finish removing the old version; uninstall it from the Extensions view and reload the window. ${errorText(error)}`));
+    return;
+  }
   const controller = new MultiCodeController(context);
   void controller.signIn.migrateClaudeAuthentication().catch((error: unknown) => vscode.window.showWarningMessage(`MultiCode could not migrate Claude authentication settings: ${errorText(error)}`));
   void noticeWorkspaceExecutables(context.globalState).catch(() => undefined);

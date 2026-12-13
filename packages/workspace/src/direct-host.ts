@@ -207,7 +207,8 @@ export async function cleanupLegacyHostedWorkspace(options: {
   await git(marker.repositoryRoot, ["worktree", "remove", "--force", marker.agentPath]);
   await git(marker.repositoryRoot, ["worktree", "remove", "--force", marker.sharedPath]);
   await rm(sessionDirectory, { recursive: true, force: false });
-  return { repositoryRoot: marker.repositoryRoot, sharedPath: marker.sharedPath, agentPath: marker.agentPath };
+  // Markers written on Windows before roots were normalized hold git's `C:/x/y` form.
+  return { repositoryRoot: path.resolve(marker.repositoryRoot), sharedPath: marker.sharedPath, agentPath: marker.agentPath };
 }
 
 /** Whether a process is running (one we may not signal still counts). */

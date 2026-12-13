@@ -37,6 +37,7 @@ type Notification<M extends ServerNotification["method"]> = Extract<ServerNotifi
 type Request<M extends ServerRequest["method"]> = Extract<ServerRequest, { method: M }>;
 type AgentMessageItem = Extract<ThreadItem, { type: "agentMessage" }>;
 type ContextCompactionItem = Extract<ThreadItem, { type: "contextCompaction" }>;
+type PlanItem = Extract<ThreadItem, { type: "plan" }>;
 
 /** The one place a schema-typed value becomes the adapter's loose JsonRpcMessage. */
 function message(value: object): JsonRpcMessage {
@@ -124,17 +125,21 @@ export function codexTurn(id: string, status: TurnStatus): Turn {
 /**
  * initialize, initialized, model/list and thread/start, answered as Codex
  * does. Uses request ids 1 to 3. The model list is never empty, so start()
- * never falls back to the developer's cached catalog.
+ * never falls back to the developer's cached catalog. `permissionMode` is the
+ * adapter's: plan opens the thread read-only under `untrusted`, as Codex
+ * reports it back.
  */
-export function codexHandshake(options: { threadId: string; models?: readonly Model[] }): CodexEntry[] {
+export function codexHandshake(options: { threadId: string; models?: readonly Model[]; permissionMode?: "sandboxed" | "plan" }): CodexEntry[] {
   const models = options.models?.length ? [...options.models] : [syntheticCodexModel];
+  const plan = options.permissionMode === "plan";
+  const approvalPolicy = plan ? "untrusted" : "on-request";
   return [
     codexIn({ id: 1, method: "initialize", params: { clientInfo: { name: "multicode", title: "MultiCode", version: "0.1.0" }, capabilities: { experimentalApi: true, requestAttestation: false } } satisfies InitializeParams }),
     codexOut({ id: 1, result: { userAgent: "codex_cli_rs/0.157.0", codexHome: "{{home}}/.codex", platformFamily: "unix", platformOs: "linux" } satisfies InitializeResponse }),
     codexIn({ method: "initialized", params: {} }),
     codexIn({ id: 2, method: "model/list", params: {} }),
     codexOut({ id: 2, result: { data: models, nextCursor: null } satisfies ModelListResponse }),
-    codexIn({ id: 3, method: "thread/start", params: { cwd: "{{workspace}}", approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" } satisfies ThreadStartParams }),
+    codexIn({ id: 3, method: "thread/start", params: { cwd: "{{workspace}}", approvalPolicy, approvalsReviewer: "user", sandbox: plan ? "read-only" : "workspace-write" } satisfies ThreadStartParams }),
     codexOut({
       id: 3,
       result: {
@@ -146,15 +151,29 @@ export function codexHandshake(options: { threadId: string; models?: readonly Mo
         cwd: "{{workspace}}",
         runtimeWorkspaceRoots: [],
         instructionSources: [],
-        approvalPolicy: "on-request",
+        approvalPolicy,
         approvalsReviewer: "user",
-        sandbox: { type: "workspaceWrite", writableRoots: ["{{workspace}}"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+        sandbox: plan
+          ? { type: "readOnly", networkAccess: false }
+          : { type: "workspaceWrite", writableRoots: ["{{workspace}}"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
         activePermissionProfile: null,
         reasoningEffort: null,
         multiAgentMode: "explicitRequestOnly",
       } satisfies ThreadStartResponse,
     }),
   ];
+}
+
+/** One entry of collaborationMode/list, which the vendored schema leaves out (EXPERIMENTAL); shaped as Codex 0.157 answers. */
+interface CollaborationModeEntry { name: string; mode: string; model: string | null; reasoning_effort: string | null }
+
+/** The adapter's collaborationMode/list (asked the first time plan mode needs it) and Codex's answer, listing plan and default. */
+export function collaborationModeList(requestId: number): CodexEntry[] {
+  const data: CollaborationModeEntry[] = [
+    { name: "Plan", mode: "plan", model: null, reasoning_effort: "medium" },
+    { name: "Default", mode: "default", model: null, reasoning_effort: null },
+  ];
+  return [codexIn({ id: requestId, method: "collaborationMode/list", params: {} }), codexOut({ id: requestId, result: { data } })];
 }
 
 export function turnStarted(threadId: string, turnId: string): CodexEntry {
@@ -178,6 +197,16 @@ export function agentDelta(options: { threadId: string; turnId: string; itemId: 
 
 export function agentMessage(id: string, text: string): AgentMessageItem {
   return { type: "agentMessage", id, text, phase: null, memoryCitation: null, delivery: null, questions: null };
+}
+
+/** The plan a plan-mode turn writes; Codex names it after its turn. */
+export function planItem(turnId: string, text: string): PlanItem {
+  return { type: "plan", id: `${turnId}-plan`, text };
+}
+
+export function planDelta(options: { threadId: string; turnId: string; delta: string }): CodexEntry {
+  const { threadId, turnId, delta } = options;
+  return codexOut({ method: "item/plan/delta", params: { threadId, turnId, itemId: planItem(turnId, "").id, delta } } satisfies Notification<"item/plan/delta">);
 }
 
 export function contextCompaction(id: string): ContextCompactionItem {

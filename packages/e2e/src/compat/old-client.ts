@@ -26,6 +26,8 @@ interface ProtocolModule {
   parseInvite(invite: string, defaultRelayUrl: string): unknown;
   newRejoinIdentity(): unknown;
   sessionHelloSchema?: { shape?: { protocolCapabilities?: unknown } };
+  /** Since the coordinated wire release, the hello schema takes any strings; the capabilities a client sends are this list. */
+  legacyProtocolCapabilities?: unknown;
   decisionDigest?: unknown;
   reviewerProof?: unknown;
 }
@@ -82,8 +84,14 @@ async function importFrom<T>(file: string): Promise<T> {
   return await import(pathToFileURL(file).href) as T;
 }
 
-/** The enum values of the hello's protocolCapabilities in a zod 4 schema, or an empty list. */
+/**
+ * The protocol capabilities this version's VS Code client sends: the exported
+ * `legacyProtocolCapabilities` where there is one, else the enum values of the
+ * hello's protocolCapabilities in a zod 4 schema, or an empty list. Without
+ * `workspace-mirror-v1` a host that builds checkpoints on demand sends none.
+ */
 function helloCapabilities(protocol: ProtocolModule): string[] {
+  if (Array.isArray(protocol.legacyProtocolCapabilities)) return protocol.legacyProtocolCapabilities.filter((option): option is string => typeof option === "string");
   let schema = protocol.sessionHelloSchema?.shape?.protocolCapabilities as { unwrap?: () => unknown; element?: unknown; options?: unknown } | undefined;
   for (let depth = 0; schema && depth < 4 && !schema.element; depth += 1) schema = schema.unwrap?.() as typeof schema;
   const options = (schema?.element as { options?: unknown } | undefined)?.options;
@@ -96,7 +104,8 @@ export async function loadClientRoot(root = repositoryRoot): Promise<ClientRoot>
   const client = await importFrom<RoomClientModule>(path.join(resolved, "packages/room-client/dist/index.js"));
   const appVersion = (JSON.parse(await readFile(path.join(resolved, "apps/vscode/package.json"), "utf8")) as { version: string }).version;
   const cliPath = path.join(resolved, "packages/cli/dist/index.js");
-  const hostSource = await readFile(path.join(resolved, "packages/cli/dist/index.js"), "utf8").catch(() => "");
+  // The host's options were in index.js until they moved to host-options.js; read both.
+  const hostSource = (await Promise.all(["index.js", "host-options.js"].map((file) => readFile(path.join(resolved, "packages/cli/dist", file), "utf8").catch(() => "")))).join("\n");
   const clientFeatures: WireFeature[] = [];
   if (typeof protocol.reviewerProof === "function") clientFeatures.push("reviewer-invite");
   if (typeof protocol.decisionDigest === "function") clientFeatures.push("digest");

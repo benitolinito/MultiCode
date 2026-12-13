@@ -51,6 +51,7 @@ relay that existed only for the capture, and they grant nothing.
 | `0.4.18` | v0.4.18 CLI | v0.4.18 RoomClient | none |
 | `0.4.18-client-head-host` | this tree's CLI, at `hostGitSha` | v0.4.18 RoomClient | `pause-resume` |
 | `head` | this tree's RoomHost (in-process) | this tree's ParticipantSession | `reviewer-invite`, `digest` |
+| `0.5.0` | 0.5.0 CLI | 0.5.0 RoomClient | `reviewer-invite`, `digest`, `pause-resume` |
 
 In process mode, participants run the client checkout's RoomClient and send
 the hello its VS Code extension sends: a git `author`, an explicit
@@ -82,7 +83,7 @@ ones included, and sends every client message.
   - every hello passes `acceptHello` with the recorded reviewer status and a verified rejoin key
   - every client message parses
   - recorded digests equal `decisionDigest` of the request
-- L2, `packages/cli/src/room/room-host.compat.test.ts`: a new RoomHost admits each old client's hello, rebuilt for a new challenge, with the same roles. It then replays the old client messages: prompts are queued, the interrupt is accepted, a digest-less approval from a granted reviewer is accepted, and the non-reviewer's approval is refused.
+- L2, `packages/cli/src/room/room-host.compat.test.ts`: a new RoomHost admits each old client's hello, rebuilt for a new challenge, with the same roles. A reviewer who proved a v1 reviewer invite proves the capture's again. It then replays the old client messages: prompts are queued, the interrupt is accepted, a reviewer's approval never reaches the agent (refused with an upgrade message without a digest, and as not open with one, since this host never made the request), and the non-reviewer's approval is refused.
 - L3:
   - `packages/cli/src/session-model.compat.test.ts` and `apps/vscode/src/chat-model.compat.test.ts` fold each participant's delivered messages and check the scenario's outcome
   - `packages/room-client/src/compat.test.ts` replays every recorded close and relay notice, and requires the client to react as it did at capture time. A fatal end stays fatal, and a routine reconnect stays silent.
@@ -141,7 +142,7 @@ them resuming, or ship a migration (`room-state-schema.ts` says how).
 
 ### Layout
 
-- `room-state/v<n>/`: one directory per room-state format version (`currentRoomStateVersion`).
+- `room-state/v<n>/`: one directory per room-state format version, the one the file was written as. A build writes the lowest version that holds the room (`roomStateFileVersion`): v2 only for a room with a Claude sandbox, v1 otherwise.
 - `room-state/v<n>/<writerSha>-<scenario>/`, named by the commit of the build that wrote it (the first 12 characters):
   - `room-state.json`: `~/.multicode/sessions/<roomId>/room-state.json`
   - `pointer.json`: the checkout's pointer, `~/.multicode/rooms/<sha256 of the checkout path>.json`
@@ -195,13 +196,13 @@ relay at all, that existed only for the capture. They grant nothing.
 | `local-public-url` | process | a `--local` room with `--public-url`, paused |
 | `pause-rich` | process | a reviewer by invite, a revoked reviewer, a queued prompt with a model and effort, prompt records with an author, a prompt limit, an undone turn, a turn still running with an open approval, a diff; paused |
 | `crash-mid-turn` | process | the last periodic save of a host killed with SIGKILL mid-turn, and the lease it never released |
-| `maximal` | in-process | every optional field, including `agent.permissionMode` and Claude-only ones the fake Codex never produces: `agent.mode`, turn costs (`usage[].costUsd`), a question and its answer |
+| `maximal` | in-process | every optional field, including `agent.permissionMode` and Claude-only ones the fake Codex never produces: `agent.mode`, `agent.claudeSandbox` (so it is written as v2), turn costs (`usage[].costUsd`), a question and its answer |
 | `reviewer-keys` | in-process (hand-built from `minimal-relay`) | v2 reviewer invites: `reviewerKeys` (public keys only) and no `reviewerSecret`, as this build saves a new room |
 
 ### What the tests check
 
 - `packages/cli/src/room/room-state.compat.test.ts`, for every fixture:
-  - it loads as `ok` with no repairs
+  - it loads as `ok` with no repairs (an older version's fixture reports that it was migrated, as `migratedFrom`)
   - `new RoomHost({ restore })` keeps the epoch, the returning people's IDs and roles, and the queue, and numbers on from at least the saved `seq` plus `restoredSeqGap`
   - a late joiner's replay ends each turn that was running with an interrupted `turn.completed`
   - each participant in `rejoinIdentities` gets their ID and roles back
@@ -229,7 +230,7 @@ npm run compat:capture -- room-state --scenario maximal
 When to capture:
 
 - **When the format grows.** The freshness test fails with `room-state format grew` and lists the paths; capture the scenario that holds them (usually `maximal`) and commit the new directory. Leave older directories as they are: they are what earlier builds wrote.
-- **When the format version is bumped.** Capture every scenario into the new `v<n>` directory, and keep the old version's fixtures: the migration must still resume them.
+- **When the format version is bumped.** Capture every scenario whose room the new version holds (the capture files each one under the version it was written as), and keep the old version's fixtures: the migration must still resume them.
 
 ### Retention
 

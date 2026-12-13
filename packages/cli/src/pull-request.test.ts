@@ -4,10 +4,21 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveExecutable } from "./agent.js";
 import { coAuthors, compareUrl, openPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
+
+/**
+ * A PATH that finds git but not the GitHub CLI: the directory git runs from
+ * (Git's cmd directory on Windows), and on POSIX the system directories git may need.
+ */
+async function pathWithGitOnly(): Promise<string> {
+  const executable = await resolveExecutable("git");
+  if (!path.isAbsolute(executable)) throw new Error("git is not on PATH");
+  return [path.dirname(executable), ...(process.platform === "win32" ? [] : ["/usr/bin", "/bin"])].join(path.delimiter);
+}
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -62,7 +73,7 @@ describe("pull requests from a room", () => {
     await git(work, "add", "README.md");
     const statusBefore = await git(work, "status", "--porcelain");
     // No GitHub CLI on PATH: the branch is still pushed and the result says how to open the pull request.
-    vi.stubEnv("PATH", path.dirname(await git(work, "--exec-path")) + path.delimiter + "/usr/bin" + path.delimiter + "/bin");
+    vi.stubEnv("PATH", await pathWithGitOnly());
 
     const result = await openPullRequest({ cwd: work, prompts });
     expect(result).toMatchObject({ base: "main", files: 2, additions: 2, deletions: 1 });
@@ -96,7 +107,7 @@ describe("pull requests from a room", () => {
     await writeFile(path.join(work, ".env"), "SHARED=2\n");
     await writeFile(path.join(work, ".env.local"), "SECRET=1\n");
     await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a + b;\n");
-    vi.stubEnv("PATH", path.dirname(await git(work, "--exec-path")) + path.delimiter + "/usr/bin" + path.delimiter + "/bin");
+    vi.stubEnv("PATH", await pathWithGitOnly());
 
     const result = await openPullRequest({ cwd: work, prompts });
     expect(result).toMatchObject({ files: 1 });

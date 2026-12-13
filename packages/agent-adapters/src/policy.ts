@@ -37,6 +37,137 @@ export interface AgentPolicyOptions {
    * paths or the credential paths. The host's --claude-sandbox; off by default.
    */
   claudeSandbox?: boolean;
+  /**
+   * With `claudeSandbox`: the only domains sandboxed commands may reach
+   * (--claude-sandbox-allow-domain), in parseSandboxDomain's syntax. None by
+   * default, so sandboxed commands have no network.
+   */
+  claudeSandboxAllowedDomains?: readonly string[];
+}
+
+/** The most domains a host may allow, so the room's policy statement stays readable. */
+export const maxSandboxAllowedDomains = 50;
+
+const hostLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const exactHost = new RegExp(`^${hostLabel}(?:\\.${hostLabel})*$`);
+const wildcardHost = new RegExp(`^\\*\\.${hostLabel}(?:\\.${hostLabel})+$`);
+const ipv4Octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+/** A dotted-quad IPv4 address in its usual spelling (no leading zeros), as a command would name it. */
+const ipv4Address = new RegExp(`^${ipv4Octet}(?:\\.${ipv4Octet}){3}$`);
+const numericLabel = /^[0-9]+$/;
+
+/**
+ * Second-level labels that country registries hand out, as in co.uk, com.au,
+ * ac.jp or gouv.fr. Under a two-letter country code these are public
+ * suffixes: each site beneath them belongs to a different registrant, so
+ * `*.co.uk` reaches as many unrelated sites as `*.com`. Some (gov, ac, sch)
+ * only register particular kinds of organization, but a wildcard over one
+ * still covers every one of those organizations. A built-in list rather than the
+ * full Public Suffix List, because the host alone sets the allowlist and the
+ * risk is a slip, not an attacker. It covers the labels most countries use;
+ * rarer ones (geographic suffixes such as nsw.gov.au) still get through. A
+ * rare site really named like one of these, such as web.de, has to list its
+ * exact hosts instead, which costs little.
+ */
+const registryLabels = new Set([
+  "ac", "art", "biz", "co", "com", "ed", "edu", "firm", "gen", "go", "gob", "gouv", "gov", "govt", "gub", "gv",
+  "ind", "info", "int", "lg", "ltd", "me", "mil", "mod", "ne", "net", "nhs", "nic", "nom", "or", "org", "per",
+  "plc", "police", "pro", "rec", "res", "sch", "tm", "web",
+]);
+
+/**
+ * Hosting suffixes where anyone can publish a site of their own. Allowing a
+ * wildcard over one is allowed (a team may really serve itself from
+ * pages.dev), but sandboxed commands could then send data to any stranger's
+ * site there, so sandboxDomainWarnings says so. Best-effort: it names the
+ * hosts people most often reach for, not every such service, and a warning is
+ * all that rides on it.
+ */
+const sharedHostingSuffixes = [
+  "appspot.com", "azureedge.net", "azurestaticapps.net", "azurewebsites.net", "blob.core.windows.net", "blogspot.com",
+  "cloudfront.net", "cloudfunctions.net", "deno.dev", "firebaseapp.com", "fly.dev", "github.io",
+  "githubusercontent.com", "gitlab.io", "glitch.me", "herokuapp.com", "netlify.app", "ngrok-free.app", "ngrok.app",
+  "ngrok.io", "onrender.com", "pages.dev", "r2.dev", "repl.co", "replit.app", "run.app", "s3.amazonaws.com",
+  "storage.googleapis.com", "surge.sh", "trycloudflare.com", "up.railway.app", "vercel.app", "web.app", "workers.dev",
+];
+
+/** S3's regional endpoints, such as s3.us-east-1.amazonaws.com or s3-website-us-west-2.amazonaws.com, where anyone can host a bucket. */
+const regionalS3 = /^s3[.-][a-z0-9.-]+\.amazonaws\.com$/;
+
+/** Blogger's country domains, such as blogspot.co.uk or blogspot.de, where anyone can publish a blog. */
+const countryBlogspot = /^blogspot\.(?:[a-z0-9-]+\.)?[a-z]{2}$/;
+
+/** The shared hosting a wildcard's base reaches: listed suffixes at or below it, or the base itself when it is a regional S3 or Blogger domain. */
+function sharedHostingUnder(base: string): string[] {
+  const listed = sharedHostingSuffixes.filter((suffix) => suffix === base || suffix.endsWith(`.${base}`));
+  if (listed.length) return listed;
+  return regionalS3.test(base) || countryBlogspot.test(base) ? [base] : [];
+}
+
+/** Whether a wildcard's base, such as co.uk in *.co.uk, is a country registry's public suffix. */
+function isCountryPublicSuffix(base: string): boolean {
+  const match = /^([a-z0-9-]+)\.[a-z]{2}$/.exec(base);
+  return match !== null && registryLabels.has(match[1] ?? "");
+}
+
+/**
+ * One domain for Claude's sandbox allowlist, lowercased: an exact host such
+ * as `registry.npmjs.org` or `127.0.0.1`, or a leading wildcard such as
+ * `*.example.com` (subdomains only), as Claude Code's
+ * sandbox.network.allowedDomains takes them. Throws a message naming the
+ * problem for anything else: a URL, a port, a path, IPv6, a malformed IPv4
+ * address, nothing, or a wildcard that would cover unrelated sites: a bare
+ * `*`, a top-level domain (`*.com`), a country registry's public suffix
+ * (`*.co.uk`) or an IP address (`*.0.0.1`). This check is the only one:
+ * Claude Code 2.1 takes `*` or `*.com` from --settings and then lets
+ * sandboxed commands reach every host. Wildcards over shared hosting such as
+ * `*.github.io` pass; sandboxDomainWarnings flags them.
+ */
+export function parseSandboxDomain(value: string): string {
+  const domain = value.trim().toLowerCase();
+  const fail = (why: string) => new Error(`Invalid sandbox domain ${JSON.stringify(value)}: ${why}. Use a host name such as example.com, or *.example.com for its subdomains.`);
+  if (!domain) throw fail("it is empty");
+  if (domain.includes("://")) throw fail("give the host name, not a URL");
+  if (domain.includes("/")) throw fail("paths are not allowed");
+  if (domain.includes(":") || domain.startsWith("[")) throw fail("ports and IPv6 addresses are not allowed");
+  if (domain === "*" || domain === "*.") throw fail("allowing every domain would give sandboxed commands the whole network");
+  if (domain.startsWith("*.") && !wildcardHost.test(domain)) throw fail(domain.slice(2).includes(".") ? "it is not a valid host name" : "a wildcard must sit under a domain, such as *.example.com, not a top-level domain");
+  if (domain.includes("*") && !domain.startsWith("*.")) throw fail("a wildcard may only lead, as in *.example.com");
+  if (domain.length > 253 || (!domain.startsWith("*.") && !exactHost.test(domain))) throw fail("it is not a valid host name");
+  if (domain.startsWith("*.")) checkWildcardBase(domain.slice(2), fail);
+  // No top-level domain is all digits, so a host ending in one is meant as an IPv4 address.
+  else if (numericLabel.test(domain.slice(domain.lastIndexOf(".") + 1)) && !ipv4Address.test(domain)) throw fail("an IP address must be four numbers from 0 to 255, such as 127.0.0.1");
+  return domain;
+}
+
+/** Throws when a wildcard's base, the part after `*.`, would let it cover unrelated sites. */
+function checkWildcardBase(base: string, fail: (why: string) => Error): void {
+  if (numericLabel.test(base.slice(base.lastIndexOf(".") + 1))) throw fail("a wildcard cannot cover an IP address; list the address itself, such as 192.168.1.10");
+  if (isCountryPublicSuffix(base)) throw fail(`*.${base} covers every site registered under ${base}; name one site's subdomains, such as *.example.${base}`);
+}
+
+/**
+ * Warnings for allowlist wildcards that parseSandboxDomain accepts but that
+ * reach shared hosting, one per domain: `*.github.io`, a regional S3 endpoint
+ * such as `*.s3.us-east-1.amazonaws.com`, or a parent such as
+ * `*.amazonaws.com` that includes s3.amazonaws.com. Exact hosts, and
+ * wildcards under one site such as `*.example.github.io`, get none.
+ */
+export function sandboxDomainWarnings(domains: readonly string[]): string[] {
+  return domains.flatMap((domain) => {
+    if (!domain.startsWith("*.")) return [];
+    const base = domain.slice(2);
+    const shared = sharedHostingUnder(base);
+    if (!shared.length) return [];
+    return [`Sandbox domain ${domain}: anyone can publish a site under ${shared.join(" or ")}, so sandboxed commands could send data to any of them. Allow the exact hosts you need instead.`];
+  });
+}
+
+/** The host's sandbox allowlist, checked, lowercased and without repeats; throws as parseSandboxDomain does, or when there are too many. */
+export function parseSandboxDomains(values: readonly string[]): string[] {
+  const domains = [...new Set(values.map(parseSandboxDomain))];
+  if (domains.length > maxSandboxAllowedDomains) throw new Error(`Too many sandbox domains (${domains.length}); allow at most ${maxSandboxAllowedDomains}.`);
+  return domains;
 }
 
 export type PolicyOperation = "read" | "write" | "search" | "list";
@@ -363,9 +494,11 @@ export class AgentPolicy {
 
 /**
  * Where Claude's approved shell commands run: `sandboxed` once the host opted
- * into Claude Code's Bash sandbox (--claude-sandbox) and it is available.
+ * into Claude Code's Bash sandbox (--claude-sandbox) and it is available, with
+ * no network; `{ allowedDomains }` when the host also allowed some domains
+ * (--claude-sandbox-allow-domain), which the statement lists for the room.
  */
-export type ClaudeShell = "unsandboxed" | "sandboxed";
+export type ClaudeShell = "unsandboxed" | "sandboxed" | { allowedDomains: readonly string[] };
 
 /** The policy-statement warning for a host that asked for Claude's sandbox and cannot have it. */
 export const claudeSandboxUnavailableWarning = "Claude's sandbox is not available on the host, so approved shell commands run without it and can read MultiCode's room secrets";
@@ -376,18 +509,41 @@ const outsideSandbox = "Commands that need network or files outside the sandbox 
 // that reaches a secret some other way is not stopped.
 const secretApprovals = "Approval requests that name MultiCode's room secrets or the host's credentials (declined without asking)";
 
+/** Why Codex runs without the full MultiCode profile. Host-local: the room sees only codexPartialWarnings' text. */
+export type CodexSandboxCause = "not-configured" | "unsupported" | "rejected" | "command-line-too-long" | "thread-mismatch" | "self-test" | "unverified";
+
+const readsHostFiles = "Anyone who can prompt can read the host's files";
+
+/**
+ * The room's warning for partial Codex enforcement, by cause: what the room
+ * can rely on and why, without the host's paths or Codex's output (the
+ * host's log and `multicode doctor` have those). Only an older Codex is
+ * fixed by updating it.
+ */
+const codexPartialWarnings: Record<CodexSandboxCause, string> = {
+  "not-configured": `${readsHostFiles}; MultiCode's read sandbox is not set up for this Codex`,
+  unsupported: `${readsHostFiles}; the host's Codex does not offer MultiCode's read sandbox (an older Codex needs an update)`,
+  rejected: `${readsHostFiles}; the host's Codex would not start with MultiCode's read sandbox (the host's agent log says why)`,
+  "command-line-too-long": `${readsHostFiles}; the command line that starts Codex with MultiCode's read sandbox is longer than Windows allows, so Codex runs without it`,
+  "thread-mismatch": `${readsHostFiles}; Codex did not apply MultiCode's read sandbox to this conversation`,
+  "self-test": `${readsHostFiles}; MultiCode's read sandbox failed its check on the host's system`,
+  unverified: "Anyone who can prompt may be able to read the host's files; MultiCode can't verify Codex's read sandbox on Windows",
+};
+
 /**
  * What runs without approval for a provider and mode, as host-rendered
  * strings: the statement the room shows and the README's "What the agent may
  * do" table. Each claim must hold on the host that sends it, so Claude never
  * promises that room secrets are unreachable (an approved shell command runs
  * unsandboxed) unless its Bash sandbox is on (`claudeShell`), and partial
- * Codex enforcement says what the older sandbox lets through.
+ * Codex enforcement says what the older sandbox lets through and, given
+ * `codexCause`, why it is partial.
  */
-export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed"): AgentPolicySummary {
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed", codexCause?: CodexSandboxCause): AgentPolicySummary {
   if (provider === "codex") {
     const partial = enforcement === "partial";
-    const warnings = [...(partial ? ["Anyone who can prompt can read the host's files; update Codex to restore the read sandbox"] : []), ...extraWarnings];
+    const partialWarning = codexCause ? codexPartialWarnings[codexCause] : `${readsHostFiles}; Codex runs without MultiCode's read sandbox`;
+    const warnings = [...(partial ? [partialWarning] : []), ...extraWarnings];
     if (mode === "ask" || mode === "auto-edit" || mode === "plan") return codexModeSummary(mode, enforcement, warnings);
     return {
       version: 1,
@@ -405,7 +561,8 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   }
   const reading = "Reading and searching workspace files (not credential-like files or .git/config)";
   const autoEdit = mode === "auto-edit";
-  const sandboxed = claudeShell === "sandboxed";
+  const sandboxed = claudeShell !== "unsandboxed";
+  const domains = typeof claudeShell === "object" && claudeShell.allowedDomains.length ? claudeShell.allowedDomains.join(", ") : undefined;
   return {
     version: 1,
     enforcement,
@@ -414,12 +571,17 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),
       ...(sandboxed
-        ? ["Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials)", "Shell commands outside the sandbox (approved ones run as the host user)"]
+        ? [
+          domains
+            ? `Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials and can reach only ${domains})`
+            : "Shell commands (approved ones run in a sandbox with no network that cannot read MultiCode's room secrets or the host's credentials)",
+          `Shell commands outside the sandbox, such as ones that need ${domains ? "other " : ""}network access (approved ones run as the host user)`,
+        ]
         : ["Shell commands (approved ones run as the host user without a sandbox)"]),
       protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials"] : [])],
+    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
 }
@@ -450,15 +612,17 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
 const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
-const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial" }> = [
+const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell }> = [
   { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
+  { label: "Claude, Ask before changes, with the shell sandbox (opt-in)", provider: "claude", mode: "ask", claudeShell: "sandboxed" },
+  { label: "Claude, Ask before changes, with the shell sandbox allowing registry.npmjs.org (opt-in, an example allowlist)", provider: "claude", mode: "ask", claudeShell: { allowedDomains: ["registry.npmjs.org"] } },
   { label: "Claude, Auto-edit", provider: "claude", mode: "auto-edit" },
   { label: "Claude, Plan only", provider: "claude", mode: "plan" },
   { label: "Codex, Sandboxed (default)", provider: "codex", mode: "sandboxed" },
   { label: "Codex, Ask before changes", provider: "codex", mode: "ask" },
   { label: "Codex, Auto-edit", provider: "codex", mode: "auto-edit" },
   { label: "Codex, Plan only", provider: "codex", mode: "plan" },
-  { label: "Codex, Sandboxed, without MultiCode's sandbox profile (older Codex)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
+  { label: "Codex, Sandboxed, without MultiCode's sandbox profile or with it unverified (older Codex, Windows)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
 ];
 
 /**
@@ -468,8 +632,8 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
  */
 export function agentPolicyMarkdown(): string {
   const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";
-  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement }) => {
-    const summary = agentPolicySummary(provider, mode, enforcement);
+  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement, claudeShell }) => {
+    const summary = agentPolicySummary(provider, mode, enforcement, [], claudeShell);
     return `| ${label} | ${cell(summary.withoutApproval)} | ${cell(summary.alwaysAsks)} | ${cell(summary.neverAllowed)} |`;
   });
   return ["| Room | Runs without approval | Asks the room first | Never allowed |", "|---|---|---|---|", ...rows].join("\n");

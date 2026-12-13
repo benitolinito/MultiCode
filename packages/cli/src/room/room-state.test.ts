@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { newReviewerInvite, type RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { RoomStateStore, resumableForMs, roomStateWriterVersion, savedAgentMode, savedAgentModeFields, type LoadedRoom, type SavedRoom } from "./room-state.js";
-import { migrate, parseSavedRoom } from "./room-state-schema.js";
+import { RoomStateStore, resumableForMs, roomStateWriterVersion, savedAgentMode, savedAgentModeFields, savedClaudeSandbox, type LoadedRoom, type SavedRoom } from "./room-state.js";
+import { currentRoomStateVersion, migrate, migrations, parseSavedRoom } from "./room-state-schema.js";
 
 async function setUp(): Promise<{ store: RoomStateStore; data: string; workspace: string; room: SavedRoom; file: string }> {
   const data = await mkdtemp(path.join(tmpdir(), "multicode-state-"));
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-checkout-")));
   const room: SavedRoom = {
-    version: 1,
+    version: currentRoomStateVersion,
     roomId: "abc12345",
     code: "K7MNP-4XQ2R",
     secret: "s".repeat(43),
@@ -38,7 +38,7 @@ type DeepRequired<T> = T extends RoomServerMessage ? T : T extends object ? { [K
 function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
   const tree = (digit: string) => digit.repeat(40);
   return {
-    version: 1,
+    version: currentRoomStateVersion,
     roomId: "K7MNP4XQ2R",
     code: "K7MNP-4XQ2R",
     secret: "s".repeat(43),
@@ -47,7 +47,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
     transport: { kind: "local", listen: "0.0.0.0", port: 4321, publicUrl: "https://tunnel.example" },
     workspace,
     baseCommit: "a".repeat(64),
-    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit", permissionMode: "auto-edit" },
+    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit", permissionMode: "auto-edit", claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } },
     hostName: "Ada",
     pid: 4242,
     checkpoint: { sequence: 12, parent: "b".repeat(40) },
@@ -91,7 +91,11 @@ describe("RoomStateStore", () => {
   it("saves a room only its owner can read and loads it for the same checkout", async () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX modes (Node reports every writable file as 0o666): there the file
+    // is protected by the ACL it inherits from the user's profile, which holds ~/.multicode.
+    expect((await stat(file)).mode & 0o777).toBe(process.platform === "win32" ? 0o666 : 0o600);
+    // A room without a sandbox is written as v1, which older builds still resume.
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(1);
     const loaded = expectStatus(await store.load(workspace, 2_000), "ok");
     expect(loaded.room).toEqual({ ...room, writer: { version: roomStateWriterVersion } });
     expect(loaded.warnings).toEqual([]);
@@ -156,11 +160,11 @@ describe("RoomStateStore", () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);
     // No writer field, and every field as 0.2.0 saved it.
-    await writeFile(file, `${JSON.stringify({ ...room, reviewerSecret: "v".repeat(43) })}\n`);
+    await writeFile(file, `${JSON.stringify({ ...room, version: 1, reviewerSecret: "v".repeat(43) })}\n`);
     const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
     expect(loaded.room).toEqual({ ...room, reviewerSecret: "v".repeat(43) });
     expect(loaded.warnings).toEqual([]);
-    expect(loaded.migratedFrom).toBeUndefined();
+    expect(loaded.migratedFrom).toBe(1);
   });
 
   it("keeps only v2 reviewer invites' public keys: a seed never reaches the file", async () => {
@@ -179,7 +183,63 @@ describe("RoomStateStore", () => {
     await store.save(maximal, 1_000);
     const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
     expect(loaded.warnings).toEqual([]);
+    expect(loaded.migratedFrom).toBeUndefined();
     expect(loaded.room).toStrictEqual(maximal);
+  });
+
+  it("writes a sandboxed Claude room as v2 with its allowed domains, which an older build refuses as newer", async () => {
+    const { store, workspace, room, file } = await setUp();
+    const sandboxed: SavedRoom = { ...room, agent: { provider: "claude", claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } } };
+    await store.save(sandboxed, 1_000);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, agent: { provider: "claude", claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } } });
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.room.agent).toEqual(sandboxed.agent);
+    // A sandbox with no allowed domains is still a sandbox, and still v2.
+    await store.save({ ...room, agent: { provider: "claude", claudeSandbox: { allowedDomains: [] } } }, 1_000);
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(2);
+    expect(expectStatus(await store.load(workspace, 1_000), "ok").room.agent.claudeSandbox).toEqual({ allowedDomains: [] });
+  });
+
+  it.each([
+    ["not an object", true],
+    ["missing its domains", {}],
+    ["with domains that are not a list", { allowedDomains: "registry.npmjs.org" }],
+    ["with a domain that is not a string", { allowedDomains: ["registry.npmjs.org", 7] }],
+    ["with every domain allowed", { allowedDomains: ["*"] }],
+    ["with a URL for a domain", { allowedDomains: ["https://registry.npmjs.org"] }],
+    ["with a domain the CLI would have lowercased", { allowedDomains: ["Registry.npmjs.org"] }],
+  ])("keeps a Claude room's sandbox, with no allowed domains, when the saved sandbox is %s", async (_label, damaged) => {
+    const { store, workspace, room, file } = await setUp();
+    await store.save({ ...room, agent: { provider: "claude", claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } } }, 1_000);
+    await writeRaw(file, (raw) => { raw.agent.claudeSandbox = damaged; });
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    expect(loaded.warnings).toEqual(["kept the Claude sandbox with no allowed domains: its saved settings were damaged"]);
+    expect(loaded.room.agent.claudeSandbox).toEqual({ allowedDomains: [] });
+  });
+
+  it("ignores a sandbox saved with a Codex room, with a warning", async () => {
+    const { store, workspace, room, file } = await setUp();
+    await store.save(room, 1_000);
+    for (const sandbox of [{ allowedDomains: ["registry.npmjs.org"] }, "damaged"]) {
+      await writeRaw(file, (raw) => { raw.version = 2; raw.agent.claudeSandbox = sandbox; });
+      const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+      expect(loaded.warnings).toEqual(["ignored a Claude sandbox saved with a Codex room"]);
+      expect(loaded.room.agent).toEqual({ provider: "codex", threadId: "thread-1234" });
+    }
+    // And never writes one for Codex: the room goes back to v1.
+    const loaded = expectStatus(await store.load(workspace, 1_000), "ok");
+    await store.save(loaded.room, 1_000);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 1, agent: { provider: "codex" } });
+    expect(JSON.parse(await readFile(file, "utf8")).agent).not.toHaveProperty("claudeSandbox");
+  });
+
+  it("saves the sandbox only for a Claude room started with --claude-sandbox, with its checked domains", () => {
+    expect(savedClaudeSandbox("claude", { claudeSandbox: true, claudeSandboxAllowDomain: ["Registry.npmjs.org", "registry.npmjs.org"] })).toEqual({ claudeSandbox: { allowedDomains: ["registry.npmjs.org"] } });
+    expect(savedClaudeSandbox("claude", { claudeSandbox: true })).toEqual({ claudeSandbox: { allowedDomains: [] } });
+    expect(savedClaudeSandbox("claude", {})).toEqual({});
+    expect(savedClaudeSandbox("claude", { claudeSandbox: false })).toEqual({});
+    expect(savedClaudeSandbox("codex", { claudeSandbox: true })).toEqual({});
   });
 
   it.each([
@@ -231,11 +291,12 @@ describe("RoomStateStore", () => {
   it("reports a newer format as newer, naming its writer, and leaves the file alone", async () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);
-    await writeRaw(file, (raw) => { raw.version = 2; raw.writer = { version: "9.9.9" }; raw.secret = { rotated: true }; });
+    const newer = currentRoomStateVersion + 1;
+    await writeRaw(file, (raw) => { raw.version = newer; raw.writer = { version: "9.9.9" }; raw.secret = { rotated: true }; });
     const loaded = expectStatus(await store.load(workspace, 1_000), "newer");
-    expect(loaded.version).toBe(2);
+    expect(loaded.version).toBe(newer);
     expect(loaded.envelope).toMatchObject({ roomId: room.roomId, code: room.code, pid: 1, transport: room.transport, writer: { version: "9.9.9" } });
-    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, secret: { rotated: true } });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: newer, secret: { rotated: true } });
   });
 
   it("round-trips the provider-neutral approval mode, writing the legacy one only for Claude", async () => {
@@ -331,9 +392,13 @@ describe("migrations", () => {
   };
 
   it("applies each step up to the current version", async () => {
-    const steps = { 0: ({ host, ...raw }: Record<string, unknown>) => ({ ...raw, version: 1, hostName: host }) };
+    const steps = { ...migrations, 0: ({ host, ...raw }: Record<string, unknown>) => ({ ...raw, version: 1, hostName: host }) };
     const parsed = parseSavedRoom(await legacy(), steps);
-    expect(parsed).toMatchObject({ ok: true, migratedFrom: 0, warnings: [], room: { version: 1, hostName: "Ada" } });
+    expect(parsed).toMatchObject({ ok: true, migratedFrom: 0, warnings: [], room: { version: currentRoomStateVersion, hostName: "Ada" } });
+  });
+
+  it("reads v1 as v2 without the sandbox: the step only advances the version", () => {
+    expect(migrate({ version: 1, hostName: "Ada" })).toEqual({ ok: true, raw: { version: 2, hostName: "Ada" } });
   });
 
   it("reports a missing step as unreadable", async () => {
@@ -342,7 +407,7 @@ describe("migrations", () => {
   });
 
   it("leaves a current file alone", () => {
-    const raw = { version: 1, roomId: "x" };
+    const raw = { version: currentRoomStateVersion, roomId: "x" };
     expect(migrate(raw)).toEqual({ ok: true, raw });
   });
 });

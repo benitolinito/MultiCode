@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hostFeatures } from "./features.js";
+import { currentHostFeatures, hostFeatures } from "./features.js";
 import { type RoomServerMessage } from "./index.js";
 import {
   closeCode,
@@ -281,8 +281,9 @@ describe("old host + new client: recorded host frames", () => {
       if (message.type === "room.history") expect(checkHistoryEntries(message.entries)).toHaveLength(message.entries.length);
       if (message.type === "room.welcome") {
         welcomes += 1;
-        expect(message.host).toBeUndefined();
-        expect(hostFeatures(message).size).toBe(0);
+        // Hosts before 0.5.0 send no `host`, which means the baseline; later ones may advertise only features this client knows.
+        if (message.host === undefined) expect(hostFeatures(message).size).toBe(0);
+        else for (const feature of hostFeatures(message)) expect(currentHostFeatures).toContain(feature);
       }
     }
     expect(welcomes).toBeGreaterThan(0);

@@ -5,9 +5,11 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const vscode = require("vscode");
 
-const EXTENSION_ID = "benitolinito1.multicode-vscode";
+// run.mjs passes publisher.name from apps/vscode/package.json.
+const EXTENSION_ID = process.env.MULTICODE_E2E_EXTENSION_ID;
 
 exports.run = async function run() {
+  assert.ok(EXTENSION_ID, "MULTICODE_E2E_EXTENSION_ID is not set; run this through apps/vscode/e2e/run.mjs.");
   const extension = vscode.extensions.getExtension(EXTENSION_ID);
   assert.ok(extension, `${EXTENSION_ID} is not installed in this VS Code (${vscode.version}).`);
 

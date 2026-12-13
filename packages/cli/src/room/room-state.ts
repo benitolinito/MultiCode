@@ -4,10 +4,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
+import { parseSandboxDomains } from "@multicode/agent-adapters";
 import { z } from "zod";
+import type { AgentLaunchOptions } from "../agent.js";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
 import type { RoomHostSnapshot } from "./room-host.js";
-import { currentRoomStateVersion, parseSavedRoom, parseSavedRoomEnvelope, type SavedRoomEnvelope } from "./room-state-schema.js";
+import { currentRoomStateVersion, parseSavedRoom, parseSavedRoomEnvelope, roomStateFileVersion, type SavedRoomEnvelope } from "./room-state-schema.js";
 
 /**
  * A room saved so that a restarted host can carry it on: the same code and
@@ -20,7 +22,8 @@ import { currentRoomStateVersion, parseSavedRoom, parseSavedRoomEnvelope, type S
  * change it: a new field here needs a matching one there, or neither compiles.
  */
 export interface SavedRoom {
-  version: 1;
+  /** The format as read: files are migrated to the current version. On disk it is `roomStateFileVersion`'s. */
+  version: typeof currentRoomStateVersion;
   roomId: string;
   code: string;
   secret: string;
@@ -47,6 +50,13 @@ export interface SavedRoom {
     mode?: string;
     /** The approval mode, for any agent. Older CLIs ignore it. */
     permissionMode?: AgentPermissionMode;
+    /**
+     * Claude only: the room runs Claude's shell commands in Claude Code's
+     * sandbox (--claude-sandbox), which may reach only `allowedDomains`
+     * (checked, possibly empty). A room that has it is written as v2, which
+     * older CLIs refuse instead of resuming it unsandboxed.
+     */
+    claudeSandbox?: { allowedDomains: string[] };
   };
   hostName: string;
   /** The host process that saved it, so a restarted host can wait for it to exit. Missing or damaged means not running. */
@@ -66,6 +76,16 @@ export interface SavedRoom {
 export function savedAgentModeFields(provider: AgentProvider, permissionMode: AgentConfig["permissionMode"]): Pick<SavedRoom["agent"], "mode" | "permissionMode"> {
   if (!permissionMode) return {};
   return { permissionMode, ...(provider === "claude" ? { mode: permissionMode } : {}) };
+}
+
+/**
+ * The saved form of the room's Claude sandbox: the checked allowlist of a
+ * Claude room started with --claude-sandbox, and nothing otherwise (a Codex
+ * room never saves one).
+ */
+export function savedClaudeSandbox(provider: AgentProvider, options: Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain">): Pick<SavedRoom["agent"], "claudeSandbox"> {
+  if (provider !== "claude" || !options.claudeSandbox) return {};
+  return { claudeSandbox: { allowedDomains: parseSandboxDomains(options.claudeSandboxAllowDomain ?? []) } };
 }
 
 /**
@@ -121,9 +141,13 @@ export class RoomStateStore {
     return path.join(this.dataDirectory, "rooms", `${key}.json`);
   }
 
-  /** Save the room and mark it alive. Written to a temporary file and renamed, so a crash never leaves half a file. */
+  /**
+   * Save the room and mark it alive, as the lowest format version that holds
+   * it (`roomStateFileVersion`). Written to a temporary file and renamed, so a
+   * crash never leaves half a file.
+   */
   async save(room: SavedRoom, now = Date.now()): Promise<void> {
-    const saved: SavedRoom = { ...room, version: currentRoomStateVersion, writer: { version: roomStateWriterVersion } };
+    const saved = { ...room, version: roomStateFileVersion(room), writer: { version: roomStateWriterVersion } };
     await writeAtomically(this.statePath(room.roomId), `${JSON.stringify(saved)}\n`);
     await this.touch(room.workspace, room.roomId, now);
   }
@@ -212,6 +236,12 @@ async function readJson<T = unknown>(file: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(file, "utf8")) as T; } catch { return undefined; }
 }
 
+/**
+ * Writes `file` readable by its owner only: modes 0700 and 0600 on POSIX. Windows
+ * ignores them; there the file takes the ACL of the user's profile directory,
+ * which holds the default ~/.multicode and grants only the user, SYSTEM and
+ * administrators.
+ */
 async function writeAtomically(file: string, contents: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;

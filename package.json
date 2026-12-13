@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b && npm run build:webview -w multicode-vscode",
+    "build": "tsc -b && npm run build:webview -w multicode",
     "clean": "tsc -b --clean",
     "dev": "npm run dev -w @multicode/cli",
     "multicode": "node packages/cli/dist/index.js",
@@ -27,7 +27,7 @@
     "node": ">=22.5"
   },
   "devDependencies": {
-    "@types/node": "^26.2.0",
+    "@types/node": "^26.6.11",
     "happy-dom": "^21.0.4",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",

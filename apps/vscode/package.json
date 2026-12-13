@@ -1,10 +1,10 @@
 {
-  "name": "multicode-vscode",
-  "displayName": "MultiCode — Shared Codex & Claude Sessions",
+  "name": "multicode",
+  "displayName": "MultiCode",
   "description": "Pair-program through one shared Codex or Claude coding-agent session with live prompts, approvals, diffs, and encrypted workspace previews.",
-  "version": "0.4.18",
+  "version": "0.5.0",
   "private": true,
-  "publisher": "benitolinito1",
+  "publisher": "benitolinito",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -75,13 +75,13 @@
   },
   "badges": [
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/v/benitolinito1.multicode-vscode",
-      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode",
+      "url": "https://img.shields.io/visual-studio-marketplace/v/benitolinito.multicode",
+      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode",
       "description": "Visual Studio Marketplace version"
     },
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/i/benitolinito1.multicode-vscode",
-      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode",
+      "url": "https://img.shields.io/visual-studio-marketplace/i/benitolinito.multicode",
+      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode",
       "description": "Visual Studio Marketplace installs"
     }
   ],
@@ -344,7 +344,19 @@
           "type": "boolean",
           "scope": "machine",
           "default": false,
-          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+          "description": "Run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials and has no network unless you list domains in multicode.claudeSandboxAllowedDomains. Every command still asks the room first, and a command Claude wants to run outside the sandbox says so. Works on macOS, Linux and WSL2 (Linux needs bubblewrap and socat); elsewhere commands run without it and the room is told. Requires a MultiCode CLI that supports --claude-sandbox."
+        },
+        "multicode.claudeSandboxAllowedDomains": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*\\.)?[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*$",
+            "patternErrorMessage": "A host name such as registry.npmjs.org, or *.example.com for its subdomains: no URL, port or path."
+          },
+          "uniqueItems": true,
+          "markdownDescription": "With `#multicode.claudeSandbox#` on, the only domains Claude's sandboxed shell commands may reach, such as `registry.npmjs.org` or `*.example.com`. Empty (the default) means sandboxed commands have no network. A command that needs anything else asks the room to run outside the sandbox. Everyone in the room sees this list in the room's policy statement. Requires a MultiCode CLI that supports --claude-sandbox-allow-domain."
         },
         "multicode.claudeExecutable": {
           "type": "string",
@@ -394,6 +406,6 @@
     "@types/vscode": "^1.96.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "^3.6.2",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.28.2"
   }
 }

@@ -1,4 +1,4 @@
-export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode";
+export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode";
 
 export function inviteShareText(token: string): string {
   return [

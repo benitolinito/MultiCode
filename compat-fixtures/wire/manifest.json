@@ -31,6 +31,18 @@
         "digest"
       ],
       "expect": "accepted"
+    },
+    {
+      "label": "0.5.0",
+      "appVersion": "0.5.0",
+      "gitSha": "31ecc3cd7c64d4cea3471e814e10ece233898bde",
+      "mode": "process",
+      "features": [
+        "reviewer-invite",
+        "digest",
+        "pause-resume"
+      ],
+      "expect": "accepted"
     }
   ]
 }

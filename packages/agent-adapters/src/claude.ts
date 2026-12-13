@@ -15,6 +15,7 @@ import type {
   query as sdkQuery,
   SandboxSettings,
   SDKControlGetContextUsageResponse,
+  SDKControlSetPermissionModeResponse,
   SDKMessage,
   SDKMessageOrigin,
   SDKUserMessage,
@@ -37,9 +38,10 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyAccess, type PolicyVerdict } from "./policy.js";
-import { mcpDisplayName, planApprovalOptions, safePreview } from "./tools.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
+import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
+import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -52,7 +54,12 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   supportedModels(): Promise<ModelInfo[]>;
   setModel(model?: string): Promise<void>;
   applyFlagSettings(settings: Parameters<Query["applyFlagSettings"]>[0]): Promise<unknown>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
+  /**
+   * Resolves with the mode Claude Code reports in effect, which can differ
+   * from the one asked for; older SDKs (0.3.239) resolve with nothing. See
+   * claudeModeAnswer.
+   */
+  setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | void>;
   /** Resolves to the interrupt receipt (`{ still_queued }`) on CLIs advertising interrupt_receipt_v1. */
   interrupt(): Promise<unknown>;
   /**
@@ -111,6 +118,35 @@ const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
 export type ClaudePermissionMode = Exclude<AgentPermissionMode, "sandboxed">;
 
 const sdkPermissionModes: Record<ClaudePermissionMode, PermissionMode> = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" };
+
+/** MultiCode's mode for each SDK mode it models; auto, dontAsk and bypassPermissions have none. */
+const multicodePermissionModes = new Map<string, ClaudePermissionMode>(Object.entries(sdkPermissionModes).map(([mode, sdkMode]) => [sdkMode, mode as ClaudePermissionMode]));
+
+/** How much each mode lets Claude do without asking the room, least first. */
+const modeLatitude: Record<ClaudePermissionMode, number> = { plan: 0, ask: 1, "auto-edit": 2 };
+
+/**
+ * What Claude Code's answer to a mode change means for the room. Claude Code
+ * names the mode now in effect, which can differ from the one asked for, so
+ * that is the mode to record. An answer that names no mode (older SDKs and
+ * Claude Code, other hosts) leaves the requested mode as the best guess, as
+ * before. `unsafe` is a mode MultiCode does not model (auto, dontAsk,
+ * bypassPermissions, or one newer than this code) or one that lets Claude do
+ * more than the mode asked for: recording either would tell the room it is
+ * asked about calls it is not.
+ */
+export function claudeModeAnswer(requested: ClaudePermissionMode, answer: unknown): { mode: ClaudePermissionMode } | { unsafe: string } {
+  const reported = text(object(answer)?.mode);
+  if (reported === undefined) return { mode: requested };
+  const mode = multicodePermissionModes.get(reported);
+  return mode !== undefined && modeLatitude[mode] <= modeLatitude[requested] ? { mode } : { unsafe: reported };
+}
+
+/** What the host and room hear when Claude Code reports an unsafe mode (see claudeModeAnswer). */
+const unsafeModeNotice = (reported: string, requested: ClaudePermissionMode) => `Claude Code reports permission mode ${reported.slice(0, 40)} after MultiCode asked for ${requested}. MultiCode does not allow that mode, so it refuses every tool call Claude makes until the host sets a mode again.`;
+
+/** Claude's answer to a tool call while an unsafe mode is in effect. */
+const unsafeModeRefusal = (reported: string) => `MultiCode refuses tool calls while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. The host has to set the mode again.`;
 
 /** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */
 export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
@@ -186,11 +222,35 @@ export interface ClaudeAgentAdapterOptions {
  * allowUnsandboxedCommands:true lets Claude ask to run one outside the
  * sandbox, which the adapter always puts to the room; failIfUnavailable:false
  * runs commands unsandboxed where the sandbox cannot start, and the policy
- * statement then says enforcement is partial. No network rules: the SDK
- * defaults apply until the owner decides on them.
+ * statement then says enforcement is partial.
+ *
+ * Network: none, or only the host's `allowedDomains`. strictAllowlist makes
+ * Claude Code refuse any other host outright rather than ask; it is honoured
+ * because the SDK hands this option to Claude Code as --settings, a source
+ * Claude Code trusts for it (project settings are not). No local listening
+ * ports and no unix sockets, so a sandboxed command cannot reach the host's
+ * other services through them. A command that needs more asks to run outside
+ * the sandbox, which goes to the room.
  */
-export function claudeSandboxSettings(policy: AgentPolicy): SandboxSettings {
-  return { enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true, filesystem: { denyRead: policy.sandboxDenyRead() } };
+export function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
+  return {
+    enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true,
+    network: { allowedDomains: [...allowedDomains], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false },
+    filesystem: { denyRead: policy.sandboxDenyRead() },
+  };
+}
+
+/**
+ * The Claude Code the Agent SDK should start. The SDK spawns the path as given, runs a `.js` file with node, and
+ * cannot run a batch file. So on Windows, where `claude` finds only `claude.exe` on PATH, it gets the resolved .exe,
+ * or the script (or .exe) behind npm's `claude.cmd` shim; anything else as configured, for the SDK to report.
+ */
+export function claudeCodeExecutable(configured: string, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, io: WindowsFileAccess = {}): string {
+  if (platform !== "win32") return configured;
+  const resolved = resolveWindowsCommand(configured, environment, io.exists);
+  if (!resolved || !/\.(bat|cmd)$/i.test(resolved)) return resolved ?? configured;
+  const target = npmShimTarget(resolved, environment, io);
+  return target?.args[0] ?? target?.file ?? configured;
 }
 
 const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
@@ -221,6 +281,9 @@ const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies no
 
 /** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
 const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
+
+/** Claude's answer when a sandboxed command asks for a host the room does not allow. */
+const sandboxNetworkRefusal = (domains: readonly string[]) => `This room's sandbox ${domains.length ? `lets commands reach only ${domains.join(", ")}` : "gives commands no network"}. To reach another host, run the command outside the sandbox (dangerouslyDisableSandbox), which asks the room.`;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -308,12 +371,6 @@ const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_sou
 /** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
 const maxDetailsSummaryBytes = 1024;
 
-/** A path as the room sees it: lexically relative to the workspace when inside it (the policy already checked containment). */
-function workspacePath(cwd: string, filePath: string): string {
-  const relative = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
-  return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : filePath;
-}
-
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
  * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
@@ -323,7 +380,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
   const file = text(input.file_path) ?? text(input.notebook_path);
-  const shown = file ? workspacePath(cwd, file) : undefined;
+  // Lexically relative to the workspace when inside it (the policy already checked containment).
+  const shown = file ? roomPath(cwd, file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
   const command = text(input.command);
@@ -846,7 +904,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private policy: AgentPolicy | undefined;
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
+  /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
+  private readonly sandboxDomains: readonly string[];
+  /** The mode the room is told: the one Claude Code last reported in effect, or the one asked for when it named none. */
   private permissionMode: ClaudePermissionMode;
+  /**
+   * A mode Claude Code reported that MultiCode does not allow (see
+   * claudeModeAnswer). While it is set, the PreToolUse hook and canUseTool
+   * refuse every tool call: under auto or bypassPermissions Claude Code would
+   * not call canUseTool, so the room could not be asked. The next mode change
+   * Claude Code accepts clears it. Meanwhile configuration() still shows the
+   * previous mode: that mode is not claimed as granted, and the room has the
+   * warning status, but a member who joins later sees only the old mode.
+   */
+  private unsafeMode: string | undefined;
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
     capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
@@ -855,6 +926,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
     this.permissionMode = options.permissionMode ?? "ask";
     if (options.resumeSessionId !== undefined && !uuidPattern.test(options.resumeSessionId)) throw new Error("Claude resume session ID must be a UUID");
+    this.sandboxDomains = parseSandboxDomains(options.policy?.claudeSandboxAllowedDomains ?? []);
   }
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
@@ -876,6 +948,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // protected-directory check depends on its version, so this one is primary.
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
+      // A hook's deny holds in every mode, including the ones that skip canUseTool.
+      if (this.unsafeMode !== undefined) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: unsafeModeRefusal(this.unsafeMode) } };
       const input = object(hookInput.tool_input) ?? {};
       const verdict = await this.policyVerdict(hookInput.tool_name, input);
       if (verdict?.decision === "deny") {
@@ -916,11 +990,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
       ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
-      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy) } : {}),
+      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
       ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
       ...(options.model ? { model: options.model } : {}),
       ...(effort ? { effort } : {}),
-      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: this.options.executablePath } : {}),
+      ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
     };
@@ -970,18 +1044,53 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return { threadId };
   }
 
-  /** Changes the approval policy for later tool calls, including mid-turn. */
+  /**
+   * Changes the approval policy for later tool calls, including mid-turn.
+   * Records the mode Claude Code reports in effect, which may be narrower than
+   * `mode`; throws when it reports one MultiCode does not allow.
+   */
   async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
     if (!this.query) throw new Error("Claude adapter is not started");
-    const next = claudePermissionMode(mode);
-    await this.query.setPermissionMode(sdkPermissionModes[next]);
-    this.permissionMode = next;
+    const requested = claudePermissionMode(mode);
+    const unsafe = await this.switchPermissionMode(requested);
+    if (unsafe !== undefined) throw new Error(unsafeModeNotice(unsafe, requested));
+  }
+
+  /**
+   * Asks Claude Code for `requested` and records what it reports in effect
+   * (see claudeModeAnswer). Returns the reported mode when it is unsafe: the
+   * recorded mode then stays as it was and unsafeMode refuses tool calls. A
+   * refused mode rejects and changes nothing.
+   *
+   * Claude Code applies the mode before it answers, so until the answer
+   * arrives the PreToolUse hook judges calls with the normal policy. Were
+   * Claude Code to widen the mode, a mid-turn call in that window could skip
+   * the room. Claude Code 2.1.346 answers with the mode asked for.
+   */
+  private async switchPermissionMode(requested: ClaudePermissionMode): Promise<string | undefined> {
+    if (!this.query) throw new Error("Claude adapter is not started");
+    const answer = claudeModeAnswer(requested, await this.query.setPermissionMode(sdkPermissionModes[requested]));
+    if ("unsafe" in answer) {
+      this.unsafeMode = answer.unsafe;
+      this.modeWarning(unsafeModeNotice(answer.unsafe, requested));
+      return answer.unsafe;
+    }
+    this.unsafeMode = undefined;
+    this.permissionMode = answer.mode;
+    if (answer.mode !== requested) this.modeWarning(`Claude Code kept ${answer.mode} mode when MultiCode asked for ${requested}; the room's mode says ${answer.mode}.`);
+    return undefined;
+  }
+
+  /** Tells the host and the room that Claude's mode is not the one asked for. */
+  private modeWarning(message: string): void {
+    this.diagnose({ level: "notice", text: message });
+    this.emit(agentStatus(this.threadId ?? "", "mode", message, { turnId: this.activeTurnId, tone: "warning" }));
   }
 
   configuration(): AgentConfig {
     // The statement follows the mode, so a mode change republishes it with the config.
     const unavailable = this.sandbox === "unavailable";
-    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? "sandboxed" : "unsandboxed");
+    const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? { allowedDomains: this.sandboxDomains } : "unsandboxed");
     return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
@@ -1200,11 +1309,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.pendingPermissions.delete(id); pending.cleanup();
     if (decision === "accept") {
       // An approved plan ends plan mode. Set it explicitly so the room's
-      // reported mode matches what Claude will do next.
-      if (pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) {
-        await this.query.setPermissionMode(sdkPermissionModes.ask);
-        this.permissionMode = "ask";
-      }
+      // reported mode matches what Claude will do next. The room approved the
+      // plan, so it is allowed even when Claude Code reports an unsafe mode:
+      // switchPermissionMode has said so, and later tool calls are refused.
+      if (pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) await this.switchPermissionMode("ask");
       pending.resolve({ behavior: "allow", updatedInput: pending.input });
     } else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
@@ -1368,6 +1476,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     // The hook already ruled on this call, but canUseTool must not trust that
     // it ran (older Claude Code, or a call the hook did not see).
+    if (this.unsafeMode !== undefined) return { behavior: "deny", message: unsafeModeRefusal(this.unsafeMode) };
     const verdict = await this.policyVerdict(toolName, input);
     if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
     const policy = verdict?.decision === "ask" ? verdict : undefined;
@@ -1378,6 +1487,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
     if (this.droppingRun) return { behavior: "deny", message: "Turn interrupted" };
+    // strictAllowlist has Claude Code refuse other hosts itself. One that ignores it asks with this pseudo-tool
+    // instead; the room's statement says sandboxed commands never reach other hosts, so it is refused here too.
+    if (toolName === "SandboxNetworkAccess" && this.sandbox !== "off") return { behavior: "deny", message: sandboxNetworkRefusal(this.sandboxDomains) };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
     if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
     const requestId = options.requestId || randomUUID();

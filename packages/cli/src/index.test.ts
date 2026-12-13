@@ -78,7 +78,34 @@ describe("--claude-sandbox", () => {
       const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
       expect(stdout).toContain("--claude-sandbox");
       await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "codex", "--claude-sandbox", "--agent-executable", "/nonexistent/codex"], { cwd: home, env: { ...process.env, HOME: home } }))
-        .rejects.toMatchObject({ stderr: expect.stringContaining("--claude-sandbox require --agent claude") });
+        .rejects.toMatchObject({ stderr: expect.stringContaining("--claude-sandbox and --claude-sandbox-allow-domain require --agent claude") });
+    }
+  });
+
+  it("checks --claude-sandbox-allow-domain while parsing, and wants --claude-sandbox with it", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-claude-sandbox-"));
+    const env = { ...process.env, HOME: home };
+    for (const command of commands) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
+      expect(stdout).toContain("--claude-sandbox-allow-domain <domain>");
+      await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "claude", "--claude-sandbox", "--claude-sandbox-allow-domain", "example.com:8080"], { cwd: home, env }))
+        .rejects.toMatchObject({ stderr: expect.stringContaining('Invalid sandbox domain "example.com:8080": ports and IPv6 addresses are not allowed') });
+      await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "claude", "--claude-sandbox-allow-domain", "example.com", "--agent-executable", "/nonexistent/claude"], { cwd: home, env }))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("--claude-sandbox-allow-domain requires --claude-sandbox") });
+    }
+  });
+});
+
+describe("--no-claude-sandbox", () => {
+  const commands = [["room", "host"], ["host"]];
+
+  it("is offered by the hosting commands that resume, and refused with --claude-sandbox-allow-domain before signing in", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "multicode-no-claude-sandbox-"));
+    for (const command of commands) {
+      const { stdout } = await execFileAsync(process.execPath, [cli, ...command, "--help"]);
+      expect(stdout).toContain("--no-claude-sandbox");
+      await expect(execFileAsync(process.execPath, [cli, ...command, "--agent", "claude", "--no-claude-sandbox", "--claude-sandbox-allow-domain", "example.com", "--agent-executable", "/nonexistent/claude"], { cwd: home, env: { ...process.env, HOME: home } }))
+        .rejects.toMatchObject({ stderr: expect.stringContaining("--no-claude-sandbox turns the sandbox off, so it can't take --claude-sandbox-allow-domain") });
     }
   });
 });
