@@ -7,8 +7,12 @@
 //   --watch    rebuild on change with esbuild's watcher; dist is not cleaned
 //   --only     build one bundle; dist is not cleaned
 //   --no-tsc   skip `tsc -b` (the @multicode/* packages resolve through their dist/ exports)
+//
+// The CLI bundle's options come from cliBuildOptions(), which scripts/pack-cli.mjs
+// also uses for the npm package (@benitolinito/multicode), so the CLI in the
+// VSIX and the CLI on npm are built the same way.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -45,6 +49,46 @@ function fail(message) {
   process.exit(1);
 }
 
+/** Where a CLI bundle ships; packages/cli/src/distribution.ts reads it as MULTICODE_DISTRIBUTION. */
+const cliDistributions = ["vscode", "npm"];
+
+/**
+ * esbuild options for one self-contained CLI bundle: packages/cli/src/index.ts
+ * and every npm dependency in one ESM file, with the source's `#!/usr/bin/env
+ * node` line kept first. Only Node built-ins stay external, plus ws's optional
+ * native add-ons (bufferutil, utf-8-validate), which ws loads in a try/catch.
+ * Claude Code is not bundled: the adapters run the user's `claude` from PATH.
+ *
+ * @param {{ outfile: string, distribution: "vscode" | "npm", dev?: boolean, logLevel?: import("esbuild").LogLevel }} options
+ * @returns {import("esbuild").BuildOptions}
+ */
+export function cliBuildOptions({ outfile, distribution, dev = false, logLevel = "info" }) {
+  if (!cliDistributions.includes(distribution)) throw new Error(`unknown CLI distribution ${JSON.stringify(distribution)}`);
+  return {
+    absWorkingDir: appDir,
+    bundle: true,
+    metafile: true,
+    sourcemap: dev ? "linked" : false,
+    logLevel,
+    entryPoints: [join(repoRoot, "packages/cli/src/index.ts")],
+    outfile,
+    platform: "node",
+    format: "esm",
+    // Root package.json engines.node is >=22.5.
+    target: "node22.5",
+    alias: { "react-devtools-core": join(appDir, "src/ink-devtools-shim.ts") },
+    define: { MULTICODE_DISTRIBUTION: JSON.stringify(distribution) },
+    banner: {
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    },
+  };
+}
+
+/** Builds one CLI bundle (see cliBuildOptions) and returns esbuild's result. */
+export function buildCli(options) {
+  return esbuild.build(cliBuildOptions(options));
+}
+
 function buildOptions(name, dev) {
   const common = {
     absWorkingDir: appDir,
@@ -74,25 +118,14 @@ function buildOptions(name, dev) {
         external: ["vscode"],
       };
     case "cli":
-      return {
-        ...common,
-        entryPoints: [join(repoRoot, "packages/cli/src/index.ts")],
-        outfile: join(distDir, "multicode-cli.mjs"),
-        platform: "node",
-        format: "esm",
-        // Root package.json engines.node is >=22.5.
-        target: "node22.5",
-        alias: { "react-devtools-core": join(appDir, "src/ink-devtools-shim.ts") },
-        banner: {
-          js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
-        },
-      };
+      return cliBuildOptions({ outfile: join(distDir, "multicode-cli.mjs"), distribution: "vscode", dev });
     default:
       throw new Error(`unknown bundle ${name}`);
   }
 }
 
-function runTsc() {
+/** Runs `tsc -b` at the repository root, so esbuild bundles current @multicode/* dist/ output. */
+export function runTsc() {
   // TypeScript's bin/tsc is a plain Node ESM shim. Spawning it with the current
   // Node avoids the .cmd shim in node_modules/.bin, which Node refuses to spawn
   // without a shell on Windows.
@@ -143,8 +176,20 @@ async function main() {
   writeFileSync(metaPath, `${JSON.stringify(metafiles)}\n`);
 }
 
-main().catch((error) => {
-  // esbuild already logged build errors (logLevel info); keep the exit status non-zero.
-  if (!error?.errors) console.error(error);
-  process.exit(1);
-});
+/** Whether this file is the entry point; scripts/pack-cli.mjs imports it. */
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  main().catch((error) => {
+    // esbuild already logged build errors (logLevel info); keep the exit status non-zero.
+    if (!error?.errors) console.error(error);
+    process.exit(1);
+  });
+}

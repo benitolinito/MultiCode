@@ -132,7 +132,8 @@ describe("product version", () => {
   });
 
   it("names the build in doctor's first line", async () => {
-    expect(await productVersionLine("file:///opt/ext/dist/multicode-cli.mjs")).toBe(`MultiCode ${productVersion} (bundled with the VS Code extension)`);
+    expect(await productVersionLine("file:///opt/ext/dist/multicode-cli.mjs", "vscode")).toBe(`MultiCode ${productVersion} (bundled with the VS Code extension)`);
+    expect(await productVersionLine("file:///usr/lib/node_modules/@benitolinito/multicode/bin/multicode.mjs", "npm")).toBe(`MultiCode ${productVersion} (npm @benitolinito/multicode)`);
     expect(await productVersionLine(pathToFileURL(path.join(tmpdir(), "no-such-checkout", "doctor.js")).href)).toBe(`MultiCode ${productVersion} (source checkout)`);
     const result = await execFileAsync(process.execPath, [cli, "doctor", "--agent-executable", path.join(tmpdir(), "no-such-agent")]).catch((error: { stdout: string }) => error);
     expect(result.stdout.split("\n")[0]).toMatch(new RegExp(`^MultiCode ${productVersion.replaceAll(".", "\\.")} \\(source checkout [0-9a-f]{4,}\\)$`));
