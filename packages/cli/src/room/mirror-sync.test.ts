@@ -33,7 +33,8 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 async function temporaryDirectory(prefix: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  // Windows can hold a just-closed mirror directory for a moment (EBUSY), so retry like hosted-room.test.ts.
+  cleanups.push(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return directory;
 }
 
