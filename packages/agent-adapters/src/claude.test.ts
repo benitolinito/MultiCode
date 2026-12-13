@@ -268,7 +268,7 @@ describe("ClaudeAgentAdapter", () => {
     await writeFile(path.join(cwd, "CLAUDE.md"), "Use tabs.");
     const { threadId } = await adapter.start({ cwd });
     const sdkOptions = fake.options();
-    expect(sdkOptions).toMatchObject({ settingSources: [], permissionMode: "acceptEdits", persistSession: true, sessionId: threadId, systemPrompt: { type: "preset", preset: "claude_code" } });
+    expect(sdkOptions).toMatchObject({ settingSources: [], permissionMode: "acceptEdits", persistSession: true, sessionId: threadId, systemPrompt: { type: "preset", preset: "claude_code", snapshot: false } });
     expect((sdkOptions.systemPrompt as { append?: string }).append).toContain("Use tabs.");
 
     const guard = (sdkOptions.hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
@@ -305,6 +305,8 @@ describe("ClaudeAgentAdapter", () => {
     await expect(adapter.start({ cwd })).resolves.toEqual({ threadId: resumeSessionId });
     expect(fake.options()).toMatchObject({ resume: resumeSessionId, settingSources: ["project"] });
     expect(fake.options().sessionId).toBeUndefined();
+    // Rendered fresh on resume too (no CLAUDE.md is appended with project settings on); see start().
+    expect(fake.options().systemPrompt).toEqual({ type: "preset", preset: "claude_code", snapshot: false });
     await adapter.stop();
     expect(() => new ClaudeAgentAdapter({ resumeSessionId: "../../etc" })).toThrow(/UUID/);
     expect(claudePermissionMode(undefined)).toBe("ask");
@@ -706,11 +708,12 @@ class CancellingQuery extends ReceiptQuery {
 
 describe("Claude permission mode answers", () => {
   /** An adapter whose Claude Code answers mode changes with `answer`, plus what the host and room heard. */
-  async function answering(answer: FakeQuery["answerPermissionMode"], permissionMode: ClaudePermissionMode = "ask") {
+  async function answering(answer: FakeQuery["answerPermissionMode"], permissionMode: ClaudePermissionMode = "ask", setup: { resumeSessionId?: string; query?: (query: FakeQuery) => void } = {}) {
     const fake = fakeQueryFactory();
     fake.query.answerPermissionMode = answer;
+    setup.query?.(fake.query);
     const diagnostics: AgentDiagnostic[] = [];
-    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode, onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode, ...(setup.resumeSessionId ? { resumeSessionId: setup.resumeSessionId } : {}), onDiagnostic: (entry) => { diagnostics.push(entry); } });
     const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-mode-")));
     const { threadId } = await adapter.start({ cwd });
     const events: AgentEvent[] = [];
@@ -831,6 +834,172 @@ describe("Claude permission mode answers", () => {
       const events = await finish();
       expect(events.find((event) => event.type === "approval.resolved" && event.requestId === "plan-request")).toMatchObject({ decision: "accept" });
     }
+  });
+
+  describe("the mode Claude Code reports on its own", () => {
+    /** Claude Code's init frame, sent at the start of every turn; `permissionMode` absent as older builds and other hosts send it. */
+    const init = (permissionMode?: string) => ({ type: "system", subtype: "init", session_id: "s", ...(permissionMode === undefined ? {} : { permissionMode }) });
+    /** Lets consume() read what was pushed. */
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    /** A Claude Code whose initialize answer names `mode` as its current mode. */
+    const reportsAtStart = (mode: string) => ({ query: (query: FakeQuery) => { query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true, current_permission_mode: mode }); } });
+
+    it("changes nothing when the init frame names the room's mode, or no mode at all", async () => {
+      for (const [mode, reported] of [["ask", "default"], ["auto-edit", "acceptEdits"], ["plan", "plan"], ["ask", undefined]] as const) {
+        const { adapter, fake, diagnostics, rulings, finish } = await answering(async (asked) => ({ mode: asked }), mode);
+        fake.query.push(init(reported));
+        await settle();
+        expect(adapter.configuration()).toMatchObject({ permissionMode: mode, policy: agentPolicySummary("claude", mode) });
+        expect(diagnostics).toEqual([]);
+        if (mode === "ask") expect((await rulings()).canUseTool).toBe("asks the room");
+        expect(modeStatuses(await finish())).toEqual([]);
+      }
+    });
+
+    it("records a narrower mode the init frame names, and tells the host and the room once", async () => {
+      for (const [reported, recorded] of [["plan", "plan"], ["default", "ask"]] as const) {
+        const { adapter, fake, diagnostics, finish } = await answering(async (asked) => ({ mode: asked }), "auto-edit");
+        fake.query.push(init(reported));
+        await settle();
+        expect(adapter.configuration()).toMatchObject({ permissionMode: recorded, policy: agentPolicySummary("claude", recorded) });
+        // The next turn's init frame says the same, which is now the room's mode.
+        fake.query.push(init(reported));
+        await settle();
+        expect(diagnostics).toEqual([{ level: "notice", text: `Claude Code reports ${recorded} mode, not auto-edit; the room's mode says ${recorded}.` }]);
+        expect(modeStatuses(await finish())).toEqual([expect.objectContaining({ tone: "warning", text: expect.stringContaining(`reports ${recorded} mode, not auto-edit`) })]);
+      }
+    });
+
+    it("asks Claude Code for the room's mode again when the init frame names a wider mode or one MultiCode does not model", async () => {
+      for (const reported of ["acceptEdits", "auto", "bypassPermissions", "dontAsk", "turbo"]) {
+        const { adapter, fake, diagnostics, rulings, finish } = await answering(async (asked) => ({ mode: asked }));
+        fake.query.push(init(reported));
+        await settle();
+        expect(fake.query.permissionModes).toEqual(["default"]);
+        // Claude Code accepted, so the room's mode held all along: the room is asked as before and hears nothing.
+        expect(adapter.configuration().permissionMode).toBe("ask");
+        expect((await rulings()).canUseTool).toBe("asks the room");
+        expect(diagnostics).toEqual([{ level: "log", text: `Claude Code reports permission mode ${reported} at the start of a turn while the room's mode is ask; MultiCode asks it for ask again and refuses tool calls until it answers.` }]);
+        expect(modeStatuses(await finish())).toEqual([]);
+      }
+    });
+
+    it("refuses every tool call while Claude Code answers, and after it keeps the wider mode or refuses the room's, until the host sets a mode Claude Code accepts", async () => {
+      let answer!: (response: { mode: PermissionMode }) => void;
+      const held = await answering(() => new Promise((resolve) => { answer = resolve; }));
+      held.fake.query.push(init("auto"));
+      await settle();
+      expect((await held.rulings()).hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("permission mode auto") } });
+      answer({ mode: "default" });
+      await settle();
+      expect((await held.rulings()).canUseTool).toBe("asks the room");
+      await held.finish();
+
+      const outcomes: Array<[FakeQuery["answerPermissionMode"], RegExp]> = [
+        [async () => ({ mode: "auto" }), /^Claude Code reports permission mode auto after MultiCode asked for ask\..*refuses every tool call/],
+        [async () => { throw new Error("Cannot set permission mode to default"); }, /^Claude Code reports permission mode auto at the start of a turn while the room's mode is ask\..*refuses every tool call.*Asking Claude Code for ask again failed: Cannot set permission mode to default$/],
+      ];
+      for (const [keeps, warning] of outcomes) {
+        const answers: Array<FakeQuery["answerPermissionMode"]> = [keeps, async (mode) => ({ mode })];
+        const { adapter, fake, rulings, finish } = await answering(async (mode) => await answers.shift()!(mode));
+        fake.query.push(init("auto"));
+        await settle();
+        const refused = await rulings();
+        expect(refused.hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("permission mode auto") } });
+        expect(refused.canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("permission mode auto") });
+        expect(adapter.configuration().permissionMode).toBe("ask");
+        // A repeated report adds nothing and asks nothing.
+        fake.query.push(init("auto"));
+        await settle();
+        expect(fake.query.permissionModes).toEqual(["default"]);
+        // The host sets the mode again and Claude Code confirms it.
+        await adapter.setPermissionMode("ask");
+        expect((await rulings()).canUseTool).toBe("asks the room");
+        expect(modeStatuses(await finish())).toEqual([expect.objectContaining({ tone: "warning", text: expect.stringMatching(warning) })]);
+      }
+    });
+
+    it("does not hold an init frame written before a mode change against the room, but checks the next one", async () => {
+      const { adapter, fake, diagnostics, finish } = await answering(async (asked) => ({ mode: asked }));
+      await adapter.setPermissionMode("auto-edit");
+      // Written at the start of a turn, before the change; read after its answer.
+      fake.query.push(init("default"));
+      await settle();
+      expect(adapter.configuration().permissionMode).toBe("auto-edit");
+      expect(diagnostics).toEqual([]);
+      // The next turn's says the same, so Claude Code really is in default.
+      fake.query.push(init("default"));
+      await settle();
+      expect(adapter.configuration().permissionMode).toBe("ask");
+      expect(diagnostics).toEqual([{ level: "notice", text: "Claude Code reports ask mode, not auto-edit; the room's mode says ask." }]);
+      expect(modeStatuses(await finish())).toHaveLength(1);
+    });
+
+    it("leaves an init frame read while a mode change is unanswered to that change's answer", async () => {
+      let answer!: (response: { mode: PermissionMode }) => void;
+      const { adapter, fake, diagnostics, rulings, finish } = await answering(() => new Promise((resolve) => { answer = resolve; }));
+      const changing = adapter.setPermissionMode("auto-edit");
+      // A frame naming neither the mode before nor the one asked for: the answer below says which is in effect.
+      fake.query.push(init("plan"));
+      await settle();
+      answer({ mode: "acceptEdits" });
+      await changing;
+      expect(adapter.configuration().permissionMode).toBe("auto-edit");
+      expect((await rulings()).hook).toEqual({});
+      expect(diagnostics).toEqual([]);
+      await finish();
+    });
+
+    it("keeps refusing tool calls when an init frame names a mode MultiCode allows after an unsafe answer", async () => {
+      const { adapter, fake, rulings, finish } = await answering(async () => ({ mode: "bypassPermissions" }));
+      await expect(adapter.setPermissionMode("ask")).rejects.toThrow(/bypassPermissions/);
+      // plan would be recorded were the room not refusing already; only a mode change the host makes clears that.
+      fake.query.push(init("plan"));
+      fake.query.push(init("plan"));
+      await settle();
+      expect((await rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("bypassPermissions") });
+      expect(adapter.configuration().permissionMode).toBe("ask");
+      expect(modeStatuses(await finish())).toHaveLength(1);
+    });
+
+    it("checks the first turn after a resume the same way", async () => {
+      const { adapter, fake, diagnostics, finish } = await answering(async (asked) => ({ mode: asked }), "plan", { resumeSessionId: "00000000-0000-4000-8000-0000000000ab" });
+      // Claude Code resumed the session in acceptEdits although MultiCode passed plan.
+      fake.query.push(init("acceptEdits"));
+      await settle();
+      expect(fake.query.permissionModes).toEqual(["plan"]);
+      expect(adapter.configuration().permissionMode).toBe("plan");
+      expect(diagnostics).toEqual([{ level: "log", text: expect.stringContaining("reports permission mode acceptEdits at the start of a turn while the room's mode is plan; MultiCode asks it for plan again") }]);
+      await finish();
+    });
+
+    it("settles the mode Claude Code's initialize answer names before start returns, before any prompt", async () => {
+      // Claude Code 2.1.337 and 2.1.346 start in default whatever MultiCode passes; they accept plan once asked.
+      const plan = await answering(async (asked) => ({ mode: asked }), "plan", reportsAtStart("default"));
+      expect(plan.fake.query.permissionModes).toEqual(["plan"]);
+      expect(plan.adapter.configuration()).toMatchObject({ permissionMode: "plan", policy: agentPolicySummary("claude", "plan") });
+      expect(plan.diagnostics).toEqual([{ level: "log", text: "Claude Code reports permission mode default when MultiCode started it in plan; MultiCode asks it for plan again and refuses tool calls until it answers." }]);
+      expect(modeStatuses(await plan.finish())).toEqual([]);
+
+      // Claude Code keeps a mode MultiCode does not allow: refused before any prompt, and the warning follows agent.started.
+      const unsafe = await answering(async () => ({ mode: "auto" }), "ask", reportsAtStart("auto"));
+      expect((await unsafe.rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("permission mode auto") });
+      expect((await unsafe.finish()).map((event) => event.type === "agent.status" ? event.kind : event.type)).toEqual(["agent.started", "mode"]);
+
+      // A narrower mode is the room's mode from its first config: an auto-edit room on those Claude Code versions is in ask.
+      for (const [reported, recorded] of [["default", "ask"], ["plan", "plan"]] as const) {
+        const narrower = await answering(async (asked) => ({ mode: asked }), "auto-edit", reportsAtStart(reported));
+        expect(narrower.adapter.configuration()).toMatchObject({ permissionMode: recorded, policy: agentPolicySummary("claude", recorded) });
+        expect(narrower.fake.query.permissionModes).toEqual([]);
+        expect(narrower.diagnostics).toEqual([{ level: "notice", text: `Claude Code reports ${recorded} mode, not auto-edit; the room's mode says ${recorded}.` }]);
+        await narrower.finish();
+      }
+
+      const same = await answering(async (asked) => ({ mode: asked }), "auto-edit", reportsAtStart("acceptEdits"));
+      expect(same.adapter.configuration().permissionMode).toBe("auto-edit");
+      expect(same.diagnostics).toEqual([]);
+      await same.finish();
+    });
   });
 
   describe("when leaving plan mode for an approved plan fails or is overtaken", () => {

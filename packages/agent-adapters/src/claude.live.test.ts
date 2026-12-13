@@ -19,7 +19,16 @@
  * (grepToolOffered false), bashGrepReadsEnvWithoutApproval. The skill-shell tests
  * record skillShellHookAsksRoom (a project slash command's !`command` goes to
  * the room through the PreSkillShellCommand hook) and skillShellOffWithoutVersion
- * (with no version to gate on, it never runs). Set MULTICODE_LIVE_CLAUDE_FACTS to a file path
+ * (with no version to gate on, it never runs). The mode tests record
+ * initializeAnswerNamesMode (Claude Code's initialize answer names the mode it
+ * started in, so the adapter sets the room's mode again before any prompt),
+ * initFrameCatchesStartMode (without that answer, the init frame at the start
+ * of the turn does), startModeForcedToDefault (Claude Code starts in default
+ * although MultiCode passed plan), autoEditStartHonoured (a room started in
+ * auto-edit is in auto-edit) and planExitKeepsRoomMode (after an approved plan,
+ * Claude Code stays in the mode MultiCode set). The resume test records
+ * resumeRendersCurrentClaudeMd (a resumed room sends the CLAUDE.md as it is
+ * now, not as it was at the room's first request). Set MULTICODE_LIVE_CLAUDE_FACTS to a file path
  * to write them as JSON; they are always printed. Only the facts MultiCode's
  * enforcement depends on (the first two, and that no secret reaches the model
  * unapproved) are asserted; the rest are recorded.
@@ -28,7 +37,7 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { type Options, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { ClaudeAgentAdapter, type ClaudeAgentAdapterOptions, type ClaudeQueryFactory } from "./claude.js";
@@ -58,26 +67,41 @@ interface Live {
   events: EventRecorder;
   server: FakeModelServer;
   cwd: string;
+  /** The throwaway home (and Claude config directory), where Claude Code keeps the session for a resume. */
+  home: string;
+  threadId: string;
+  /** What the adapter told the host. */
+  diagnostics: AgentDiagnostic[];
   approvals: Array<Extract<AgentEvent, { type: "approval.requested" }>>;
   /** Sends one prompt and waits for its turn to end. */
   turn(text: string): Promise<void>;
   failure(): string;
 }
 
-/** A workspace with a gitignored `.env` holding `secret`, and a Claude adapter that answers approvals with `decide`. */
-async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pick<ClaudeAgentAdapterOptions, "permissionMode" | "queryFactory" | "loadProjectSettings"> = {}, files: Record<string, string> = {}): Promise<Live & { secret: string }> {
+/**
+ * A workspace with a gitignored `.env` holding `secret`, and a Claude adapter that answers approvals with `decide`.
+ * `reuse` runs in an earlier agent's workspace and home instead (for a resume), which that agent cleans up.
+ */
+async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pick<ClaudeAgentAdapterOptions, "permissionMode" | "queryFactory" | "loadProjectSettings" | "resumeSessionId"> = {}, files: Record<string, string> = {}, reuse?: Pick<Live, "cwd" | "home">): Promise<Live & { secret: string }> {
   const secret = `s3cr3t-${randomUUID()}`;
   const server = await startFakeModelServer({ anthropic: script });
   cleanups.push(() => server.close());
-  const workspace = await createTempWorkspace({ "README.md": "# Live workspace\n", ".gitignore": ".env\n", "notes.txt": "plain notes\n" });
-  cleanups.push(workspace.cleanup);
-  await writeFile(path.join(workspace.cwd, ".env"), `LIVE_SECRET=${secret}\n`);
-  for (const [name, contents] of Object.entries(files)) {
-    await mkdir(path.dirname(path.join(workspace.cwd, name)), { recursive: true });
-    await writeFile(path.join(workspace.cwd, name), contents);
+  let cwd = reuse?.cwd;
+  if (cwd === undefined) {
+    const workspace = await createTempWorkspace({ "README.md": "# Live workspace\n", ".gitignore": ".env\n", "notes.txt": "plain notes\n" });
+    cleanups.push(workspace.cleanup);
+    cwd = workspace.cwd;
   }
-  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-live-home-")));
-  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  await writeFile(path.join(cwd, ".env"), `LIVE_SECRET=${secret}\n`);
+  for (const [name, contents] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(cwd, name)), { recursive: true });
+    await writeFile(path.join(cwd, name), contents);
+  }
+  let home = reuse?.home;
+  if (home === undefined) {
+    const created = home = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-live-home-")));
+    cleanups.push(() => rm(created, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  }
   const diagnostics: AgentDiagnostic[] = [];
   const adapter = new ClaudeAgentAdapter({
     ...options,
@@ -104,10 +128,10 @@ async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pic
     }
   }, 50);
   cleanups.push(async () => { clearInterval(answering); });
-  await adapter.start({ cwd: workspace.cwd });
+  const { threadId } = await adapter.start({ cwd });
   const failure = () => `\ntraffic:\n${server.describeTraffic()}\nevents: ${events.all.map((event) => event.type).join(", ")}\ndiagnostics:\n${diagnostics.map((entry) => entry.text).join("\n")}`;
   return {
-    adapter, events, server, cwd: workspace.cwd, approvals, secret, failure,
+    adapter, events, server, cwd, home, threadId, diagnostics, approvals, secret, failure,
     turn: async (text) => {
       const { turnId } = await adapter.sendPrompt({ promptId: randomUUID(), text });
       await events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
@@ -232,4 +256,93 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
       expect(await ran(agent.cwd), agent.failure()).toBe(false);
     }, timeout);
   });
+
+  describe("the permission mode Claude Code reports", () => {
+    // Claude Code forces default at startup while CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set (MultiCode sets it), so these
+    // turn that off to start it in acceptEdits while the room is in ask, as a managed policy or another build might.
+    const acceptEditsOptions = (options: Options): Options => ({ ...options, permissionMode: "acceptEdits", env: { ...options.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } });
+    const startsInAcceptEdits: ClaudeQueryFactory = (params) => sdkQuery({ ...params, options: acceptEditsOptions(params.options) });
+    // The same, through an SDK Query without initializationResult, so only the init frame names the mode.
+    const startsInAcceptEditsUnannounced: ClaudeQueryFactory = (params) => {
+      const query = sdkQuery({ ...params, options: acceptEditsOptions(params.options) });
+      return {
+        [Symbol.asyncIterator]: () => query[Symbol.asyncIterator](),
+        supportedModels: () => query.supportedModels(), setModel: (model) => query.setModel(model), applyFlagSettings: (settings) => query.applyFlagSettings(settings),
+        setPermissionMode: (mode) => query.setPermissionMode(mode), interrupt: () => query.interrupt(), close: () => query.close(),
+      };
+    };
+    const modeWarnings = (agent: Live) => agent.events.all.filter((event) => event.type === "agent.status" && event.kind === "mode");
+    const said = (agent: Live, text: string) => agent.diagnostics.some((entry) => entry.text.includes(text));
+    const writeScript = () => [call("Write", { file_path: "written.txt", content: "x\n" }), reply("done")];
+    const writeAsked = (agent: Live) => agent.approvals.some((event) => event.details.toolName === "Write");
+    const mentionsPlanMode = (request: RecordedRequest | undefined) => /plan mode is active/i.test(JSON.stringify(request?.body ?? ""));
+
+    it("sets the room's mode again when Claude Code starts in a wider one, so a write still asks the room", async () => {
+      const agent = await live(writeScript(), () => "accept", { queryFactory: startsInAcceptEdits });
+      // Before any prompt: only Claude Code's initialize answer can have named the mode.
+      facts.initializeAnswerNamesMode = said(agent, "permission mode acceptEdits when MultiCode started it in ask; MultiCode asks it for ask again");
+      await agent.turn("Write the file");
+      // In acceptEdits Claude Code would have written without asking.
+      expect(writeAsked(agent), agent.failure()).toBe(true);
+      expect(modeWarnings(agent), agent.failure()).toEqual([]);
+      expect(agent.adapter.configuration().permissionMode).toBe("ask");
+    }, timeout);
+
+    it("does so from the init frame when Claude Code's initialize answer is not available", async () => {
+      const agent = await live(writeScript(), () => "accept", { queryFactory: startsInAcceptEditsUnannounced });
+      await agent.turn("Write the file");
+      facts.initFrameCatchesStartMode = said(agent, "permission mode acceptEdits at the start of a turn while the room's mode is ask; MultiCode asks it for ask again") && writeAsked(agent);
+      expect(facts.initFrameCatchesStartMode, agent.failure()).toBe(true);
+      expect(modeWarnings(agent), agent.failure()).toEqual([]);
+    }, timeout);
+
+    it("puts a room started in plan in plan mode", async () => {
+      const agent = await live([reply("done")], () => "accept", { permissionMode: "plan" });
+      facts.startModeForcedToDefault = said(agent, "permission mode default when MultiCode started it in plan");
+      expect(agent.adapter.configuration().permissionMode).toBe("plan");
+      await agent.turn("Make a plan");
+      // Claude Code tells the model when plan mode is on; in default it does not. (Either way it asks before a write.)
+      expect(mentionsPlanMode(agent.server.anthropic.mainRequests()[0]), agent.failure()).toBe(true);
+      expect(modeWarnings(agent), agent.failure()).toEqual([]);
+    }, timeout);
+
+    it("records whether a room started in auto-edit is in auto-edit, and shows the mode Claude Code is in", async () => {
+      const agent = await live(writeScript(), () => "accept", { permissionMode: "auto-edit" });
+      const mode = agent.adapter.configuration().permissionMode;
+      facts.autoEditStartHonoured = mode === "auto-edit";
+      await agent.turn("Write the file");
+      // Whichever it is, the room's mode is the truth: ask asks about the write, auto-edit does not.
+      expect(writeAsked(agent), agent.failure()).toBe(mode === "ask");
+      expect(modeWarnings(agent), agent.failure()).toHaveLength(mode === "ask" ? 1 : 0);
+    }, timeout);
+
+    it("records whether Claude Code stays in the mode MultiCode set after an approved plan", async () => {
+      // auto-edit, then plan: an approved plan sets ask (default), and Claude Code might go back to acceptEdits.
+      const agent = await live([call("ExitPlanMode", { plan: "1. Write the file" }), reply("plan approved"), reply("second turn")], () => "accept");
+      await agent.adapter.setPermissionMode("auto-edit");
+      await agent.adapter.setPermissionMode("plan");
+      await agent.turn("Plan it");
+      await agent.turn("Go on");
+      expect(agent.approvals.some((event) => event.details.toolName === "ExitPlanMode"), agent.failure()).toBe(true);
+      facts.planExitKeepsRoomMode = !said(agent, "MultiCode asks it for") && modeWarnings(agent).length === 0 && agent.adapter.configuration().permissionMode === "ask";
+      if (!facts.planExitKeepsRoomMode) console.warn(`Claude Code left the mode MultiCode set after an approved plan.${agent.failure()}`);
+    }, timeout);
+  });
+
+  it("sends the CLAUDE.md as it is now when a room resumes", async () => {
+    const systemPrompt = (agent: Live) => JSON.stringify((agent.server.anthropic.mainRequests().at(-1)?.body as { system?: unknown } | undefined)?.system ?? "");
+    const first = await live([reply("first")], () => "decline", {}, { "CLAUDE.md": "Project marker: MARKER-ALPHA\n" });
+    await first.turn("Hello from the first launch");
+    expect(systemPrompt(first), first.failure()).toContain("MARKER-ALPHA");
+    await first.adapter.stop();
+    await writeFile(path.join(first.cwd, "CLAUDE.md"), "Project marker: MARKER-BETA\n");
+    const resumed = await live([reply("second")], () => "decline", { resumeSessionId: first.threadId }, {}, first);
+    await resumed.turn("Hello again");
+    const system = systemPrompt(resumed);
+    facts.resumeRendersCurrentClaudeMd = system.includes("MARKER-BETA") && !system.includes("MARKER-ALPHA");
+    expect(system, resumed.failure()).toContain("MARKER-BETA");
+    expect(system, resumed.failure()).not.toContain("MARKER-ALPHA");
+    // The conversation itself carried over.
+    expect(mentions(resumed.server.anthropic.mainRequests(), "Hello from the first launch"), resumed.failure()).toBe(true);
+  }, timeout);
 });
