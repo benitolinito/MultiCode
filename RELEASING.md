@@ -112,9 +112,9 @@ Still open:
 
 - **Open VSX namespace verification**
   ([EclipseFdn/open-vsx.org#17169](https://github.com/EclipseFdn/open-vsx.org/issues/17169)).
-  Until it is done, the 0.5.0 listing at
-  <https://open-vsx.org/extension/benitolinito/multicode> is still waiting on
-  Open VSX's checks.
+- **The Open VSX listing.** The 0.5.0 upload is waiting on Open VSX's checks
+  before the listing appears at
+  <https://open-vsx.org/extension/benitolinito/multicode>.
 - **A Marketplace deprecation entry** for `benitolinito1.multicode-vscode`,
   pointing to `benitolinito.multicode`
   ([microsoft/vsmarketplace#2384](https://github.com/microsoft/vsmarketplace/issues/2384)),

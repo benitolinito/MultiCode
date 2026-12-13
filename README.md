@@ -183,7 +183,7 @@ Settings cover the default agent and approval modes, Claude authentication and s
 
 ## CLI setup
 
-The MultiCode CLI is not published to npm yet (it will be `@benitolinito/multicode`). Install it from this repository. Don't run `npm install -g multicode`, or `npx multicode` outside this checkout: the `multicode` package on npm is an unrelated project.
+The MultiCode CLI is not published to npm yet (it will be `@benitolinito/multicode`). Install it from this repository. Don't run `npm install -g multicode` or `npx multicode`: the `multicode` package on npm is an unrelated project. Inside the clone, use the linked `multicode` or `npm run multicode -- <command>`.
 
 If you only use VS Code, you can skip this section: the extension includes the CLI.
 
@@ -330,7 +330,7 @@ A room lasts as long as its host process. To keep one up while people come and g
    Reviewer invites from this version need MultiCode 0.5.0 or newer on the reviewer's side: an older CLI or extension joins with one as an ordinary participant and says the invite wasn't accepted. If a reviewer can't update yet, start the room with `multicode host --legacy-reviewer-invite`, which makes the older kind of invite for that room. A room resumed from an older host keeps its older invite until `--new`. Going back to an older CLI and resuming a room this version saved makes a new older-kind invite; the ones made by this version stop working.
 5. After a restart (or a crash), `multicode host --resume` carries on the same room within 10 minutes; after that, it continues the agent's previous conversation in a new room.
 
-The same thin-client commands (`status`, `undo`, `usage`, `pr`, `reviewer-invite`, `end`, `leave`) work from any shell on the host machine, without `--session` when you run them in the room's checkout.
+The same thin-client commands (`status`, `mode`, `undo`, `usage`, `limit`, `pr`, `reviewer-invite`, `interrupt`, `end`) work from any shell on the host machine, without `--session` when you run them in the room's checkout.
 
 ## Run the relay
 

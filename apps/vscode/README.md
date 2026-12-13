@@ -49,7 +49,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - Git, and a repository with at least one commit and no uncommitted changes
 - A signed-in coding agent:
   - The Codex CLI 0.157.0 or newer, signed in with `codex login`. MultiCode can also use the Codex that comes with OpenAI's ChatGPT extension.
-  - Or Claude Code 2.1.239 or newer (experimental), with an Anthropic API key (stored with **MultiCode: Configure Claude API Key** or set as `ANTHROPIC_API_KEY`), Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or a company gateway. A Claude.ai plan also works after a one-time confirmation, but teammates' prompts count against its limits; see the `multicode.claudeAuthentication` setting.
+  - Or Claude Code 2.1.239 or newer (experimental), with an Anthropic API key (stored with **MultiCode: Configure Claude API Key** or set as `ANTHROPIC_API_KEY`), Amazon Bedrock, Google Vertex AI, Microsoft Foundry, a company gateway, or an Anthropic Console account signed in with `claude auth login`. A Claude.ai plan also works after a one-time confirmation, but teammates' prompts count against its limits; see the `multicode.claudeAuthentication` setting.
 
 **MultiCode: Check Setup** shows what you have.
 

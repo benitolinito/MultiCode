@@ -20,7 +20,7 @@ Branch `cleanup-docs`, based on `idkbro/main` at 238a418. It changes documentati
     - Show Room Usage is no longer marked host only.
     - "Observer" is now "Viewer".
     - Added `/mode`, `/answer`, `/stop`, and the `mode`, `answer` and `end` thin-client commands.
-    - Dropped `leave` from the "without --session" list.
+    - Replaced the "without --session" list with the commands that take `--session` or a room ID: `status`, `mode`, `undo`, `usage`, `limit`, `pr`, `reviewer-invite`, `interrupt` and `end`. `leave` is gone from it: it removes a preserved workspace and has no `--session`.
   - Other fixes:
     - The `--help` sentences no longer claim it lists every command (`relay` and `room` are hidden).
     - The Durable Objects quota text drops the unsupported 20:1 claim.
