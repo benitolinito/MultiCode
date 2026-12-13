@@ -354,6 +354,8 @@ const claudeHarness: AdapterContractHarness<ClaudeTimeline> = {
     ]),
     plan: (decision) => claudeTimeline(`plan-${decision}`, [
       supportedModels(),
+      // No initialize answer names the mode Claude Code started in, so start() asks for the plan room's mode.
+      setPermissionModeCall("plan"),
       prompt(contractPrompts.plan),
       claudeInit("{{workspace}}", "plan"),
       ...streamText("msg_1", ["Here is ", "the plan."]),

@@ -47,11 +47,16 @@ export class FakeQuery implements ClaudeQuery {
   getContextUsage?: NonNullable<ClaudeQuery["getContextUsage"]>;
 
   supportedModels: () => Promise<ModelInfo[]> = async () => this.models;
+  /** The permission mode the adapter passed when it started this query (fakeQueryFactory sets it). */
+  startedIn: string | undefined;
   /**
    * Claude Code's initialize answer. By default a version that runs MultiCode's skill-shell hook, which registered
-   * it; set it to undefined for an SDK or Claude Code that does not report one.
+   * it, started in the mode the adapter passed; set it to undefined for an SDK or Claude Code that does not report one.
    */
-  initializationResult?: NonNullable<ClaudeQuery["initializationResult"]> = async () => ({ claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true });
+  initializationResult?: NonNullable<ClaudeQuery["initializationResult"]> = async () => ({
+    claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true,
+    ...(this.startedIn === undefined ? {} : { current_permission_mode: this.startedIn }),
+  });
   async setModel(model?: string): Promise<void> { this.modelChanges.push(model); }
   async applyFlagSettings(settings: unknown): Promise<void> { this.flagChanges.push(settings); }
   async setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | undefined> {
@@ -87,7 +92,7 @@ export function fakeQueryFactory(query = new FakeQuery()): {
   let prompts: AsyncIterator<SDKUserMessage> | undefined;
   return {
     query,
-    factory: (params) => { options = params.options; prompts = params.prompt[Symbol.asyncIterator](); return query; },
+    factory: (params) => { options = params.options; query.startedIn = params.options.permissionMode; prompts = params.prompt[Symbol.asyncIterator](); return query; },
     options: () => {
       if (!options) throw new Error("The adapter has not started a query");
       return options;
