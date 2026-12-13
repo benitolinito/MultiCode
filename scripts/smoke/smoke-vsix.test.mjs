@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkShippedFiles, globToRegExp, shippedFiles } from "../smoke-vsix.mjs";
+import { checkPackagedReadme, checkShippedFiles, globToRegExp, shippedFiles } from "../smoke-vsix.mjs";
 
 const script = fileURLToPath(new URL("../smoke-vsix.mjs", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "smoke-vsix-test-"));
@@ -104,6 +104,38 @@ describe("checkShippedFiles", () => {
   });
 });
 
+const repo = "https://github.com/benitolinito/MultiCode";
+
+describe("checkPackagedReadme", () => {
+  it("accepts links rewritten against apps/vscode", () => {
+    const readme = [
+      `<img src="${repo}/raw/HEAD/apps/vscode/media/multicode-square.png" width="128">`,
+      `[Documentation](${repo}) · [Issues](${repo}/issues) · [Root README](${repo}/blob/HEAD/README.md)`,
+      `See [SUPPORT.md](${repo}/blob/HEAD/apps/vscode/SUPPORT.md) and [CHANGELOG.md](${repo}/blob/HEAD/apps/vscode/CHANGELOG.md#050). [Top](#multicode)`,
+    ].join("\n");
+    expect(checkPackagedReadme(readme, packed)).toEqual([]);
+  });
+
+  it("reports links that vsce resolved against the repository root", () => {
+    const readme = [
+      `<img src="${repo}/raw/HEAD/media/multicode-square.png" width="128">`,
+      `See [SUPPORT.md](${repo}/blob/HEAD/SUPPORT.md) and [CHANGELOG.md](${repo}/blob/HEAD/CHANGELOG.md).`,
+    ].join("\n");
+    expect(checkPackagedReadme(readme, ["changelog.md", ...packed.filter((path) => path !== "CHANGELOG.md")])).toEqual([
+      `${repo}/raw/HEAD/media/multicode-square.png points at the repository root, not apps/vscode`,
+      `${repo}/blob/HEAD/SUPPORT.md points at the repository root, not apps/vscode`,
+      `${repo}/blob/HEAD/CHANGELOG.md points at the repository root, not apps/vscode`,
+    ]);
+  });
+
+  it("reports relative links vsce left alone", () => {
+    expect(checkPackagedReadme(`<img src="media/x.png"> [Support](SUPPORT.md)`, packed)).toEqual([
+      "relative link media/x.png was not rewritten",
+      "relative link SUPPORT.md was not rewritten",
+    ]);
+  });
+});
+
 describe("shippedFiles in a source tree", () => {
   const root = join(scratch, "source");
   writeFiles(root, {
@@ -142,7 +174,7 @@ describe("smoke-vsix.mjs", { timeout: 30_000 }, () => {
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Smoke-testing the unpacked VSIX");
-    for (const step of ["a.", "b.", "c.", "d.", "e.", "f.", "g."]) expect(result.stdout).toContain(`ok ${step}`);
+    for (const step of ["a.", "b.", "c.", "d.", "e.", "f.", "g.", "h."]) expect(result.stdout).toContain(`ok ${step}`);
   });
 
   it("fails when the CLI version differs from package.json", async () => {
@@ -161,6 +193,12 @@ describe("smoke-vsix.mjs", { timeout: 30_000 }, () => {
     const result = await runSmoke(fakeVsix({ extra: { "dist/extension.js.map": "{}" } }));
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("dist/extension.js.map must not ship (sourcemap)");
+  });
+
+  it("fails when the README links point at the repository root", async () => {
+    const result = await runSmoke(fakeVsix({ extra: { "README.md": `[SUPPORT.md](${repo}/blob/HEAD/SUPPORT.md)` } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`${repo}/blob/HEAD/SUPPORT.md points at the repository root`);
   });
 
   // Node resolves symlinks for the main module; the entry-point check must too,
