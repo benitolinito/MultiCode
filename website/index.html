@@ -87,7 +87,7 @@
           <a class="nav-github" href="https://github.com/benitolinito/MultiCode" target="_blank" rel="noreferrer">
             GitHub <span aria-hidden="true">↗</span>
           </a>
-          <a class="button button-small button-dark" href="https://github.com/benitolinito/MultiCode/releases/latest">
+          <a class="button button-small button-dark" href="https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode">
             Get MultiCode
           </a>
         </div>
@@ -103,8 +103,8 @@
             watch the work unfold, and review every change—without leaving VS Code.
           </p>
           <div class="hero-actions">
-            <a class="button button-primary" href="https://github.com/benitolinito/MultiCode/releases/latest">
-              Download for VS Code <span aria-hidden="true">→</span>
+            <a class="button button-primary" href="https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode">
+              Install for VS Code <span aria-hidden="true">→</span>
             </a>
             <a class="button button-ghost" href="#workflow">See how it works</a>
           </div>
@@ -352,7 +352,7 @@
             <p>Only the host has the repository. Guests join the session, never the filesystem.</p>
           </article>
           <article class="principle reveal" data-delay="2">
-            <h3><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>Isolated agent changes</h3>
+            <h3><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>Changes stay on the host</h3>
             <p>The agent works directly in the host checkout. Results appear there immediately as normal changes.</p>
           </article>
           <article class="principle reveal" data-delay="3">
@@ -406,11 +406,15 @@
           </details>
           <details>
             <summary>Can the relay see our prompts or code?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
-            <p>The public relay only forwards encrypted messages. It can see when people connect and how large messages are, but not names, prompts, agent output, or previews.</p>
+            <p>The public relay only forwards encrypted messages. It can see when people connect, the addresses they connect from, and how large messages are, but not names, prompts, agent output, or previews.</p>
           </details>
           <details>
             <summary>What happens to agent changes?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
             <p>The agent works directly in the host checkout, so its results appear there immediately as ordinary changes, while guests receive a read-only mirrored workspace.</p>
+          </details>
+          <details>
+            <summary>Does it work in Cursor or Windsurf?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+            <p>Yes. Editors built on VS Code install extensions from Open VSX, where the MultiCode listing is coming soon. Until then, download the .vsix file from <a href="https://github.com/benitolinito/MultiCode/releases/latest">GitHub Releases</a> and run <b>Extensions: Install from VSIX...</b> from the Command Palette.</p>
           </details>
         </div>
       </section>
@@ -421,11 +425,11 @@
           <h2>Stop coding agents<br />in separate rooms.</h2>
           <p>Bring the team into one shared session.</p>
           <div class="cta-actions">
-            <a class="button button-light" href="https://github.com/benitolinito/MultiCode/releases/latest">Get MultiCode <span aria-hidden="true">→</span></a>
+            <a class="button button-light" href="https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode">Get MultiCode <span aria-hidden="true">→</span></a>
             <a class="button button-outline-light" href="https://github.com/benitolinito/MultiCode">View on GitHub <span aria-hidden="true">↗</span></a>
           </div>
           <div class="install-command">
-            <code>code --install-extension multicode.vsix</code>
+            <code>code --install-extension benitolinito.multicode</code>
             <button type="button" data-copy-install aria-label="Copy install command">Copy</button>
           </div>
         </div>
@@ -440,7 +444,7 @@
         </div>
         <div class="footer-links">
           <div><b>Product</b><a href="#product">Features</a><a href="#workflow">How it works</a><a href="#security">Security</a></div>
-          <div><b>Project</b><a href="https://github.com/benitolinito/MultiCode">GitHub</a><a href="https://github.com/benitolinito/MultiCode/releases/latest">Releases</a><a href="https://github.com/benitolinito/MultiCode#development">Docs</a></div>
+          <div><b>Project</b><a href="https://github.com/benitolinito/MultiCode">GitHub</a><a href="https://github.com/benitolinito/MultiCode/releases/latest">Releases</a><a href="https://github.com/benitolinito/MultiCode#readme">Docs</a></div>
         </div>
       </div>
       <div class="shell footer-bottom"><span>MultiCode · Built for collaborative agent work.</span><a href="#top">Back to top <span aria-hidden="true">↑</span></a></div>

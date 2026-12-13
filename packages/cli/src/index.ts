@@ -78,8 +78,6 @@ hostOptions(program
   .command("host")
   .description(`Start a shared agent room through ${defaultRelayUrl}`))
   .option("--relay <url>", "override the central relay URL")
-  .option("--viewer", "join without edit or prompt permissions")
-  .option("--bootstrap-only", "prepare the room workspace and let another client own the live connection")
   .option("--include-sensitive", "explicitly include tracked credential-like files")
   .action((options) => hostRoom({ ...options, listen: "127.0.0.1", port: "7337" }));
 

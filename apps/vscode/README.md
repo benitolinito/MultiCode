@@ -2,7 +2,7 @@
   <img src="media/multicode-square.png" width="128" alt="MultiCode logo">
 </p>
 
-# MultiCode — Shared Codex & Claude Sessions
+# MultiCode
 
 Pair-program with teammates through one shared Codex or Claude coding-agent session—without leaving VS Code.
 
@@ -15,6 +15,10 @@ Pair-program with teammates through one shared Codex or Claude coding-agent sess
 3. Send the copied invitation to your teammate. It contains the Marketplace install link and the encrypted room token.
 
 Your teammate installs MultiCode, runs **MultiCode: Join Room**, and pastes the token. Only the host needs the repository and coding-agent CLI.
+
+In Cursor, Windsurf, and other editors that install extensions from Open VSX, install MultiCode from [Open VSX](https://open-vsx.org/extension/benitolinito/multicode), or download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...**.
+
+**Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
 ## One agent session, shared with your team
 
@@ -41,13 +45,18 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 ### Host
 
 - VS Code 1.96 or newer
-- Node.js 22.5 or newer
-- Git and a repository with at least one commit
-- An authenticated Codex CLI, or the Claude CLI with an Anthropic API key
+- Node.js 22.5 or newer on your `PATH`
+- Git, and a repository with at least one commit and no uncommitted changes
+- A signed-in coding agent:
+  - The Codex CLI 0.157.0 or newer, signed in with `codex login`. MultiCode can also use the Codex that comes with OpenAI's ChatGPT extension.
+  - Or Claude Code 2.1.239 or newer (experimental), with an Anthropic API key (stored with **MultiCode: Configure Claude API Key** or set as `ANTHROPIC_API_KEY`), Amazon Bedrock, Google Vertex AI, Microsoft Foundry, a company gateway, or an Anthropic Console account signed in with `claude auth login`. A Claude.ai plan also works after a one-time confirmation, but teammates' prompts count against its limits; see the `multicode.claudeAuthentication` setting.
+
+**MultiCode: Check Setup** shows what you have.
 
 ### Participant
 
 - VS Code 1.96 or newer
+- Node.js 22.5 or newer on your `PATH` (MultiCode runs its bundled CLI with it)
 - The complete MultiCode invitation token
 - No repository clone or agent installation required
 
@@ -59,9 +68,15 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.
 - **MultiCode: Stop or Leave Room** — end the current session.
 - **MultiCode: Check Setup** — verify Node.js, Git, agent installation, authentication, and repository state.
-- **MultiCode: Select Claude Authentication** — choose API-key authentication (default) or a local Claude subscription for personal use.
-- **MultiCode: Select Claude Approval Mode** — Ask before changes, Auto-edit, or Plan only.
+- **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan (see the `multicode.claudeAuthentication` setting's note on plan use).
+- **MultiCode: Configure Claude API Key** and **MultiCode: Forget Claude API Key** — store or remove an Anthropic API key in VS Code SecretStorage.
+- **MultiCode: Select Agent Approval Mode** — Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default).
+- **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only).
+- **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only).
+- **MultiCode: Limit Prompts per Participant** — cap how many prompts each participant may run (host only; the host and reviewers are exempt).
+- **MultiCode: Show Room Usage** — see each person's prompts, tokens, and estimated cost, and the room's total.
 - **MultiCode: Add File to Prompt** — mention the file in the chat composer (also in the explorer and editor context menus). You can also type @ in the composer.
+- **MultiCode: Add Selection to Prompt** — mention the selected lines as `@path#L10-20` (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> on Windows and Linux, or the editor context menu).
 - **MultiCode: Open Agent Preview (Not Merged)** — inspect the encrypted read-only workspace preview.
 
 ## Security and privacy

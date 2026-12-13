@@ -16,6 +16,8 @@
 //   e. `relay serve --port 0` answers /health and stops on SIGTERM
 //   f. `room create --dry-run` accepts a fresh git repository
 //   g. dist/webview/chat.js compiles
+//   h. (unpacked VSIX only) the README's repository links were rewritten
+//      against apps/vscode, not the repository root
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import Module, { createRequire } from "node:module";
@@ -108,6 +110,29 @@ export function checkShippedFiles(manifest, files) {
   for (const path of files) {
     const denied = denyPatterns.find((pattern) => pattern.test(path));
     if (denied) problems.push(`${path} must not ship (${denied.label})`);
+  }
+  return problems;
+}
+
+/**
+ * Step h's verdict as a list of problems. vsce rewrites the README's relative
+ * links against the repository URL, and unless the package script passes
+ * --baseContentUrl/--baseImagesUrl it uses the repository root, not
+ * apps/vscode. A rewritten link whose path is itself a shipped file
+ * (media/..., SUPPORT.md) then points at a file the repository root does not
+ * have, and the Marketplace and Open VSX pages show it broken. README.md,
+ * LICENSE and package.json are skipped: the repository root has its own, so a
+ * link to those may be deliberate.
+ */
+export function checkPackagedReadme(text, files) {
+  const alsoAtRoot = new Set(["readme.md", "license", "package.json"]);
+  const shipped = new Set(files.map((path) => path.toLowerCase()).filter((path) => !alsoAtRoot.has(path)));
+  const problems = [];
+  for (const match of text.matchAll(/https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:blob|raw)\/[^/\s]+\/([^\s)"'<>#?]+)/g)) {
+    if (shipped.has(match[1].toLowerCase())) problems.push(`${match[0]} points at the repository root, not apps/vscode`);
+  }
+  for (const match of text.matchAll(/(?:\]\(|\bsrc=["'])(?!https?:|#|mailto:)([^)"'\s]+)/g)) {
+    problems.push(`relative link ${match[1]} was not rewritten`);
   }
   return problems;
 }
@@ -278,6 +303,14 @@ function stepWebview(root) {
   }
 }
 
+function stepReadme(root) {
+  const files = listFiles(root);
+  const readme = files.find((path) => path.toLowerCase() === "readme.md");
+  if (!readme) fail("the VSIX has no readme.md");
+  const problems = checkPackagedReadme(readFileSync(join(root, readme), "utf8"), files);
+  if (problems.length) fail(`${readme} has broken links (see the package script's --baseContentUrl/--baseImagesUrl):\n  ${problems.join("\n  ")}`);
+}
+
 export async function smoke(rootArg) {
   const root = resolve(rootArg);
   const manifestPath = join(root, "package.json");
@@ -297,6 +330,7 @@ export async function smoke(rootArg) {
     ["f. room create --dry-run", () => stepDryRun(cli)],
     ["g. webview compiles", () => stepWebview(root)],
   ];
+  if (extracted) steps.push(["h. README links", () => stepReadme(root)]);
   console.log(`Smoke-testing ${extracted ? "the unpacked VSIX" : "the files allowlist"} at ${root} (version ${manifest.version}, Node ${process.version})`);
   for (const [name, step] of steps) {
     const started = Date.now();

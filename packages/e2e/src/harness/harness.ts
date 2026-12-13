@@ -334,13 +334,6 @@ export function spawnHost(
   return host;
 }
 
-/** Run a CLI command to completion with the machine's environment. */
-export async function runCli(args: string[], options: { machine: Machine; cwd: string }): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const host = spawnHost(args, options);
-  const { code } = await host.exited;
-  return { code, stdout: host.stdout(), stderr: host.stderr() };
-}
-
 /**
  * `multicode host` arguments as the VS Code extension builds them
  * (extension.ts hostArguments) with default settings and a relay URL set.

@@ -10,7 +10,6 @@ coverage/
 apps/vscode/.impeccable/review/
 apps/vscode/.impeccable/questions/
 apps/vscode/.impeccable/mocks/
-apps/vscode/.impeccable/hook.cache.json
 
 # Wrangler local state
 .wrangler/
@@ -23,3 +22,12 @@ out/
 
 # VS Code downloads for the activation e2e (apps/vscode/e2e/run.mjs)
 apps/vscode/.vscode-test/
+
+# Claude Code: agent worktrees and per-user settings (shared .claude/ files stay trackable)
+.claude/worktrees/
+.claude/settings.local.json
+
+# impeccable hook state, anywhere in the tree
+**/.impeccable/hook.cache.json
+**/.impeccable/hook.pending.json
+**/.impeccable/config.local.json

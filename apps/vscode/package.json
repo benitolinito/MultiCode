@@ -90,8 +90,7 @@
     "@multicode/room-client": "0.1.0",
     "@multicode/session-core": "0.1.0",
     "@multicode/workspace": "0.1.0",
-    "markdown-it": "^14.3.0",
-    "ws": "^8.18.0"
+    "markdown-it": "^14.3.0"
   },
   "activationEvents": [
     "onStartupFinished",
@@ -398,7 +397,7 @@
     "build:webview": "node scripts/bundle.mjs --only webview",
     "bundle": "node scripts/bundle.mjs",
     "bundle:dev": "node scripts/bundle.mjs --dev",
-    "package": "npm run bundle && node ../../scripts/smoke-vsix.mjs . && vsce package --no-dependencies",
+    "package": "npm run bundle && node ../../scripts/smoke-vsix.mjs . && vsce package --no-dependencies --baseContentUrl https://github.com/benitolinito/MultiCode/blob/HEAD/apps/vscode --baseImagesUrl https://github.com/benitolinito/MultiCode/raw/HEAD/apps/vscode",
     "clean": "tsc -b --clean && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {

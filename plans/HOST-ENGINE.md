@@ -257,13 +257,13 @@ anchors:
 
 ## 9. Status
 
-Update this table as each item lands.
+Every item had been written, landed or dropped by the end of wave 30 (2026-12-12).
 
 | Item | Status |
 |------|--------|
 | fix-host-prompt-fallback | landed (W01) |
 | remove-yjs-vestiges | landed (W01) |
-| host-command-schema | in progress (W06) |
+| host-command-schema | landed (W06) |
 | unified-host-engine (this document) | written (W06) |
 | session-core-ipc-client | landed (W09) |
 | execute-host-command | landed (W17) |
@@ -272,6 +272,6 @@ Update this table as each item lands.
 | extension-split | landed (W19) |
 | hosted-room phase B | landed (W19) |
 | loopback-transport | landed (W22) |
-| command-permission-table | planned (W27) |
+| command-permission-table | landed (W27) |
 | host-commands-over-room | dropped (section 6) |
 | tui-host-loopback | dropped (section 6) |

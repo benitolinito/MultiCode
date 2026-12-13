@@ -159,7 +159,7 @@ jobs:
       - name: Upload VSIX
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: multicode-vscode-${{ github.run_number }}
+          name: multicode-${{ github.run_number }}
           path: |
             apps/vscode/multicode-*.vsix
             apps/vscode/release-notes.md
@@ -202,7 +202,7 @@ jobs:
       - name: Download packaged VSIX
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: multicode-vscode-${{ github.run_number }}
+          name: multicode-${{ github.run_number }}
           path: artifact
 
       - name: Unpack VSIX
@@ -235,7 +235,7 @@ jobs:
       - name: Download packaged VSIX
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: multicode-vscode-${{ github.run_number }}
+          name: multicode-${{ github.run_number }}
           path: artifact
 
       # 7-Zip is preinstalled on Windows runners.
@@ -279,7 +279,7 @@ jobs:
       - name: Download packaged VSIX
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: multicode-vscode-${{ github.run_number }}
+          name: multicode-${{ github.run_number }}
           path: artifact
 
       # A pinned version never changes, so its download is cached for good.
@@ -457,7 +457,7 @@ jobs:
       - name: Download packaged VSIX
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: multicode-vscode-${{ github.run_number }}
+          name: multicode-${{ github.run_number }}
           path: release
 
       # Order matters: the Visual Studio Marketplace publishes first, then Open
@@ -494,7 +494,7 @@ jobs:
       # Editors built on VS Code, such as Cursor and Windsurf, install from Open VSX.
       # The VSIX's publisher is the Open VSX namespace, so OVSX_PAT must belong to
       # a member of the "benitolinito" namespace.
-      # Open VSX is skipped until its token is added as a repository secret.
+      # The step skips itself if the OVSX_PAT secret is ever removed.
       - name: Publish to Open VSX
         if: steps.release.outputs.shipped == 'false'
         env:
