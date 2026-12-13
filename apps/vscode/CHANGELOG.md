@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.5.1
 
 - **Shell commands in Claude skills and slash commands ask the room.** A skill or custom slash command can run shell commands (`` !`command` ``) as it loads. These were not tool calls, so they ran without asking. Now each one asks the room first, and the prompt names the command it comes from. They always ask, even read-only ones like `git status` that a normal shell command would run without asking. A session grant still covers them. They need Claude Code 2.1.337 or newer. With an older Claude Code they don't run at all, and the host is told why.
 - The Marketplace page shows the MultiCode logo and working Support and Changelog links again. In 0.5.0 they pointed at files that don't exist.
