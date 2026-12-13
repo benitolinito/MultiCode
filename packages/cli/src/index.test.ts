@@ -23,6 +23,10 @@ describe("public join command", () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "join", "--help"]);
     expect(stdout).toContain("--bootstrap-only");
     expect(stdout).toContain("--viewer");
+    // They are join options; `host` never read them.
+    const host = await execFileAsync(process.execPath, [cli, "host", "--help"]);
+    expect(host.stdout).not.toContain("--bootstrap-only");
+    expect(host.stdout).not.toContain("--viewer");
   });
 
   it("exposes host approval resolution for the VS Code extension", async () => {
