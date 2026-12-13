@@ -383,6 +383,7 @@ h1, h2, h3 { text-wrap: balance; }
 .faq-list summary:hover .icon { color: var(--blue); }
 .faq-list details[open] summary .icon { transform: rotate(45deg); }
 .faq-list details p { max-width: 640px; padding: 0 40px 26px 0; color: var(--muted); font-size: 16px; line-height: 1.7; }
+.faq-list details p a { text-decoration: underline; text-underline-offset: 3px; }
 
 /* Call to action */
 .cta-section { position: relative; overflow: hidden; padding: 120px 0; color: white; background: var(--blue-solid); }

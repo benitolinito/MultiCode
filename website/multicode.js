@@ -135,7 +135,7 @@ document.querySelector("[data-copy-token]")?.addEventListener("click", (event) =
 });
 
 document.querySelector("[data-copy-install]")?.addEventListener("click", (event) => {
-  copyText("code --install-extension multicode.vsix", event.currentTarget);
+  copyText("code --install-extension benitolinito.multicode", event.currentTarget);
 });
 
 document.querySelectorAll(".faq-list details").forEach((detail) => {
