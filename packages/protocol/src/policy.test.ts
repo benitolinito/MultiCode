@@ -3,7 +3,6 @@ import * as root from "./index.js";
 import {
   type EgressPoint,
   egressPoints,
-  isProtectedWorkspacePath,
   isSensitiveReadPath,
   isSensitiveWorkspacePath,
   isWorkspaceControlPath,
@@ -58,9 +57,9 @@ describe("protected workspace paths", () => {
     ".Vscode/settings.json".normalize("NFD"),
     ".vscode\\settings.json",
   ])("protects %j", (file) => {
-    expect(isProtectedWorkspacePath(file, "linux")).toBe(true);
-    expect(isProtectedWorkspacePath(file, "darwin")).toBe(true);
-    expect(isProtectedWorkspacePath(file, "win32")).toBe(true);
+    expect(protectedWorkspaceRule(file, "linux")).toBeDefined();
+    expect(protectedWorkspaceRule(file, "darwin")).toBeDefined();
+    expect(protectedWorkspaceRule(file, "win32")).toBeDefined();
   });
 
   it.each([
@@ -69,7 +68,7 @@ describe("protected workspace paths", () => {
     ".git::$INDEX_ALLOCATION/config",
     ".vscode./settings.json",
   ])("protects the win32 alias %j", (file) => {
-    expect(isProtectedWorkspacePath(file, "win32")).toBe(true);
+    expect(protectedWorkspaceRule(file, "win32")).toBeDefined();
   });
 
   it.each([
@@ -83,8 +82,8 @@ describe("protected workspace paths", () => {
     "docs/vscode.md",
     "README.md",
   ])("does not protect %j", (file) => {
-    expect(isProtectedWorkspacePath(file, "linux")).toBe(false);
-    expect(isProtectedWorkspacePath(file, "win32")).toBe(false);
+    expect(protectedWorkspaceRule(file, "linux")).toBeUndefined();
+    expect(protectedWorkspaceRule(file, "win32")).toBeUndefined();
   });
 
   it("gives every rule a reason", () => {
@@ -140,7 +139,6 @@ describe("mayLeaveHost", () => {
 describe("exports", () => {
   it("keeps isSensitiveWorkspacePath on the package root", () => {
     expect(root.isSensitiveWorkspacePath).toBe(isSensitiveWorkspacePath);
-    expect(root.isProtectedWorkspacePath).toBe(isProtectedWorkspacePath);
     expect(root.mayLeaveHost).toBe(mayLeaveHost);
   });
 });

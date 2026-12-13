@@ -87,7 +87,7 @@ function refuse(socket: WebSocket, message: string, code: number): void {
   socket.close(code, closeReason(message));
 }
 
-/** How to close a kicked participant: the host's code when the allowlist has it, otherwise the default for `fatal`. */
+/** One participant socket on a room, with its rate limits. */
 interface Connection {
   socket: WebSocket;
   frames: TokenBucket;

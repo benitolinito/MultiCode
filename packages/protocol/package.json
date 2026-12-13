@@ -29,10 +29,6 @@
     "./limits": {
       "types": "./dist/limits.d.ts",
       "import": "./dist/limits.js"
-    },
-    "./version": {
-      "types": "./dist/version.d.ts",
-      "import": "./dist/version.js"
     }
   },
   "dependencies": {

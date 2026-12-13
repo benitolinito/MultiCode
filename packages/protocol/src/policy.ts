@@ -146,11 +146,6 @@ export function protectedWorkspaceRule(file: string, platform: PolicyPlatform = 
   return protectedWorkspaceRules.find((rule) => rule.matches(segments));
 }
 
-/** Whether changing this workspace-relative path needs a room decision. */
-export function isProtectedWorkspacePath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
-  return protectedWorkspaceRule(file, platform) !== undefined;
-}
-
 /**
  * A protected path that is part of the checked-out project (editor, agent and
  * CI settings), as opposed to git's own data or MultiCode's settings.

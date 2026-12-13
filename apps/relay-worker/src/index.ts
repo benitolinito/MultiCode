@@ -90,7 +90,6 @@ function closeSocket(socket: WebSocket, code: number, reason: string): void {
   try { socket.close(code, closeReason(reason)); } catch { /* already closing */ }
 }
 
-/** How to close a kicked participant: the host's code when the allowlist has it, otherwise the default for `fatal`. */
 /** Refuse a connection the Worker itself answers, without involving a room. */
 function refuseUpgrade(build: (socket: WebSocket) => void): Response {
   const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
