@@ -744,7 +744,7 @@ describe("Claude permission mode answers", () => {
     const finish = async () => { await adapter.stop(); await listening; return events; };
     /** Waits until the room is asked about `requestId`. */
     const asked = (requestId: string) => roomAsked(requestId, { done: false });
-    return { adapter, fake, diagnostics, rulings, asked, finish };
+    return { adapter, fake, diagnostics, events, rulings, asked, finish };
   }
   const modeStatuses = (events: AgentEvent[]) => events.filter((event) => event.type === "agent.status" && event.kind === "mode");
 
@@ -817,7 +817,7 @@ describe("Claude permission mode answers", () => {
   });
 
   it("follows Claude Code's answer when an approved plan leaves plan mode", async () => {
-    for (const [answer, recorded, refusesTools] of [[{ mode: "plan" }, "plan", false], [{ mode: "acceptEdits" }, "plan", true], [undefined, "ask", false]] as const) {
+    for (const [answer, recorded, refusesTools] of [[{ mode: "plan" }, "plan", false], [{ mode: "acceptEdits" }, "plan", true], [{ mode: "bypassPermissions" }, "plan", true], [undefined, "ask", false]] as const) {
       const { adapter, fake, rulings, asked, finish } = await answering(async () => answer, "plan");
       const signal = new AbortController().signal;
       const plan = fake.options().canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
@@ -831,6 +831,138 @@ describe("Claude permission mode answers", () => {
       const events = await finish();
       expect(events.find((event) => event.type === "approval.resolved" && event.requestId === "plan-request")).toMatchObject({ decision: "accept" });
     }
+  });
+
+  describe("when leaving plan mode for an approved plan fails or is overtaken", () => {
+    type ModeAnswer = Awaited<ReturnType<FakeQuery["answerPermissionMode"]>>;
+    /** Claude Code's answer to a mode change, given by the test once the adapter has asked. */
+    function heldAnswer() {
+      let resolve!: (answer: ModeAnswer) => void, reject!: (error: Error) => void;
+      const answer = new Promise<ModeAnswer>((done, fail) => { resolve = done; reject = fail; });
+      return { answer: () => answer, resolve, reject };
+    }
+    /** Claude's ExitPlanMode call, once the room has been asked about it (wrapped: an async function returning it would wait for it). */
+    async function planAsked(setup: Awaited<ReturnType<typeof answering>>, requestId = "plan-request", signal = new AbortController().signal) {
+      const plan = setup.fake.options().canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: `tool-${requestId}`, requestId });
+      expect(await setup.asked(requestId)).toBe("asks the room");
+      return { plan };
+    }
+    /** What `promise` settles with within a moment, or "still pending": canUseTool must never be left waiting. */
+    const within = <T>(promise: Promise<T> | undefined) => Promise.race([promise, new Promise<"still pending">((resolve) => setTimeout(() => resolve("still pending"), 200))]);
+    const resolutions = (events: AgentEvent[]) => events.filter((event) => event.type === "approval.resolved");
+
+    it("refuses the plan, stays in plan mode and tells the room when Claude Code refuses to leave plan mode, and lets the room approve it again", async () => {
+      let refuse = true;
+      const setup = await answering(async (mode) => {
+        if (refuse) { refuse = false; throw new Error("Cannot set permission mode to default"); }
+        return { mode };
+      }, "plan");
+      const { adapter, fake, diagnostics, finish } = setup;
+      const { plan } = await planAsked(setup);
+      await expect(adapter.resolveApproval("plan-request", "accept", { actorName: "Ana" })).rejects.toThrow(/could not leave plan mode.*Cannot set permission mode to default/);
+      // Claude hears why, and does not go ahead with the plan.
+      await expect(within(plan)).resolves.toEqual({ behavior: "deny", message: expect.stringMatching(/still in plan mode/) });
+      expect(fake.query.permissionModes).toEqual(["default"]);
+      expect(adapter.configuration().permissionMode).toBe("plan");
+      // The request is settled for good: a later answer finds nothing.
+      await expect(adapter.resolveApproval("plan-request", "accept")).rejects.toThrow(/no longer pending/);
+      expect(diagnostics).toEqual([{ level: "notice", text: expect.stringMatching(/could not leave plan mode.*Cannot set permission mode to default/) }]);
+
+      // Claude presents the plan again, and this time Claude Code leaves plan mode.
+      const { plan: again } = await planAsked(setup, "plan-again");
+      await adapter.resolveApproval("plan-again", "accept", { actorName: "Ana" });
+      await expect(within(again)).resolves.toMatchObject({ behavior: "allow" });
+      expect(adapter.configuration().permissionMode).toBe("ask");
+
+      const events = await finish();
+      // No person's decision went through the first time: the room sees that request withdrawn, with why, and a warning it can act on.
+      expect(resolutions(events)).toEqual([
+        { type: "approval.resolved", requestId: "plan-request", decision: "cancel", withdrawn: true, reason: expect.stringMatching(/could not leave plan mode.*Cannot set permission mode to default/) },
+        { type: "approval.resolved", requestId: "plan-again", decision: "accept", actorName: "Ana" },
+      ]);
+      expect(modeStatuses(events)).toEqual([expect.objectContaining({ tone: "warning", text: expect.stringMatching(/still in plan mode.*again/) })]);
+    });
+
+    it("refuses the plan when Claude withdraws it while Claude Code answers, keeping the mode Claude Code reports", async () => {
+      for (const outcome of ["left plan mode", "refused"] as const) {
+        const held = heldAnswer();
+        const setup = await answering(held.answer, "plan");
+        const { adapter, diagnostics, finish } = setup;
+        const controller = new AbortController();
+        const { plan } = await planAsked(setup, "plan-request", controller.signal);
+        const resolving = adapter.resolveApproval("plan-request", "accept");
+        controller.abort();
+        await expect(within(plan)).resolves.toEqual({ behavior: "deny", message: "Permission request aborted" });
+        if (outcome === "left plan mode") held.resolve({ mode: "default" }); else held.reject(new Error("Cannot set permission mode to default"));
+        await expect(resolving).rejects.toThrow(outcome === "left plan mode" ? /^Claude withdrew the plan before it could go ahead$/ : /Claude withdrew the plan.*could not leave plan mode/);
+        expect(adapter.configuration().permissionMode).toBe(outcome === "left plan mode" ? "ask" : "plan");
+        expect(diagnostics).toEqual([]);
+        const events = await finish();
+        expect(resolutions(events)).toEqual([{ type: "approval.resolved", requestId: "plan-request", decision: "cancel", withdrawn: true, reason: "Claude withdrew the request" }]);
+        // A mode change that went through still reaches the room, whose config follows it.
+        expect(modeStatuses(events)).toEqual(outcome === "left plan mode" ? [expect.objectContaining({ text: expect.stringMatching(/withdrew its plan.*now in ask mode/) })] : []);
+      }
+    });
+
+    it("refuses the plan when the turn is interrupted while Claude Code answers", async () => {
+      const held = heldAnswer();
+      const setup = await answering(held.answer, "plan");
+      const { adapter, finish } = setup;
+      await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text: "Plan it" });
+      const { plan } = await planAsked(setup);
+      const resolving = adapter.resolveApproval("plan-request", "accept");
+      await adapter.interrupt();
+      await expect(within(plan)).resolves.toEqual({ behavior: "deny", message: "Turn interrupted" });
+      held.resolve({ mode: "default" });
+      await expect(resolving).rejects.toThrow(/withdrew the plan/);
+      expect(adapter.configuration().permissionMode).toBe("ask");
+      const events = await finish();
+      expect(resolutions(events)).toEqual([{ type: "approval.resolved", requestId: "plan-request", decision: "cancel", withdrawn: true, reason: "Turn interrupted" }]);
+    });
+
+    it("refuses the plan when Claude exits or the adapter stops while Claude Code answers", async () => {
+      for (const [ending, reason] of [["exit", "Claude process exited"], ["stop", "Claude adapter stopped"]] as const) {
+        const held = heldAnswer();
+        const setup = await answering(held.answer, "plan");
+        const { adapter, fake, events, finish } = setup;
+        const { plan } = await planAsked(setup);
+        const resolving = adapter.resolveApproval("plan-request", "accept");
+        if (ending === "exit") fake.query.end(); else await adapter.stop();
+        await expect(within(plan)).resolves.toEqual({ behavior: "deny", message: reason });
+        // The SDK rejects control requests still waiting when its query closes.
+        held.reject(new Error("Query closed before response received"));
+        await expect(resolving).rejects.toThrow(/withdrew the plan.*Query closed/);
+        await finish();
+        expect(resolutions(events)).toEqual([{ type: "approval.resolved", requestId: "plan-request", decision: "cancel", withdrawn: true, reason }]);
+      }
+    });
+
+    it("takes the first answer only: a second one while Claude Code answers finds the request no longer pending", async () => {
+      for (const outcome of ["left plan mode", "refused"] as const) {
+        const held = heldAnswer();
+        const setup = await answering(held.answer, "plan");
+        const { adapter, fake, finish } = setup;
+        const { plan } = await planAsked(setup);
+        const first = adapter.resolveApproval("plan-request", "accept", { actorName: "Ana" });
+        await expect(adapter.resolveApproval("plan-request", "accept", { actorName: "Ben" })).rejects.toThrow(/no longer pending/);
+        await expect(adapter.resolveApproval("plan-request", "cancel", { actorName: "Ben" })).rejects.toThrow(/no longer pending/);
+        if (outcome === "left plan mode") {
+          held.resolve({ mode: "default" });
+          await expect(first).resolves.toBeUndefined();
+          await expect(within(plan)).resolves.toMatchObject({ behavior: "allow" });
+        } else {
+          held.reject(new Error("Cannot set permission mode to default"));
+          await expect(first).rejects.toThrow(/could not leave plan mode/);
+          await expect(within(plan)).resolves.toMatchObject({ behavior: "deny" });
+        }
+        expect(fake.query.permissionModes).toEqual(["default"]);
+        expect(fake.query.interrupts).toBe(0);
+        const events = await finish();
+        expect(resolutions(events)).toEqual([outcome === "left plan mode"
+          ? { type: "approval.resolved", requestId: "plan-request", decision: "accept", actorName: "Ana" }
+          : expect.objectContaining({ requestId: "plan-request", decision: "cancel", withdrawn: true })]);
+      }
+    });
   });
 });
 
