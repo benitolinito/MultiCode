@@ -185,19 +185,32 @@ const modeChangeNotices = (requested: ClaudePermissionMode): ModeNotices => ({
   narrower: (mode) => `Claude Code kept ${mode} mode when MultiCode asked for ${requested}; the room's mode says ${mode}.`,
 });
 
-/** The mode Claude Code reports on its own, at startup or at the start of a turn, while the room is in `roomMode`. */
-const reportedModeNotices = (roomMode: ClaudePermissionMode, when: "start" | "turn"): ModeNotices & { restoring(reported: string): string } => {
+/** What the host and room hear about a mode Claude Code reports on its own, at startup or at the start of a turn, while the room is in `roomMode`. */
+interface ReportedModeNotices extends ModeNotices {
+  /** For the host: MultiCode asks Claude Code for the room's mode (see restoreRoomMode); `refusing` when tool calls are refused meanwhile. */
+  asking(reported: string | undefined, refusing: boolean): string;
+  /** Claude Code reported `reported`, an unsafe mode, and its answer to MultiCode's request for the room's mode named no mode. */
+  unconfirmed(reported: string): string;
+}
+
+const reportedModeNotices = (roomMode: ClaudePermissionMode, when: "start" | "turn"): ReportedModeNotices => {
   const how = when === "start" ? `when MultiCode started it in ${roomMode}` : `at the start of a turn while the room's mode is ${roomMode}`;
   return {
-    unsafe: (reported: string) => unsafeModeNotice(reported, how),
-    narrower: (mode: ClaudePermissionMode) => `Claude Code reports ${mode} mode, not ${roomMode}; the room's mode says ${mode}.`,
-    /** For the host: MultiCode asks Claude Code for the room's mode again (see checkReportedMode). */
-    restoring: (reported: string) => `Claude Code reports permission mode ${reported.slice(0, 40)} ${how}; MultiCode asks it for ${roomMode} again and refuses tool calls until it answers.`,
+    unsafe: (reported) => unsafeModeNotice(reported, how),
+    narrower: (mode) => `Claude Code reports ${mode} mode, not ${roomMode}; the room's mode says ${mode}.`,
+    asking: (reported, refusing) => reported === undefined
+      ? `Claude Code's initialize answer names no permission mode; MultiCode asks it for ${roomMode}.`
+      : `Claude Code reports permission mode ${reported.slice(0, 40)} ${how}; MultiCode asks it for ${roomMode} again${refusing ? " and refuses tool calls until it answers" : ""}.`,
+    unconfirmed: (reported) => `Claude Code reports permission mode ${reported.slice(0, 40)} ${how}, and its answer when MultiCode asked for ${roomMode} again named no mode. MultiCode does not allow that mode, so it refuses every tool call Claude makes, and every shell command in a skill or slash command, until Claude Code reports ${roomMode} at the start of a turn or the host sets a mode again.`,
   };
 };
 
-/** Claude's answer to a tool call while an unsafe mode is in effect. */
-const unsafeModeRefusal = (reported: string) => `MultiCode refuses tool calls while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. The host has to set the mode again.`;
+/**
+ * Claude's answer to a tool call while an unsafe mode is in effect.
+ * `restoring` is the mode MultiCode has asked Claude Code for and is still
+ * waiting on (see restoreRoomMode).
+ */
+const unsafeModeRefusal = (reported: string, restoring?: ClaudePermissionMode) => `MultiCode refuses tool calls while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. ${restoring === undefined ? "The host has to set the mode again." : `MultiCode has asked Claude Code for ${restoring} mode and is waiting for its answer.`}`;
 
 /**
  * The oldest Claude Code known to run PreSkillShellCommand hooks: the one the
@@ -221,8 +234,8 @@ function skillShellDecision(permissionDecision: "allow" | "deny", permissionDeci
   return { hookSpecificOutput: { hookEventName: "PreSkillShellCommand", permissionDecision, permissionDecisionReason } };
 }
 
-/** Claude's answer to a skill or slash-command shell command while an unsafe mode is in effect. */
-const unsafeModeSkillShellRefusal = (reported: string) => `MultiCode refuses shell commands in skills and slash commands while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. The host has to set the mode again.`;
+/** Claude's answer to a skill or slash-command shell command while an unsafe mode is in effect (see unsafeModeRefusal). */
+const unsafeModeSkillShellRefusal = (reported: string, restoring?: ClaudePermissionMode) => `MultiCode refuses shell commands in skills and slash commands while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. ${restoring === undefined ? "The host has to set the mode again." : `MultiCode has asked Claude Code for ${restoring} mode and is waiting for its answer.`}`;
 
 /** Who started the skill or command, as the room is told. */
 const skillShellStarters: Record<string, string> = { user: "a room member", claude: "Claude" };
@@ -285,6 +298,13 @@ export interface ClaudeAgentAdapterOptions {
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
   queryFactory?: ClaudeQueryFactory;
+  /**
+   * How long startup waits for Claude Code, in milliseconds (default 15 s):
+   * once for model discovery, then once for the rest (its initialize answer,
+   * turning skill shell on, and the permission-mode check), so start() gives up
+   * after at most twice this. It also bounds how long a tool call waits for
+   * Claude Code's answer when MultiCode asks it for the room's mode.
+   */
   initializationTimeoutMs?: number;
   permissionMode?: ClaudePermissionMode;
   /**
@@ -1023,14 +1043,25 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * answer or in the init frame at the start of a turn. While it is set, the
    * PreToolUse hook and canUseTool refuse every tool call: under auto or
    * bypassPermissions Claude Code would not call canUseTool, so the room could
-   * not be asked. A mode change Claude Code accepts clears it: one the host
-   * makes, or the one MultiCode asks for itself after Claude Code named a
-   * wider mode on its own (see checkReportedMode). An init frame naming a
-   * mode MultiCode allows does not. Meanwhile configuration() still shows
-   * the previous mode: that mode is not claimed as granted, and the room has
-   * the warning status, but a member who joins later sees only the old mode.
+   * not be asked. A mode change Claude Code accepts, naming the mode, clears
+   * it: one the host makes, or the one MultiCode asks for itself after Claude
+   * Code named a wider mode on its own (see restoreRoomMode). When the
+   * refusal came from such a report (unsafeFromReport), an init frame naming
+   * the room's mode clears it too; otherwise an init frame does not.
+   * Meanwhile configuration() still shows the previous mode: that mode is not
+   * claimed as granted, and the room has the warning status, but a member who
+   * joins later sees only the old mode.
    */
   private unsafeMode: string | undefined;
+  /** unsafeMode came from a mode Claude Code reported on its own, not from its answer to a mode change. */
+  private unsafeFromReport = false;
+  /**
+   * MultiCode's request for the room's mode after Claude Code reported another
+   * on its own, until Claude Code answers (see restoreRoomMode). The PreToolUse
+   * hook, canUseTool and the skill-shell hook wait for it, within the
+   * initialization timeout, before they rule (see modeSettled).
+   */
+  private modeRestore: { done: Promise<void>; mode: ClaudePermissionMode } | undefined;
   /** Mode changes asked of Claude Code and not yet answered; while any is, its answer decides and init frames are not checked. */
   private modeChangesPending = 0;
   /**
@@ -1070,8 +1101,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // protected-directory check depends on its version, so this one is primary.
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
+      if (this.modeRestore) await this.modeSettled();
       // A hook's deny holds in every mode, including the ones that skip canUseTool.
-      if (this.unsafeMode !== undefined) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: unsafeModeRefusal(this.unsafeMode) } };
+      if (this.unsafeMode !== undefined) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) } };
       const input = object(hookInput.tool_input) ?? {};
       const verdict = await this.policyVerdict(hookInput.tool_name, input);
       if (verdict?.decision === "deny") {
@@ -1131,9 +1163,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // snapshot: false renders the system prompt fresh on every request. The workspace CLAUDE.md above is read at
       // each launch, but with the SDK's default Claude Code records the prompt at a session's first request and
       // reuses it on resume until compaction, so a resumed room would keep a CLAUDE.md the host has since edited.
-      // It goes on every launch, new or resumed: a launch without it records the prompt at that point. On the Claude
-      // Code versions checked (2.1.337, 2.1.346) the prompt is byte-for-byte the same across launches when nothing
-      // changed, so the prompt cache still hits; a Claude Code that does not know the field ignores it.
+      // It goes on every launch, new or resumed: a launch without it records the prompt at that point. The cost:
+      // the parts Claude Code renders at launch (the appended CLAUDE.md, and its own sections such as the git
+      // status) are current on resume, so when any of them changed since the room's last request, the first
+      // resumed request writes the prompt cache afresh (often cold by then anyway); when nothing changed, the
+      // prompt is byte-for-byte the same (checked on 2.1.337 and 2.1.346). The SDK passes it in its initialize
+      // request, and a Claude Code that does not know the field ignores it.
       systemPrompt: { type: "preset", preset: "claude_code", snapshot: false, ...(instructions ? { append: instructions } : {}) },
       persistSession: true,
       // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
@@ -1179,10 +1214,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Claude can answer model discovery and then exit before startup resumes;
     // consume() has already reported the exit and closed the event stream.
     if (!this.query) throw new Error("Claude exited during startup");
-    const initialization = await this.initializationResult(this.query);
+    // One deadline for the rest of startup: the initialize answer, skill shell and the mode check below.
+    const deadline = Date.now() + timeoutMs;
+    const initialization = await this.initializationResult(this.query, deadline);
     if (!this.query) throw new Error("Claude exited during startup");
     // Before start returns, so no prompt can load a skill while this is decided.
-    await this.enableSkillShell(this.query, initialization);
+    await this.enableSkillShell(this.query, initialization, deadline);
     if (!this.query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
@@ -1195,13 +1232,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
-    // Claude Code's init frame, which names its mode, comes only with the first prompt (see checkInitMode). Its
-    // initialize answer may name it already, so the mode is settled before any prompt can run and the room's first
-    // config shows it. After agent.started, so a warning has a thread to go to. Claude Code that does not name it is
-    // checked at the first turn instead.
-    if (initialization !== "late") {
-      const settled = await this.withinInitializationTimeout(this.checkReportedMode(text(initialization?.current_permission_mode), reportedModeNotices(this.permissionMode, "start")));
-      if (settled === "late") this.diagnose({ level: "notice", text: "Claude Code did not answer MultiCode's mode change in time; MultiCode refuses Claude's tool calls until it does." });
+    // Settled before any prompt can run, so the room's first config shows the mode Claude Code is in; after
+    // agent.started, so a warning has a thread to go to. The init frame at each turn's start checks it again.
+    const reported = initialization === "late" ? undefined : text(initialization?.current_permission_mode);
+    const settled = await this.withinDeadline(this.checkStartMode(reported), deadline);
+    if (!this.query) throw new Error("Claude exited during startup");
+    const restore = this.modeRestore;
+    if (settled === "late" && restore) {
+      this.modeWarning(`Claude Code did not answer MultiCode's request for ${restore.mode} mode in time${this.unsafeMode === undefined ? "" : "; MultiCode refuses Claude's tool calls until it does"}.`);
     }
     return { threadId };
   }
@@ -1231,6 +1269,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * frame at the start of each turn is checked too (see checkInitMode).
    */
   private async switchPermissionMode(requested: ClaudePermissionMode): Promise<string | undefined> {
+    const response = await this.askPermissionMode(requested);
+    return this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested));
+  }
+
+  /**
+   * Asks Claude Code for `requested` and returns its answer as it came, for
+   * the caller to judge. Notes the modes involved for checkInitMode.
+   */
+  private async askPermissionMode(requested: ClaudePermissionMode): Promise<unknown> {
     if (!this.query) throw new Error("Claude adapter is not started");
     this.modesSinceInit.add(sdkPermissionModes[this.permissionMode]).add(sdkPermissionModes[requested]);
     this.modeChangesPending += 1;
@@ -1242,7 +1289,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
     const reported = text(object(response)?.mode);
     if (reported !== undefined) this.modesSinceInit.add(reported);
-    return this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested));
+    return response;
   }
 
   /**
@@ -1253,6 +1300,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * it is not `baseline`.
    */
   private recordReportedMode(baseline: ClaudePermissionMode, answer: ReturnType<typeof claudeModeAnswer>, say: ModeNotices): string | undefined {
+    this.unsafeFromReport = false;
     if ("unsafe" in answer) {
       this.unsafeMode = answer.unsafe;
       this.modeWarning(say.unsafe(answer.unsafe));
@@ -1265,45 +1313,126 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Holds a mode Claude Code reports on its own (`reported`, an SDK mode name)
-   * against the room's mode. A narrower one becomes the room's mode, with a
-   * warning. A wider or unmodelled one (see claudeModeAnswer) is not left in
-   * place: unsafeMode refuses tool calls at once, and MultiCode asks Claude
-   * Code for the room's mode again. That answer is judged as any mode
-   * change's (switchPermissionMode), so the refusal ends when Claude Code
-   * accepts; when it does not, the room is warned and tool calls stay refused
-   * until the host sets a mode.
+   * The mode Claude Code is in once start() has it running, as its initialize
+   * answer names it (`reported`, an SDK mode name; undefined when it names
+   * none). Any mode other than the room's means Claude Code did not take the
+   * mode MultiCode passed, so MultiCode asks for the room's mode (see
+   * restoreRoomMode), whether the reported mode is narrower or wider. Claude
+   * Code 2.1.337 and 2.1.346 start in default whatever mode MultiCode passes,
+   * because CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set (their stderr says so),
+   * and accept plan or acceptEdits once asked.
    *
-   * Claude Code 2.1.337 and 2.1.346 start in default whatever mode MultiCode
-   * passes, because CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set (their stderr says
-   * so), and accept a mode change afterwards. So a room started in plan gets
-   * plan through this, and one started in auto-edit is recorded as ask.
-   *
-   * Nothing changes when it names no mode (older Claude Code, other hosts),
-   * when it is the room's mode, or while unsafeMode is already on. Settles
-   * once Claude Code has answered; never rejects.
+   * When the answer names no mode (the field is internal to the SDK, and older
+   * Claude Code may not send it), a room in plan or auto-edit asks for its
+   * mode all the same. An ask room does not: default is where Claude Code
+   * starts, and the init frame at the first turn's start catches anything
+   * else before its first tool call.
    */
-  private async checkReportedMode(reported: string | undefined, say: ReturnType<typeof reportedModeNotices>): Promise<void> {
-    if (reported === undefined || this.unsafeMode !== undefined || reported === sdkPermissionModes[this.permissionMode]) return;
+  private async checkStartMode(reported: string | undefined): Promise<void> {
     const roomMode = this.permissionMode;
-    const answer = claudeModeAnswer(roomMode, { mode: reported });
-    if (!("unsafe" in answer)) {
-      this.recordReportedMode(roomMode, answer, say);
+    if (reported === sdkPermissionModes[roomMode] || (reported === undefined && roomMode === "ask")) return;
+    await this.restoreRoomMode(roomMode, reported, reportedModeNotices(roomMode, "start"));
+  }
+
+  /**
+   * Holds the mode an init frame reports (`reported`, an SDK mode name)
+   * against the room's mode. A narrower one becomes the room's mode, with a
+   * warning: Claude Code moved there itself during the session. A wider or
+   * unmodelled one (see claudeModeAnswer) is not left in place: MultiCode
+   * refuses tool calls and asks for the room's mode again (restoreRoomMode).
+   *
+   * Nothing changes when it names no mode (older Claude Code, other hosts) or
+   * the room's mode. While unsafeMode is on, a frame naming the room's mode
+   * ends a refusal that came from a report (Claude Code is in the room's mode
+   * after all, though its answer did not say so); any other frame changes
+   * nothing. Settles once Claude Code has answered; never rejects.
+   */
+  private async checkReportedMode(reported: string | undefined): Promise<void> {
+    const roomMode = this.permissionMode;
+    if (reported === undefined) return;
+    if (this.unsafeMode !== undefined) {
+      if (!this.unsafeFromReport || this.modeRestore || reported !== sdkPermissionModes[roomMode]) return;
+      this.unsafeMode = undefined;
+      this.unsafeFromReport = false;
+      const ended = `Claude Code now reports ${roomMode} mode, the room's mode, at the start of a turn; MultiCode no longer refuses Claude's tool calls.`;
+      this.diagnose({ level: "notice", text: ended });
+      this.emit(agentStatus(this.threadId ?? "", "mode", ended, { turnId: this.activeTurnId }));
       return;
     }
-    this.unsafeMode = answer.unsafe;
+    if (reported === sdkPermissionModes[roomMode]) return;
+    const say = reportedModeNotices(roomMode, "turn");
+    const answer = claudeModeAnswer(roomMode, { mode: reported });
+    if ("unsafe" in answer) await this.restoreRoomMode(roomMode, reported, say);
+    else this.recordReportedMode(roomMode, answer, say);
+  }
+
+  /**
+   * Asks Claude Code for `roomMode` after it reported `reported` on its own (or,
+   * at startup, named no mode). When `reported` is unsafe (see
+   * claudeModeAnswer), unsafeMode refuses tool calls at once, and only an
+   * answer that names a mode MultiCode allows ends that: one that names no
+   * mode, refuses or keeps the unsafe mode leaves tool calls refused and warns
+   * the room. Otherwise the answer is judged as any mode change's
+   * (switchPermissionMode), and when Claude Code refuses, a narrower
+   * `reported` becomes the room's mode, with a warning.
+   *
+   * Until Claude Code answers, modeRestore holds the request, so the hooks can
+   * wait for it rather than refuse a call it is about to allow.
+   */
+  private async restoreRoomMode(roomMode: ClaudePermissionMode, reported: string | undefined, say: ReportedModeNotices): Promise<void> {
+    const judged = reported === undefined ? undefined : claudeModeAnswer(roomMode, { mode: reported });
+    const unsafe = judged !== undefined && "unsafe" in judged ? judged.unsafe : undefined;
+    if (unsafe !== undefined) {
+      this.unsafeMode = unsafe;
+      this.unsafeFromReport = true;
+    }
     // Host-only: if Claude Code accepts, the room's mode was true all along.
-    this.diagnose({ level: "log", text: say.restoring(answer.unsafe) });
-    let failure: string;
+    this.diagnose({ level: "log", text: say.asking(reported, unsafe !== undefined) });
+    const restore = { done: this.askForRoomMode(roomMode, reported, unsafe, say), mode: roomMode };
+    this.modeRestore = restore;
     try {
-      await this.switchPermissionMode(roomMode);
-      return;
+      await restore.done;
+    } finally {
+      if (this.modeRestore === restore) this.modeRestore = undefined;
+    }
+  }
+
+  /** restoreRoomMode's request and the judgment of Claude Code's answer; never rejects. */
+  private async askForRoomMode(roomMode: ClaudePermissionMode, reported: string | undefined, unsafe: string | undefined, say: ReportedModeNotices): Promise<void> {
+    let response: unknown;
+    let failure: string | undefined;
+    try {
+      response = await this.askPermissionMode(roomMode);
     } catch (error) {
       failure = this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300);
     }
-    // Claude Code refused, or exited. Unless the host has set a mode meanwhile, tool calls stay refused.
-    if (this.stopped || this.unsafeMode === undefined) return;
-    this.modeWarning(`${say.unsafe(answer.unsafe)} Asking Claude Code for ${roomMode} again failed: ${failure}`);
+    if (this.stopped || !this.query) return;
+    if (unsafe !== undefined) {
+      // The host set a mode meanwhile, and Claude Code's answer to that decides.
+      if (this.unsafeMode === undefined) return;
+      if (failure !== undefined) {
+        this.modeWarning(`${say.unsafe(unsafe)} Asking Claude Code for ${roomMode} again failed: ${failure}`);
+        return;
+      }
+      // Nothing confirms the room's mode: the SDK leaves the mode out when Claude Code names one it does not know.
+      if (text(object(response)?.mode) === undefined) {
+        this.modeWarning(say.unconfirmed(unsafe));
+        return;
+      }
+      this.recordReportedMode(roomMode, claudeModeAnswer(roomMode, response), modeChangeNotices(roomMode));
+      return;
+    }
+    if (failure === undefined) {
+      this.recordReportedMode(roomMode, claudeModeAnswer(roomMode, response), modeChangeNotices(roomMode));
+      return;
+    }
+    const narrower = reported === undefined ? undefined : multicodePermissionModes.get(reported);
+    if (narrower !== undefined && this.permissionMode === roomMode) {
+      this.permissionMode = narrower;
+      this.modeWarning(`${say.narrower(narrower)} Asking Claude Code for ${roomMode} failed: ${failure}`);
+      return;
+    }
+    this.modeWarning(`MultiCode could not ask Claude Code for ${roomMode} mode: ${failure}`);
   }
 
   /**
@@ -1317,7 +1446,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * and the adapter read it after that change's answer. So it is not checked
    * while a change is unanswered (the answer decides), and a mode involved in a
    * change since the last init frame is not held against the room; the next
-   * turn's init frame is checked afresh.
+   * turn's init frame is checked afresh. A frame naming the room's mode may
+   * still end a refusal (see checkReportedMode): a frame read after the one
+   * that reported the unsafe mode was written after it.
    */
   private checkInitMode(message: unknown): void {
     const frame = object(message);
@@ -1325,8 +1456,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const raced = this.modesSinceInit;
     this.modesSinceInit = new Set();
     const reported = text(frame.permissionMode);
-    if (reported !== undefined && raced.has(reported)) return;
-    void this.checkReportedMode(reported, reportedModeNotices(this.permissionMode, "turn"));
+    if (reported !== undefined && raced.has(reported) && !(this.unsafeFromReport && reported === sdkPermissionModes[this.permissionMode])) return;
+    void this.checkReportedMode(reported);
+  }
+
+  /** Waits for MultiCode's request for the room's mode (modeRestore), within the initialization timeout. */
+  private async modeSettled(): Promise<void> {
+    const restore = this.modeRestore;
+    if (restore) await this.withinDeadline(restore.done, Date.now() + (this.options.initializationTimeoutMs ?? 15_000));
   }
 
   /** Tells the host and the room that Claude's mode is not the one asked for. */
@@ -1771,12 +1908,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Resolves with what `pending` resolves with, or "late" once the
-   * initialization timeout passes first. A rejection still rejects.
+   * Resolves with what `pending` resolves with, or "late" once `deadline` (a
+   * Date.now() time) passes first. A rejection still rejects.
    */
-  private async withinInitializationTimeout<T>(pending: Promise<T>): Promise<T | "late"> {
+  private async withinDeadline<T>(pending: Promise<T>, deadline: number): Promise<T | "late"> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), this.options.initializationTimeoutMs ?? 15_000); });
+    const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), Math.max(0, deadline - Date.now())); });
     try {
       return await Promise.race([pending, late]);
     } finally {
@@ -1787,11 +1924,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /**
    * Claude Code's answer to the SDK's initialize request: undefined when the
    * SDK cannot give it or it failed (it then names nothing), "late" when it
-   * did not come in time.
+   * did not come by `deadline`.
    */
-  private async initializationResult(query: ClaudeQuery): Promise<InitializeAnswer | undefined | "late"> {
+  private async initializationResult(query: ClaudeQuery, deadline: number): Promise<InitializeAnswer | undefined | "late"> {
     if (typeof query.initializationResult !== "function") return undefined;
-    return await this.withinInitializationTimeout(query.initializationResult().catch(() => undefined));
+    return await this.withinDeadline(query.initializationResult().catch(() => undefined), deadline);
   }
 
   /**
@@ -1801,7 +1938,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * Otherwise, or when anything here fails or takes too long, it stays off and
    * the host is told why.
    */
-  private async enableSkillShell(query: ClaudeQuery, answer: InitializeAnswer | undefined | "late"): Promise<void> {
+  private async enableSkillShell(query: ClaudeQuery, answer: InitializeAnswer | undefined | "late", deadline: number): Promise<void> {
     const off = (why: string) => {
       this.diagnose({ level: "notice", text: `Shell commands in skills and slash commands are turned off: ${why}` });
     };
@@ -1818,7 +1955,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         const project = await projectSkillShellSetting(this.cwd);
         if (project !== "unset") return off(project === "off" ? "the project's .claude/settings.json turns them off." : "MultiCode could not read the project's .claude/settings.json.");
       }
-      const lifted = await this.withinInitializationTimeout(query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const));
+      const lifted = await this.withinDeadline(query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const), deadline);
       if (lifted === "late") return off("Claude Code did not answer in time.");
     } catch (error) {
       off(`Claude Code refused to turn them on (${this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}).`);
@@ -1836,7 +1973,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * check, and its published policy says shell commands ask the room.
    */
   private async checkSkillShell(hookInput: PreSkillShellCommandHookInput, signal: AbortSignal): Promise<SyncHookJSONOutput> {
-    if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode));
+    if (this.modeRestore) await this.modeSettled();
+    if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode, this.modeRestore?.mode));
     const command = text(object(hookInput.tool_input)?.command);
     if (command === undefined) return skillShellDecision("deny", "MultiCode could not read this command.");
     // Checked as Bash for every shell, PowerShell included: the policy's command check is lexical.
@@ -1862,7 +2000,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       }, () => deadline.signal.aborted ? "Nobody answered in time" : undefined);
       if (result.behavior !== "allow") return skillShellDecision("deny", result.message);
       // The mode may have changed while the room was deciding.
-      if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode));
+      if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode, this.modeRestore?.mode));
       return skillShellDecision("allow", "Approved by the room");
     } finally {
       clearTimeout(timer);
@@ -1890,7 +2028,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     // The hook already ruled on this call, but canUseTool must not trust that
     // it ran (older Claude Code, or a call the hook did not see).
-    if (this.unsafeMode !== undefined) return { behavior: "deny", message: unsafeModeRefusal(this.unsafeMode) };
+    if (this.modeRestore) await this.modeSettled();
+    if (this.unsafeMode !== undefined) return { behavior: "deny", message: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) };
     const verdict = await this.policyVerdict(toolName, input);
     if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
     const policy = verdict?.decision === "ask" ? verdict : undefined;

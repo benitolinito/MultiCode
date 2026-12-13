@@ -708,12 +708,16 @@ class CancellingQuery extends ReceiptQuery {
 
 describe("Claude permission mode answers", () => {
   /** An adapter whose Claude Code answers mode changes with `answer`, plus what the host and room heard. */
-  async function answering(answer: FakeQuery["answerPermissionMode"], permissionMode: ClaudePermissionMode = "ask", setup: { resumeSessionId?: string; query?: (query: FakeQuery) => void } = {}) {
+  async function answering(answer: FakeQuery["answerPermissionMode"], permissionMode: ClaudePermissionMode = "ask", setup: { resumeSessionId?: string; initializationTimeoutMs?: number; query?: (query: FakeQuery) => void } = {}) {
     const fake = fakeQueryFactory();
     fake.query.answerPermissionMode = answer;
     setup.query?.(fake.query);
     const diagnostics: AgentDiagnostic[] = [];
-    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode, ...(setup.resumeSessionId ? { resumeSessionId: setup.resumeSessionId } : {}), onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    const adapter = new ClaudeAgentAdapter({
+      queryFactory: fake.factory, permissionMode, onDiagnostic: (entry) => { diagnostics.push(entry); },
+      ...(setup.resumeSessionId ? { resumeSessionId: setup.resumeSessionId } : {}),
+      ...(setup.initializationTimeoutMs ? { initializationTimeoutMs: setup.initializationTimeoutMs } : {}),
+    });
     const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-mode-")));
     const { threadId } = await adapter.start({ cwd });
     const events: AgentEvent[] = [];
@@ -886,10 +890,13 @@ describe("Claude permission mode answers", () => {
 
     it("refuses every tool call while Claude Code answers, and after it keeps the wider mode or refuses the room's, until the host sets a mode Claude Code accepts", async () => {
       let answer!: (response: { mode: PermissionMode }) => void;
-      const held = await answering(() => new Promise((resolve) => { answer = resolve; }));
+      // A tool call waits for the answer within the initialization timeout, then is refused, saying MultiCode is waiting.
+      const held = await answering(() => new Promise((resolve) => { answer = resolve; }), "ask", { initializationTimeoutMs: 50 });
       held.fake.query.push(init("auto"));
       await settle();
-      expect((await held.rulings()).hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("permission mode auto") } });
+      const waiting = await held.rulings();
+      expect(waiting.hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/permission mode auto.*has asked Claude Code for ask mode and is waiting for its answer/) } });
+      expect(waiting.canUseTool).toEqual({ behavior: "deny", message: expect.stringMatching(/permission mode auto.*waiting for its answer/) });
       answer({ mode: "default" });
       await settle();
       expect((await held.rulings()).canUseTool).toBe("asks the room");
@@ -905,7 +912,7 @@ describe("Claude permission mode answers", () => {
         fake.query.push(init("auto"));
         await settle();
         const refused = await rulings();
-        expect(refused.hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("permission mode auto") } });
+        expect(refused.hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/permission mode auto.*The host has to set the mode again/) } });
         expect(refused.canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("permission mode auto") });
         expect(adapter.configuration().permissionMode).toBe("ask");
         // A repeated report adds nothing and asks nothing.
@@ -917,6 +924,38 @@ describe("Claude permission mode answers", () => {
         expect((await rulings()).canUseTool).toBe("asks the room");
         expect(modeStatuses(await finish())).toEqual([expect.objectContaining({ tone: "warning", text: expect.stringMatching(warning) })]);
       }
+    });
+
+    it("lets a tool call wait for Claude Code's answer when MultiCode asks for the room's mode, rather than refuse it", async () => {
+      const { fake, rulings, finish } = await answering(async (mode) => { await new Promise((resolve) => setTimeout(resolve, 30)); return { mode }; });
+      fake.query.push(init("acceptEdits"));
+      await settle();
+      expect(await rulings()).toEqual({ hook: {}, canUseTool: "asks the room" });
+      expect(modeStatuses(await finish())).toEqual([]);
+    });
+
+    it("keeps refusing when Claude Code's answer names no mode, as the SDK's does for a mode it does not know, until an init frame names the room's mode", async () => {
+      const { adapter, fake, diagnostics, rulings, finish } = await answering(async () => undefined);
+      fake.query.push(init("turbo"));
+      await settle();
+      expect(fake.query.permissionModes).toEqual(["default"]);
+      expect((await rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringMatching(/permission mode turbo.*The host has to set the mode again/) });
+      expect(adapter.configuration().permissionMode).toBe("ask");
+      const warning = "Claude Code reports permission mode turbo at the start of a turn while the room's mode is ask, and its answer when MultiCode asked for ask again named no mode.";
+      expect(diagnostics).toContainEqual({ level: "notice", text: expect.stringContaining(warning) });
+      // Still turbo at the next turn: refused, and not asked again.
+      fake.query.push(init("turbo"));
+      await settle();
+      expect(fake.query.permissionModes).toEqual(["default"]);
+      expect((await rulings()).hook).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      // Claude Code reports the room's mode: the refusal ends, and the room hears so.
+      fake.query.push(init("default"));
+      await settle();
+      expect((await rulings()).canUseTool).toBe("asks the room");
+      expect(modeStatuses(await finish())).toEqual([
+        expect.objectContaining({ tone: "warning", text: expect.stringContaining(warning) }),
+        expect.objectContaining({ text: "Claude Code now reports ask mode, the room's mode, at the start of a turn; MultiCode no longer refuses Claude's tool calls." }),
+      ]);
     });
 
     it("does not hold an init frame written before a mode change against the room, but checks the next one", async () => {
@@ -986,19 +1025,68 @@ describe("Claude permission mode answers", () => {
       expect((await unsafe.rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("permission mode auto") });
       expect((await unsafe.finish()).map((event) => event.type === "agent.status" ? event.kind : event.type)).toEqual(["agent.started", "mode"]);
 
-      // A narrower mode is the room's mode from its first config: an auto-edit room on those Claude Code versions is in ask.
-      for (const [reported, recorded] of [["default", "ask"], ["plan", "plan"]] as const) {
+      // A narrower mode means Claude Code did not take the mode MultiCode passed either: an auto-edit room asks for acceptEdits.
+      for (const reported of ["default", "plan"]) {
         const narrower = await answering(async (asked) => ({ mode: asked }), "auto-edit", reportsAtStart(reported));
-        expect(narrower.adapter.configuration()).toMatchObject({ permissionMode: recorded, policy: agentPolicySummary("claude", recorded) });
-        expect(narrower.fake.query.permissionModes).toEqual([]);
-        expect(narrower.diagnostics).toEqual([{ level: "notice", text: `Claude Code reports ${recorded} mode, not auto-edit; the room's mode says ${recorded}.` }]);
-        await narrower.finish();
+        expect(narrower.fake.query.permissionModes).toEqual(["acceptEdits"]);
+        expect(narrower.adapter.configuration()).toMatchObject({ permissionMode: "auto-edit", policy: agentPolicySummary("claude", "auto-edit") });
+        expect(narrower.diagnostics).toEqual([{ level: "log", text: `Claude Code reports permission mode ${reported} when MultiCode started it in auto-edit; MultiCode asks it for auto-edit again.` }]);
+        expect(modeStatuses(await narrower.finish())).toEqual([]);
       }
+      // When Claude Code keeps the narrower mode or refuses, that is the room's mode, and the room is told.
+      const kept = await answering(async () => ({ mode: "default" }), "auto-edit", reportsAtStart("default"));
+      expect(kept.adapter.configuration().permissionMode).toBe("ask");
+      expect(modeStatuses(await kept.finish())).toEqual([expect.objectContaining({ tone: "warning", text: "Claude Code kept ask mode when MultiCode asked for auto-edit; the room's mode says ask." })]);
+      const refused = await answering(async () => { throw new Error("Cannot set permission mode to acceptEdits"); }, "auto-edit", reportsAtStart("plan"));
+      expect(refused.adapter.configuration().permissionMode).toBe("plan");
+      expect(modeStatuses(await refused.finish())).toEqual([expect.objectContaining({ tone: "warning", text: "Claude Code reports plan mode, not auto-edit; the room's mode says plan. Asking Claude Code for auto-edit failed: Cannot set permission mode to acceptEdits" })]);
 
       const same = await answering(async (asked) => ({ mode: asked }), "auto-edit", reportsAtStart("acceptEdits"));
       expect(same.adapter.configuration().permissionMode).toBe("auto-edit");
+      expect(same.fake.query.permissionModes).toEqual([]);
       expect(same.diagnostics).toEqual([]);
       await same.finish();
+
+      // An unmodelled mode that Claude Code's answer does not confirm stays refused.
+      const unconfirmed = await answering(async () => undefined, "ask", reportsAtStart("turbo"));
+      expect((await unconfirmed.rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("permission mode turbo") });
+      expect(modeStatuses(await unconfirmed.finish())).toEqual([expect.objectContaining({ tone: "warning", text: expect.stringContaining("when MultiCode started it in ask, and its answer when MultiCode asked for ask again named no mode") })]);
+    });
+
+    it("asks for a plan or auto-edit room's mode at startup when Claude Code's initialize answer names none", async () => {
+      const namesNone = { query: (query: FakeQuery) => { query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true }); } };
+      for (const [mode, sdkMode] of [["plan", "plan"], ["auto-edit", "acceptEdits"]] as const) {
+        const { adapter, fake, diagnostics, finish } = await answering(async (asked) => ({ mode: asked }), mode, namesNone);
+        expect(fake.query.permissionModes).toEqual([sdkMode]);
+        expect(adapter.configuration().permissionMode).toBe(mode);
+        expect(diagnostics).toEqual([{ level: "log", text: `Claude Code's initialize answer names no permission mode; MultiCode asks it for ${mode}.` }]);
+        expect(modeStatuses(await finish())).toEqual([]);
+      }
+      // default is where Claude Code starts; the init frame checks it at the first turn.
+      const ask = await answering(async (asked) => ({ mode: asked }), "ask", namesNone);
+      expect(ask.fake.query.permissionModes).toEqual([]);
+      await ask.finish();
+    });
+
+    it("returns from start when Claude Code is late to answer the startup mode change, warns the room, and refuses tool calls until it answers", async () => {
+      let answer!: (response: { mode: PermissionMode }) => void;
+      const { fake, rulings, finish } = await answering(() => new Promise((resolve) => { answer = resolve; }), "ask", { ...reportsAtStart("auto"), initializationTimeoutMs: 50 });
+      expect(fake.query.permissionModes).toEqual(["default"]);
+      expect((await rulings()).canUseTool).toEqual({ behavior: "deny", message: expect.stringContaining("waiting for its answer") });
+      answer({ mode: "default" });
+      await settle();
+      expect((await rulings()).canUseTool).toBe("asks the room");
+      expect(modeStatuses(await finish())).toEqual([expect.objectContaining({ tone: "warning", text: "Claude Code did not answer MultiCode's request for ask mode in time; MultiCode refuses Claude's tool calls until it does." })]);
+    });
+
+    it("fails startup when Claude Code exits while answering the startup mode change", async () => {
+      const fake = fakeQueryFactory();
+      fake.query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.builtAgainst, hooks_applied: true, current_permission_mode: "auto" });
+      fake.query.answerPermissionMode = async () => { fake.query.end(); await settle(); throw new Error("Claude Code exited"); };
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: () => undefined });
+      const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-mode-exit-")));
+      await expect(adapter.start({ cwd })).rejects.toThrow("Claude exited during startup");
+      await adapter.stop();
     });
   });
 
@@ -1813,6 +1901,18 @@ describe("Claude skill and slash-command shell", () => {
       expect(notices(diagnostics), label).toEqual(notice ? [{ level: "notice", text: expect.stringMatching(notice) }] : []);
       await finish();
     }
+  });
+
+  it("gives the initialize answer and turning skill shell on one deadline between them", async () => {
+    const query = new FakeQuery();
+    const initialize = query.initializationResult!;
+    const slowly = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Each is within the timeout; together they are not.
+    query.initializationResult = async () => { await slowly(70); return await initialize(); };
+    query.applyFlagSettings = async (settings) => { await slowly(70); query.flagChanges.push(settings); };
+    const { diagnostics, finish } = await skillShell("deadline", query, { initializationTimeoutMs: 100 });
+    expect(notices(diagnostics)).toEqual([{ level: "notice", text: expect.stringMatching(/did not answer in time/) }]);
+    await finish();
   });
 
   it("keeps skill shell off when Claude Code does not answer in time, and still starts", async () => {

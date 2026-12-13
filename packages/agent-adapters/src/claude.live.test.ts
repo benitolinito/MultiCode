@@ -25,7 +25,7 @@
  * initFrameCatchesStartMode (without that answer, the init frame at the start
  * of the turn does), startModeForcedToDefault (Claude Code starts in default
  * although MultiCode passed plan), autoEditStartHonoured (a room started in
- * auto-edit is in auto-edit) and planExitKeepsRoomMode (after an approved plan,
+ * auto-edit is in auto-edit once MultiCode asks for it) and planExitKeepsRoomMode (after an approved plan,
  * Claude Code stays in the mode MultiCode set). The resume test records
  * resumeRendersCurrentClaudeMd (a resumed room sends the CLAUDE.md as it is
  * now, not as it was at the room's first request). Set MULTICODE_LIVE_CLAUDE_FACTS to a file path
@@ -306,14 +306,15 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
       expect(modeWarnings(agent), agent.failure()).toEqual([]);
     }, timeout);
 
-    it("records whether a room started in auto-edit is in auto-edit, and shows the mode Claude Code is in", async () => {
+    it("puts a room started in auto-edit in auto-edit mode", async () => {
       const agent = await live(writeScript(), () => "accept", { permissionMode: "auto-edit" });
-      const mode = agent.adapter.configuration().permissionMode;
-      facts.autoEditStartHonoured = mode === "auto-edit";
+      facts.autoEditStartHonoured = agent.adapter.configuration().permissionMode === "auto-edit";
+      expect(facts.autoEditStartHonoured, agent.failure()).toBe(true);
       await agent.turn("Write the file");
-      // Whichever it is, the room's mode is the truth: ask asks about the write, auto-edit does not.
-      expect(writeAsked(agent), agent.failure()).toBe(mode === "ask");
-      expect(modeWarnings(agent), agent.failure()).toHaveLength(mode === "ask" ? 1 : 0);
+      // In default Claude Code would have asked the room about the write.
+      expect(writeAsked(agent), agent.failure()).toBe(false);
+      expect(await readFile(path.join(agent.cwd, "written.txt"), "utf8").catch(() => undefined), agent.failure()).toBe("x\n");
+      expect(modeWarnings(agent), agent.failure()).toEqual([]);
     }, timeout);
 
     it("records whether Claude Code stays in the mode MultiCode set after an approved plan", async () => {
