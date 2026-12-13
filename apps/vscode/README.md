@@ -4,29 +4,31 @@
 
 # MultiCode
 
-Pair-program with teammates through one shared Codex or Claude coding-agent session—without leaving VS Code.
+**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Teammates join from VS Code or a terminal to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
 
-[Install from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Documentation](https://github.com/benitolinito/MultiCode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
+[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://benitolinito.github.io/MultiCode/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
 
-## Start collaborating
+Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own. They work through the agent rather than editing the host's files themselves.
 
-1. Open a Git repository in VS Code.
-2. Run **MultiCode: Host Room** from the Command Palette.
-3. Send the copied invitation to your teammate. It contains the Marketplace install link and the encrypted room token.
+## Get started
 
-Your teammate installs MultiCode, runs **MultiCode: Join Room**, and pastes the token. Only the host needs the repository and coding-agent CLI.
+1. **Host.** Open a Git repository with no uncommitted changes, run **MultiCode: Host Room** from the Command Palette, and choose Codex or Claude (experimental). The invite is copied to your clipboard.
+2. **Invite.** Send the invite to your teammates. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
+3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the token. From a terminal, `npx @benitolinito/multicode join <token>` works too.
 
-In Cursor, Windsurf, and other editors that install extensions from Open VSX, install MultiCode from [Open VSX](https://open-vsx.org/extension/benitolinito/multicode), or download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...**.
+Everyone needs Node.js 22.5 or newer on their `PATH`; the host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
+
+In Cursor, Windsurf, and other editors that install extensions from Open VSX: the Open VSX listing is coming. Until then, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...**.
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
-## One agent session, shared with your team
+## What your team gets
 
-- **Host Codex or Claude locally.** Keep the agent, credentials, and authoritative checkout on the host's machine.
-- **Share the prompt queue.** Teammates can submit, edit, remove, and steer queued prompts through one FIFO workflow.
-- **Follow work live.** See streaming reasoning, responses, commands, tool activity, questions, approvals, and participant presence.
-- **Review changes safely.** Participants receive encrypted, verified workspace previews in an isolated managed mirror.
-- **Stay in control.** The host controls viewer, prompter, and reviewer capabilities and resolves sensitive approvals.
+- **The agent stays with the host.** Codex or Claude runs against the host's checkout, with the host's credentials, on the host's machine.
+- **One shared prompt queue.** Anyone who can prompt can submit, edit, remove, and steer queued prompts, and stop the running turn. Every prompt shows who sent it.
+- **Live agent activity.** Everyone sees streaming reasoning, responses, commands, tool activity, questions, approvals, the agent's task list, and who is in the room.
+- **Changes everyone can review.** Everyone sees the diffs. VS Code participants also get an encrypted, read-only preview of the host's workspace in a separate managed folder; their existing folders are never overwritten.
+- **Roles the host controls.** The host gives each person viewer, prompter, or reviewer rights. Everyone sees approval requests; only the host and reviewers can answer them.
 
 ## How it works
 
@@ -62,7 +64,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 
 ## Commands
 
-- **MultiCode: Host Room** — choose Codex or Claude and create an encrypted room.
+- **MultiCode: Host Room** — choose Codex or Claude (experimental) and create an encrypted room.
 - **MultiCode: Join Room** — join with a complete invitation token.
 - **MultiCode: Open Chat** — open the shared-agent sidebar.
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.
@@ -98,3 +100,5 @@ See [SUPPORT.md](SUPPORT.md) for troubleshooting and responsible vulnerability r
 ## License
 
 MIT
+
+MultiCode is an independent open-source project. It is not affiliated with or endorsed by Anthropic or OpenAI. Claude, Claude Code, Codex and ChatGPT are trademarks of their respective owners.

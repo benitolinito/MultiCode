@@ -1,16 +1,20 @@
 # MultiCode
 
-Pair and mob program with one coding agent, live. MultiCode lets a small team steer one Codex or Claude session together, at the same time, running against the host's local repository. Participants share the prompt queue, streamed agent activity, approvals, structured questions, change previews, and an encrypted read-only mirror of the host's latest workspace version.
+**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Everyone else joins the room to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
 
-It's built for sessions where people are present together: pairing, mob programming, reviewing an agent's work as a team, or bringing someone up to speed on a codebase. It is not a background agent service. The agent runs on the host's machine, and the room lasts as long as the host does. To keep a room up longer than a laptop, host it from a machine that stays on (see [Host from a server or Codespace](#host-from-a-server-or-codespace)).
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://benitolinito.github.io/MultiCode/)
 
-Website: <https://benitolinito.github.io/MultiCode/>
+Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own; they work through the agent rather than editing the host's files themselves.
 
-The public relay defaults to `wss://multicode-relay.blin97198.workers.dev`, so the normal workflow uses short room codes instead of network configuration or accounts.
+## Quick start
 
-Only the host needs the repository, Git, and the selected coding-agent CLI. Participants can join from VS Code or the MultiCode CLI without cloning the project.
+1. **Host.** In VS Code, open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `multicode host` instead (see [CLI setup](#cli-setup)); it prints the room token.
+2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
+3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the token, or run `multicode join <token>` in a terminal.
 
-The quickest start is the VS Code extension, which includes the MultiCode CLI. To use the CLI on its own, install it from npm with `npm i -g @benitolinito/multicode` (see [CLI setup](#cli-setup)).
+Everyone needs Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental); see [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. In Cursor, Windsurf and other editors that use Open VSX, install the `.vsix` from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) until the Open VSX listing is live.
+
+Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by default, so there are no accounts or network settings, just the invite. You can also [run your own relay](#run-the-relay).
 
 ## How it works
 
@@ -19,6 +23,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 ```
 
 - The host runs the room: the prompt queue, roles, approvals, and the single authoritative checkout and its workspace commits.
+- MultiCode is not a background agent service. The agent runs on the host's machine, and the room lasts as long as the host does. To keep a room up longer than a laptop, host it from a machine that stays on (see [Host from a server or Codespace](#host-from-a-server-or-codespace)).
 - The relay is a forwarding pipe. It generates a random `XXXXX-XXXXX` locator and passes sealed frames between the host and participants; it does not parse, store, or decide anything about room content.
 - A separate high-entropy invitation secret encrypts every frame end to end (AES-256-GCM, with per-channel counters so a relay cannot replay or reorder frames). A participant must prove it holds the secret before the host admits it.
 - Each originating IP can host at most five active rooms.
@@ -512,3 +517,5 @@ compatibility rules in [RELEASING.md](RELEASING.md#3-compatibility-rules).
 ## License
 
 [MIT](LICENSE)
+
+MultiCode is an independent open-source project. It is not affiliated with or endorsed by Anthropic or OpenAI. Claude, Claude Code, Codex and ChatGPT are trademarks of their respective owners.
