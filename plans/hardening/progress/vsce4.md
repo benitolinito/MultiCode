@@ -46,8 +46,10 @@ Vet Dependabot PR #8 (@vscode/vsce ^3.6.2 -> ^4.1.1 in apps/vscode). Its CI ran 
 - `sh plans/hardening/build-locked.sh`: ok. `npm run typecheck`: ok. `npm run lint`: ok.
 - `npx vitest run --maxWorkers=3`: 126 files passed, 6 skipped; 2467 passed, 1 expected fail, 60 skipped, 1 todo. No timeouts, so no reruns were needed.
 - No CHANGELOG entry: the shipped VSIX does not change for users.
+- Independent review: no findings.
+- Gate rerun at 53d9230 before pushing: build-locked, typecheck and lint ok. Full vitest: the same counts (126 files passed, 6 skipped; 2467 passed). No timeouts.
 
 ## Follow-ups
 - plans/hardening/ci-release.md still shows the old `@vscode/vsce@4.1.1` command. It is a history of earlier work and was left as written.
 - The release job runs vsce on the runner image's Node, with no setup-node step. vsce 4 needs Node >= 22. That works on today's ubuntu-latest (see the 0.5.0 run), and runner images only move Node forward. Adding setup-node with Node 22 there would make it explicit. Not done here: it is outside this bump, and it changes the job that holds the publishing token.
-- Branch vsce4-fix is local only (not pushed). PR #8's branch still has the pre-rename base. Pushing this branch to that PR, or opening a new PR, is up to the owner.
+- Not pushed: the push to PR #8's branch was denied by the session's permission check, so the owner decides. To publish: `git push idkbro HEAD:dependabot/npm_and_yarn/vscode/vsce-4.1.1` (a fast-forward of PR #8's branch). After that push, Dependabot stops rebasing #8, so later conflicts must be fixed by hand.
