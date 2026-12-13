@@ -12,5 +12,5 @@
   "rules": {
     "typescript/no-floating-promises": ["error", { "ignoreVoid": true, "ignoreIIFE": false }]
   },
-  "ignorePatterns": ["**/dist/**", "**/out/**", "website/**", "**/*.d.ts", "apps/vscode/e2e/**"]
+  "ignorePatterns": ["**/dist/**", "packages/cli/npm/**", "**/out/**", "website/**", "**/*.d.ts", "apps/vscode/e2e/**"]
 }

@@ -3,6 +3,8 @@ dist/
 coverage/
 *.tsbuildinfo
 *.vsix
+# The CLI's npm package folder and tarball (npm run pack:cli)
+packages/cli/npm/
 .multicode/
 .env
 .DS_Store
