@@ -14,8 +14,11 @@ import type {
   Query,
   query as sdkQuery,
   SandboxSettings,
+  PreSkillShellCommandHookInput,
   SDKControlGetContextUsageResponse,
+  SDKControlInitializeResponse,
   SDKControlSetPermissionModeResponse,
+  SyncHookJSONOutput,
   SDKMessage,
   SDKMessageOrigin,
   SDKUserMessage,
@@ -71,6 +74,12 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   close(): void;
   /** Absent from older SDKs; the context meter then stays hidden. */
   getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
+  /**
+   * Claude Code's answer to the SDK's initialize request. Optional so fakes
+   * and recordings can leave it out; without it, or without a version in it,
+   * skill and slash-command shell stays off (see claudeSkillShellHookSince).
+   */
+  initializationResult?(): Promise<Pick<SDKControlInitializeResponse, "claude_code_version" | "hooks_applied">>;
 }
 
 /**
@@ -143,10 +152,51 @@ export function claudeModeAnswer(requested: ClaudePermissionMode, answer: unknow
 }
 
 /** What the host and room hear when Claude Code reports an unsafe mode (see claudeModeAnswer). */
-const unsafeModeNotice = (reported: string, requested: ClaudePermissionMode) => `Claude Code reports permission mode ${reported.slice(0, 40)} after MultiCode asked for ${requested}. MultiCode does not allow that mode, so it refuses every tool call Claude makes until the host sets a mode again.`;
+const unsafeModeNotice = (reported: string, requested: ClaudePermissionMode) => `Claude Code reports permission mode ${reported.slice(0, 40)} after MultiCode asked for ${requested}. MultiCode does not allow that mode, so it refuses every tool call Claude makes, and every shell command in a skill or slash command, until the host sets a mode again.`;
 
 /** Claude's answer to a tool call while an unsafe mode is in effect. */
 const unsafeModeRefusal = (reported: string) => `MultiCode refuses tool calls while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. The host has to set the mode again.`;
+
+/**
+ * The oldest Claude Code known to run PreSkillShellCommand hooks: the one the
+ * 0.3.337 Agent SDK bundles (0.3.239's types have no such event). A Claude
+ * Code older than this, or one that does not report its version or whether it
+ * registered the hooks, keeps skill and slash-command shell turned off
+ * (disableSkillShellExecution), since nothing would check those commands.
+ */
+export const claudeSkillShellHookSince = "2.1.337";
+
+/**
+ * How long Claude Code waits for the PreSkillShellCommand hook, in seconds
+ * (the matcher's timeout). Claude Code runs a command whose hook timed out,
+ * so the adapter gives up on the room a minute earlier and refuses it.
+ */
+const skillShellHookTimeoutSeconds = 24 * 60 * 60;
+const skillShellApprovalTimeoutMs = (skillShellHookTimeoutSeconds - 60) * 1000;
+
+/** The hook's answer: `allow` adds nothing (the command runs unless something else refuses it); `deny` keeps it from running. */
+function skillShellDecision(permissionDecision: "allow" | "deny", permissionDecisionReason: string): SyncHookJSONOutput {
+  return { hookSpecificOutput: { hookEventName: "PreSkillShellCommand", permissionDecision, permissionDecisionReason } };
+}
+
+/** Claude's answer to a skill or slash-command shell command while an unsafe mode is in effect. */
+const unsafeModeSkillShellRefusal = (reported: string) => `MultiCode refuses shell commands in skills and slash commands while Claude Code reports permission mode ${reported.slice(0, 40)}, which the room did not choose. The host has to set the mode again.`;
+
+/** Who started the skill or command, as the room is told. */
+const skillShellStarters: Record<string, string> = { user: "a room member", claude: "Claude" };
+
+/**
+ * The room's prompt for a shell command written into a skill or custom slash
+ * command (the !`command` syntax). It is shown as a command, as a Bash call
+ * is, so session grants apply to it the same way; the title and reason say it
+ * comes from /name and is not a tool call. Pure.
+ */
+export function claudeSkillShellApprovalRequest(input: Pick<PreSkillShellCommandHookInput, "tool_name" | "command_name" | "invoked_by">, command: string, policyWhy?: string): ApprovalRequest {
+  const name = `/${input.command_name.replace(/^\//, "")}`;
+  const starter = skillShellStarters[input.invoked_by];
+  const origin = `This shell command is written into the skill or slash command ${name}${starter ? `, started by ${starter}` : ""}. It runs as ${name} loads, not as a tool call.`;
+  return { kind: "command", title: `Allow ${name} to run a shell command?`, toolName: input.tool_name || "Bash", reason: policyWhy ? `${policyWhy} ${origin}` : origin, command };
+}
 
 /** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */
 export function claudePermissionMode(value: string | undefined): ClaudePermissionMode {
@@ -299,6 +349,21 @@ async function projectInstructions(cwd: string): Promise<string | undefined> {
     return `Project instructions from CLAUDE.md in the workspace root${truncated ? " (truncated)" : ""}:\n\n${body}`;
   } catch {
     return undefined;
+  }
+}
+
+/** Whether the workspace's `.claude/settings.json` turns skill and slash-command shell off; `unreadable` when it cannot be parsed. */
+async function projectSkillShellSetting(cwd: string): Promise<"off" | "unset" | "unreadable"> {
+  let contents: string;
+  try {
+    contents = await readFile(path.join(cwd, ".claude", "settings.json"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "unset" : "unreadable";
+  }
+  try {
+    return object(JSON.parse(contents))?.disableSkillShellExecution === true ? "off" : "unset";
+  } catch {
+    return "unreadable";
   }
 }
 
@@ -962,6 +1027,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
       return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
     };
+    // Shell commands written into skills and custom slash commands (!`command`)
+    // are not tool calls: neither the guard above nor canUseTool sees them.
+    // This hook gives each the treatment a Bash call gets. It must never
+    // throw: Claude Code runs a command whose hook failed.
+    const skillShellGuard: HookCallback = async (hookInput, _toolUseID, { signal }) => {
+      if (hookInput.hook_event_name !== "PreSkillShellCommand") return {};
+      try {
+        return await this.checkSkillShell(hookInput, signal);
+      } catch (error) {
+        return skillShellDecision("deny", `MultiCode could not check this command: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and
@@ -981,7 +1058,16 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       includePartialMessages: true,
       permissionMode: sdkPermissionModes[this.permissionMode],
       canUseTool,
-      hooks: { PreToolUse: [{ hooks: [workspaceGuard] }] },
+      hooks: {
+        PreToolUse: [{ hooks: [workspaceGuard] }],
+        // Claude Code 2.1.337 registers hooks under any event name, so an older one is expected to keep this one
+        // and never call it; skill shell then stays off (see enableSkillShell). No onFailure: "block", which the
+        // SDK refuses to start with on a Claude Code that predates it; the guard denies instead of throwing.
+        PreSkillShellCommand: [{ hooks: [skillShellGuard], timeout: skillShellHookTimeoutSeconds }],
+      },
+      // Off until Claude Code shows it will run the hook above (enableSkillShell), so no version or failure can run
+      // these commands unchecked. Flag settings outrank project settings, so a project cannot turn it back on.
+      settings: { disableSkillShellExecution: true },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],
@@ -1029,6 +1115,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
     // Claude can answer model discovery and then exit before startup resumes;
     // consume() has already reported the exit and closed the event stream.
+    if (!this.query) throw new Error("Claude exited during startup");
+    // Before start returns, so no prompt can load a skill while this is decided.
+    await this.enableSkillShell(this.query);
     if (!this.query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
@@ -1473,6 +1562,105 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
   }
 
+  /**
+   * Turns skill and slash-command shell back on (start() passes it off) when
+   * Claude Code reports a version that runs the PreSkillShellCommand hook and
+   * that it registered this session's hooks. Otherwise, or when anything here
+   * fails or takes too long, it stays off and the host is told why.
+   */
+  private async enableSkillShell(query: ClaudeQuery): Promise<void> {
+    const off = (why: string) => {
+      this.diagnose({ level: "notice", text: `Shell commands in skills and slash commands are turned off: ${why}` });
+    };
+    const timeoutMs = this.options.initializationTimeoutMs ?? 15_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), timeoutMs); });
+    try {
+      // A failed answer reads as no answer: it names no version.
+      const answer = typeof query.initializationResult === "function" ? await Promise.race([query.initializationResult().catch(() => undefined), late]) : undefined;
+      if (answer === "late") return off("Claude Code did not answer in time.");
+      const version = text(answer?.claude_code_version);
+      const update = `Update Claude Code to ${claudeSkillShellHookSince} or newer to use them.`;
+      if (version === undefined) return off(`this Claude Code does not say which version it is, so MultiCode cannot tell whether it checks them. ${update}`);
+      if (compareVersions(version, claudeSkillShellHookSince) < 0) return off(`Claude Code ${version.slice(0, 40)} cannot ask MultiCode about them. ${update}`);
+      if (answer?.hooks_applied !== true) return off("Claude Code did not confirm it registered MultiCode's hooks.");
+      // false outranks the project's own settings (null would leave start()'s true in force), so a project that
+      // turns them off keeps them off here.
+      if (this.options.loadProjectSettings === true) {
+        const project = await projectSkillShellSetting(this.cwd);
+        if (project !== "unset") return off(project === "off" ? "the project's .claude/settings.json turns them off." : "MultiCode could not read the project's .claude/settings.json.");
+      }
+      const lifted = await Promise.race([query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const), late]);
+      if (lifted === "late") return off("Claude Code did not answer in time.");
+    } catch (error) {
+      off(`Claude Code refused to turn them on (${this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}).`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The PreSkillShellCommand hook's decision: what a Bash call running the
+   * same command would get. Refused while an unsafe mode is in effect or when
+   * the agent policy refuses it; otherwise the room decides, through the same
+   * approvals as canUseTool. Claude Code only asks the hook about a command its
+   * own permission check allowed (often through the skill's allowed-tools), so
+   * the room is asked even for commands a Bash call might run without asking,
+   * such as read-only ones: MultiCode cannot repeat Claude Code's read-only
+   * check, and its published policy says shell commands ask the room.
+   */
+  private async checkSkillShell(hookInput: PreSkillShellCommandHookInput, signal: AbortSignal): Promise<SyncHookJSONOutput> {
+    if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode));
+    const command = text(object(hookInput.tool_input)?.command);
+    if (command === undefined) return skillShellDecision("deny", "MultiCode could not read this command.");
+    // Checked as Bash for every shell, PowerShell included: the policy's command check is lexical.
+    const verdict = await this.policyVerdict("Bash", { command });
+    if (verdict?.decision === "deny") return skillShellDecision("deny", `MultiCode's agent policy refuses this shell command: ${refusal("Bash", verdict)}.`);
+    if (signal.aborted) return skillShellDecision("deny", "Interrupted");
+    if (this.droppingRun) return skillShellDecision("deny", "Turn interrupted");
+    const policy = verdict?.decision === "ask" ? verdict : undefined;
+    const request = claudeSkillShellApprovalRequest(hookInput, command, policy?.why);
+    const toolName = request.toolName ?? "Bash";
+    const requestId = randomUUID();
+    // Claude Code runs the command once the hook times out, so the room gets a little less time than the hook.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), skillShellApprovalTimeoutMs);
+    timer.unref?.();
+    try {
+      const result = await this.roomApproval(requestId, { toolName, input: { command } }, AbortSignal.any([signal, deadline.signal]), {
+        type: "approval.requested", requestId, approvalKind: "claude.skill-shell", details: {
+          toolName, displayName: `Shell command from /${hookInput.command_name.replace(/^\//, "")}`, title: request.title, reason: request.reason,
+          input: { command }, summary: cappedSummary(command), suggestions: [],
+          ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
+        }, request,
+      }, () => deadline.signal.aborted ? "Nobody answered in time" : undefined);
+      if (result.behavior !== "allow") return skillShellDecision("deny", result.message);
+      // The mode may have changed while the room was deciding.
+      if (this.unsafeMode !== undefined) return skillShellDecision("deny", unsafeModeSkillShellRefusal(this.unsafeMode));
+      return skillShellDecision("allow", "Approved by the room");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Announces an approval request and waits for the room's answer (resolveApproval). An abort of `signal` withdraws
+   * it, with `abortReason` when that names one; turn ends, steers, interrupts and exits settle it through cancelPending.
+   */
+  private roomApproval(requestId: string, pending: Pick<PendingPermission, "toolName" | "input" | "suggestions">, signal: AbortSignal, event: Extract<AgentEvent, { type: "approval.requested" }>, abortReason: () => string | undefined = () => undefined): Promise<PermissionResult> {
+    let settle!: (result: PermissionResult) => void;
+    const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
+    const abort = () => {
+      if (!this.pendingPermissions.delete(requestId)) return;
+      settle({ behavior: "deny", message: "Permission request aborted" });
+      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: abortReason() ?? this.withdrawReason ?? "Claude withdrew the request" });
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    this.pendingPermissions.set(requestId, { ...pending, resolve: settle, promise, cleanup: () => signal.removeEventListener("abort", abort) });
+    this.eventQueue.push(event);
+    return promise;
+  }
+
   private async requestToolPermission(toolName: string, input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     // The hook already ruled on this call, but canUseTool must not trust that
     // it ran (older Claude Code, or a call the hook did not see).
@@ -1495,30 +1683,17 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const requestId = options.requestId || randomUUID();
     const existing = this.pendingPermissions.get(requestId);
     if (existing) return existing.promise;
-    let settle!: (result: PermissionResult) => void;
-    const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
-    {
-      const abort = () => {
-        if (!this.pendingPermissions.delete(requestId)) return;
-        settle({ behavior: "deny", message: "Permission request aborted" });
-        this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: this.withdrawReason ?? "Claude withdrew the request" });
-      };
-      options.signal.addEventListener("abort", abort, { once: true });
-      const resolve = settle;
-      // A policy prompt, or a command outside the sandbox, is for this one call: Claude's "always allow" suggestions are not offered with it.
-      const outside = this.outsideSandbox(toolName, input);
-      const suggestions = policy || outside ? undefined : options.suggestions;
-      this.pendingPermissions.set(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}), resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
-      // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
-      this.eventQueue.push({ type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
-        toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
-        reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
-        // Additive: clients that predate it show the generic approval.
-        ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
-      }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
-    }
-    return promise;
+    // A policy prompt, or a command outside the sandbox, is for this one call: Claude's "always allow" suggestions are not offered with it.
+    const outside = this.outsideSandbox(toolName, input);
+    const suggestions = policy || outside ? undefined : options.suggestions;
+    const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
+    // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
+    return this.roomApproval(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}) }, options.signal, { type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
+      toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
+      reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
+      // Additive: clients that predate it show the generic approval.
+      ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
+    }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
   }
 
   private requestStructuredInput(input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {

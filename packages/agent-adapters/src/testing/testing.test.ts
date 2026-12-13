@@ -250,6 +250,24 @@ describe("playClaude", () => {
     expect(player.options().settingSources).toEqual([]);
   });
 
+  it("answers initializationResult from its recording, so skill shell is turned on in the recorded order", async () => {
+    const { workspace: cwd } = await workspace();
+    const player = playClaude(claudeTimeline([
+      { k: "call", method: "supportedModels", result: [claudeModel] },
+      { k: "call", method: "initializationResult", result: { claude_code_version: "2.1.346", hooks_applied: true } },
+      { k: "call", method: "applyFlagSettings", args: [{ disableSkillShellExecution: false }] },
+      frame({ type: "system", subtype: "init" }),
+      prompt("Reply with exactly the word pong and nothing else."),
+      frame({ type: "assistant", parent_tool_use_id: null, message: { id: "msg_1", role: "assistant", content: [{ type: "text", text: "pong" }] } }),
+      success,
+      { k: "call", method: "close" },
+    ]), { workspace: cwd });
+    const events = await runScenario(claudeAdapter(player), scenarios.reply, { provider: "claude", cwd, player });
+    player.assertConsumed();
+    scenarios.reply.expect(events);
+    expect(player.options().settings).toEqual({ disableSkillShellExecution: true });
+  });
+
   it("expands {{workspace}} so a recorded Edit inside it passes the real workspace guard", async () => {
     const { workspace: cwd } = await workspace();
     const player = playClaude(claudeTimeline([
@@ -514,6 +532,8 @@ describe("scrubber", () => {
     expect(text(toolUse)).toContain('"name":"mcp__mcp-1__deploy"');
     expect(scrubEntry({ k: "call", method: "getContextUsage", result: { ...contextUsage, memoryFiles: [{ path: "/Users/alice/CLAUDE.md" }], mcpTools: [{ name: "x" }] } }, context))
       .toEqual({ k: "call", method: "getContextUsage", result: contextUsage });
+    expect(scrubEntry({ k: "call", method: "initializationResult", result: { claude_code_version: "2.1.346", hooks_applied: true, account: { email: "alice@example.com" }, commands: [{ name: "deploy" }] } }, context))
+      .toEqual({ k: "call", method: "initializationResult", result: { claude_code_version: "2.1.346", hooks_applied: true } });
     const hook = scrubEntry({ k: "hook", id: "h", input: { hook_event_name: "PreToolUse", transcript_path: "/Users/alice/.claude/projects/-private-var-folders-x/abc.jsonl", cwd } }, context);
     expect(hook).toEqual({ k: "hook", id: "h", input: { hook_event_name: "PreToolUse", transcript_path: "{{home}}/.claude/projects/workspace/transcript.jsonl", cwd: "{{workspace}}" } });
   });

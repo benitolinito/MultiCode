@@ -100,6 +100,26 @@ describe("SessionGrants", () => {
     expect(drain()).toEqual([{ type: "approval.resolved", requestId: 2, decision: "accept", actorName: "Ana", scope: "session", subject: "ls -la" }]);
   });
 
+  it("treats a skill or slash command's shell command as the Bash call it would be: a grant for one covers the other", async () => {
+    // The request ClaudeAgentAdapter sends for the PreSkillShellCommand hook (claudeSkillShellApprovalRequest).
+    const skillShell = (requestId: number, command: string, toolName = "Bash"): Requested => ({
+      type: "approval.requested", requestId: String(requestId), approvalKind: "claude.skill-shell",
+      details: { toolName, displayName: "Shell command from /status", input: { command }, summary: command, suggestions: [] },
+      request: { kind: "command", title: "Allow /status to run a shell command?", toolName, command, reason: "This shell command is written into the skill or slash command /status. It runs as /status loads, not as a tool call." },
+    });
+    const { grants, ask, calls } = harness();
+    expect(sessionGrantSubject(skillShell(1, "git status"))).toEqual({ command: "git status" });
+    expect(sessionGrantSubject(skillShell(1, "npm test"))).toBeUndefined();
+    // PowerShell calls are never grantable, from a tool call or a skill.
+    expect(sessionGrantSubject(skillShell(1, "Get-ChildItem", "PowerShell"))).toBeUndefined();
+    ask(claudeBash(1, "git status"));
+    await grants.resolve("1", "accept", "Ana", "session");
+    // Runs without asking, as the Bash call would now.
+    expect(ask(skillShell(2, "git status"))).toBeUndefined();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ requestId: "2", decision: "accept", options: { actorName: "Ana" } });
+  });
+
   it("matches exactly: other arguments or another directory ask again", async () => {
     const { grants, ask } = harness();
     ask(codex(1, "ls"));
