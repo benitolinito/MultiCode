@@ -171,7 +171,7 @@ function renderEmpty() {
   const logo = node('img');
   logo.src = document.body.dataset.logo ?? '';
   logo.alt = '';
-  empty.append(logo, node('h2', '', 'One agent, your whole team'), node('p', '', 'Host a Codex or Claude room from this workspace, or join a teammate’s room with their invite.'));
+  empty.append(logo, node('h2', '', 'Share a coding agent with your team'), node('p', '', 'Host a Codex or Claude room from this workspace, or join a teammate’s room with their invite.'));
   const actions = node('div', 'actions');
   const host = node('button', '', 'Host a room'); host.addEventListener('click', () => post('host'));
   const join = node('button', 'secondary', 'Join a room');
