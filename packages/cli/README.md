@@ -6,15 +6,22 @@ encrypted room.
 
 ## Install
 
-Requires Node.js 22.5 or newer.
+Requires Node.js 22.5 or newer. The CLI is not published to npm yet; install it
+from a clone of the repository:
 
 ```bash
-npm install -g @multicode/cli
+git clone https://github.com/benitolinito/MultiCode
+cd MultiCode
+npm run setup:cli
 multicode
 ```
 
-To host, you also need Git, an authenticated Codex or Claude CLI, and a clean
-repository with at least one commit. Participants do not need a repository
+`npm run setup:cli` installs, builds, and links `multicode` onto your `PATH`. To
+update, run `git pull`, then `npm install && npm run build`. The `multicode`
+package on npm is an unrelated project.
+
+To host, you also need Git, a signed-in Codex or Claude CLI, and a repository
+with at least one commit and no uncommitted changes. Participants do not need a repository
 clone or an agent installation.
 
 ```bash
