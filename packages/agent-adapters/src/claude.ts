@@ -930,6 +930,8 @@ interface PendingPermission {
   resolve: (result: PermissionResult) => void;
   promise: Promise<PermissionResult>;
   cleanup: () => void;
+  /** Set while an approved plan waits for Claude Code to leave plan mode (see approvePlan): later answers find it no longer pending. */
+  answered?: true;
 }
 
 interface PendingInput {
@@ -1394,19 +1396,67 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const id = String(requestId);
     const pending = this.pendingPermissions.get(id);
-    if (!pending) throw new Error(`Approval request ${id} is no longer pending`);
+    if (!pending || pending.answered) throw new Error(`Approval request ${id} is no longer pending`);
+    if (decision === "accept" && pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) { await this.approvePlan(id, pending, options); return; }
     this.pendingPermissions.delete(id); pending.cleanup();
-    if (decision === "accept") {
-      // An approved plan ends plan mode. Set it explicitly so the room's
-      // reported mode matches what Claude will do next. The room approved the
-      // plan, so it is allowed even when Claude Code reports an unsafe mode:
-      // switchPermissionMode has said so, and later tool calls are refused.
-      if (pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) await this.switchPermissionMode("ask");
-      pending.resolve({ behavior: "allow", updatedInput: pending.input });
-    } else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
+    if (decision === "accept") pending.resolve({ behavior: "allow", updatedInput: pending.input });
+    else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
     this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
     if (decision === "cancel") await this.interrupt();
+  }
+
+  /**
+   * The room approved Claude's plan in plan mode. An approved plan ends plan
+   * mode: it is set explicitly, so the room's reported mode matches what
+   * Claude does next, and only then does ExitPlanMode go ahead. The room
+   * approved the plan, so it goes ahead even when Claude Code reports an
+   * unsafe mode: switchPermissionMode has said so, and later tool calls are
+   * refused.
+   *
+   * Until Claude Code answers, the request stays open but answered: a second
+   * answer finds it no longer pending, while an abort, interrupt, turn end,
+   * exit or stop settles it as it would any open request (refused, and
+   * withdrawn for the room). When Claude Code refuses the mode change, Claude
+   * stays in plan mode (or in the mode the host set meanwhile): ExitPlanMode
+   * is refused, the room sees the request withdrawn and is told why, and
+   * Claude can present the plan again. In either case the plan does not go
+   * ahead, and this rejects.
+   */
+  private async approvePlan(id: string, pending: PendingPermission, options: ResolveDecisionOptions | undefined): Promise<void> {
+    pending.answered = true;
+    const before = this.permissionMode;
+    let failure: string | undefined;
+    try {
+      await this.switchPermissionMode("ask");
+    } catch (error) {
+      failure = this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300);
+    }
+    // Still ours unless an abort, interrupt, turn end, exit or stop settled it while Claude Code answered.
+    if (this.pendingPermissions.get(id) !== pending) {
+      // Claude's call is already refused. A mode change that went through stands, and the room's config must follow it.
+      if (this.permissionMode !== before) this.emit(agentStatus(this.threadId ?? "", "mode", `Claude withdrew its plan while leaving plan mode; Claude is now in ${this.permissionMode} mode.`, { turnId: this.activeTurnId }));
+      throw new Error(`Claude withdrew the plan before it could go ahead${failure === undefined ? "" : `, and MultiCode could not leave plan mode: ${failure}`}`);
+    }
+    this.pendingPermissions.delete(id); pending.cleanup();
+    if (failure === undefined) {
+      pending.resolve({ behavior: "allow", updatedInput: pending.input });
+      this.emit({ type: "approval.resolved", requestId: id, decision: "accept", ...actor(options) });
+      return;
+    }
+    const reason = `MultiCode could not leave plan mode for the approved plan: ${failure}`;
+    // The host may have set another mode (/mode) while Claude Code answered: say the mode actually recorded, not plan.
+    const mode = this.permissionMode;
+    const stillPlan = mode === "plan";
+    pending.resolve({ behavior: "deny", message: stillPlan
+      ? `The plan was approved, but Claude Code could not leave plan mode (${failure}), so you are still in plan mode: do not start on the plan. Tell the user, and call ExitPlanMode again if they ask you to.`
+      : `The plan was approved, but Claude Code could not leave plan mode for it (${failure}). The user has since put you in ${mode} mode, but the plan was not approved to go ahead: do not start on it. Tell the user, and start on it only if they ask you to.` });
+    // No decision went through, so the request is withdrawn rather than answered by the approver.
+    this.emit({ type: "approval.resolved", requestId: id, decision: "cancel", withdrawn: true, reason });
+    this.modeWarning(stillPlan
+      ? `${reason}. Claude is still in plan mode and has not started on the plan; approve it again when Claude presents it again.`
+      : `${reason}. Claude has not started on the plan; it is in ${mode} mode, which the host set meanwhile.`);
+    throw new Error(reason);
   }
 
   async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {

@@ -5,6 +5,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - **The MultiCode CLI is on npm.** Install it on its own with `npm i -g @benitolinito/multicode` (Node.js 22.5 or newer), or run it once with `npx @benitolinito/multicode`. It is the same CLI the extension includes. The unscoped `multicode` package on npm is an unrelated project. `multicode doctor` now says whether the CLI came from npm, the extension or a source checkout.
+- Approving a Claude plan no longer leaves Claude stuck when Claude Code refuses to leave plan mode. Claude stays in plan mode and doesn't start on the plan, the room is told why, and you can approve the plan again when Claude presents it again.
 
 ## 0.5.1
 
