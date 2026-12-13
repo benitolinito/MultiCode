@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- The Marketplace page shows the MultiCode logo and working Support and Changelog links again. In 0.5.0 they pointed at files that don't exist.
+- `multicode host --help` no longer lists `--viewer` and `--bootstrap-only`. They did nothing for `host`; `multicode join` keeps both.
+
 ## 0.5.0
 
 ### Before you update
