@@ -175,7 +175,9 @@ describe("buildPackage", () => {
     const args = process.platform === "darwin"
       ? ["-q", "/dev/null", ...command]
       : ["-qec", command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" "), "/dev/null"];
-    const env = { ...process.env, HOME: work, TERM: "xterm-256color", NO_COLOR: "1" };
+    // Without CI and CONTINUOUS_INTEGRATION: Ink (is-in-ci) draws nothing until it exits when they are set.
+    const { CI: _ci, CONTINUOUS_INTEGRATION: _ciAlso, ...outside } = process.env;
+    const env = { ...outside, HOME: work, TERM: "xterm-256color", NO_COLOR: "1" };
     // stdin is /dev/null: macOS `script` refuses the socket Node would give it for a pipe.
     const child = spawn("script", args, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
@@ -190,9 +192,14 @@ describe("buildPackage", () => {
       child.on("close", (code, signal) => reject(new Error(`the bin exited (${code ?? signal}) before drawing the launcher: ${JSON.stringify(stripVTControlCharacters(output))}`)));
     });
     const closed = new Promise((resolve) => child.on("close", resolve));
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no launcher after 20 s: ${JSON.stringify(stripVTControlCharacters(output))}`)), 20_000);
+    });
     try {
-      await drawn;
+      await Promise.race([drawn, late]);
     } finally {
+      clearTimeout(timer);
       child.kill();
       await closed;
     }
