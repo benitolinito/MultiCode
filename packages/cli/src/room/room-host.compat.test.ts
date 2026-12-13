@@ -4,13 +4,14 @@
  * those clients got, and acts on their messages as it should.
  *
  * Each old hello is rebuilt from its plaintext for a new challenge and
- * connection, with the rejoin proof re-signed by a test identity: everything
+ * connection, with the rejoin proof re-signed by a test identity and a v1
+ * reviewer proof recomputed from the capture's reviewer secret: everything
  * else is exactly what the old client sent.
  */
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { newReviewerSecret, openFrame, sealFrame, sessionKey, type Capability, type RoomServerMessage } from "@multicode/protocol";
+import { newReviewerSecret, openFrame, reviewerChannelKey, reviewerProof, sealFrame, sessionKey, type Capability, type ReviewerCredential, type RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "./room-host.js";
 
@@ -25,7 +26,7 @@ const oldClientCaptures = manifest.captures.filter((entry) => !entry.sameAs && e
 
 function load(label: string) {
   const directory = path.join(fixtures, label);
-  const room = JSON.parse(readFileSync(path.join(directory, "room.json"), "utf8")) as { code: string; secret: string };
+  const room = JSON.parse(readFileSync(path.join(directory, "room.json"), "utf8")) as { code: string; secret: string; reviewerSecret?: string };
   const frames = readFileSync(path.join(directory, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
   return { room, frames };
 }
@@ -40,8 +41,10 @@ class Replayed {
   private sent = 0;
   private broadcastChannel: string | undefined;
   private broadcastAfter = 0;
+  /** A reviewer connection's own key, once its hello proved the reviewer invite. */
+  private channelKey: Buffer | undefined;
 
-  constructor(readonly conn: number, private readonly key: Buffer) {}
+  constructor(readonly conn: number, private readonly key: Buffer, private readonly reviewer?: ReviewerCredential) {}
 
   get selfId(): string | undefined {
     const welcome = this.messages.find((message) => message.type === "room.welcome");
@@ -49,7 +52,9 @@ class Replayed {
   }
 
   receive(frame: Uint8Array): void {
-    const { ch, n, m } = openFrame(this.key, frame);
+    let opened: ReturnType<typeof openFrame> | undefined;
+    if (this.channelKey) { try { opened = openFrame(this.channelKey, frame); } catch { /* a broadcast, under the room key */ } }
+    const { ch, n, m } = opened ?? openFrame(this.key, frame);
     const message = m as RoomServerMessage | { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number } | { type: "session.challenge" };
     if (ch === `d:${this.sid}` && message.type === "session.accepted") { this.broadcastChannel = message.broadcastChannel; this.broadcastAfter = message.broadcastAfter; return; }
     if (ch === `d:${this.sid}` || (ch === this.broadcastChannel && n > this.broadcastAfter)) this.messages.push(message as RoomServerMessage);
@@ -59,13 +64,21 @@ class Replayed {
   hello(recorded: Record<string, unknown>, challenge: string): Uint8Array {
     const raw = this.identity.publicKey.export({ format: "der", type: "spki" }).subarray(spkiPrefixBytes);
     const proof = sign(null, Buffer.from(`multicode/v3/rejoin\0${challenge}\0${this.sid}`, "utf8"), this.identity.privateKey);
-    const hello = { ...recorded, challenge, sid: this.sid, ...(recorded.rejoin ? { rejoin: { key: raw.toString("base64url"), proof: proof.toString("base64url") } } : {}) };
+    const rejoinKey = raw.toString("base64url");
+    const hello: Record<string, unknown> = { ...recorded, challenge, sid: this.sid, ...(recorded.rejoin ? { rejoin: { key: rejoinKey, proof: proof.toString("base64url") } } : {}) };
+    // A v1 reviewer proof covers the challenge, connection and rejoin key, so it is made again; the connection then uses its own key.
+    if (recorded.reviewer && this.reviewer && recorded.rejoin) {
+      hello.reviewer = { proof: reviewerProof(this.reviewer, challenge, this.sid, rejoinKey, String(recorded.name)) };
+      const sealed = this.seal(hello);
+      this.channelKey = reviewerChannelKey(this.reviewer, challenge, this.sid, rejoinKey);
+      return sealed;
+    }
     return this.seal(hello);
   }
 
   seal(message: unknown): Uint8Array {
     this.sent += 1;
-    return sealFrame(this.key, { ch: `p:${this.sid}`, n: this.sent, m: message });
+    return sealFrame(this.channelKey ?? this.key, { ch: `p:${this.sid}`, n: this.sent, m: message });
   }
 }
 
@@ -98,8 +111,8 @@ describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire ca
       hostName: "Hana",
       key,
       transport,
-      // Hosts always have a reviewer invite now; old clients simply never use it.
-      reviewer: { secret: newReviewerSecret(), code: room.code },
+      // Hosts always have a reviewer invite now. Clients from before it never use it; later ones prove the capture's.
+      reviewer: { secret: room.reviewerSecret ?? newReviewerSecret(), code: room.code },
       onPrompt: async (prompt) => { calls.prompts.push(prompt.promptId); await new Promise<void>(() => undefined); },
       onSteer: async () => undefined,
       onInterrupt: async (participant) => { calls.interrupts.push(participant.name); },
@@ -135,7 +148,7 @@ describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire ca
       const who = frame.who as string;
       if (peers.has(who)) continue;
       const conn = ++nextConn;
-      const peer = new Replayed(conn, key);
+      const peer = new Replayed(conn, key, room.reviewerSecret ? { secret: room.reviewerSecret, code: room.code } : undefined);
       transport.events?.open(conn);
       const challenge = openFrame(key, transport.challenges.get(conn) as Uint8Array).m as { challenge: string; version: number };
       expect(challenge.version).toBe(3);
@@ -169,6 +182,10 @@ describe.each(oldClientCaptures.map((entry) => [entry.label] as const))("wire ca
         expect(answers.some((answer) => answer.type === "prompt.queued" && answer.prompt.promptId === message.promptId), `prompt ${String(message.promptId)} is queued`).toBe(true);
       } else if (message.type === "agent.interrupt.request") {
         expect(calls.interrupts).toContain(frame.who);
+      } else if (message.type === "approval.resolve" && isReviewer && message.digest !== undefined) {
+        // With a digest: this host never made the request, so the answer is refused as not open and never reaches the agent.
+        expect(errors, `${String(frame.who)}'s approval of a request this host never made is refused`).toContain("That request is no longer open, or isn't the one the agent made. Nothing was answered.");
+        refusedAnswers += 1;
       } else if (message.type === "approval.resolve" && isReviewer) {
         // No digest: since 0.5.0 a reviewer must prove which request they saw, so the answer is
         // refused with an upgrade message and never reaches the agent.

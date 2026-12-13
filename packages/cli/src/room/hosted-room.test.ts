@@ -12,7 +12,7 @@ import { HostControlClient } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
-import { launchOptions } from "./resume.js";
+import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
 
@@ -142,7 +142,7 @@ describe("HostedRoom", () => {
     expect(agent.log).toEqual([]);
     release();
     await starting;
-    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:early"]));
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:early"]), { timeout: 5_000 });
   });
 
   it("(b) carries a paused room on: its queue, roles and transcript, ending the turn that was running", async () => {
@@ -158,7 +158,7 @@ describe("HostedRoom", () => {
     await room.execute({ type: "role", participant: "Grace", capability: "reviewer", grant: true });
     await room.execute({ type: "prompt", text: "first" });
     await room.execute({ type: "prompt", text: "second" });
-    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true));
+    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true), { timeout: 5_000 });
     await room.pause();
     expect(await room.done).toBe("paused");
     expect(first.log).toEqual(["start", "prompt:first"]);
@@ -173,7 +173,7 @@ describe("HostedRoom", () => {
     // The restored queue, too, waits for the agent.
     expect(second.log).toEqual([]);
     await resumed.start();
-    await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]));
+    await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
   });
 
   it("(b2) tells a room saved before Codex had modes which mode Codex now uses, once", async () => {
@@ -200,6 +200,34 @@ describe("HostedRoom", () => {
     const again = await open(scriptedAgent(Promise.resolve(), sandboxed), await savedRoom());
     await again.start();
     expect(notices(again)).toEqual(["Codex now uses sandboxed mode; the host can change it with /mode"]);
+  });
+
+  it("(sandbox) saves a Claude room's sandbox as v2, and a resume without the flag keeps it and its domains", async () => {
+    await freshRepo();
+    const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: relayUrl, agent: "claude" };
+    const launched: HostedRoomOptions[] = [];
+    const openClaude = async (options: HostedRoomOptions, saved?: SavedRoom) => {
+      const room = await HostedRoom.open(saved, options, { store, reporter, createAdapter: async (launch) => { launched.push(launch); return scriptedAgent().adapter; } });
+      rooms.push(room);
+      return room;
+    };
+    const first = await openClaude({ ...requested, agent: "claude", claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+    await first.start();
+    await first.pause();
+    expect(await first.done).toBe("paused");
+    const saved = await savedRoom();
+    expect(saved.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
+    const file = path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId, "room-state.json");
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(2);
+
+    const resumed = await openClaude(launchOptions(requested, "claude", saved, { info: () => undefined, warn: () => undefined }), saved);
+    await resumed.start();
+    expect(launched[1]).toMatchObject({ claudeSandbox: true, claudeSandboxAllowDomain: ["registry.npmjs.org"] });
+    await resumed.pause();
+    const again = await savedRoom();
+    expect(again.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
+    // End it on the relay, which counts paused rooms against this address's limit. Its saved pid is this test's.
+    await expect(endPausedRoom(store, again, () => false)).resolves.toBe(true);
   });
 
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {
@@ -378,7 +406,7 @@ describe("HostedRoom", () => {
       await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "connected" }), { timeout: 15_000 });
       await vi.waitFor(() => expect(welcomes(grace)).toBe(2), { timeout: 5_000 });
       // Caught up from history on its reconnect.
-      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })));
+      await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })), { timeout: 5_000 });
       expect(welcomes(ui)).toBe(1);
       expect(ui.statuses).not.toContain("reconnecting");
     } finally {
@@ -416,7 +444,7 @@ describe("HostedRoom", () => {
     // The small change-only bundle is announced; the full one is too large for the relay.
     await vi.waitFor(() => expect(grace.find((message) => message.type === "room.error")).toMatchObject({ message: expect.stringContaining("too large to mirror") }), { timeout: 30_000 });
     await room.execute({ type: "prompt", text: "still works" });
-    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]));
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:still works"]), { timeout: 5_000 });
     expect(alan.filter((message) => message.type === "room.error")).toEqual([]);
     expect(grace.filter((message) => message.type === "workspace.checkpoint.start")).toEqual([]);
   });

@@ -21,6 +21,10 @@ export function codexModeArguments(mode: string | undefined, defaultMode: string
  * multicode.claudeSandboxAllowedDomains: the allowlist only with the sandbox
  * on, and nothing at all with it off. The CLI checks each domain and refuses
  * a bad one with the reason, which the room's output shows.
+ *
+ * Never --no-claude-sandbox: a resumed room keeps the sandbox it was saved
+ * with (a terminal-started sandbox survives a window reload), and older
+ * bundled CLIs refuse flags they don't know.
  */
 export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDomains: unknown): string[] {
   if (!sandbox) return [];

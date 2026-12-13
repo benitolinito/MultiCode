@@ -599,8 +599,9 @@ describe("deterministic mirror commits", () => {
     const bundle = await createMirrorBundle({ root: host, ref: "refs/multicode/mirrors/mirror-filter", commit: mirror.commit });
     const objects = await bundleObjects(bundle);
     expect(objects).toContain(mirror.commit);
-    const secretBlobs = await Promise.all([secret, changedSecret].map(async (content) => {
-      const file = path.join(host, ".git", "probe");
+    // One probe file per secret: these run in parallel, and a shared file could hash the other secret's content.
+    const secretBlobs = await Promise.all([secret, changedSecret].map(async (content, index) => {
+      const file = path.join(host, ".git", `probe-${index}`);
       await writeFile(file, content);
       return gitOutput(host, ["hash-object", file]);
     }));
@@ -870,8 +871,9 @@ describe("thin mirror bundles", () => {
     const roomId = "thin-egress";
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-egress-data-"));
     const secrets = [tracked, `API_KEY=${randomBytes(16).toString("hex")}\n`, `API_KEY=${randomBytes(16).toString("hex")}\n`];
-    const blobOf = async (content: string) => {
-      const file = path.join(host, ".git", "probe");
+    // One probe file per secret: these run in parallel, and a shared file could hash another secret's content.
+    const blobOf = async (content: string, index: number) => {
+      const file = path.join(host, ".git", `probe-${index}`);
       await writeFile(file, content);
       return gitOutput(host, ["hash-object", file]);
     };

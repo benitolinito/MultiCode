@@ -41,10 +41,10 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 
 ## VS Code extension
 
-[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito1.multicode-vscode), or install it from VS Code with:
+[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode), or install it from VS Code with:
 
 ```text
-ext install benitolinito1.multicode-vscode
+ext install benitolinito.multicode
 ```
 
 Download the latest packaged extension from
@@ -54,14 +54,14 @@ build and install it from this checkout:
 ```bash
 npm install
 npm run build
-npm run package -w multicode-vscode
-code --install-extension "apps/vscode/multicode-vscode-$(node -p "require('./apps/vscode/package.json').version").vsix"
+npm run package -w multicode
+code --install-extension "apps/vscode/multicode-$(node -p "require('./apps/vscode/package.json').version").vsix"
 ```
 
 In PowerShell, the last line is:
 
 ```powershell
-code --install-extension "apps/vscode/multicode-vscode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
+code --install-extension "apps/vscode/multicode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
 ```
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
@@ -134,7 +134,7 @@ Claude rooms:
 
 - **Steering** — steering a queued prompt interrupts Claude's current step and continues the same turn with the new instruction.
 - **Repository settings** — MultiCode does not load `.claude/settings.json`, because its allow rules and hooks would take effect without room approval. `CLAUDE.md` in the repository root is still added to Claude's instructions. Trusted repositories can opt in with `multicode.claudeProjectSettings` or `--claude-project-settings`.
-- **Shell sandbox (opt-in)** — `--claude-sandbox` (or `multicode.claudeSandbox` in VS Code, off by default) runs Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and one Claude wants to run outside the sandbox says so. It works on macOS, Linux and WSL2 (Linux needs `bubblewrap` and `socat`); elsewhere commands run without it and the room is told. Sandboxed commands have no network: Claude Code refuses every connection without asking, and a command that needs the network asks the room to run outside the sandbox. To let sandboxed commands reach particular domains, such as a package registry, list them with `--claude-sandbox-allow-domain <domain>` (once per domain) or in `multicode.claudeSandboxAllowedDomains`; each is an exact host such as `registry.npmjs.org` or a wildcard for its subdomains such as `*.example.com` (no URLs, ports, paths or bare `*`). The room's policy statement lists the allowed domains, so everyone in the room sees them. With `--claude-project-settings`, the repository's `.claude/settings.json` can add domains of its own (`sandbox.network.allowedDomains` or `WebFetch(domain:...)` allow rules), which the statement does not list. Like `--claude-sandbox` itself, the list is not saved with the room: pass the same flags with `--resume` (VS Code passes your settings each time).
+- **Shell sandbox (opt-in)** — `--claude-sandbox` (or `multicode.claudeSandbox` in VS Code, off by default) runs Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's room data or your credentials. Every command still asks the room first, and one Claude wants to run outside the sandbox says so. It works on macOS, Linux and WSL2 (Linux needs `bubblewrap` and `socat`); elsewhere commands run without it and the room is told. Sandboxed commands have no network: Claude Code refuses every connection without asking, and a command that needs the network asks the room to run outside the sandbox. To let sandboxed commands reach particular domains, such as a package registry, list them with `--claude-sandbox-allow-domain <domain>` (once per domain) or in `multicode.claudeSandboxAllowedDomains`; each is an exact host such as `registry.npmjs.org` or `127.0.0.1`, or a wildcard for its subdomains such as `*.example.com` (no URLs, ports, paths or IPv6, and no wildcard that would cover unrelated sites: bare `*`, a top-level domain such as `*.com`, a country's public suffix such as `*.co.uk`, or an IP address). A wildcard over shared hosting where anyone can publish a site, such as `*.github.io`, is allowed, but the CLI prints a warning (in VS Code, in the MultiCode output channel). The room's policy statement lists the allowed domains, so everyone in the room sees them. With `--claude-project-settings`, the repository's `.claude/settings.json` can add domains of its own (`sandbox.network.allowedDomains` or `WebFetch(domain:...)` allow rules), which the statement does not list. A paused room keeps its sandbox and allowed domains, and so does a conversation `--resume` continues in a new room (once the paused room has expired or ended): `--resume` carries them on without the flags (in VS Code too), `--claude-sandbox` with `--resume` replaces them, and `--no-claude-sandbox` turns the sandbox off.
 - **Workspace boundary** — every file tool call, including ones auto-approved by Auto-edit, is checked against the host checkout. Paths that escape it, including through symlinks, are denied.
 
 **What the agent may do without approval.** When a room starts, the host prints what its agent runs without approval, what asks the room first and what is refused. Everyone in the room sees the same statement: in VS Code it is in the People panel, and its warnings stay next to the agent's name. The table below is generated from that statement.
@@ -411,7 +411,7 @@ Then, in another:
   debugger.
 - **VS Code extension:** press <kbd>F5</kbd> (**Run MultiCode extension**). It
   bundles the extension with sourcemaps
-  (`npm run bundle:dev -w multicode-vscode`) and opens an Extension Development Host in which the
+  (`npm run bundle:dev -w multicode`) and opens an Extension Development Host in which the
   development build takes precedence over an installed MultiCode. The extension
   runs its bundled CLI, `apps/vscode/dist/multicode-cli.mjs`, when it exists, so
   re-run the dev bundle (or <kbd>F5</kbd> again) after changing CLI code.
@@ -421,7 +421,7 @@ Then, in another:
 Package the extension as a VSIX in `apps/vscode`:
 
 ```bash
-npm run package -w multicode-vscode
+npm run package -w multicode
 ```
 
 Releases, relay deploys and the compatibility rules for protocol and saved-state
@@ -438,7 +438,7 @@ changes are in [RELEASING.md](RELEASING.md).
 | `@multicode/relay`          | Forwarding-only WebSocket relay for encrypted room traffic (Node)                                    |
 | `@multicode/e2e`            | End-to-end tests and the compatibility-fixture capture tools (`compat:capture`)                      |
 | `multicode-relay-worker`    | The same relay on Cloudflare Workers and Durable Objects                                             |
-| `multicode-vscode`          | VS Code commands, session output, and status-bar controls                                            |
+| `multicode`                 | VS Code commands, session output, and status-bar controls                                            |
 
 ## Current limitations
 

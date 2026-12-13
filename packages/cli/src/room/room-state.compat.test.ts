@@ -107,7 +107,8 @@ describe.each(fixtures.map((fixture) => [fixture.name, fixture] as const))("save
   it("loads without repairs", async () => {
     const { loaded } = await load();
     expect(loaded.warnings).toEqual([]);
-    expect(loaded.migratedFrom).toBeUndefined();
+    // An older format is migrated; v1 is still written for rooms without a Claude sandbox.
+    expect(loaded.migratedFrom).toBe(fixture.version === currentRoomStateVersion ? undefined : fixture.version);
   });
 
   it("restores the room: epoch, returning people, queue and numbering", async () => {

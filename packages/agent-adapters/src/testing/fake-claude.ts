@@ -1,4 +1,4 @@
-import type { ModelInfo, Options, PermissionMode, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelInfo, Options, PermissionMode, SDKControlSetPermissionModeResponse, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQuery, ClaudeQueryFactory } from "../claude.js";
 
 /** An async stream the test feeds by hand. */
@@ -39,6 +39,8 @@ export class FakeQuery implements ClaudeQuery {
   readonly modelChanges: Array<string | undefined> = [];
   readonly flagChanges: unknown[] = [];
   readonly permissionModes: PermissionMode[] = [];
+  /** Claude Code's answer to a mode change; by default it names the mode asked for, as `claude -p` does. */
+  answerPermissionMode: (mode: PermissionMode) => Promise<SDKControlSetPermissionModeResponse | undefined> = async (mode) => ({ mode });
   interrupts = 0;
   closed = false;
   getContextUsage?: NonNullable<ClaudeQuery["getContextUsage"]>;
@@ -46,7 +48,10 @@ export class FakeQuery implements ClaudeQuery {
   supportedModels: () => Promise<ModelInfo[]> = async () => this.models;
   async setModel(model?: string): Promise<void> { this.modelChanges.push(model); }
   async applyFlagSettings(settings: unknown): Promise<void> { this.flagChanges.push(settings); }
-  async setPermissionMode(mode: PermissionMode): Promise<void> { this.permissionModes.push(mode); }
+  async setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | undefined> {
+    this.permissionModes.push(mode);
+    return await this.answerPermissionMode(mode);
+  }
   async interrupt(): Promise<void> { this.interrupts += 1; }
   close(): void { this.closed = true; this.frames.close(); }
 

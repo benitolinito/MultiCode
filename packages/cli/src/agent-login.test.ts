@@ -2,8 +2,9 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
+import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFacts, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
 import { preflightAgentAuthentication } from "./agent.js";
+import { agentLoginCommand } from "./doctor.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -71,6 +72,49 @@ describe("Claude sign-in detection", () => {
     const executable = await fakeCli("claude", JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "team" }));
     await expect(detectAgentLogin("claude", executable, { PATH: process.env.PATH }, [])).resolves.toMatchObject({ kind: "plan", label: "Claude Team plan" });
     await expect(detectAgentLogin("claude", path.join(directory, "missing"), {}, [])).rejects.toThrow(/Could not run/);
+  });
+});
+
+describe("Claude status facts for the VS Code extension", () => {
+  it("relays loggedIn and authMethod only when they have the right type", () => {
+    expect(claudeStatusFacts({ loggedIn: true, authMethod: "api_key", subscriptionType: "max" }, "", 0)).toEqual({ claudeStatus: { loggedIn: true, authMethod: "api_key" } });
+    expect(claudeStatusFacts({ loggedIn: "yes", authMethod: 3 }, "", 1)).toEqual({ claudeStatus: {} });
+  });
+
+  it("says why when the status is not a JSON object", () => {
+    expect(claudeStatusFacts(undefined, "garbage", 0)).toEqual({ claudeStatusError: "Claude returned an unreadable authentication status" });
+    expect(claudeStatusFacts(undefined, "  unknown command auth\n", 2)).toEqual({ claudeStatusError: "unknown command auth" });
+    expect(claudeStatusFacts(undefined, "", 2)).toEqual({ claudeStatusError: "Claude exited with code 2" });
+    expect(claudeStatusFacts(["loggedIn"], "", 0)).toMatchObject({ claudeStatusError: expect.any(String) });
+  });
+
+  it("adds them to `multicode agent-login --agent claude` and leaves Codex's report as it was", async () => {
+    // The plan consent is read from ~/.multicode: a temporary home, never the real one. os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("USERPROFILE", directory);
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const report = async (agent: string, executable: string): Promise<Record<string, unknown>> => {
+      write.mockClear();
+      await agentLoginCommand({ agent, agentExecutable: executable });
+      return JSON.parse(String(write.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    };
+
+    const signedOut = await fakeCli("claude", JSON.stringify({ loggedIn: false, authMethod: "none" }), 1);
+    const claude = await report("claude", signedOut);
+    expect(Object.keys(claude).sort()).toEqual(["claudeStatus", "consented", "kind", "label", "provider"]);
+    expect(claude).toMatchObject({ provider: "claude", kind: "signed-out", label: "not signed in", consented: false, claudeStatus: { loggedIn: false, authMethod: "none" } });
+
+    const plan = await fakeCli("claude-plan", JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro" }));
+    expect(await report("claude", plan)).toMatchObject({ kind: "plan", claudeAuth: "subscription", consented: false, consent: expect.any(Object), claudeStatus: { loggedIn: true, authMethod: "claude.ai" } });
+    await rememberPlanConsent("claude", path.join(directory, ".multicode"));
+    expect(await report("claude", plan)).toMatchObject({ kind: "plan", consented: true });
+
+    const unreadable = await fakeCli("claude-old", "Unknown command: auth\n", 1);
+    expect(await report("claude", unreadable)).toMatchObject({ kind: "signed-out", claudeStatusError: "Unknown command: auth" });
+
+    const codex = await report("codex", await fakeCli("codex", "Logged in using an API key - sk-***\n"));
+    expect(Object.keys(codex).sort()).toEqual(["consented", "kind", "label", "provider"]);
+    expect(codex).toMatchObject({ provider: "codex", kind: "api-key", label: "OpenAI API key" });
   });
 });
 

@@ -350,7 +350,8 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
 
   it("9b. a saved state from a newer build is refused under --resume-room-only and left paused", async () => {
     const { relay, machine, repo, invite, alice, file } = await pausedRoom();
-    await editSavedRoom(file, (raw) => { raw.version = 2; raw.writer = { version: "9.9.9" }; });
+    // Version 3: newer than any format this build reads (v2 holds a sandboxed Claude room).
+    await editSavedRoom(file, (raw) => { raw.version = 3; raw.writer = { version: "9.9.9" }; });
 
     const old = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
     await expect(old.status.waitFor((event) => event.kind === "resume-failed", { what: "resume-failed" })).resolves.toMatchObject({
@@ -360,7 +361,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     await expect(old.exited).resolves.toEqual({ code: 0, signal: null });
     expect(old.status.items.map((event) => event.kind)).toEqual(["resume-failed"]);
     // Neither deleted nor overwritten, and the room is still paused on the relay.
-    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 2, writer: { version: "9.9.9" } });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 3, writer: { version: "9.9.9" } });
     expect(alice.who.fatal.items).toEqual([]);
     expect(await relay.rooms()).toBe(1);
 

@@ -32,9 +32,12 @@ if (!existsSync(vsix)) {
   process.exit(2);
 }
 
+const manifest = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+// The harness looks the installed VSIX up by this ID, so it follows the manifest's publisher.
+const extensionId = `${manifest.publisher}.${manifest.name}`;
 let expectedVersion = process.env.EXPECTED_VERSION;
 if (!expectedVersion) {
-  expectedVersion = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")).version;
+  expectedVersion = manifest.version;
   console.log(`EXPECTED_VERSION is not set; expecting ${expectedVersion} from apps/vscode/package.json.`);
 }
 
@@ -62,7 +65,7 @@ try {
     vscodeExecutablePath,
     extensionDevelopmentPath: join(here, "harness"),
     extensionTestsPath: join(here, "harness", "suite.cjs"),
-    extensionTestsEnv: { EXPECTED_VERSION: expectedVersion, MULTICODE_E2E_EXTENSIONS_DIR: extensionsDir },
+    extensionTestsEnv: { EXPECTED_VERSION: expectedVersion, MULTICODE_E2E_EXTENSION_ID: extensionId, MULTICODE_E2E_EXTENSIONS_DIR: extensionsDir },
     launchArgs: [
       workspaceDir,
       "--extensions-dir", extensionsDir,
