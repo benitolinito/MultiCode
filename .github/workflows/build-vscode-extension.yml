@@ -553,7 +553,23 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set; skipping Open VSX."; exit 0; fi
-          npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT" --skip-duplicate
+          set +e
+          output="$(npx --yes ovsx@1.4.0 publish release/*.vsix --pat "$OVSX_PAT" --skip-duplicate 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            # Open VSX can hold a version it has accepted, for example while the
+            # namespace is unverified. Publishing it again then fails with "already
+            # published, but currently isn't active", even with --skip-duplicate.
+            # It is already uploaded and goes live when Open VSX activates it, so
+            # treat it like a duplicate and let npm and the GitHub Release go on.
+            if grep -q "is already published, but currently isn't active" <<<"$output"; then
+              echo "::warning title=Open VSX::This version is uploaded but held by Open VSX; skipping. It goes live when Open VSX activates it."
+              exit 0
+            fi
+            exit "$status"
+          fi
 
       # npm Trusted Publishing needs npm 11.5.1 or newer, which needs Node 20.17
       # or 22.9 or newer.
