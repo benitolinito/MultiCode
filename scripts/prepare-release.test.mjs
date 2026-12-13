@@ -91,7 +91,7 @@ describe("release:prepare end to end", () => {
     expect(JSON.parse(read(root, "package-lock.json")).packages["apps/vscode"].version).toBe(next);
     expect(read(root, "packages/protocol/src/version.ts")).toContain(`export const productVersion = "${next}";`);
     expect(read(root, "apps/vscode/CHANGELOG.md")).toBe(`# Changelog\n\n## ${next}\n\n- New thing.\n\n## 0.4.18\n\n- Old thing.\n`);
-    expect(result.out).toContain(`git commit -am "release: v${next}"`);
+    expect(result.out).toContain(`git add -A && git commit -m "release: v${next}"`);
   }, 60_000);
 
   it.each([

@@ -107,8 +107,8 @@ export function main(argv, { root = fileURLToPath(new URL("..", import.meta.url)
     "  package-lock.json",
     `  ${versionFile}`,
     `  ${changelogFile}`,
-    "Review the diff, then:",
-    `  git commit -am "release: v${next}"`,
+    "Add the wire capture (RELEASING.md), review the diff, then stage everything, including the new capture directory:",
+    `  git add -A && git commit -m "release: v${next}"`,
     "",
   ].join("\n"));
   return 0;
