@@ -4,7 +4,6 @@ import { type AgentPermissionMode, type GrantableCapability, type HostCommand, i
 import { relayDefaults } from "@multicode/protocol/limits";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
-import { runInteractiveCli } from "./tui/app.js";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
 import { parseSlashCommand, pullRequestLines, usageLines } from "./host-commands.js";
@@ -174,8 +173,10 @@ const shouldLaunchInteractiveUi = process.argv.length === 2
   && process.stdin.isTTY
   && process.stdout.isTTY;
 
+// The TUI (Ink, React) is loaded only when it runs: importing it is most of a cold start, which every
+// scripted `multicode` command (the extension's approve/host/join, the tests' spawns) would pay.
 const execution = shouldLaunchInteractiveUi
-  ? runInteractiveCli({ entryPath: process.argv[1] as string, cwd: process.cwd(), name: defaultName })
+  ? import("./tui/app.js").then(({ runInteractiveCli }) => runInteractiveCli({ entryPath: process.argv[1] as string, cwd: process.cwd(), name: defaultName }))
   : program.parseAsync();
 
 execution.catch((error: unknown) => {
