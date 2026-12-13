@@ -393,7 +393,7 @@ describe("start screen", () => {
   it("hosts a room", async () => {
     const m = await mount();
     expect(m.posted.map((message) => message.type)).toEqual(["ready"]);
-    expect(text($(".empty h2"))).toBe("One agent, your whole team");
+    expect(text($(".empty h2"))).toBe("Share a coding agent with your team");
     expect($<HTMLImageElement>(".empty img").getAttribute("src")).toBe("vscode-webview:/media/multicode-square.svg");
     expect(byId("composer").hidden).toBe(true);
     await click(buttonByText("Host a room"));
