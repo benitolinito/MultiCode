@@ -577,7 +577,9 @@ jobs:
           NPM_PACKAGE: "@benitolinito/multicode"
           NPM_VERSION: 11.21.3
         run: |
-          tarballs=(release-npm/*.tgz)
+          # The leading ./ matters: npm reads "release-npm/x.tgz" as the GitHub
+          # repository release-npm/x.tgz and tries to clone it over SSH.
+          tarballs=(./release-npm/*.tgz)
           if [ "${#tarballs[@]}" -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
             echo "::error::Expected one npm tarball in release-npm, found: ${tarballs[*]}" >&2
             exit 1
