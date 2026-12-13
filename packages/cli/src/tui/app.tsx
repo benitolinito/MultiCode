@@ -11,7 +11,8 @@ import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAccep
 import { LiveTools, PlanList, ThinkingLine, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
 import { terminalAlert } from "./text.js";
-import { Gutter, Result, TranscriptEntry } from "./transcript.js";
+import { Gutter, Result } from "./gutter.js";
+import { TranscriptEntry } from "./transcript.js";
 
 export function InteractiveCli({
   options,

@@ -4,21 +4,9 @@ import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@
 import { renderTerminalMarkdown } from "../markdown.js";
 import { roleName } from "@multicode/protocol/room-reducer";
 import type { TranscriptItem } from "../session-model.js";
+import { Gutter, Result } from "./gutter.js";
 import { PlanList } from "./live.js";
 import { colorFor, formatDuration, outputPreview, truncate } from "./text.js";
-
-export function Gutter({ symbol, color, dim }: { symbol: string; color?: string; dim?: boolean }): React.JSX.Element {
-  return <Box width={2} flexShrink={0}><Text {...(color ? { color } : {})} dimColor={Boolean(dim)}>{symbol}</Text></Box>;
-}
-
-export function Result({ children }: { children: React.ReactNode }): React.JSX.Element {
-  return (
-    <Box>
-      <Box width={5} flexShrink={0}><Text dimColor>  ⎿  </Text></Box>
-      <Box flexDirection="column" flexGrow={1}>{children}</Box>
-    </Box>
-  );
-}
 
 export function ToolHeader({ name, detail, width, color, symbol }: { name: string; detail: string; width: number; color: string; symbol: string }): React.JSX.Element {
   return (

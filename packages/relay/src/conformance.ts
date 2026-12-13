@@ -173,7 +173,9 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     // ends TCP. Local workerd holds a closed hibernatable socket's connection open until its Durable
     // Object hibernates (about 10 s idle, never in a busy room), so each relay-initiated close would
     // otherwise cost 10-30 s. Code and reason still come from the relay's close frame. 1 s, not less:
-    // closes the client starts (the host's 1000/4020) still need the relay's echo within it.
+    // closes the client starts (the host's 1000/4020) need the relay's echo within it, or `ws` reports
+    // 1006 and the restart test's 4020 assertion fails. As no test waits out a close any more, the
+    // Worker's rooms never hibernate here; apps/relay-worker/test/hibernation.test.ts covers that.
     const open = async (path: string) => {
       const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000 } as WebSocket.ClientOptions);
       const peer = new Peer(socket);
