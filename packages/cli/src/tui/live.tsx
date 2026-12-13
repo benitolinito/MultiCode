@@ -4,7 +4,7 @@ import { describeAgentStatus, reasoningHeadline, type AgentPlanItem } from "@mul
 import type { OpenStream, RunningTool } from "@multicode/protocol/room-reducer";
 import { oneLine, type SessionState } from "../session-model.js";
 import { formatDuration, outputPreview, spinnerFrames, truncate } from "./text.js";
-import { Gutter, Result } from "./transcript.js";
+import { Gutter, Result } from "./gutter.js";
 
 export function Spinner({ color = "cyan" }: { color?: string }): React.JSX.Element {
   const { frame } = useAnimation({ interval: 90 });

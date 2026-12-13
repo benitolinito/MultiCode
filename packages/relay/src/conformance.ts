@@ -169,8 +169,15 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
   async function relay(options: RelayUnderTestOptions = {}) {
     const { base } = await start(options);
     // Hosts and participants accept frames no larger than the relay does, like the real clients.
+    // closeTimeout: once a close frame has gone both ways, `ws` reports 'close' only when the server
+    // ends TCP. Local workerd holds a closed hibernatable socket's connection open until its Durable
+    // Object hibernates (about 10 s idle, never in a busy room), so each relay-initiated close would
+    // otherwise cost 10-30 s. Code and reason still come from the relay's close frame. 1 s, not less:
+    // closes the client starts (the host's 1000/4020) need the relay's echo within it, or `ws` reports
+    // 1006 and the restart test's 4020 assertion fails. As no test waits out a close any more, the
+    // Worker's rooms never hibernate here; apps/relay-worker/test/hibernation.test.ts covers that.
     const open = async (path: string) => {
-      const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes });
+      const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000 } as WebSocket.ClientOptions);
       const peer = new Peer(socket);
       peers.push(peer);
       if (path.startsWith("/v3/host")) hosts.add(peer);
@@ -500,8 +507,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
       const target = await open(`/v3/rooms/${created.code}`);
       targets.push({ target, conn: await openConn(host) });
     }
-    // Kick them all at once: wrangler dev ends a closed socket's TCP connection late, so `ws` reports
-    // each close only after its close timeout, and one at a time would outlast the test's timeout.
+    // Kick them all at once, so the closes overlap rather than each waiting out the client's close timeout.
     cases.forEach(({ kick }, index) => host.send({ t: "kick", conn: targets[index]!.conn, reason: "Kicked for the test", ...kick }));
     const closes = await Promise.all(targets.map(({ target }) => target.closed));
     cases.forEach(({ kick, code }, index) => {

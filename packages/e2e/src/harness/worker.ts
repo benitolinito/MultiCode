@@ -91,7 +91,10 @@ export async function startWorker(options: WorkerOptions = {}): Promise<TestWork
     MAX_PARTICIPANTS_PER_ROOM: options.maxParticipantsPerRoom,
     HOST_RESUME_WINDOW_MS: options.hostResumeWindowMs,
   };
-  const args = [entry, "dev", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", state, "--show-interactive-dev-session=false", "--log-level", "error"];
+  // --inspector-port 0: the devtools socket gets a port from the OS. wrangler's default probes 9229 and
+  // takes it if free, so two Workers starting at once (the Worker suite's files run in parallel) both
+  // took it, and one failed with "Address already in use".
+  const args = [entry, "dev", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", state, "--show-interactive-dev-session=false", "--log-level", "error", "--inspector-port", "0"];
   for (const [name, value] of Object.entries(vars)) if (value !== undefined) args.push("--var", `${name}:${value}`);
   const child: ChildProcess = spawn(process.execPath, args, {
     cwd: workerDirectory,

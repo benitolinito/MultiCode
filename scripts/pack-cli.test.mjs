@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { binPath, buildPackage, checkPackage, npmManifest, packPackage, productVersionOf, removeOldTarballs, repositoryUrl } from "./pack-cli.mjs";
 
@@ -162,6 +163,46 @@ describe("buildPackage", () => {
       doctor = error.stdout;
     }
     expect(doctor.split("\n")[0]).toBe(`MultiCode ${productVersion} (npm @benitolinito/multicode)`);
+  }, 30_000);
+
+  // `multicode` with no arguments on a terminal opens the TUI, which the CLI loads with a dynamic import.
+  // In the bundle that import becomes esbuild's async module initialisers (Ink's yoga has a top-level
+  // await), and an import cycle among the TUI's modules then never settles: the bin exits 0 without
+  // drawing anything, while the tsc output, which every other test runs, works. So this runs the bin
+  // on a pseudo-terminal from `script`, which Windows lacks; the bundle is the same on every platform.
+  it.skipIf(process.platform === "win32")("opens the interactive UI on a terminal", async () => {
+    const command = [process.execPath, join(dir, binPath)];
+    const args = process.platform === "darwin"
+      ? ["-q", "/dev/null", ...command]
+      : ["-qec", command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" "), "/dev/null"];
+    // Without CI and CONTINUOUS_INTEGRATION: Ink (is-in-ci) draws nothing until it exits when they are set.
+    const { CI: _ci, CONTINUOUS_INTEGRATION: _ciAlso, ...outside } = process.env;
+    const env = { ...outside, HOME: work, TERM: "xterm-256color", NO_COLOR: "1" };
+    // stdin is /dev/null: macOS `script` refuses the socket Node would give it for a pipe.
+    const child = spawn("script", args, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    const drawn = new Promise((resolve, reject) => {
+      const onData = (chunk) => {
+        output += chunk;
+        if (stripVTControlCharacters(output).includes("What would you like to do?")) resolve();
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+      child.on("error", reject);
+      child.on("close", (code, signal) => reject(new Error(`the bin exited (${code ?? signal}) before drawing the launcher: ${JSON.stringify(stripVTControlCharacters(output))}`)));
+    });
+    const closed = new Promise((resolve) => child.on("close", resolve));
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no launcher after 20 s: ${JSON.stringify(stripVTControlCharacters(output))}`)), 20_000);
+    });
+    try {
+      await Promise.race([drawn, late]);
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      await closed;
+    }
   }, 30_000);
 
   it("packs only the bin, README, LICENSE and package.json", () => {

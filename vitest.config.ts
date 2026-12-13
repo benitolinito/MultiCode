@@ -1,4 +1,29 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+
+/**
+ * Small files that spend most of their time waiting on a local Cloudflare
+ * Worker (its startup, close handshakes, a stalled reader, a hibernation idle)
+ * rather than on the CPU. CI has no results cache, so vitest orders files by
+ * size, largest first, and would start these last, after every CPU-bound file,
+ * where they add their whole duration to the run. Started first, they overlap
+ * with the rest.
+ */
+const waitBoundFiles = ["apps/relay-worker/test/worker.test.ts", "apps/relay-worker/test/hibernation.test.ts"];
+
+/** vitest's own order (group, project, then failed and slower or larger files first), with the wait-bound files first in their project. */
+class WaitBoundFirst extends BaseSequencer {
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const sorted = await super.sort(files);
+    const projects = [...new Set(sorted.map((spec) => spec.project))];
+    const waitBound = (spec: TestSpecification) => waitBoundFiles.some((file) => spec.moduleId.replaceAll("\\", "/").endsWith(`/${file}`));
+    const key = (spec: TestSpecification) => [projects.indexOf(spec.project), waitBound(spec) ? 0 : 1, sorted.indexOf(spec)] as const;
+    return [...sorted].sort((a, b) => {
+      const [ka, kb] = [key(a), key(b)];
+      return ka[0] - kb[0] || ka[1] - kb[1] || ka[2] - kb[2];
+    });
+  }
+}
 
 /**
  * Two projects: the unit tests, and the process-level e2e tests in
@@ -8,6 +33,7 @@ import { configDefaults, defineConfig } from "vitest/config";
  */
 export default defineConfig({
   test: {
+    sequence: { sequencer: WaitBoundFirst },
     projects: [
       {
         extends: true,
