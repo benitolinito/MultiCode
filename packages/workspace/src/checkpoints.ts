@@ -3,7 +3,8 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeF
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
-import { git, gitRaw, gitWithEnv, inspectRepository, sanitizeRoomId } from "./git.js";
+import { sanitizeSessionId } from "@multicode/session-core";
+import { git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -49,7 +50,7 @@ export async function commitWorkspaceTree(options: {
   parent: string;
   force?: boolean;
 }): Promise<WorkspaceCheckpointCommit | null> {
-  const roomId = sanitizeRoomId(options.roomId);
+  const roomId = sanitizeSessionId(options.roomId);
   const checkpointRef = `refs/multicode/checkpoints/${roomId}`;
   const parentTree = await git(options.root, ["rev-parse", `${options.parent}^{tree}`]);
   if (!options.force && options.tree === parentTree) return null;
@@ -170,7 +171,7 @@ const mirrorEnvironmentCacheLimit = 64;
  * hashes. Dates come from the base commit's committer time. Every variable is set
  * explicitly, so GIT_*_DATE in the caller's environment cannot leak in.
  */
-export function mirrorCommitEnvironment(root: string, baseCommit: string): Promise<NodeJS.ProcessEnv> {
+function mirrorCommitEnvironment(root: string, baseCommit: string): Promise<NodeJS.ProcessEnv> {
   const key = `${root}\0${baseCommit}`;
   const cached = mirrorEnvironmentCache.get(key);
   if (cached) return cached;
@@ -255,7 +256,7 @@ export function decryptWorkspaceCheckpointBundle(key: Buffer, sequence: number, 
   return Buffer.concat([decipher.update(envelope.subarray(29)), decipher.final()]);
 }
 
-export interface MirroredWorkspaceMarker {
+interface MirroredWorkspaceMarker {
   version: 1 | 2;
   roomId: string;
   workspacePath: string;
@@ -342,7 +343,7 @@ async function existingMirror(dataDirectory: string, roomId: string): Promise<{ 
  */
 export async function readMirrorState(options: { dataDirectory: string; roomId: string }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
   try {
-    const mirror = await existingMirror(options.dataDirectory, sanitizeRoomId(options.roomId));
+    const mirror = await existingMirror(options.dataDirectory, sanitizeSessionId(options.roomId));
     if (!mirror) return null;
     const { workspacePath, marker } = mirror;
     const head = await git(workspacePath, ["rev-parse", "HEAD"]);
@@ -362,7 +363,7 @@ export async function readMirrorState(options: { dataDirectory: string; roomId: 
  * Throws otherwise, and the caller then asks for the checkpoint.
  */
 export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string }): Promise<MirroredWorkspaceState> {
-  const roomId = sanitizeRoomId(options.roomId);
+  const roomId = sanitizeSessionId(options.roomId);
   const mirror = await existingMirror(options.dataDirectory, roomId);
   if (!mirror) throw new Error("There is no shared workspace mirror to keep");
   const { workspacePath, markerPath, marker } = mirror;
@@ -386,7 +387,7 @@ export async function applyPortableWorkspaceCheckpoint(options: {
   checkpoint: WorkspaceCheckpoint;
   prerequisite?: string;
 }): Promise<MirroredWorkspaceState> {
-  const roomId = sanitizeRoomId(options.roomId);
+  const roomId = sanitizeSessionId(options.roomId);
   const configuredDataDirectory = path.resolve(options.dataDirectory);
   await mkdir(configuredDataDirectory, { recursive: true, mode: 0o700 });
   const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId);

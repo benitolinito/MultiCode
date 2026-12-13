@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { checkpointChunkBytes, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
-import { createMirrorBundle, createMirrorCommit, encryptWorkspaceCheckpointBundle, git, gitRaw, MirrorTooLargeError, sanitizeRoomId, type MirrorTreeFilter } from "@multicode/workspace";
+import { sanitizeSessionId } from "@multicode/session-core";
+import { createMirrorBundle, createMirrorCommit, encryptWorkspaceCheckpointBundle, git, gitRaw, MirrorTooLargeError, type MirrorTreeFilter } from "@multicode/workspace";
 import type { RoomHost } from "./room-host.js";
 
 /** An encrypted mirror bundle and the descriptor that announces or starts it. */
@@ -78,7 +79,7 @@ export class MirrorPublisher {
     /** Cache cap in bytes (96 MiB). */
     cacheBytes?: number;
   }) {
-    this.ref = `refs/multicode/mirrors/${sanitizeRoomId(options.roomId)}`;
+    this.ref = `refs/multicode/mirrors/${sanitizeSessionId(options.roomId)}`;
   }
 
   /**

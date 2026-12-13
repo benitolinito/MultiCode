@@ -68,7 +68,7 @@ async function harness(options: { cacheBytes?: number; filterTree?: MirrorTreeFi
     return at;
   };
   const builds = () => vi.mocked(createMirrorBundle).mock.calls.map(([call]) => call.have ?? "full");
-  // The room ID lowercased, as sanitizeRoomId names the session directory. Spelled out, not
+  // The room ID lowercased, as sanitizeSessionId names the session directory. Spelled out, not
   // looked up: git resolves a loose ref case-insensitively on macOS and Windows, so only an
   // exact string comparison (below) catches a wrong case there.
   const ref = "refs/multicode/mirrors/k7mnp4xq2r";
