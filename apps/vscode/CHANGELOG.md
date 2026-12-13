@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.5.3
+
+- The MultiCode icon in the activity bar is now the interlocking brackets from the Marketplace icon, in place of the speech bubble.
+- The chat panel's start screen and the Marketplace page now say plainly what MultiCode does: share one Codex or Claude Code session with your team.
+
 ## 0.5.2
 
 - **The MultiCode CLI is on npm.** Install it on its own with `npm i -g @benitolinito/multicode` (Node.js 22.5 or newer), or run it once with `npx @benitolinito/multicode`. It is the same CLI the extension includes. The unscoped `multicode` package on npm is an unrelated project. `multicode doctor` now says whether the CLI came from npm, the extension or a source checkout.
