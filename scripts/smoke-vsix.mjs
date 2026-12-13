@@ -46,7 +46,7 @@ const denyPatterns = [
 ];
 const childEnv = { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" };
 
-class SmokeFailure extends Error {}
+export class SmokeFailure extends Error {}
 
 function fail(message) {
   throw new SmokeFailure(message);
@@ -143,7 +143,7 @@ function isExtractedVsix(root) {
 }
 
 /** Runs a command to completion, or fails it once the step timeout passes. */
-function run(command, args, options = {}) {
+export function run(command, args, options = {}) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { env: childEnv, stdio: ["ignore", "pipe", "pipe"], ...options });
     let stdout = "";
@@ -165,7 +165,7 @@ function run(command, args, options = {}) {
   });
 }
 
-function describeExit(result) {
+export function describeExit(result) {
   const output = `${result.stderr}${result.stdout}`.trim().split("\n").slice(-20).join("\n");
   return `${result.signal ? `signal ${result.signal}` : `exit ${result.code}`}${output ? `\n${output}` : ""}`;
 }
@@ -236,7 +236,7 @@ async function stepHelp(cli) {
 }
 
 /** Exercises the ws dependency and the createRequire banner in the CLI bundle. */
-async function stepRelay(cli) {
+export async function stepRelay(cli) {
   const child = spawn(process.execPath, [cli, "relay", "serve", "--host", "127.0.0.1", "--port", "0"], { env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   const exited = new Promise((resolvePromise) => child.on("close", (code, signal) => resolvePromise({ code, signal })));
@@ -275,7 +275,7 @@ async function stepRelay(cli) {
   }
 }
 
-async function stepDryRun(cli) {
+export async function stepDryRun(cli) {
   const repo = mkdtempSync(join(tmpdir(), "multicode-smoke-repo-"));
   const home = mkdtempSync(join(tmpdir(), "multicode-smoke-home-"));
   try {

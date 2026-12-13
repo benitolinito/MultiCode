@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogSection } from "./changelog.mjs";
+import { npmManifest, productVersionOf } from "./pack-cli.mjs";
 
 // One product version: the extension's package.json is the release number, and
 // everything that reports a version must agree with it. `npm run
@@ -15,6 +16,10 @@ describe("release metadata", () => {
   it("has productVersion equal to the extension version", () => {
     const match = /export const productVersion = "([^"]*)";/.exec(read("packages/protocol/src/version.ts"));
     expect(match?.[1]).toBe(extensionVersion);
+  });
+
+  it("publishes the npm CLI (@benitolinito/multicode) at the extension version", () => {
+    expect(npmManifest(productVersionOf(root)).version).toBe(extensionVersion);
   });
 
   it("has a non-empty CHANGELOG section for the extension version", () => {

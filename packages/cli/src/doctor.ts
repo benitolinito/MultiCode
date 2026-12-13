@@ -8,14 +8,17 @@ import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent 
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, claudeAuthDetail, versionOf } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
+import { type Distribution, distribution, npmPackageName } from "./distribution.js";
 import { out } from "./output.js";
 
 /**
- * The first doctor line. A source checkout reports the same version for every
- * commit after a release, so it adds the short commit when git can find one.
+ * The first doctor line: the version and where this CLI came from. A source
+ * checkout reports the same version for every commit after a release, so it
+ * adds the short commit when git can find one.
  */
-export async function productVersionLine(moduleUrl: string = import.meta.url): Promise<string> {
-  if (moduleUrl.endsWith("multicode-cli.mjs")) return `MultiCode ${productVersion} (bundled with the VS Code extension)`;
+export async function productVersionLine(moduleUrl: string = import.meta.url, from: Distribution = distribution): Promise<string> {
+  if (from === "vscode") return `MultiCode ${productVersion} (bundled with the VS Code extension)`;
+  if (from === "npm") return `MultiCode ${productVersion} (npm ${npmPackageName})`;
   let sha = "";
   try {
     sha = await git(dirname(fileURLToPath(moduleUrl)), ["rev-parse", "--short", "HEAD"]);

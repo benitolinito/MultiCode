@@ -8,8 +8,9 @@ import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
+import { updateHint } from "./distribution.js";
 
-export const outdatedHint = "Update with `git pull && npm run setup:cli`, or update the VS Code extension.";
+export const outdatedHint = updateHint();
 
 /**
  * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|accept-session|decline|cancel

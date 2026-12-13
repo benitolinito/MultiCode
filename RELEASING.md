@@ -7,8 +7,9 @@ out. The [README](README.md) is the user-facing guide.
 Three things ship separately and are upgraded on their own schedules:
 
 - **Clients and hosts.** The VS Code extension (Marketplace and Open VSX) and
-  the CLI. Many CLI hosts are git clones that are updated only when their owner
-  pulls, so they can run months behind.
+  the CLI (npm, as `@benitolinito/multicode`). Many CLI hosts are global npm
+  installs or git clones that are updated only when their owner runs
+  `npm i -g` or pulls, so they can run months behind.
 - **The public relay** on Cloudflare (`apps/relay-worker`), deployed by hand.
 - **Self-hosted relays.** Node relays (`packages/relay`) and forks of the
   Worker run by other people. They can stay behind indefinitely.
@@ -22,6 +23,9 @@ it. It is stored in two places that must match, which
 
 - `apps/vscode/package.json` `version`
 - `packages/protocol/src/version.ts` `productVersion`
+
+The npm package's version is not stored anywhere: `npm run pack:cli`
+(`scripts/pack-cli.mjs`) writes its `package.json` from `productVersion`.
 
 To release:
 
@@ -44,12 +48,14 @@ A push to `main` runs the **Build VS Code extension** workflow
 workflow runs. Its jobs:
 
 - **Test and package VSIX** (`build`): type-check, lint, the unit suite, the
-  packaged-bundle smoke test, the e2e tests against the bundled CLI, and the
-  release notes. Extracting the notes
+  packaged-bundle smoke test, the npm package (`npm run pack:cli`), the e2e
+  tests against the bundled CLI, and the release notes. Extracting the notes
   (`node scripts/changelog.mjs section <version> apps/vscode/CHANGELOG.md`)
   fails the build when the CHANGELOG has no section for the version.
 - **Smoke-test VSIX** (`smoke`): unpacks the VSIX and runs it on Linux and
-  macOS across several Node versions.
+  macOS across several Node versions, then installs the npm tarball with
+  `npm i -g` into a temporary prefix and runs `multicode --version`, `--help`
+  and `doctor` (`scripts/smoke-npm.mjs`). The Windows job does the same.
 - **Unit tests (macos-latest)** (`test-macos`).
 - **Publish GitHub Release** (`release`): runs only on a push to `main`, and
   needs `build`, `test-macos` and `smoke`. The Windows jobs (**Smoke-test VSIX
@@ -60,13 +66,16 @@ workflow runs. Its jobs:
   workflows** run, but do not gate a release.
 
 Every run keeps the VSIX and its release notes as the Actions artifact
-`multicode-<run_number>` for 14 days.
+`multicode-<run_number>`, and the npm tarball
+(`benitolinito-multicode-x.y.z.tgz`) as `multicode-npm-<run_number>`, for 14
+days.
 
 The release job publishes to the Visual Studio Marketplace first (Trusted
 Publishing, no stored token), then Open VSX (with the `OVSX_PAT` repository
 secret, a token of a member of the `benitolinito` namespace; the step skips
-itself if the secret is ever removed), and creates the GitHub Release `vx.y.z`
-with the VSIX last. The Marketplace goes first because it is the store most likely to
+itself if the secret is ever removed), then npm (Trusted Publishing, no stored
+token; see [npm](#npm)), and creates the GitHub Release `vx.y.z` with the VSIX
+last. The Marketplace goes first because it is the store most likely to
 refuse a version; when it does, nothing is published anywhere. The GitHub
 Release is the "fully shipped" marker: when it exists, the release job skips
 every step, so further commits at the same version publish nothing and only
@@ -76,7 +85,75 @@ produce Actions artifacts. A manual `workflow_dispatch` run never publishes.
 the cause (an expired token, an outage) and use **Re-run failed jobs** on that
 workflow run. Both stores publish with `--skip-duplicate`, so a store that
 already has the version is a no-op, and the re-run finishes the partial
-release. Do not bump the version to retry.
+release. Do not bump the version to retry. The npm step does the same by
+checking `npm view @benitolinito/multicode@x.y.z` first.
+
+### npm
+
+The CLI is published to npm as
+[`@benitolinito/multicode`](https://www.npmjs.com/package/@benitolinito/multicode),
+installed with `npm i -g @benitolinito/multicode`. The unscoped `multicode`
+package on npm is an unrelated project. The workspace packages
+(`@multicode/*`) stay private: `npm run pack:cli` builds a separate package in
+`packages/cli/npm/package/` (git-ignored) with a generated `package.json`, the
+CLI as one esbuild bundle (`bin/multicode.mjs`, built with the same options as
+the VSIX's `dist/multicode-cli.mjs`, so it has no runtime dependencies),
+`packages/cli/README.md` (the npm page) and `packages/cli/LICENSE`, and packs
+it into `packages/cli/npm/benitolinito-multicode-x.y.z.tgz`. Claude Code is not
+bundled; the CLI runs the user's `claude` and `codex` from `PATH`.
+
+To try a package locally without publishing:
+
+```bash
+npm run pack:cli
+node scripts/smoke-npm.mjs packages/cli/npm    # npm i -g into a temporary prefix, then multicode --version, --help, doctor
+```
+
+The release job publishes with npm Trusted Publishing: npm 11.5.1 or newer
+exchanges the job's GitHub OIDC token (`id-token: write`) for a short-lived
+publish token, so no npm token is stored, and adds a provenance statement.
+`repository.url` in the generated `package.json` must name this repository
+(`git+https://github.com/benitolinito/MultiCode.git`) for npm to accept it. The
+step skips a version npm already has. A Trusted Publisher can only be added to
+a package that exists, so **while the package is not on npm, the step skips
+with a warning** and the release goes on without npm.
+
+**One-time setup: the first publish, by hand.** Do it right after the change
+that added the npm package is merged, at the version `main` is on (0.5.1),
+not at the next release: the README and the CHANGELOG already give
+`npm i -g @benitolinito/multicode`, which fails with a 404 until the package
+exists, and a release run before then skips npm.
+
+1. Take the tarball of any `main` build run whose version is not on npm yet,
+   such as the run of the merge commit: download its `multicode-npm-<run_number>`
+   artifact (it passed the smoke tests), or check out that commit and run
+   `npm run pack:cli` followed by `node scripts/smoke-npm.mjs packages/cli/npm`.
+   A version that already has a GitHub Release (like 0.5.1) is fine: the
+   release job skips released versions, so CI will not try to publish it
+   again.
+2. Publish it from an npm account that will own the package, signed in with
+   `npm login`:
+
+   ```bash
+   npm publish benitolinito-multicode-x.y.z.tgz --access public --provenance=false
+   ```
+
+   `--provenance=false` overrides the package's `publishConfig`, because a
+   laptop cannot produce a provenance statement; only CI can.
+   The `@benitolinito` scope must be the account's username or an npm
+   organization it belongs to.
+3. On npmjs.com, open the package's **Settings**, and under **Trusted
+   Publisher** choose **GitHub Actions** with owner `benitolinito`,
+   repository `MultiCode`, workflow filename `build-vscode-extension.yml`, and
+   no environment.
+4. Optionally, under **Publishing access**, choose **Require two-factor
+   authentication and disallow tokens**. Trusted Publishing keeps working, and
+   no token can publish the package.
+
+From the next release on, the release job publishes to npm by itself. If it
+fails with a 404 or an authentication error, check the Trusted Publisher
+settings against the workflow (owner, repository, file name); the package
+must exist and the job must run on `main` of `benitolinito/MultiCode`.
 
 ### Store accounts
 
@@ -232,5 +309,5 @@ lives in `packages/cli/src/room/room-state-schema.ts`.
 - [ ] `npm test` passes locally.
 - [ ] Commit `release: vx.y.z` (with the new capture files) and push to `main`.
 - [ ] The workflow's release job is green, the GitHub Release `vx.y.z` exists,
-      and the Marketplace lists the version. If a store failed, use
-      **Re-run failed jobs**.
+      and the Marketplace and npm (`npm view @benitolinito/multicode version`)
+      list the version. If a store failed, use **Re-run failed jobs**.
