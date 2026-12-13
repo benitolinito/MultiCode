@@ -51,6 +51,8 @@ What Claude Code 2.1.337 does with them (read from the source embedded in the bi
 - `MULTICODE_LIVE_CLAUDE=1 npx vitest run packages/agent-adapters/src/claude.live.test.ts packages/agent-adapters/src/claude-sandbox.live.test.ts` (Claude Code 2.1.346): 13/13 passed (live 9, sandbox 4).
 - Same live suite with `MULTICODE_TEST_CLAUDE=<SDK-bundled 2.1.337>`: 9/9 passed.
 
+- After the review fixes: build-locked, typecheck and lint ok; `npx vitest run --maxWorkers=3`: 126 files passed, 6 skipped; 2485 passed, 1 expected fail, 64 skipped, 1 todo. No timeouts. The live suites were not rerun: the fix changes only the refusal text, which they do not check.
+
 ## Follow-ups
 - Run the live skill-shell tests against Claude Code 2.1.239 (the supported minimum) to confirm it starts with the unknown hook event registered and leaves the commands off.
 - Narrow claudeSkillShellHookSince if an earlier release is shown to run the hook (today those get the placeholder: safe, but /commands with shell don't work on them).
