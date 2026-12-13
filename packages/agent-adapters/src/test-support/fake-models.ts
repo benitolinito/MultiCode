@@ -56,7 +56,7 @@ export type AnthropicScriptEntry = AnthropicTurn | ((request: RecordedRequest) =
 
 // ----- OpenAI -----
 
-export type OpenAIItem =
+type OpenAIItem =
   | { type: "text"; text: string }
   | { type: "reasoning"; summary: string }
   /** A JSON function call, such as Codex's shell tools. Object arguments are serialized. */
@@ -101,7 +101,7 @@ export interface FakeModelServer {
   close(): Promise<void>;
 }
 
-export interface FakeModelServerOptions {
+interface FakeModelServerOptions {
   anthropic?: AnthropicScriptEntry[];
   openai?: OpenAIScriptEntry[];
   /** Reply to side requests and to main requests once the script runs out. */
@@ -404,7 +404,7 @@ export async function startFakeModelServer(options: FakeModelServerOptions = {})
 
 // ----- Reading SSE (for self-tests and assertions) -----
 
-export interface ServerSentEvent {
+interface ServerSentEvent {
   event: string | undefined;
   data: unknown;
 }

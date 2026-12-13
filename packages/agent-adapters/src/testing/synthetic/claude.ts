@@ -29,7 +29,7 @@ type Uuid = NonNullable<SDKUserMessage["uuid"]>;
 
 /** The session id in synthetic frames. The adapter keeps its own thread id, so this never reaches events. */
 export const syntheticSessionId = "00000000-0000-4000-8000-00000000c1a0";
-export const syntheticClaudeModel = "claude-synthetic";
+const syntheticClaudeModel = "claude-synthetic";
 
 let uuidCounter = 0;
 /** Distinct, UUID-shaped and deterministic within a run. */
@@ -40,7 +40,7 @@ function nextUuid(): Uuid {
 
 const frame = (value: SDKMessage): ClaudeEntry => ({ k: "frame", frame: value });
 
-export const syntheticModels: ModelInfo[] = [{
+const syntheticModels: ModelInfo[] = [{
   value: syntheticClaudeModel,
   displayName: "Claude Synthetic",
   description: "Synthetic contract model",

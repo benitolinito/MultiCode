@@ -58,7 +58,7 @@ export const codexExited = (code: number): CodexEntry => ({ k: "exit", code, sig
 const startedAt = 1_767_225_600;
 const startedAtMs = startedAt * 1_000;
 
-export const syntheticCodexModel: Model = {
+const syntheticCodexModel: Model = {
   id: "gpt-synthetic",
   model: "gpt-synthetic",
   upgrade: null,
@@ -117,7 +117,7 @@ export function codexThread(id: string, cwd = "{{workspace}}"): Thread {
   };
 }
 
-export function codexTurn(id: string, status: TurnStatus): Turn {
+function codexTurn(id: string, status: TurnStatus): Turn {
   const done = status !== "inProgress";
   return { id, items: [], itemsView: "notLoaded", status, error: null, startedAt, completedAt: done ? startedAt + 1 : null, durationMs: done ? 1_000 : null };
 }

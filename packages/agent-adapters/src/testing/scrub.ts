@@ -15,7 +15,7 @@ import type { ClaudeEntry, CodexEntry, Timeline, TimelineEntry, TimelineMeta } f
  */
 export const scrubberVersion = 1;
 
-export interface ScrubPaths {
+interface ScrubPaths {
   /** The recording workspace. Its realpath and the form given both become {{workspace}}. */
   workspace: string;
   /** Defaults to os.homedir(). */

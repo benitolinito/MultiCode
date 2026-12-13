@@ -498,7 +498,7 @@ export class AgentPolicy {
  * no network; `{ allowedDomains }` when the host also allowed some domains
  * (--claude-sandbox-allow-domain), which the statement lists for the room.
  */
-export type ClaudeShell = "unsandboxed" | "sandboxed" | { allowedDomains: readonly string[] };
+type ClaudeShell = "unsandboxed" | "sandboxed" | { allowedDomains: readonly string[] };
 
 /** The policy-statement warning for a host that asked for Claude's sandbox and cannot have it. */
 export const claudeSandboxUnavailableWarning = "Claude's sandbox is not available on the host, so approved shell commands run without it and can read MultiCode's room secrets";
@@ -646,7 +646,7 @@ export const codexRoomProfileId = "multicode-room";
  * Workspace paths the Codex profile makes read-only, by absolute path: a
  * project-relative entry loses to the write grant `:workspace` gives /tmp.
  */
-export const codexProtectedPaths: readonly string[] = [
+const codexProtectedPaths: readonly string[] = [
   ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".github/workflows",
 ];
 
@@ -655,7 +655,7 @@ export const codexProtectedPaths: readonly string[] = [
  * root. Codex cannot carve an exact file out of a glob deny, so `.env.*` is
  * not here: it would take `.env.example` with it.
  */
-export const codexSensitiveGlobs: readonly string[] = [
+const codexSensitiveGlobs: readonly string[] = [
   "**/.env", "**/.env.local", "**/.env.*.local", "**/.env.production", "**/.env.prod", "**/.env.development", "**/.env.dev", "**/.env.staging", "**/.env.test",
   "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
 ];
@@ -663,7 +663,7 @@ export const codexSensitiveGlobs: readonly string[] = [
 const globbedNames = new Set([".env", ".env.local", ".env.production", ".env.prod", ".env.development", ".env.dev", ".env.staging", ".env.test", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]);
 
 /** Whether one of codexSensitiveGlobs already denies a file of this name (globs match case-sensitively). */
-export function coveredBySensitiveGlob(name: string): boolean {
+function coveredBySensitiveGlob(name: string): boolean {
   return globbedNames.has(name) || /^\.env\..+\.local$/.test(name) || /\.(pem|key|p12|pfx)$/.test(name);
 }
 
@@ -685,7 +685,7 @@ export function tomlString(value: string): string {
 
 export type CodexFilesystemAccess = "none" | "read";
 
-export interface CodexRoomProfileInput {
+interface CodexRoomProfileInput {
   /** The room's approval mode. `ask` and `plan` extend `:read-only`; anything else `:workspace`. */
   mode?: string | undefined;
   policy: AgentPolicy;
@@ -764,7 +764,7 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   };
 }
 
-export interface WorkspaceSensitiveScan {
+interface WorkspaceSensitiveScan {
   /** Absolute credential-like files and directories (templates excluded). */
   sensitiveFiles: string[];
   /** Absolute protected directories and files below the workspace root, such as a nested `.git` or `.vscode`. */
@@ -773,7 +773,7 @@ export interface WorkspaceSensitiveScan {
   truncated: boolean;
 }
 
-export interface WorkspaceScanLimits {
+interface WorkspaceScanLimits {
   maxEntries?: number;
   timeMs?: number;
   maxResults?: number;

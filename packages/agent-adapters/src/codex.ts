@@ -254,7 +254,7 @@ export const serverRequestRoute = {
   "execCommandApproval": "unsupported",
 } as const satisfies Record<ServerRequest["method"], "approval" | "input" | "decline" | "unsupported">;
 
-export type ServerRequestRoute = (typeof serverRequestRoute)[keyof typeof serverRequestRoute];
+type ServerRequestRoute = (typeof serverRequestRoute)[keyof typeof serverRequestRoute];
 
 /** The route for a server request, including methods newer than the vendored schema. */
 export function serverRequestRouteFor(method: string): ServerRequestRoute {
@@ -741,14 +741,14 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
 }
 
 /** The modes Codex takes, its default first. */
-export const codexPermissionModes: readonly AgentPermissionMode[] = ["sandboxed", "ask", "auto-edit", "plan"];
+const codexPermissionModes: readonly AgentPermissionMode[] = ["sandboxed", "ask", "auto-edit", "plan"];
 
 /**
  * Codex's default mode: the policy Codex rooms have always had, so rooms
  * saved before Codex had modes behave as they did. The CLI's defaultAgentMode
  * and the extension's multicode.codexMode default are kept equal to it by tests.
  */
-export const defaultCodexPermissionMode: AgentPermissionMode = "sandboxed";
+const defaultCodexPermissionMode: AgentPermissionMode = "sandboxed";
 
 /**
  * Prompts come from every room participant, not only the host, so the thread
@@ -767,7 +767,7 @@ const defaultWorkspaceSandbox: SandboxPolicy = { type: "workspaceWrite", writabl
 const readOnlySandbox: SandboxPolicy = { type: "readOnly", networkAccess: false };
 
 /** What the turn policy for a mode depends on besides the mode. */
-export interface CodexPolicyContext {
+interface CodexPolicyContext {
   /** Threads run under MultiCode's permission profile, which replaces the sandbox setting. */
   profileActive: boolean;
   /** The workspace sandbox the thread reported (without the profile). */
@@ -782,7 +782,7 @@ export interface CodexPolicyContext {
 /** The policy Codex holds for a thread, as the adapter tracks it; `key` compares policies. */
 interface CodexAdapterPolicyState { key: string; approval: "on-request" | "untrusted"; collaboration: string | undefined }
 
-export type CodexTurnPolicy = Pick<TurnStartParams, "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions" | "collaborationMode">;
+type CodexTurnPolicy = Pick<TurnStartParams, "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions" | "collaborationMode">;
 
 /**
  * The turn/start policy for a mode; Codex keeps each field for later turns.
@@ -872,13 +872,11 @@ class CodexEarlyExit extends Error {}
 /** A profile probe or self-test request Codex did not answer in time. */
 class CodexProbeTimeout extends Error {}
 
-export type { CodexSandboxCause } from "./policy.js";
-
 /**
  * How much of MultiCode's policy Codex enforces in this process. Host-local:
  * the room sees only `enforcement`, through the policy statement.
  */
-export interface CodexSandboxStatus {
+interface CodexSandboxStatus {
   /** `full` once the MultiCode profile is active on the thread and passed its self-test. */
   enforcement: "full" | "partial";
   cause?: CodexSandboxCause;

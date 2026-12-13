@@ -55,7 +55,7 @@ export const step = {
   stop: (): Step => ({ step: "stop" }),
 };
 
-export function describeStep(value: Step): string {
+function describeStep(value: Step): string {
   switch (value.step) {
     case "approve": return `approve(${value.decision})`;
     case "answer": return `answer(${value.answer ?? "null"})`;
@@ -64,7 +64,7 @@ export function describeStep(value: Step): string {
   }
 }
 
-export interface RunScenarioOptions {
+interface RunScenarioOptions {
   provider: AgentProvider;
   /** The workspace the adapter starts in. */
   cwd: string;

@@ -17,7 +17,7 @@ import { type ClaudeCallMethod, type ClaudeEntry, type CodexEntry, unorderedClau
  * and gets its result or error when the call settles. Serialize a recording
  * only once the session has ended.
  */
-export type EntrySink<E> = (entry: E) => void;
+type EntrySink<E> = (entry: E) => void;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

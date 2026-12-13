@@ -44,11 +44,11 @@ import {
  */
 
 /** The transport a recording runs on: the real agent, or a player for synthetic fixtures and tests. */
-export type RecordTransport =
+type RecordTransport =
   | { provider: "codex"; spawn: CodexSpawn; options?: Omit<CodexAppServerAdapterOptions, "spawnProcess" | "resumeThreadId"> }
   | { provider: "claude"; queryFactory: ClaudeQueryFactory; options?: Omit<ClaudeAgentAdapterOptions, "queryFactory" | "resumeSessionId"> };
 
-export interface RecordScenarioOptions {
+interface RecordScenarioOptions {
   transport: RecordTransport;
   scenario: Scenario;
   /** The workspace the adapter starts in. */
@@ -65,7 +65,7 @@ export interface RecordScenarioOptions {
   recordedAt?: string;
 }
 
-export interface Recording {
+interface Recording {
   timeline: Timeline;
   events: AgentEvent[];
   /** The thread the run started, for a later `resumesFrom` scenario. */
@@ -75,7 +75,7 @@ export interface Recording {
 const versionPattern = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/;
 
 /** The agent version the handshake reported: Codex's initialize userAgent, or Claude's system/init claude_code_version. */
-export function agentVersionOf(entries: readonly TimelineEntry[]): string | undefined {
+function agentVersionOf(entries: readonly TimelineEntry[]): string | undefined {
   for (const entry of entries) {
     if (entry.k === "out" && entry.msg.method === undefined && isObject(entry.msg.result) && typeof entry.msg.result.userAgent === "string") {
       return versionPattern.exec(entry.msg.result.userAgent)?.[0];
@@ -152,7 +152,7 @@ export async function recordScenario(options: RecordScenarioOptions): Promise<Re
 /** packages/agent-adapters/fixtures, from src/testing or dist/testing alike. */
 export const fixturesRoot = fileURLToPath(new URL("../../fixtures/", import.meta.url));
 
-export function fixturePath(meta: Pick<TimelineMeta, "provider" | "agentVersion" | "scenario">): string {
+function fixturePath(meta: Pick<TimelineMeta, "provider" | "agentVersion" | "scenario">): string {
   return path.join(fixturesRoot, meta.provider, meta.agentVersion, `${meta.scenario}.jsonl`);
 }
 
