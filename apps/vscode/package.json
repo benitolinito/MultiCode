@@ -1,7 +1,7 @@
 {
   "name": "multicode",
   "displayName": "MultiCode",
-  "description": "Share one Codex or Claude Code session with your team: queue and steer prompts, watch the agent work live, and review its changes together. End-to-end encrypted.",
+  "description": "Share one Codex or Claude Code session with your team: queue prompts, steer the agent, watch it work live, and review its changes together. End-to-end encrypted.",
   "version": "0.5.2",
   "private": true,
   "publisher": "benitolinito",
@@ -41,7 +41,6 @@
     "real-time collaboration",
     "team collaboration",
     "multiplayer",
-    "team",
     "shared session",
     "agent collaboration",
     "prompt sharing",

@@ -4,11 +4,11 @@
 
 # MultiCode
 
-**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Teammates join from VS Code or a terminal to queue and steer prompts, watch the agent work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
+**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Teammates join from VS Code or a terminal to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
 
 [Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://benitolinito.github.io/MultiCode/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
 
-Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work as a team, or bringing someone up to speed on a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own. They work through the agent; nobody edits the host's files directly.
+Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own. They work through the agent rather than editing the host's files themselves.
 
 ## Get started
 
@@ -16,7 +16,7 @@ Coding-agent sidebars are built for one person. MultiCode is for the time a team
 2. **Invite.** Send the invite to your teammates. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the token. From a terminal, `npx @benitolinito/multicode join <token>` works too.
 
-New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
+Everyone needs Node.js 22.5 or newer on their `PATH`; the host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
 
 In Cursor, Windsurf, and other editors that install extensions from Open VSX: the Open VSX listing is coming. Until then, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...**.
 

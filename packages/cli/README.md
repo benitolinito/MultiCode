@@ -2,8 +2,8 @@
 
 **Share one Codex or Claude Code session with your team, from the terminal.**
 One person hosts the coding agent on their own machine. Teammates join from a
-terminal or from VS Code to queue and steer prompts, watch the agent work live,
-and review its changes. Free, open source (MIT), and end-to-end encrypted.
+terminal or from VS Code to queue prompts, steer the agent, watch it work
+live, and review its changes. Free, open source (MIT), and end-to-end encrypted.
 Claude Code support is experimental.
 
 It's built for pairing, mob programming, and reviewing an agent's work as a
@@ -13,17 +13,16 @@ team. Teammates don't need a clone of the repository or an agent of their own.
 
 ```bash
 npm i -g @benitolinito/multicode
-multicode host                     # in a Git repository; prints the room token
+multicode host                     # in a clean Git repository; prints the room token
+multicode host --agent claude      # same, with Claude Code (experimental)
 multicode join <full-room-token>   # on each teammate's machine
 ```
 
-1. **Host.** In a Git repository with no uncommitted changes, run
-   `multicode host` (Codex), or `multicode host --agent claude` (Claude Code,
-   experimental). It prints the room token.
-2. **Invite.** Send the complete token, including the secret after the dot, to
-   your teammates. Anyone who has it can join, so treat it like a password.
-3. **Join.** Teammates run `multicode join <token>`, or **MultiCode: Join Room**
-   in the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode).
+Send the complete token, including the secret after the dot, to your
+teammates; anyone who has it can join, so treat it like a password. Teammates
+can also join from the
+[VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode)
+with **MultiCode: Join Room**.
 
 Everyone needs Node.js 22.5 or newer; the host also needs Git and a signed-in
 agent (see [Install](#install)). New joiners can prompt. Only the host, and the
