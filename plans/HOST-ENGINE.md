@@ -257,7 +257,7 @@ anchors:
 
 ## 9. Status
 
-Every item had landed or been dropped by the end of wave 30 (2026-12-12).
+Every item had been written, landed or dropped by the end of wave 30 (2026-12-12).
 
 | Item | Status |
 |------|--------|
