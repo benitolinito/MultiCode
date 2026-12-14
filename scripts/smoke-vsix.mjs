@@ -260,7 +260,7 @@ export async function stepRelay(cli) {
         }
       });
       child.on("error", (error) => { clearTimeout(timer); reject(new SmokeFailure(`could not start the relay: ${error.message}`)); });
-      exited.then((exit) => { clearTimeout(timer); reject(new SmokeFailure(`relay exited before listening: ${describeExit({ ...exit, stdout: output, stderr: "" })}`)); });
+      void exited.then((exit) => { clearTimeout(timer); reject(new SmokeFailure(`relay exited before listening: ${describeExit({ ...exit, stdout: output, stderr: "" })}`)); });
     });
     const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(stepTimeoutMs) });
     const body = await response.json().catch(() => undefined);

@@ -10,7 +10,7 @@ on:
       - "apps/vscode/**"
       - "packages/**"
       - "apps/relay-worker/**"
-      - "website/**"
+      - "compat-fixtures/**"
       - "package.json"
       - "package-lock.json"
       - ".oxlintrc.json"
@@ -19,12 +19,13 @@ on:
       - "vitest.config.ts"
       - "scripts/**"
   pull_request:
+    # The same list as push.paths above; keep the two identical.
     paths:
       - ".github/workflows/**"
       - "apps/vscode/**"
       - "packages/**"
       - "apps/relay-worker/**"
-      - "website/**"
+      - "compat-fixtures/**"
       - "package.json"
       - "package-lock.json"
       - ".oxlintrc.json"

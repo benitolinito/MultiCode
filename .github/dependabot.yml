@@ -37,8 +37,9 @@ updates:
           - minor
           - patch
     ignore:
-      # vsce refuses to package when @types/vscode is newer than engines.vscode
-      # (^1.96.0); 1.96.x patches stay safe.
+      # @types/vscode is pinned to the engines.vscode floor (1.96.0) so tsc
+      # rejects newer APIs, and vsce refuses to package when it is newer than
+      # engines.vscode; 1.96.x patches stay safe.
       - dependency-name: "@types/vscode"
         update-types:
           - version-update:semver-minor
