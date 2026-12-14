@@ -19,6 +19,7 @@ vi.mock("./ui-events.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./ui-events.js")>(),
   emitUiEvent: (event: unknown) => { uiEvents.push(event); },
 }));
+const connections = () => uiEvents.flatMap((event) => (event as { kind: string }).kind === "connection" ? [(event as { state: string }).state] : []);
 const type = (text: string): void => { if (!typed.line) throw new Error("No prompt input yet"); typed.line(text); };
 
 const secret = randomBytes(32).toString("base64url");
@@ -80,7 +81,6 @@ describe("joinRoom", () => {
     vi.spyOn(console, "log").mockImplementation((line: unknown) => { logs.push(String(line)); });
     const host = await startTestHost(secret);
     cleanups.push(host.close);
-    const connections = () => uiEvents.flatMap((event) => (event as { kind: string }).kind === "connection" ? [(event as { state: string }).state] : []);
 
     const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
     cleanups.push(async () => { await typed.leave?.(); await joining; });
@@ -101,6 +101,20 @@ describe("joinRoom", () => {
     expect(errors.join("\n")).toContain("The host is back.");
     expect(errors.join("\n")).toContain("Connection to the room lost; reconnecting…");
     expect(errors.join("\n")).toContain("Reconnected to the room.");
+  });
+
+  it("reports waiting for a room that isn't there yet as reconnecting, printing the same line", async () => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => { errors.push(String(line)); });
+    // Nothing listens at this address any more, as when the room's host hasn't started yet.
+    const gone = await startTestHost(secret);
+    await gone.close();
+
+    const joining = joinRoom(directInvite(gone.url), { name: "Grace", viewer: true, credit: false });
+    cleanups.push(async () => { await typed.leave?.(); await joining; });
+    await vi.waitFor(() => expect(connections()).toEqual(["reconnecting"]));
+    expect(errors.join("\n")).toContain("Room unavailable; waiting for it to come back…");
+    expect(errors.join("\n")).not.toContain("Connection to the room lost");
   });
 
   it("sends /undo for the turn the host names, and before one says so without sending", async () => {

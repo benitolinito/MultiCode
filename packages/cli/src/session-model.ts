@@ -172,6 +172,10 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       for (const fact of facts) next = applyFact(next, fact);
       return next;
     }
+    default:
+      // A parent that outlived an upgrade on disk can run a newer child; a kind it doesn't know is ignored.
+      event satisfies never;
+      return state;
   }
 }
 

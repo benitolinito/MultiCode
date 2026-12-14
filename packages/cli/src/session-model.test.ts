@@ -355,12 +355,26 @@ describe("session model", () => {
   });
 
   it("classifies printed lines as text only, whatever they say about the connection", () => {
-    let state = applyLogLine(hosting(), "! Relay connection interrupted; resuming the room…");
-    expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "warning", text: "Relay connection interrupted; resuming the room…" });
-    state = applyLogLine(state, "✓ Room resumed.");
-    expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "success", text: "Room resumed." });
-    state = applyLogLine(state, "! Connection to the room lost; reconnecting…");
-    expect(state.connection).toBe("connected");
+    // Each of these once set the connection state from its text; now none does.
+    const dropped = [
+      "! Relay connection interrupted; resuming the room…",
+      "! Relay unavailable; waiting for it to come back…",
+      "! Room unavailable; waiting for it to come back…",
+      "! The host's connection dropped; the room waits up to 10 min for them to come back…",
+      "! Connection to the room lost; reconnecting…",
+    ];
+    for (const line of dropped) {
+      const state = applyLogLine(hosting(), line);
+      expect(state.connection).toBe("connected");
+      expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "warning", text: line.slice(2) });
+    }
+    const reconnecting: SessionState = { ...hosting(), connection: "reconnecting" };
+    for (const line of ["✓ Room resumed.", "✓ The host is back.", "✓ Reconnected to the room."]) {
+      const state = applyLogLine(reconnecting, line);
+      expect(state.connection).toBe("reconnecting");
+      expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "success", text: line.slice(2) });
+    }
+    const state = hosting();
     expect(applyLogLine(state, "   ")).toBe(state);
   });
 });
@@ -403,6 +417,11 @@ describe("connection state", () => {
     expect(connection(state, "connected")).toBe(state);
     const ended = { ...state, connection: "ended" as const };
     expect(connection(ended, "reconnecting")).toBe(ended);
+  });
+
+  it("ignores an event kind it doesn't know, as from a newer child process", () => {
+    const state = hosting();
+    expect(applyUiEvent(state, { kind: "from-the-future" } as unknown as Parameters<typeof applyUiEvent>[1])).toBe(state);
   });
 });
 
