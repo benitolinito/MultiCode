@@ -1,0 +1,254 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T02:29:03.733Z",
+  "title": "Design System: MultiCode",
+  "extensions": {
+    "colorMeta": {
+      "brand": {
+        "role": "primary",
+        "displayName": "MultiCode blue",
+        "tonalRamp": ["oklch(15% 0.055 262)", "oklch(26% 0.103 262)", "oklch(38% 0.16 262)", "oklch(49% 0.201 262)", "oklch(61% 0.229 262)", "oklch(72% 0.174 262)", "oklch(84% 0.096 262)", "oklch(95% 0.025 262)"]
+      },
+      "brand-hover": {
+        "role": "primary",
+        "displayName": "Hover blue",
+        "tonalRamp": ["oklch(15% 0.049 263)", "oklch(26% 0.092 263)", "oklch(38% 0.143 263)", "oklch(49% 0.18 263)", "oklch(61% 0.204 263)", "oklch(72% 0.155 263)", "oklch(84% 0.086 263)", "oklch(95% 0.022 263)"]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Cool paper",
+        "tonalRamp": ["oklch(15% 0.003 260)", "oklch(26% 0.005 260)", "oklch(38% 0.008 260)", "oklch(49% 0.01 260)", "oklch(61% 0.011 260)", "oklch(72% 0.008 260)", "oklch(84% 0.005 260)", "oklch(95% 0.001 260)"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "tonalRamp": ["oklch(15% 0.008 265)", "oklch(26% 0.014 265)", "oklch(38% 0.022 265)", "oklch(49% 0.028 265)", "oklch(61% 0.032 265)", "oklch(72% 0.024 265)", "oklch(84% 0.013 265)", "oklch(95% 0.003 265)"]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Body text",
+        "tonalRamp": ["oklch(15% 0.006 263)", "oklch(26% 0.012 263)", "oklch(38% 0.019 263)", "oklch(49% 0.024 263)", "oklch(61% 0.027 263)", "oklch(72% 0.02 263)", "oklch(84% 0.011 263)", "oklch(95% 0.003 263)"]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Paper rule",
+        "tonalRamp": ["oklch(15% 0.002 260)", "oklch(26% 0.004 260)", "oklch(38% 0.006 260)", "oklch(49% 0.007 260)", "oklch(61% 0.008 260)", "oklch(72% 0.006 260)", "oklch(84% 0.003 260)", "oklch(95% 0.001 260)"]
+      },
+      "wash": {
+        "role": "secondary",
+        "displayName": "Blue wash",
+        "tonalRamp": ["oklch(15% 0.007 266)", "oklch(26% 0.013 266)", "oklch(38% 0.02 266)", "oklch(49% 0.025 266)", "oklch(61% 0.029 266)", "oklch(72% 0.022 266)", "oklch(84% 0.012 266)", "oklch(95% 0.003 266)"]
+      },
+      "white": {
+        "role": "neutral",
+        "displayName": "White",
+        "tonalRamp": ["oklch(15% 0 0)", "oklch(26% 0 0)", "oklch(38% 0 0)", "oklch(49% 0 0)", "oklch(61% 0 0)", "oklch(72% 0 0)", "oklch(84% 0 0)", "oklch(95% 0 0)"]
+      },
+      "dark-paper": {
+        "role": "neutral",
+        "displayName": "Night paper",
+        "tonalRamp": ["oklch(15% 0.003 268)", "oklch(26% 0.005 268)", "oklch(38% 0.008 268)", "oklch(49% 0.01 268)", "oklch(61% 0.011 268)", "oklch(72% 0.008 268)", "oklch(84% 0.005 268)", "oklch(95% 0.001 268)"]
+      },
+      "dark-ink": {
+        "role": "neutral",
+        "displayName": "Light ink",
+        "tonalRamp": ["oklch(15% 0.001 265)", "oklch(26% 0.003 265)", "oklch(38% 0.004 265)", "oklch(49% 0.005 265)", "oklch(61% 0.006 265)", "oklch(72% 0.004 265)", "oklch(84% 0.002 265)", "oklch(95% 0.001 265)"]
+      },
+      "dark-text": {
+        "role": "neutral",
+        "displayName": "Night text",
+        "tonalRamp": ["oklch(15% 0.003 262)", "oklch(26% 0.006 262)", "oklch(38% 0.01 262)", "oklch(49% 0.012 262)", "oklch(61% 0.014 262)", "oklch(72% 0.011 262)", "oklch(84% 0.006 262)", "oklch(95% 0.002 262)"]
+      },
+      "dark-rule": {
+        "role": "neutral",
+        "displayName": "Night rule",
+        "tonalRamp": ["oklch(15% 0.004 268)", "oklch(26% 0.008 268)", "oklch(38% 0.013 268)", "oklch(49% 0.016 268)", "oklch(61% 0.019 268)", "oklch(72% 0.014 268)", "oklch(84% 0.008 268)", "oklch(95% 0.002 268)"]
+      },
+      "dark-wash": {
+        "role": "secondary",
+        "displayName": "Navy wash",
+        "tonalRamp": ["oklch(15% 0.013 263)", "oklch(26% 0.025 263)", "oklch(38% 0.039 263)", "oklch(49% 0.048 263)", "oklch(61% 0.055 263)", "oklch(72% 0.042 263)", "oklch(84% 0.023 263)", "oklch(95% 0.006 263)"]
+      },
+      "dark-blue": {
+        "role": "primary",
+        "displayName": "Light blue",
+        "tonalRamp": ["oklch(15% 0.035 264)", "oklch(26% 0.065 264)", "oklch(38% 0.101 264)", "oklch(49% 0.127 264)", "oklch(61% 0.145 264)", "oklch(72% 0.11 264)", "oklch(84% 0.061 264)", "oklch(95% 0.016 264)"]
+      },
+      "dark-focus": {
+        "role": "primary",
+        "displayName": "Night focus",
+        "tonalRamp": ["oklch(15% 0.026 262)", "oklch(26% 0.049 262)", "oklch(38% 0.076 262)", "oklch(49% 0.096 262)", "oklch(61% 0.109 262)", "oklch(72% 0.083 262)", "oklch(84% 0.046 262)", "oklch(95% 0.012 262)"]
+      },
+      "editor": {
+        "role": "neutral",
+        "displayName": "Editor navy",
+        "tonalRamp": ["oklch(15% 0.006 265)", "oklch(26% 0.011 265)", "oklch(38% 0.017 265)", "oklch(49% 0.021 265)", "oklch(61% 0.024 265)", "oklch(72% 0.018 265)", "oklch(84% 0.01 265)", "oklch(95% 0.003 265)"]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Queue navy",
+        "tonalRamp": ["oklch(15% 0.006 264)", "oklch(26% 0.011 264)", "oklch(38% 0.018 264)", "oklch(49% 0.022 264)", "oklch(61% 0.025 264)", "oklch(72% 0.019 264)", "oklch(84% 0.011 264)", "oklch(95% 0.003 264)"]
+      },
+      "console-text": {
+        "role": "neutral",
+        "displayName": "Console text",
+        "tonalRamp": ["oklch(15% 0.001 248)", "oklch(26% 0.002 248)", "oklch(38% 0.002 248)", "oklch(49% 0.003 248)", "oklch(61% 0.003 248)", "oklch(72% 0.003 248)", "oklch(84% 0.001 248)", "oklch(95% 0 248)"]
+      },
+      "green": {
+        "role": "secondary",
+        "displayName": "Diff mint",
+        "tonalRamp": ["oklch(15% 0.026 160)", "oklch(26% 0.049 160)", "oklch(38% 0.076 160)", "oklch(49% 0.096 160)", "oklch(61% 0.109 160)", "oklch(72% 0.083 160)", "oklch(84% 0.046 160)", "oklch(95% 0.012 160)"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Opening headline"
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings"
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Steps and security topics"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Reading text"
+      },
+      "action": {
+        "displayName": "Action",
+        "purpose": "Installation links"
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Commands and inline examples"
+      }
+    },
+    "shadows": [
+      {
+        "name": "room",
+        "value": "0 0 0 6px #537ab51a, 0 20px 55px -17px #1b397d42, 0 5px 10px #0b122012",
+        "purpose": "Lift the shared room off the page."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.16, 1, .3, 1)",
+        "purpose": "Button lift, cursor movement and code reveals."
+      },
+      {
+        "name": "demo-duration",
+        "value": "14000ms",
+        "purpose": "Keep the shared room, code edits, tests and progress bar in sync throughout the demo loop."
+      },
+      {
+        "name": "wave-cycle",
+        "value": "24000ms",
+        "purpose": "Use the same continuous wave motion in the opening and closing sections."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact",
+        "value": "64rem"
+      },
+      {
+        "name": "stack",
+        "value": "53rem"
+      },
+      {
+        "name": "phone",
+        "value": "43rem"
+      },
+      {
+        "name": "narrow",
+        "value": "23rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Install for VS Code",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary installation action.",
+      "html": "<button type=\"button\" class=\"ds-primary\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" stroke=\"none\" fill-rule=\"evenodd\" d=\"M17.2.5 23 3.3c.6.3 1 .9 1 1.6v14.2c0 .7-.4 1.3-1 1.6l-5.8 2.8c-.7.3-1.4.2-2-.3L6.4 15l-4 3.1c-.4.3-.9.3-1.2 0L.3 17c-.4-.4-.4-.9 0-1.3l4-3.7-4-3.7a.9.9 0 0 1 0-1.3l.9-1.1c.3-.3.8-.3 1.2 0l4 3.1L15.2.8c.6-.5 1.3-.6 2-.3ZM17 6.7 10 12l7 5.3z\"/></svg>Install for VS Code</button>",
+      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--brand,#155eef);color:white;border:0}.ds-primary svg{width:1.32em;height:1.32em}.ds-primary:hover{transform:translateY(-2px);background:#0d49c7}.ds-primary:active{transform:translateY(0)}.ds-primary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
+    },
+    {
+      "name": "Use the CLI",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Outlined link to the terminal guide.",
+      "html": "<button type=\"button\" class=\"ds-secondary\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m4 5 7 7-7 7m9-1h7\"/></svg>Use the CLI</button>",
+      "css": ".ds-secondary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--paper,#fff);color:var(--ink,#111827);border:1px solid var(--rule,#dfe5ef)}.ds-secondary svg{width:1.32em;height:1.32em;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.ds-secondary:hover{transform:translateY(-2px);background:var(--ink,#111827);color:var(--paper,#f9fbff);border-color:var(--ink,#111827)}.ds-secondary:active{transform:translateY(0)}.ds-secondary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
+    },
+    {
+      "name": "GitHub",
+      "kind": "button",
+      "refersTo": "button-github",
+      "description": "Compact repository link in the navigation bar.",
+      "html": "<button type=\"button\" class=\"ds-github\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" stroke=\"none\" d=\"M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.2.8-.5v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1a11.8 11.8 0 0 1 5.9 0c2.2-1.3 3.2-1 3.2-1 .6 1.6.2 2.8.1 3.1a4.4 4.4 0 0 1 1.2 3.1c0 4.5-2.7 5.5-5.3 5.8.4.3.8 1 .8 2.1v3.2c0 .3.2.6.8.5A11.6 11.6 0 0 0 12 .7z\"/></svg>GitHub</button>",
+      "css": ".ds-github{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:2.4rem;padding:.5rem .95rem;font:680 .925rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.6rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--ink,#111827);color:var(--paper,#f9fbff);border:0}.ds-github svg{width:1.32em;height:1.32em}.ds-github:hover{transform:translateY(-2px);background:var(--text,#4c5463)}.ds-github:active{transform:translateY(0)}.ds-github:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-github{transition:none}}"
+    },
+    {
+      "name": "Section links",
+      "kind": "nav",
+      "refersTo": "navigation",
+      "description": "Desktop navigation links.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Main\"><a href=\"#product\">Demo</a><a href=\"#workflow\">Quickstart</a><a href=\"#security\">Security</a><a href=\"#faq\">FAQ</a><a href=\"https://github.com/benitolinito/MultiCode#readme\">Docs <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 19 19 5M6 5h13v13\"/></svg></a></nav>",
+      "css": ".ds-nav{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(1rem,2.6vw,2.5rem);font:560 .925rem/1.55 'DM Sans',sans-serif;background:var(--paper,#f9fbff);color:var(--ink,#111827)}.ds-nav a{padding-block:.6rem;color:inherit;text-decoration:none;text-underline-offset:.2em}.ds-nav a:hover{color:var(--blue,var(--brand,#155eef))}.ds-nav svg{width:1em;height:1em;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;transition:transform .2s var(--ease,cubic-bezier(.16,1,.3,1))}.ds-nav a:hover svg{transform:translate(2px,-2px)}.ds-nav a:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-nav svg{transition:none}}"
+    },
+    {
+      "name": "Room title bar",
+      "kind": "custom",
+      "refersTo": "room",
+      "description": "Locked room name and playback control.",
+      "html": "<div class=\"ds-room\"><span><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"10\" width=\"16\" height=\"11\" rx=\"2\"/><path d=\"M7 10V7a5 5 0 0 1 10 0v3m-5 5v2\"/></svg>team-chat / Demo room</span><button type=\"button\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M6 4h4v16H6zm8 0h4v16h-4z\"/></svg>Pause</button></div>",
+      "css": ".ds-room{display:flex;align-items:center;justify-content:space-between;gap:.6rem;min-height:3.55rem;padding:0 1.25rem;border-radius:1rem 1rem 0 0;background:#1a2130;border-bottom:1px solid #2b3445;color:#e2e8f0;font:580 .9rem/1.55 'DM Sans',sans-serif}.ds-room span,.ds-room button{display:flex;align-items:center;gap:.4rem}.ds-room svg{width:1em;height:1em;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linejoin:round}.ds-room button{justify-content:center;color:#f8fafc;background:#263246;border:1px solid #425069;border-radius:.45rem;min-height:2.2rem;min-width:5.65rem;font:630 .84rem/1.55 'DM Sans',sans-serif;cursor:pointer}.ds-room button:hover{background:#3b4d6c}.ds-room button:focus-visible{outline:3px solid #75a2ff;outline-offset:4px}"
+    },
+    {
+      "name": "Terminal command",
+      "kind": "custom",
+      "refersTo": "command",
+      "description": "Selectable command with a copy control.",
+      "html": "<div class=\"ds-command\"><code>multicode host</code><button type=\"button\" aria-label=\"Copy host command\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"8\" y=\"8\" width=\"12\" height=\"13\" rx=\"2\"/><path d=\"M4 16V5a2 2 0 0 1 2-2h9\"/></svg></button></div>",
+      "css": ".ds-command{display:flex;align-items:center;justify-content:space-between;gap:.3rem;padding:.45rem .3rem .45rem 1rem;background:#111827;color:#f8fafc;border-radius:.55rem}.ds-command code{font:.9em/1.6 var(--mono,'SFMono-Regular',Menlo,Consolas,'Liberation Mono',monospace);overflow-wrap:anywhere;user-select:all}.ds-command button{display:grid;place-items:center;width:2.75rem;height:2.75rem;flex:none;border-radius:50%;background:none;border:0;color:inherit;cursor:pointer}.ds-command svg{width:1.2rem;height:1.2rem;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.9}.ds-command button:hover{background:color-mix(in srgb,currentColor 8%,transparent)}.ds-command button:focus-visible{outline:3px solid #75a2ff;outline-offset:4px}"
+    },
+    {
+      "name": "FAQ row",
+      "kind": "custom",
+      "refersTo": "disclosure",
+      "description": "Expandable question with a rotating plus.",
+      "html": "<details class=\"ds-faq\"><summary>Do guests need a repo or an agent?</summary>No. Guests need MultiCode, Node.js 22.5 or later, and the host’s invite. They can join without cloning the repository or signing in to an agent.</details>",
+      "css": ".ds-faq{color:var(--text,#4c5463);background:var(--paper,#f9fbff);border-block:1px solid var(--rule,#dfe5ef);font:450 1rem/1.65 'DM Sans',sans-serif}.ds-faq summary{display:flex;justify-content:space-between;align-items:center;gap:1.5rem;padding-block:1.35rem;font:640 1.125rem/1.45 'DM Sans',sans-serif;letter-spacing:-.017em;list-style:none;color:var(--ink,#111827);cursor:pointer}.ds-faq summary::-webkit-details-marker{display:none}.ds-faq summary:after{content:'';width:1.05rem;height:1.05rem;flex:none;background:linear-gradient(currentColor 0 0) center/100% 2px no-repeat,linear-gradient(currentColor 0 0) center/2px 100% no-repeat;transition:transform .2s var(--ease,cubic-bezier(.16,1,.3,1))}.ds-faq summary:hover:after,.ds-faq[open] summary:after{color:var(--blue,var(--brand,#155eef))}.ds-faq[open] summary:after{transform:rotate(45deg)}.ds-faq[open] summary{padding-bottom:.9rem}.ds-faq[open]{padding-bottom:1.4rem}.ds-faq summary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-faq summary:after{transition:none}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "One shared editor",
+    "overview": "The first screen shows how Ben and Luis work with one coding agent. Their cursor colors identify them in the shared room and the permissions example.\n\nLarge headings and generous margins give readers room to scan. Inside the editor, tighter rows keep the prompt, code and agent activity close together.",
+    "keyCharacteristics": [
+      "Interlocking brackets in blue and ink",
+      "Two named cursors and a field of blue dots",
+      "Ruled lists and one dark editor window"
+    ],
+    "rules": [
+      {
+        "name": "The Brand Blue Rule",
+        "body": "Keep MultiCode blue on the left bracket and filled actions in both themes. Use the lighter blue for emphasized type, wave highlights and selected tabs on dark paper.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do pair queue colors with written states and mark added lines with a plus.",
+      "Do keep keyboard focus visible against paper, blue and editor backgrounds."
+    ],
+    "donts": [
+      "Don't recolor the editor when the page theme changes.",
+      "Don't animate the wave, cursors, code reveals or progress bars when reduced motion is requested."
+    ]
+  }
+}

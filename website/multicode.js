@@ -1,148 +1,112 @@
-const header = document.querySelector("[data-header]");
-const menuButton = document.querySelector(".menu-button");
-const navLinks = document.querySelector(".nav-links");
-const themeButton = document.querySelector("[data-theme-toggle]");
+const root = document.documentElement;
+const themePicker = document.querySelector(".theme-picker");
+const themeSelect = themePicker.querySelector("select");
 const themeColor = document.querySelector('meta[name="theme-color"]');
-const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-const getSavedTheme = () => {
-  try {
-    const theme = localStorage.getItem("multicode-theme");
-    return theme === "light" || theme === "dark" ? theme : null;
-  } catch {
-    return null;
-  }
-};
-
-const applyTheme = (theme, persist = false) => {
-  if (theme !== "light" && theme !== "dark") return;
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.colorScheme = theme;
-  if (themeColor) themeColor.content = theme === "dark" ? "#0e1015" : "#f5f2ea";
-
-  const nextTheme = theme === "dark" ? "light" : "dark";
-  themeButton?.setAttribute("aria-pressed", String(theme === "dark"));
-  themeButton?.setAttribute("aria-label", `Switch to ${nextTheme} mode`);
-  themeButton?.setAttribute("title", `Switch to ${nextTheme} mode`);
-  const label = themeButton?.querySelector("[data-theme-label]");
-  if (label) label.textContent = `${nextTheme[0].toUpperCase()}${nextTheme.slice(1)} mode`;
-
-  if (persist) {
-    try {
-      localStorage.setItem("multicode-theme", theme);
-    } catch {}
-  }
-};
-
-applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
-
-themeButton?.addEventListener("click", () => {
-  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  applyTheme(theme, true);
-});
-
-const handleSystemThemeChange = (event) => {
-  if (!getSavedTheme()) applyTheme(event.matches ? "dark" : "light");
-};
-
-if (typeof colorSchemeQuery.addEventListener === "function") {
-  colorSchemeQuery.addEventListener("change", handleSystemThemeChange);
-} else {
-  colorSchemeQuery.addListener(handleSystemThemeChange);
+function applyTheme(theme) {
+  root.dataset.theme = theme === "light" ? "light" : "dark";
+  themeSelect.value = root.dataset.theme;
+  themeColor.content = getComputedStyle(root).getPropertyValue("--paper").trim();
 }
 
+applyTheme(root.dataset.theme);
+themePicker.hidden = false;
+themeSelect.addEventListener("change", () => {
+  applyTheme(themeSelect.value);
+  try { localStorage.setItem("multicode-theme", root.dataset.theme); } catch {}
+});
 window.addEventListener("storage", (event) => {
-  if (event.key !== "multicode-theme") return;
-  applyTheme(event.newValue === "dark" ? "dark" : event.newValue === "light" ? "light" : colorSchemeQuery.matches ? "dark" : "light");
+  if (event.key === "multicode-theme" || event.key === null) applyTheme(event.newValue);
 });
 
-const setHeaderState = () => header?.classList.toggle("scrolled", window.scrollY > 18);
-setHeaderState();
-window.addEventListener("scroll", setHeaderState, { passive: true });
+const nav = document.querySelector(".nav");
+const menu = nav.querySelector(".menu");
+menu.hidden = false;
+const menuOpen = () => menu.getAttribute("aria-expanded") === "true";
+function closeMenu() {
+  menu.setAttribute("aria-expanded", "false");
+}
 
-menuButton?.addEventListener("click", () => {
-  const opening = menuButton.getAttribute("aria-expanded") !== "true";
-  menuButton.setAttribute("aria-expanded", String(opening));
-  navLinks?.classList.toggle("open", opening);
-  document.body.classList.toggle("menu-open", opening);
+menu.addEventListener("click", () => menu.setAttribute("aria-expanded", String(!menuOpen())));
+document.addEventListener("click", (event) => {
+  if (!nav.contains(event.target) || event.target.closest("a")) closeMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && menuOpen()) {
+    closeMenu();
+    menu.focus();
+  }
+});
+nav.addEventListener("focusout", (event) => {
+  if (!nav.contains(event.relatedTarget)) closeMenu();
+});
+matchMedia("(max-width: 53rem)").addEventListener("change", closeMenu);
+
+const role = document.querySelector(".person select");
+role.disabled = false;
+role.addEventListener("change", () => {
+  for (const item of document.querySelectorAll("[data-capability]")) {
+    const allowed = role.value.split(" ").includes(item.dataset.capability);
+    item.classList.toggle("restricted", !allowed);
+    item.querySelector("use").setAttribute("href", allowed ? "#check" : "#minus");
+    item.querySelector(".sr-only").textContent = allowed ? "Can " : "Cannot ";
+  }
 });
 
-navLinks?.querySelectorAll("a").forEach((link) => {
-  link.addEventListener("click", () => {
-    menuButton?.setAttribute("aria-expanded", "false");
-    navLinks.classList.remove("open");
-    document.body.classList.remove("menu-open");
-  });
-});
-
-const revealObserver = new IntersectionObserver(
-  (entries) => {
-    entries.forEach((entry) => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add("visible");
-        revealObserver.unobserve(entry.target);
-      }
-    });
-  },
-  { threshold: 0.12, rootMargin: "0px 0px -40px" },
-);
-
-document.querySelectorAll(".reveal").forEach((element) => revealObserver.observe(element));
-
-const workflowTabs = [...document.querySelectorAll("[data-step]")];
-const workflowPanels = [...document.querySelectorAll("[data-panel]")];
-const terminalScenes = [...document.querySelectorAll("[data-terminal]")];
-
-const showWorkflowStep = (index) => {
-  workflowTabs.forEach((tab, tabIndex) => {
-    const active = tabIndex === index;
-    tab.classList.toggle("active", active);
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function showGuide(selected) {
+  for (const tab of tabs) {
+    const active = tab === selected;
     tab.setAttribute("aria-selected", String(active));
     tab.tabIndex = active ? 0 : -1;
-  });
-  workflowPanels.forEach((panel, panelIndex) => {
-    panel.classList.toggle("active", panelIndex === index);
-    panel.hidden = panelIndex !== index;
-  });
-  terminalScenes.forEach((scene, sceneIndex) => scene.classList.toggle("active", sceneIndex === index));
-};
+    document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+}
 
-workflowTabs.forEach((tab, index) => {
-  tab.addEventListener("click", () => showWorkflowStep(index));
+document.querySelector(".tabs").hidden = false;
+showGuide(tabs[0]);
+tabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => showGuide(tab));
   tab.addEventListener("keydown", (event) => {
-    const last = workflowTabs.length - 1;
-    const next = { ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last }[event.key];
+    const next = {
+      ArrowRight: (index + 1) % tabs.length,
+      ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    showWorkflowStep(next);
-    workflowTabs[next].focus();
+    showGuide(tabs[next]);
+    tabs[next].focus();
   });
 });
 
-const copyText = async (text, button) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    const original = button.textContent;
-    button.textContent = "Copied";
-    window.setTimeout(() => { button.textContent = original; }, 1600);
-  } catch {
-    button.textContent = "Select & copy";
-  }
-};
-
-document.querySelector("[data-copy-token]")?.addEventListener("click", (event) => {
-  copyText("K7MNP-4XQ2R.<room-secret>", event.currentTarget);
+document.querySelectorAll("[data-choose-cli]").forEach((link) => {
+  link.addEventListener("click", () => showGuide(document.getElementById("cli-tab")));
 });
 
-document.querySelector("[data-copy-install]")?.addEventListener("click", (event) => {
-  copyText("code --install-extension benitolinito.multicode", event.currentTarget);
-});
-
-document.querySelectorAll(".faq-list details").forEach((detail) => {
-  detail.addEventListener("toggle", () => {
-    if (!detail.open) return;
-    document.querySelectorAll(".faq-list details").forEach((other) => {
-      if (other !== detail) other.open = false;
-    });
+const copyStatus = document.getElementById("copy-status");
+document.querySelectorAll(".command button").forEach((button) => {
+  const code = button.previousElementSibling;
+  const icon = button.querySelector("use");
+  let reset;
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      icon.setAttribute("href", "#check");
+      button.dataset.feedback = "Copied";
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(code);
+      button.dataset.feedback = "Selected. Copy manually.";
+    }
+    copyStatus.textContent = button.dataset.feedback;
+    reset = setTimeout(() => {
+      delete button.dataset.feedback;
+      icon.setAttribute("href", "#copy");
+      copyStatus.textContent = "";
+    }, 2200);
   });
 });

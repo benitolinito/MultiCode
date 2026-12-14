@@ -1,6 +1,6 @@
 # MultiCode website
 
-The marketing site is plain HTML, CSS, and JavaScript.
+The marketing site is plain HTML, CSS, and JavaScript. The example room plays a scripted session in which Ben and Luis fix duplicate chat messages with Codex. The browser checks each edit against sample messages. The demo never connects to a relay or starts an agent.
 
 ## Production deployment
 
@@ -8,8 +8,19 @@ The site is published to GitHub Pages at <https://benitolinito.github.io/MultiCo
 
 ## Run locally
 
-Serve the `website` directory with any static file server. For example:
+From the repository root, start a local server and open <http://127.0.0.1:18473/>.
 
 ```bash
-python3 -m http.server 18473 --directory website
+python3 -m http.server 18473 --bind 127.0.0.1 --directory website
 ```
+
+## Check a change
+
+- Scroll to the demo. It should start automatically, pause offscreen and loop after 14 seconds. Grouping by text should remove a replayed message but drop one of two replies with the same text. After Luis steers Codex to use message IDs, **Same text, different IDs** should show **2 of 2** and all three tests should pass.
+- Try pause, resume and restart. Select Ben’s or Luis’s cursor to play from that prompt. With reduced motion enabled the room should show the final result until you choose to play. With JavaScript disabled, the final diff and test results should still be visible.
+- Change Luis’s role in **People and roles** and check which permissions are available.
+- Select **Use the CLI** to open the terminal guide. Switch to VS Code with the arrow keys and verify each install command against the [project README](../README.md).
+- Check the mobile menu, FAQ, and footer theme selector with a keyboard. New visitors start in dark mode. Reload after choosing light mode to verify the preference persists.
+- Check that the blue dots in the opening and the white dots behind **Code together** animate as each section comes into view. Nearby dots should ease back when the pointer leaves. Touch scrolling should leave the waves undisturbed. With reduced motion enabled, both waves stay still.
+
+The fonts and their licenses live in `assets/fonts/`. The background waves use the Canvas API in `assets/signal.js`. The demo timeline and message checks live in `assets/demo.js`. See [DESIGN.md](DESIGN.md) for the visual system.

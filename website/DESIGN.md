@@ -1,0 +1,161 @@
+---
+name: MultiCode
+description: A product landing page with an interactive example of a shared coding room.
+colors:
+  brand: "#155eef"
+  brand-hover: "#0d49c7"
+  paper: "#f9fbff"
+  ink: "#111827"
+  text: "#4c5463"
+  rule: "#dfe5ef"
+  wash: "#ebf2ff"
+  white: "#ffffff"
+  dark-paper: "#090d15"
+  dark-ink: "#f2f4f8"
+  dark-text: "#b6bbc4"
+  dark-rule: "#242c3c"
+  dark-wash: "#0e182b"
+  dark-blue: "#75a2ff"
+  dark-focus: "#93b9ff"
+  editor: "#0b1220"
+  panel: "#131a27"
+  console-text: "#f8fafc"
+  green: "#8ce5b6"
+typography:
+  display:
+    fontFamily: "IBM Plex Sans, sans-serif"
+    fontSize: "clamp(3.35rem, 6.2vw, 5.65rem)"
+    fontWeight: 520
+    lineHeight: 1.02
+    letterSpacing: "-0.036em"
+  headline:
+    fontFamily: "IBM Plex Sans, sans-serif"
+    fontSize: "clamp(2.6rem, 5vw, 4.3rem)"
+    fontWeight: 520
+    lineHeight: 1.04
+    letterSpacing: "-0.036em"
+  title:
+    fontFamily: "IBM Plex Sans, sans-serif"
+    fontSize: "1.45rem"
+    fontWeight: 600
+    lineHeight: 1.2
+    letterSpacing: "-0.02em"
+  body:
+    fontFamily: "DM Sans, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 450
+    lineHeight: 1.55
+  action:
+    fontFamily: "DM Sans, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 680
+    lineHeight: 1.3
+    letterSpacing: "-0.015em"
+  code:
+    fontFamily: "SFMono-Regular, Menlo, Consolas, Liberation Mono, monospace"
+    fontSize: "0.9em"
+    lineHeight: 1.6
+rounded:
+  command: "0.55rem"
+  compact: "0.6rem"
+  action: "0.65rem"
+  room: "1rem"
+  circle: "50%"
+spacing:
+  gutter: "clamp(1.25rem, 5vw, 5rem)"
+  section: "clamp(4rem, 8vw, 7.5rem)"
+components:
+  button-primary:
+    backgroundColor: "{colors.brand}"
+    textColor: "{colors.white}"
+    typography: "{typography.action}"
+    rounded: "{rounded.action}"
+    padding: "0.7rem 1.35rem"
+  button-primary-hover:
+    backgroundColor: "{colors.brand-hover}"
+  button-secondary:
+    textColor: "{colors.ink}"
+    typography: "{typography.action}"
+    rounded: "{rounded.action}"
+    padding: "0.7rem 1.35rem"
+  button-secondary-hover:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.paper}"
+  button-github:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.paper}"
+    rounded: "{rounded.compact}"
+    padding: "0.5rem 0.95rem"
+  navigation:
+    backgroundColor: "{colors.paper}"
+    textColor: "{colors.ink}"
+  room:
+    backgroundColor: "{colors.editor}"
+    textColor: "{colors.console-text}"
+    rounded: "{rounded.room}"
+  command:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.console-text}"
+    typography: "{typography.code}"
+    rounded: "{rounded.command}"
+    padding: "0.45rem 0.3rem 0.45rem 1rem"
+  disclosure:
+    textColor: "{colors.ink}"
+    padding: "1.35rem 0"
+---
+
+# Design System: MultiCode
+
+## Overview
+
+**Creative North Star: "One shared editor"**
+
+The first screen shows how Ben and Luis work with one coding agent. Their cursor colors identify them in the shared room and the permissions example.
+
+Large headings and generous margins give readers room to scan. Inside the editor, tighter rows keep the prompt, code and agent activity close together.
+
+**Key Characteristics:**
+- Interlocking brackets in blue and ink
+- Two named cursors and a field of blue dots
+- Ruled lists and one dark editor window
+
+## Colors
+
+**The Brand Blue Rule.** Keep MultiCode blue on the left bracket and filled actions in both themes. Use the lighter blue for emphasized type, wave highlights and selected tabs on dark paper.
+
+Paper, ink, body text, rules and the blue wash each have a dark counterpart. The right bracket follows ink. Use white on brand blue. The editor and command bars stay dark, with mint marking added lines and completed work.
+
+## Typography
+
+Set headings in IBM Plex Sans at weight 520 for the hero and section headings and 600 for smaller titles. Keep Bricolage Grotesque for the MultiCode wordmark and setup numbers. Use DM Sans for explanations, controls and queue messages. Give instructional paragraphs more leading (1.65). Reserve monospace for commands, filenames and code. The diff uses wider line spacing (1.75) and numbered rows.
+
+## Layout
+
+Center the reading column (67rem) inside a wider navigation bar (78rem). Split instructions and questions into heading and detail columns (2:3). At 64rem the columns tighten. The closing band centers the heading over both actions.
+
+At 53rem the menu collapses, text stacks and the conversation moves above the editor. At 43rem messages become full rows, the cursors move below the actions and the display size changes to `clamp(2rem, 9.8vw, 4.1rem)`. At 23rem the playback button shows only its icon.
+
+## Elevation & Depth
+
+Thin rules separate rows on the page. A keyline and a soft shadow frame the room. The blue dots in the opening and the white dots behind “Code together” share a 24-second wave cycle. Foreground dots rise farther than distant ones, and nearby dots ease away from the pointer.
+
+## Shapes
+
+Use rounded rectangles for actions, commands and the room. Place teammate initials inside circles and setup numbers inside thin rings. Tilt the cursors slightly to point inward.
+
+## Components
+
+- **Navigation** stays visible during scrolling. Links turn blue on hover. GitHub becomes an icon at phone widths.
+- **Theme** defaults to dark. The footer selector saves the visitor’s choice for future visits.
+- **Install actions** pair a filled VS Code link with an outlined CLI link. On the blue closing band, the filled action turns white. Both rise slightly on hover and settle on press.
+- **Shared room** plays a 14-second loop when in view. Ben asks Codex to fix duplicate chat messages after reconnecting. Luis asks Codex to deduplicate by message ID. Highlight the change from `m.text` to `m.id` as he steers the same turn. The test results show that two distinct messages with the same text are preserved. Visitors can pause, restart or jump to either prompt using the hero cursors. Reduced motion shows the final state by default.
+- **People and roles** shows how the host controls access. Changing Luis’s role updates a checklist of permissions.
+- **Setup** marks the selected tab with a blue rule (3px). Copy controls confirm success with a check and text. A failed copy selects the command for manual copying.
+- **Questions** expand in place. The plus rotates into a blue cross when open.
+
+## Do's and Don'ts
+
+- **Do** pair queue colors with written states and mark added lines with a plus.
+- **Do** keep keyboard focus visible against paper, blue and editor backgrounds.
+- **Don't** recolor the editor when the page theme changes.
+- **Don't** animate the wave, cursors, code reveals or progress bars when reduced motion is requested.
