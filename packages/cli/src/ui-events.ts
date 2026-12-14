@@ -9,8 +9,16 @@ import { sessionStatusFdEnv, type AgentConfig, type RoomParticipant, type RoomSe
  */
 export const uiEventsFdEnv = "MULTICODE_UI_EVENTS_FD";
 
+/**
+ * The room connection as this process sees it: the host's relay connection
+ * (`lost`: the room could not be resumed), or a participant's own connection
+ * and the host's (`reconnecting` while the host is away).
+ */
+export type ConnectionState = "connected" | "reconnecting" | "lost";
+
 export type UiEvent =
   | { kind: "room"; message: RoomServerMessage }
+  | { kind: "connection"; state: ConnectionState }
   | { kind: "hosting"; self: RoomParticipant; roomCode: string; agentConfig?: AgentConfig }
   | { kind: "invite"; token: string; command: string; relayUrl?: string; localOnly?: boolean };
 

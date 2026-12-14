@@ -114,9 +114,10 @@ describe("the loopback DirectTransport", () => {
   });
 });
 
-/** A relay that creates one room, opens connections on request and answers a resume with the given open conns. */
-async function scriptedRelay() {
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+/** A relay that creates one room, opens connections on request and answers a resume with the given open conns; `refuseFirst` turns the first connection away, as an unavailable relay does. */
+async function scriptedRelay({ refuseFirst = false } = {}) {
+  let refusals = refuseFirst ? 1 : 0;
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, verifyClient: (_info, done) => { if (refusals > 0) { refusals -= 1; done(false, 503); } else done(true); } });
   await new Promise((resolve) => server.once("listening", resolve));
   let host: WebSocket | undefined;
   let stillOpen: number[] = [];
@@ -239,6 +240,21 @@ describe("checkpoint pacing hooks", () => {
     relayServer.drop([]);
     await vi.waitFor(() => expect(outages).toHaveLength(1));
     expect(outages[0]?.(7)).toBe(true);
+  });
+
+  it("RelayTransport says once that it is waiting for an unavailable relay to create the room, without reporting a connection change", { timeout: 20_000 }, async () => {
+    const relayServer = await scriptedRelay({ refuseFirst: true });
+    const statuses: string[] = [];
+    const relay = new RelayTransport(relayServer.url, (message) => statuses.push(message), 10_000);
+    cleanups.push(() => relay.close());
+    const changes: string[] = [];
+    relay.onConnectionChange((state) => changes.push(state));
+    let waiting = 0;
+    await expect(relay.open(() => { waiting += 1; })).resolves.toEqual({ code });
+    expect(waiting).toBe(1);
+    expect(statuses).toEqual(["Relay unavailable; waiting for it to come back…"]);
+    // VS Code's relay status is about a room that exists; there was none yet.
+    expect(changes).toEqual([]);
   });
 
   it("DirectTransport reports each socket's backlog and none for the uplink", async () => {

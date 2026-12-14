@@ -139,9 +139,9 @@ export class RelayTransport implements RoomTransport {
 
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
 
-  /** Create the room. Waits for the relay to come back if it is briefly unavailable. */
-  async open(): Promise<{ code: string }> {
-    const socket = await this.connectWithRetry();
+  /** Create the room. Waits for the relay to come back if it is briefly unavailable, calling `waiting` when it starts to. */
+  async open(waiting?: () => void): Promise<{ code: string }> {
+    const socket = await this.connectWithRetry(waiting);
     const { reply: created, backlog } = await this.request(socket, { t: "create" }, "created");
     this.code = created.code;
     this.resumeToken = created.resumeToken;
@@ -304,11 +304,11 @@ export class RelayTransport implements RoomTransport {
     throw lastError instanceof Error ? lastError : new Error("Could not resume the room");
   }
 
-  private async connectWithRetry(): Promise<WebSocket> {
+  private async connectWithRetry(waiting?: () => void): Promise<WebSocket> {
     let announced = false;
     for (;;) {
       try { return await this.connectOnce(); } catch {
-        if (!announced) { this.onStatus("Relay unavailable; waiting for it to come back…"); announced = true; }
+        if (!announced) { this.onStatus("Relay unavailable; waiting for it to come back…"); waiting?.(); announced = true; }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
       }
     }
