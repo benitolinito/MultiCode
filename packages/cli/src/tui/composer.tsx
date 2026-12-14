@@ -74,7 +74,7 @@ export function Suggestions({ commands, selected }: { commands: SlashCommand[]; 
 }
 
 export function StatusLine({ state, notice, width }: { state: SessionState; notice?: string | undefined; width: number }): React.JSX.Element {
-  const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], ended: ["gray", "ended"] }[state.connection] as [string, string];
+  const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], lost: ["red", "disconnected"], ended: ["gray", "ended"] }[state.connection] as [string, string];
   const { room } = state, config = room.agentConfig;
   const agent = config ? [config.displayName, state.billing, config.model, config.effort ? `${config.effort} effort` : undefined, config.permissionMode ? `${config.permissionMode} mode` : undefined].filter(Boolean).join(" · ") : "";
   const people = room.participants.length ? `${room.participants.length} in room` : "";

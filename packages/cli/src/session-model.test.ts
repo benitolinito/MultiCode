@@ -354,13 +354,55 @@ describe("session model", () => {
     expect(filesFromPatch("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n")).toEqual([{ path: "src/a.ts", additions: 2, deletions: 1 }]);
   });
 
-  it("classifies printed lines and follows the connection state", () => {
-    let state = applyLogLine(initialSession(), "! Relay connection interrupted; resuming the room…");
-    expect(state.connection).toBe("reconnecting");
+  it("classifies printed lines as text only, whatever they say about the connection", () => {
+    let state = applyLogLine(hosting(), "! Relay connection interrupted; resuming the room…");
     expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "warning", text: "Relay connection interrupted; resuming the room…" });
-    state = applyLogLine(state, "! Room resumed.");
+    state = applyLogLine(state, "✓ Room resumed.");
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "log", level: "success", text: "Room resumed." });
+    state = applyLogLine(state, "! Connection to the room lost; reconnecting…");
     expect(state.connection).toBe("connected");
     expect(applyLogLine(state, "   ")).toBe(state);
+  });
+});
+
+describe("connection state", () => {
+  const connection = (state: SessionState, next: "connected" | "reconnecting" | "lost") => applyUiEvent(state, { kind: "connection", state: next });
+  const joined = () => room(initialSession(), { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] } as RoomServerMessage);
+
+  it("follows the host's relay connection as it drops, resumes, and is lost", () => {
+    let state = hosting();
+    expect(state.connection).toBe("connected");
+    state = connection(state, "reconnecting");
+    expect(state.connection).toBe("reconnecting");
+    state = connection(state, "connected");
+    expect(state.connection).toBe("connected");
+    state = connection(connection(state, "reconnecting"), "lost");
+    expect(state.connection).toBe("lost");
+  });
+
+  it("shows waiting for the relay before the room exists as reconnecting, until the room is open", () => {
+    let state = connection(initialSession(), "reconnecting");
+    expect(state.connection).toBe("reconnecting");
+    state = applyUiEvent(state, { kind: "hosting", self: host, roomCode: "ABCDE-FGHIJ" });
+    expect(state.connection).toBe("connected");
+  });
+
+  it("follows a participant's own connection dropping and coming back", () => {
+    let state = joined();
+    expect(state.connection).toBe("connected");
+    // join.ts reports the RoomClient's status; the printed line is only text.
+    state = applyLogLine(connection(state, "reconnecting"), "! Connection to the room lost; reconnecting…");
+    expect(state.connection).toBe("reconnecting");
+    state = applyLogLine(connection(state, "connected"), "✓ Reconnected to the room.");
+    expect(state.connection).toBe("connected");
+    expect(state.transcript.slice(-2)).toMatchObject([{ kind: "log", level: "warning", text: "Connection to the room lost; reconnecting…" }, { kind: "log", level: "success", text: "Reconnected to the room." }]);
+  });
+
+  it("leaves an unchanged state alone, and an ended session ended", () => {
+    const state = hosting();
+    expect(connection(state, "connected")).toBe(state);
+    const ended = { ...state, connection: "ended" as const };
+    expect(connection(ended, "reconnecting")).toBe(ended);
   });
 });
 

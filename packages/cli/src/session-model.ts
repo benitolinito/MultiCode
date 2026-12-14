@@ -45,7 +45,8 @@ export type TranscriptItem = Distribute<
 
 export type LogLevel = "info" | "success" | "warning" | "error";
 export type ToolStatus = "completed" | "failed" | "interrupted";
-export type Connection = "starting" | "connected" | "reconnecting" | "ended";
+/** `lost`: the host's room could not be resumed on the relay; the room process is still stopping, and `ended` follows when it exits. */
+export type Connection = "starting" | "connected" | "reconnecting" | "lost" | "ended";
 
 export interface SessionState {
   transcript: TranscriptItem[];
@@ -139,17 +140,14 @@ export function undoRequest({ room }: Pick<SessionState, "room">): { line?: stri
   return turnId ? { line: `/undo ${turnId}`, notice: author ? `Undoing the turn ${author} prompted…` : "Undoing the last turn…" } : { notice: "Nothing to undo" };
 }
 
-/** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. */
+/** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. Text only: the connection state comes from `connection` events. */
 export function applyLogLine(state: SessionState, raw: string): SessionState {
   const line = raw.replace(/\s+$/, "");
   if (!line.trim()) return state;
   const symbol = line.trimStart()[0];
   const level: LogLevel = symbol === "✓" ? "success" : symbol === "!" ? "warning" : symbol === "✗" ? "error" : "info";
   const text = level === "info" && symbol !== "■" ? line.trim() : line.trimStart().slice(1).trim();
-  let connection = state.connection;
-  if (/interrupted; resuming|unavailable; waiting|connection dropped|waiting for it to resume/i.test(text)) connection = "reconnecting";
-  else if (/^room resumed|host is back/i.test(text)) connection = "connected";
-  return append({ ...state, connection }, { kind: "log", level, text });
+  return append(state, { kind: "log", level, text });
 }
 
 export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now()): SessionState {
@@ -160,6 +158,9 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
         { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` },
         ...policyItems(state.room.agentConfig, event.agentConfig),
       );
+    case "connection":
+      // Events written just before the process exited can arrive after it was marked ended.
+      return state.connection === "ended" || state.connection === event.state ? state : { ...state, connection: event.state };
     case "invite": {
       const invite = { token: event.token, command: event.command, ...(event.localOnly ? { localOnly: true } : {}) };
       return append({ ...state, invite }, { kind: "invite", ...invite });

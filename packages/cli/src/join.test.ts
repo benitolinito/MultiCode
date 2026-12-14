@@ -13,12 +13,19 @@ vi.mock("./room-common.js", async (importOriginal) => ({
   promptInput: (onLine: (text: string) => void) => { typed.line = onLine; return { close: () => undefined }; },
   installStopHandlers: (stop: () => Promise<void>) => { typed.leave = stop; return () => undefined; },
 }));
+/** The UI events joinRoom reports, as the terminal UI would receive them; nothing is written anywhere. */
+const uiEvents = vi.hoisted(() => [] as unknown[]);
+vi.mock("./ui-events.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./ui-events.js")>(),
+  emitUiEvent: (event: unknown) => { uiEvents.push(event); },
+}));
 const type = (text: string): void => { if (!typed.line) throw new Error("No prompt input yet"); typed.line(text); };
 
 const secret = randomBytes(32).toString("base64url");
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
+  uiEvents.length = 0;
   vi.restoreAllMocks();
 });
 
@@ -64,6 +71,36 @@ describe("joinRoom", () => {
     await joining;
     expect(errors.join("\n")).toContain(hostOutdatedMessage);
     expect(errors.join("\n")).toContain(outdatedHint);
+  });
+
+  it("reports the host being away, its own connection dropping, and each coming back as connection events", { timeout: 20_000 }, async () => {
+    const errors: string[] = [];
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => { errors.push(String(line)); });
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => { logs.push(String(line)); });
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    const connections = () => uiEvents.flatMap((event) => (event as { kind: string }).kind === "connection" ? [(event as { state: string }).state] : []);
+
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
+    cleanups.push(async () => { await typed.leave?.(); await joining; });
+    await vi.waitFor(() => expect(logs.join("\n")).toContain("Joined room"));
+    expect(connections()).toEqual(["connected"]);
+
+    await host.sendText(JSON.stringify({ t: "host", status: "away", waitMs: 600_000 }));
+    await vi.waitFor(() => expect(connections()).toEqual(["connected", "reconnecting"]));
+    await host.sendText(JSON.stringify({ t: "host", status: "back" }));
+    await vi.waitFor(() => expect(connections()).toEqual(["connected", "reconnecting", "connected"]));
+
+    // The participant's own connection drops, and the RoomClient reconnects after its delay.
+    host.closeLatest(1006);
+    await vi.waitFor(() => expect(connections().at(-1)).toBe("reconnecting"));
+    await vi.waitFor(() => expect(connections().at(-1)).toBe("connected"), { timeout: 15_000 });
+    // The printed lines are unchanged; the terminal UI shows them as text only.
+    expect(errors.join("\n")).toContain("The host's connection dropped; the room waits up to 10 min for them to come back…");
+    expect(errors.join("\n")).toContain("The host is back.");
+    expect(errors.join("\n")).toContain("Connection to the room lost; reconnecting…");
+    expect(errors.join("\n")).toContain("Reconnected to the room.");
   });
 
   it("sends /undo for the turn the host names, and before one says so without sending", async () => {

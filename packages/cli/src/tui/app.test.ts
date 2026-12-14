@@ -91,6 +91,21 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("shows the room connection from connection events, not from printed lines", async () => {
+    const { child, instance } = await startHost();
+    expect(instance.lastFrame()).toContain("● connected");
+    child.stderr.write("! Relay connection interrupted; resuming the room…\n");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Relay connection interrupted; resuming the room…"));
+    expect(instance.lastFrame()).toContain("● connected");
+    child.emitUi({ kind: "connection", state: "reconnecting" });
+    await waitFor(() => expect(instance.lastFrame()).toContain("● reconnecting"));
+    child.emitUi({ kind: "connection", state: "connected" });
+    await waitFor(() => expect(instance.lastFrame()).toContain("● connected"));
+    child.emitUi({ kind: "connection", state: "lost" });
+    await waitFor(() => expect(instance.lastFrame()).toContain("● disconnected"));
+    instance.cleanup();
+  });
+
   it("stops showing the working line once the agent exits mid-turn", async () => {
     const { child, instance } = await startHost();
     child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p1", participantId: "host", participantName: "Ben", text: "Fix", submittedAt: "" } } });

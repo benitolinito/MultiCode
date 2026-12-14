@@ -132,7 +132,8 @@ export class HostedRoom implements HostEngine {
     // Content is end-to-end encrypted regardless; TLS still keeps the room code and traffic off the network.
     if (!local) remoteUrl(relayUrl, "");
     const relay = local ? undefined : new RelayTransport(relayUrl, deps.reporter.warn);
-    const code = saved ? saved.code : relay ? (await relay.open()).code : generateRoomCode();
+    // Waiting for the relay before the room exists reads as reconnecting, as a participant's wait for the room does.
+    const code = saved ? saved.code : relay ? (await relay.open(() => deps.reporter.connection("reconnecting"))).code : generateRoomCode();
     const room = new HostedRoom(saved, options, deps, relayUrl, relay, code);
     try {
       await room.build();
@@ -251,7 +252,7 @@ export class HostedRoom implements HostEngine {
     this.pump().catch((error: unknown) => this.fail(error));
     // A loopback client never lost anything, so only the relay's are asked to catch up.
     this.relay?.onResumed(() => room.resync((conn) => this.composite?.origin(conn) !== "loopback"));
-    this.relay?.onConnectionChange((state) => reporter.status({ kind: "relay", state }));
+    this.relay?.onConnectionChange((state) => { reporter.status({ kind: "relay", state }); reporter.connection(state); });
     this.relay?.onLost((error) => {
       if (error instanceof RoomSuperseded) {
         reporter.warn(`Another MultiCode host took over room ${code}; this one is stopping. Its changes stay in the checkout.`);

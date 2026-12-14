@@ -6,7 +6,7 @@ import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
-import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
+import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
 import { updateHint } from "./distribution.js";
 
@@ -83,17 +83,24 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
     },
     onStatus: (status) => {
       if (status === "connected") {
+        emitUiEvent({ kind: "connection", state: "connected" });
         if (connectedOnce && !options.bootstrapOnly) console.error(err.success("Reconnected to the room."));
         connectedOnce = true;
       } else if (status === "reconnecting") {
+        emitUiEvent({ kind: "connection", state: "reconnecting" });
         if (connectedOnce) console.error(err.warning("Connection to the room lost; reconnecting…"));
         else if (!warnedUnavailable) { console.error(err.warning("Room unavailable; waiting for it to come back…")); warnedUnavailable = true; }
       }
     },
     onNotice: (notice) => {
-      if (notice.kind === "host-away") console.error(err.warning(`The host's connection dropped; the room waits${notice.waitMs ? ` up to ${Math.max(1, Math.round(notice.waitMs / 60_000))} min` : ""} for them to come back…`));
-      else if (notice.kind === "host-back") console.error(err.success("The host is back."));
-      else console.error(err.error(notice.message));
+      // While the host is away nothing reaches the agent, so the room reads as reconnecting until it is back.
+      if (notice.kind === "host-away") {
+        emitUiEvent({ kind: "connection", state: "reconnecting" });
+        console.error(err.warning(`The host's connection dropped; the room waits${notice.waitMs ? ` up to ${Math.max(1, Math.round(notice.waitMs / 60_000))} min` : ""} for them to come back…`));
+      } else if (notice.kind === "host-back") {
+        emitUiEvent({ kind: "connection", state: "connected" });
+        console.error(err.success("The host is back."));
+      } else console.error(err.error(notice.message));
     },
     onFatal: (message, info) => {
       printRoomMessage({ type: "room.error", message, fatal: true });

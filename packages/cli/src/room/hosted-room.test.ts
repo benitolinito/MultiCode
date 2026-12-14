@@ -77,9 +77,11 @@ describe("HostedRoom", () => {
   const readies: Parameters<HostReporter["ready"]>[0][] = [];
   const statuses: SessionStatusEvent[] = [];
   const takeovers: RelayTransport[] = [];
+  /** The connection states reported for the terminal UI. */
+  const connections: string[] = [];
   /** Status kinds and `ready`, in the order they were reported. */
   const order: string[] = [];
-  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); order.push(event.kind); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
+  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); order.push(event.kind); }, connection: (state) => { connections.push(state); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
 
   beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
   afterAll(async () => {
@@ -100,6 +102,7 @@ describe("HostedRoom", () => {
     for (const takeover of takeovers.splice(0)) await takeover.close();
     readies.length = 0;
     statuses.length = 0;
+    connections.length = 0;
     order.length = 0;
     delete process.env[hostUiEnv];
     delete process.env[sessionStatusFdEnv];
@@ -295,6 +298,8 @@ describe("HostedRoom", () => {
     expect(room.state).toBe("closed");
     expect(after).toEqual(before);
     expect(statuses).toContainEqual({ kind: "resume-failed", reason: "another host took over" });
+    expect(statuses).toContainEqual({ kind: "relay", state: "lost" });
+    expect(connections).toEqual(["lost"]);
     // Stopping again (hostRoom's finally) changes nothing: the room stays the other host's.
     await room.stop();
     expect(await readFile(leasePath, "utf8")).toBe(otherLease);
@@ -409,6 +414,8 @@ describe("HostedRoom", () => {
       await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "room.history" ? message.entries.map((entry) => entry.message) : [])).toContainEqual(expect.objectContaining({ type: "agent.event", event: expect.objectContaining({ type: "turn.started" }) })), { timeout: 5_000 });
       expect(welcomes(ui)).toBe(1);
       expect(ui.statuses).not.toContain("reconnecting");
+      // The terminal UI hears of the same changes as VS Code.
+      expect(connections).toEqual(["reconnecting", "connected"]);
     } finally {
       for (const client of clients.splice(0)) client.close();
       for (const room of rooms.splice(0)) await room.stop();

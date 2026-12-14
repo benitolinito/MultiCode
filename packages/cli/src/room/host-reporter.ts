@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { canonicalRoomCode, describeAgentPolicy, sessionStatusFdEnv, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
-import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "../ui-events.js";
+import { emitSessionStatus, emitUiEvent, uiEventsEnabled, type ConnectionState } from "../ui-events.js";
 
 /**
  * Prints the statement of what the agent may do without approval, which the
@@ -23,6 +23,8 @@ export interface HostReporter {
   error(message: string): void;
   /** For the status fd (VS Code). */
   status(event: SessionStatusEvent): void;
+  /** For the terminal UI's status line. */
+  connection(state: ConnectionState): void;
   agentEvent(event: AgentEvent): void;
   roomEvent(message: RoomServerMessage): void;
   ready(details: Parameters<typeof reportReady>[0]): void;
@@ -34,6 +36,7 @@ export const hostReporter: HostReporter = {
   warn: (message) => console.error(err.warning(message)),
   error: (message) => console.error(err.error(message)),
   status: emitSessionStatus,
+  connection: (state) => emitUiEvent({ kind: "connection", state }),
   agentEvent: printAgentEvent,
   roomEvent: (message) => printRoomMessage(message, false),
   ready: reportReady,
