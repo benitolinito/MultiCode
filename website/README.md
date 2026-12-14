@@ -14,6 +14,12 @@ From the repository root, start a local server and open <http://127.0.0.1:18473/
 python3 -m http.server 18473 --bind 127.0.0.1 --directory website
 ```
 
+## Link previews
+
+The homepage points to a static [share banner](assets/multicode-social.png) and [Apple touch icon](assets/apple-touch-icon.png). Keep the Open Graph and Twitter image URLs absolute, including the `/MultiCode/` path. The title appears in the link caption.
+
+To refresh the PNGs, open the [local artwork](http://127.0.0.1:18473/social-card.html) in a desktop browser at least 1200 CSS pixels wide. Once the fonts load, capture `#banner` at 1200 × 630 and `#icon` at 180 × 180 in CSS pixels. The artwork reuses the homepage logo, cursor labels and fonts. Only the PNGs are published.
+
 ## Check a change
 
 - Scroll to the demo. It should start automatically, pause offscreen and loop after 14 seconds. Grouping by text should remove a replayed message but drop one of two replies with the same text. After Luis steers Codex to use message IDs, **Same text, different IDs** should show **2 of 2** and all three tests should pass.
