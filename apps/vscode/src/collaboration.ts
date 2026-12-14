@@ -38,7 +38,6 @@ export class CollaborationBridge implements vscode.Disposable {
   private readonly statusChanged = new vscode.EventEmitter<"connecting" | "connected" | "reconnecting" | "disconnected">();
   readonly onDidChangeStatus = this.statusChanged.event;
 
-  private readonly previewOutput = vscode.window.createOutputChannel("MultiCode Preview");
   private readonly previewChanged = new vscode.EventEmitter<vscode.Uri>();
   private readonly previewUri = vscode.Uri.parse("multicode-preview:/Agent changes.patch");
   private previewText = "The agent has not produced a preview yet.";
@@ -168,7 +167,6 @@ export class CollaborationBridge implements vscode.Disposable {
   dispose(): void {
     this.disconnect();
     this.statusChanged.dispose();
-    this.previewOutput.dispose();
     for (const disposable of this.disposables) disposable.dispose();
   }
 
@@ -427,8 +425,6 @@ export class CollaborationBridge implements vscode.Disposable {
     this.previewText = `# Preview — host workspace not modified\n# Turn ${preview.turnId} · revision ${preview.revision}\n\n${diff.text || "No changed files."}`;
     this.previewChanged.fire(this.previewUri);
     void vscode.commands.executeCommand("setContext", "multicode.hasPreview", true);
-    this.previewOutput.clear();
-    this.previewOutput.append(diff.text);
     if (notifyAgentPreview) this.onAgentPreview?.(preview.turnId, preview.revision, diff);
   }
 }

@@ -360,9 +360,9 @@ export function claudeAuthDetail(source: string, detail?: string): string {
 }
 
 /** Asks a yes/no question on the terminal; undefined when there is no one to ask. */
-export type ConsentPrompt = (question: { title: string; detail: string }) => Promise<boolean | undefined>;
+type ConsentPrompt = (question: { title: string; detail: string }) => Promise<boolean | undefined>;
 
-export const terminalConsent: ConsentPrompt = async ({ title, detail }) => {
+const terminalConsent: ConsentPrompt = async ({ title, detail }) => {
   if (!process.stdin.isTTY || !process.stdout.isTTY || uiEventsEnabled()) return undefined;
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -439,7 +439,7 @@ export function structuredAnswerCommand(value: string): { requestId: string; ans
   return { requestId, answers: parseAgentInputAnswers(JSON.parse(raw) as unknown) };
 }
 
-export function parseAgentInputAnswers(parsed: unknown): AgentInputAnswers | null {
+function parseAgentInputAnswers(parsed: unknown): AgentInputAnswers | null {
   if (parsed === null) return null;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Structured answers must be a JSON object or 'cancel'");
   for (const [questionId, answer] of Object.entries(parsed as Record<string, unknown>)) {

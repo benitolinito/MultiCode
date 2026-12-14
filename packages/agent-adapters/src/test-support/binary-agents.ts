@@ -45,7 +45,7 @@ function probe(executable: string): BinaryInfo {
  * The Claude Code binary the pinned SDK ships for this platform: the oldest
  * Claude Code MultiCode supports (the floor). Undefined when not installed.
  */
-export function sdkBundledClaudeExecutable(): string | undefined {
+function sdkBundledClaudeExecutable(): string | undefined {
   const require = createRequire(import.meta.url);
   const variants = process.platform === "linux"
     ? [`${process.platform}-${process.arch}`, `${process.platform}-${process.arch}-musl`]
@@ -124,7 +124,7 @@ function minimalEnvironment(home: string): NodeJS.ProcessEnv {
   };
 }
 
-export interface LaunchedAgent<Adapter extends AgentAdapter> {
+interface LaunchedAgent<Adapter extends AgentAdapter> {
   adapter: Adapter;
   /** The throwaway home (CLAUDE_CONFIG_DIR / CODEX_HOME) the binary uses. */
   home: string;
@@ -136,7 +136,7 @@ export interface LaunchedAgent<Adapter extends AgentAdapter> {
   cleanup: Cleanup;
 }
 
-export interface ClaudeLaunchOptions extends Omit<ClaudeAgentAdapterOptions, "environment" | "executablePath" | "queryFactory" | "onDiagnostic"> {
+interface ClaudeLaunchOptions extends Omit<ClaudeAgentAdapterOptions, "environment" | "executablePath" | "queryFactory" | "onDiagnostic"> {
   /** Overrides claudeBinary(). */
   executable?: string;
   /** Extra variables, applied last. */
@@ -184,7 +184,7 @@ export interface CodexLaunchOptions extends Omit<CodexAppServerAdapterOptions, "
  * from GitHub, connectors, update checks). Off, so a binary test never
  * touches the network beyond the fake on loopback.
  */
-export const offlineCodexFeatures: Readonly<Record<string, boolean>> = {
+const offlineCodexFeatures: Readonly<Record<string, boolean>> = {
   plugins: false,
   remote_plugin: false,
   plugin_sharing: false,

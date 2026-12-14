@@ -143,6 +143,36 @@ describe("AgentPolicy.evaluate", () => {
     expect(await policy.evaluate({ operation: "read", path: "../other/x" })).toMatchObject({ decision: "deny", rule: "host-control" });
   });
 
+  it("refuses traversal and symlink escapes while allowing workspace paths", async () => {
+    const paths = await fixture();
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-policy-outside-"));
+    await mkdir(path.join(paths.workspace, "src"));
+    await symlink(outside, path.join(paths.workspace, "escape"));
+    const policy = await policyFor(paths);
+    expect(await policy.evaluate({ operation: "write", path: "src/new.ts" })).toMatchObject({ decision: "allow" });
+    expect(await policy.evaluate({ operation: "read", path: "../secret" })).toMatchObject({ decision: "deny", message: expect.stringMatching(/escapes/) });
+    expect(await policy.evaluate({ operation: "write", path: "escape/new.ts" })).toMatchObject({ decision: "deny", message: expect.stringMatching(/escapes/) });
+  });
+
+  it("follows dangling symlinks to where a write would land", async () => {
+    const paths = await fixture();
+    const root = paths.workspace;
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-policy-outside-"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+    await symlink(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"));
+    await symlink("hop.txt", path.join(root, "chain.txt"));
+    await symlink(path.join(outside, "missing.txt"), path.join(root, "hop.txt"));
+    await symlink("loop", path.join(root, "loop"));
+    await symlink("not-yet.txt", path.join(root, "pending.txt"));
+    const policy = await policyFor(paths);
+    for (const file of ["dangling.txt", "dangling-dir/new.ts", "chain.txt"]) {
+      expect(await policy.evaluate({ operation: "write", path: file }), file).toMatchObject({ decision: "deny", message: expect.stringMatching(/escapes/) });
+    }
+    expect(await policy.evaluate({ operation: "write", path: "loop" })).toMatchObject({ decision: "deny" });
+    // A link to a file not yet created inside the workspace is still fine.
+    expect(await policy.evaluate({ operation: "write", path: "pending.txt" })).toMatchObject({ decision: "allow" });
+  });
+
   it("reports ancestor identities nearest first", async () => {
     const paths = await fixture();
     const identities = await ancestorIdentities(path.join(paths.workspace, ".git", "config"));

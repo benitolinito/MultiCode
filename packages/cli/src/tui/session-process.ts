@@ -41,7 +41,7 @@ export function defaultSpawn(options: InteractiveCliOptions): SpawnSession {
 }
 
 /** The room process prints plain text; FORCE_COLOR would override NO_COLOR and make Node warn. */
-export function childEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function childEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { FORCE_COLOR: _force, ...rest } = source;
   return rest;
 }
@@ -59,7 +59,7 @@ export function lineReader(onLines: (lines: string[]) => void): (chunk: unknown)
   };
 }
 
-export interface RoomSession {
+interface RoomSession {
   session: SessionState;
   setSession: Dispatch<SetStateAction<SessionState>>;
   /** Writes one line of input (a prompt or slash command) to the room process. */

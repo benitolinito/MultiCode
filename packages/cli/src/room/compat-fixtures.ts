@@ -18,9 +18,10 @@ import { once } from "node:events";
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { generateRoomCode, newReviewerSecret, type RejoinIdentity } from "@multicode/protocol";
-import { prepareDirectHostedWorkspace, sanitizeRoomId, type DirectHostedWorkspace } from "@multicode/workspace";
+import { sanitizeSessionId } from "@multicode/session-core";
+import { prepareDirectHostedWorkspace, type DirectHostedWorkspace } from "@multicode/workspace";
 
-export { sanitizeRoomId };
+export { sanitizeSessionId };
 
 /** compat-fixtures/room-state, from src/room or dist/room alike. */
 export const roomStateFixturesRoot = path.resolve(import.meta.dirname, "../../../../compat-fixtures/room-state");
@@ -95,7 +96,7 @@ export async function readRoomStateFixtures(root = roomStateFixturesRoot): Promi
 }
 
 /** Fill a templated JSON text. Throws on a placeholder without a value, so a fixture never half-materializes. */
-export function fillPlaceholders(text: string, values: Readonly<Record<string, string | number>>): string {
+function fillPlaceholders(text: string, values: Readonly<Record<string, string | number>>): string {
   return text
     .replace(/"\{\{([A-Z0-9_]+)\}\}"/g, (whole, name: string) => (name in values ? JSON.stringify(values[name]) : whole))
     .replace(/\{\{([A-Z0-9_]+)\}\}/g, (_whole, name: string) => {
@@ -151,14 +152,14 @@ export function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, inpu
 }
 
 /** The pid of a child that has exited and been reaped, so no process of ours has it. */
-export async function deadPid(): Promise<number> {
+async function deadPid(): Promise<number> {
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   const pid = child.pid as number;
   await once(child, "exit");
   return pid;
 }
 
-export interface MaterializeOptions {
+interface MaterializeOptions {
   /** Becomes the host's HOME: the room is written under `<home>/.multicode`. */
   home: string;
   /** An empty directory; the fixture's repository is created in it. */
@@ -197,7 +198,7 @@ export async function materializeRoomStateFixture(fixture: RoomStateFixture, opt
   const code = String(options.values?.CODE ?? generateRoomCode());
   const roomId = code.replace("-", "");
   // The room state lives under the room ID; the session marker under the workspace package's (lower-case) form of it.
-  const sessionId = sanitizeRoomId(roomId);
+  const sessionId = sanitizeSessionId(roomId);
 
   // The git objects, then the refs and the checkout.
   const hashes: Record<string, string> = {};

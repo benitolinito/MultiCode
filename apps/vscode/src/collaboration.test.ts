@@ -35,7 +35,6 @@ vi.mock("vscode", () => {
     Uri: { parse: (value: string) => ({ toString: () => value }), file },
     ViewColumn: { Beside: -2 },
     window: {
-      createOutputChannel: () => ({ append: () => undefined, clear: () => undefined, dispose: () => undefined }),
       showErrorMessage,
       showWarningMessage,
       showTextDocument: () => Promise.resolve(undefined),

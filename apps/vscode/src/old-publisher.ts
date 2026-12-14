@@ -12,7 +12,7 @@ export const oldExtensionId = "benitolinito1.multicode-vscode";
 
 export const oldPublisherMessage = "MultiCode moved to a new publisher. Uninstall the old version to finish the update; until then the old version keeps running.";
 export const uninstallOldAction = "Uninstall Old Version";
-export const reloadedMessage = "The old MultiCode is uninstalled. Reload the window to start the new version.";
+const reloadedMessage = "The old MultiCode is uninstalled. Reload the window to start the new version.";
 export const reloadAction = "Reload Window";
 
 /** True when the old extension is installed next to this one. */

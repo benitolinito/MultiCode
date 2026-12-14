@@ -2,9 +2,9 @@ import { execAgentFile } from "./agent-exec.js";
 
 export type ClaudeAuthMode = "subscription" | "api-key" | "auto";
 
-export type ClaudeAuthSource = "subscription" | "api-key" | "oauth" | "signed-out" | "unknown";
+type ClaudeAuthSource = "subscription" | "api-key" | "oauth" | "signed-out" | "unknown";
 
-export interface ClaudeAuthStatus {
+interface ClaudeAuthStatus {
   loggedIn: boolean;
   source: ClaudeAuthSource;
   authMethod?: string;
@@ -47,7 +47,7 @@ export function claudeEnvironment(mode: ClaudeAuthMode, source: NodeJS.ProcessEn
   return environment;
 }
 
-export const claudeApiKeyMissingMessage = "No Anthropic API key found. Set ANTHROPIC_API_KEY, or sign the Claude CLI in with an Anthropic Console account (`claude auth login`), then try again.";
+const claudeApiKeyMissingMessage = "No Anthropic API key found. Set ANTHROPIC_API_KEY, or sign the Claude CLI in with an Anthropic Console account (`claude auth login`), then try again.";
 
 /**
  * Resolves where API-key mode gets its credential: ANTHROPIC_API_KEY when it

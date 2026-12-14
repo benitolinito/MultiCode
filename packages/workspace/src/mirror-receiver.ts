@@ -30,7 +30,7 @@ export interface MirrorReceiverOptions {
 }
 
 /** How long a transfer may go without a chunk before the receiver gives up on it and asks again. */
-export const mirrorWatchdogMs = 60_000;
+const mirrorWatchdogMs = 60_000;
 
 interface Transfer {
   descriptor: WorkspaceCheckpointDescriptor;

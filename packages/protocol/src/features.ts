@@ -59,7 +59,6 @@ export const clientFeature = { decisionDigest: "decision-digest-v1" } as const;
 export const baselineClientFeatures: readonly string[] = [clientFeature.decisionDigest];
 
 /** Features a host advertises in `welcome.host.features`. Later changes add each string with its consumer. */
-export const hostFeature = {} as const;
 export const currentHostFeatures: readonly string[] = [];
 
 /** What a feature string may look like; anything else is dropped from a hello. */

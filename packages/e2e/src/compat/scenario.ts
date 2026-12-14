@@ -79,7 +79,7 @@ function agentEvent(message: RoomServerMessage): AgentEvent | undefined {
 // ---------------------------------------------------------------------------
 // Process mode
 
-export interface ProcessScenarioOptions {
+interface ProcessScenarioOptions {
   host: ClientRoot;
   client: ClientRoot;
   /** The intersection of the host's and the client's features. */

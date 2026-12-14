@@ -103,18 +103,6 @@ export interface PullRequestResult {
   note?: string;
 }
 
-/** Lenient, so a result from an older or newer host still reads: only the branch is certain. */
-export const pullRequestResultSchema = z.object({
-  branch: z.string(),
-  base: z.string().exactOptional(),
-  files: z.number().exactOptional(),
-  additions: z.number().exactOptional(),
-  deletions: z.number().exactOptional(),
-  url: z.string().exactOptional(),
-  compareUrl: z.string().exactOptional(),
-  note: z.string().exactOptional(),
-});
-
 /** What the host replies to each command. */
 export interface HostCommandResults {
   status: HostStatus;

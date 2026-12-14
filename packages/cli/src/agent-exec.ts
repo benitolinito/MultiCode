@@ -11,7 +11,7 @@ import { type TaskkillSpawn, type WindowsFileAccess, type WindowsLaunch, killPro
  * probe that times out stops its whole process tree. Elsewhere it runs as given.
  */
 
-export interface AgentExecContext {
+interface AgentExecContext {
   platform?: NodeJS.Platform;
   /** For tests on other platforms. */
   files?: WindowsFileAccess;

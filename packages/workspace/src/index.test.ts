@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { sanitizeSessionId } from "@multicode/session-core";
 import {
   adoptUnchangedPortableCheckpoint,
   applyPortableWorkspaceCheckpoint,
@@ -27,21 +28,10 @@ import {
   prepareDirectHostedWorkspace,
   readMirrorState,
   releaseDirectCheckoutLease,
-  sanitizeRoomId,
 } from "./index.js";
 import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticipantWorkspace } from "./legacy-fixtures.js";
 
 const execFileAsync = promisify(execFile);
-
-describe("sanitizeRoomId", () => {
-  it("creates a safe branch and directory segment", () => {
-    expect(sanitizeRoomId("Room 42 / Auth Refactor")).toBe("room-42-auth-refactor");
-  });
-
-  it("rejects an empty result", () => {
-    expect(() => sanitizeRoomId("///")).toThrow(/letter or number/);
-  });
-});
 
 describe("changedPathsBetween", () => {
   it("keeps leading whitespace in the first changed path", async () => {
@@ -446,7 +436,7 @@ async function bundleObjects(bundle: Buffer): Promise<string[]> {
 
 /** A full mirror checkpoint made the way the host's mirror publisher makes one: the mirror commit, the room's mirror ref pointed at it, and a full bundle. */
 async function mirrorCheckpoint(options: { cwd: string; roomId: string; sequence: number; baseCommit: string; sourceCommit: string }) {
-  const ref = `refs/multicode/mirrors/${sanitizeRoomId(options.roomId)}`;
+  const ref = `refs/multicode/mirrors/${sanitizeSessionId(options.roomId)}`;
   const { commit } = await createMirrorCommit({ root: options.cwd, baseCommit: options.baseCommit, sourceTree: options.sourceCommit });
   await execFileAsync("git", ["-C", options.cwd, "update-ref", ref, commit]);
   const bundle = await createMirrorBundle({ root: options.cwd, ref, commit });

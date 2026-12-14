@@ -16,11 +16,11 @@ export function agentLogPath(dataDirectory = defaultDataDirectory()): string {
 }
 
 /** The log rotates to agent.log.1 once it would pass this size. */
-export const agentLogMaxBytes = 2 * 1024 * 1024;
+const agentLogMaxBytes = 2 * 1024 * 1024;
 /** A notice identical to one shown this recently is logged but not shown again. */
 const noticeRepeatMs = 30_000;
 
-export interface AgentDiagnosticsOptions {
+interface AgentDiagnosticsOptions {
   roomId?: string;
   dataDirectory?: string;
   maxBytes?: number;
@@ -29,7 +29,7 @@ export interface AgentDiagnosticsOptions {
   writeNotice?: (line: string) => void;
 }
 
-export interface AgentDiagnosticsLog {
+interface AgentDiagnosticsLog {
   sink: AgentDiagnosticSink;
   path: string;
   /** Resolves once every entry so far has been written (or dropped). */

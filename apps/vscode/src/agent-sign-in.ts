@@ -10,17 +10,17 @@ import type { AgentCredentials, MultiCodeCli } from "./cli.js";
  * are never kept on the controller.
  */
 
-export type ClaudeAuthentication = "auto" | "subscription" | "apiKey";
-export type ClaudeAuthArgument = "api-key" | "subscription" | "auto";
+type ClaudeAuthentication = "auto" | "subscription" | "apiKey";
+type ClaudeAuthArgument = "api-key" | "subscription" | "auto";
 
 /** What the host process needs to start: its `--claude-auth` value (Claude only) and its credentials. */
-export interface HostLaunch {
+interface HostLaunch {
   claudeAuth?: ClaudeAuthArgument;
   credentials: AgentCredentials;
 }
 
 /** `multicode agent-login` output: how the agent CLI is signed in. */
-export interface AgentLoginReport {
+interface AgentLoginReport {
   kind: "api-key" | "cloud" | "gateway" | "plan" | "signed-out" | "unknown";
   label: string;
   claudeAuth?: ClaudeAuthArgument;
@@ -32,13 +32,12 @@ export interface AgentLoginReport {
 }
 
 /** What `claude auth status --json` said: whether Claude is signed in, and how. */
-export interface ClaudeAuthStatus {
+interface ClaudeAuthStatus {
   loggedIn?: boolean;
   authMethod?: string;
 }
 
 const claudeApiKeySecret = "multicode.claude-api-key";
-const claudeAuthenticationMigrationKey = "multicode.claude-authentication-migrated.v1";
 const claudeSubscriptionWarning = "Teammates' prompts will run on your Claude account and count against its usage limits. Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval, so check this is allowed for your account. An Anthropic API key avoids both.";
 
 /**
@@ -166,18 +165,6 @@ export class AgentSignIn {
   async forgetClaudeApiKey(): Promise<void> {
     await this.context.secrets.delete(claudeApiKeySecret);
     void vscode.window.showInformationMessage("MultiCode's stored Anthropic API key was removed.");
-  }
-
-  /** Earlier versions implied API-key billing by storing a key; make that choice explicit once. */
-  async migrateClaudeAuthentication(): Promise<void> {
-    if (this.context.globalState.get<boolean>(claudeAuthenticationMigrationKey)) return;
-    const config = vscode.workspace.getConfiguration("multicode");
-    const inspected = config.inspect<ClaudeAuthentication>("claudeAuthentication");
-    const explicitlyConfigured = inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
-    if (!explicitlyConfigured && await this.storedClaudeApiKey()) {
-      await config.update("claudeAuthentication", "apiKey", vscode.ConfigurationTarget.Global);
-    }
-    await this.context.globalState.update(claudeAuthenticationMigrationKey, true);
   }
 
   private configuredAuthentication(): ClaudeAuthentication {

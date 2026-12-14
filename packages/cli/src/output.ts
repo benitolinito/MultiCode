@@ -27,10 +27,10 @@ export const err = {
   muted: (value: string) => chalkStderr.dim(value),
 };
 
-export const streamingReasoningItems = new Set<string>();
-export const streamingAssistantItems = new Map<string, { turnId: string; text: string }>();
+const streamingReasoningItems = new Set<string>();
+const streamingAssistantItems = new Map<string, { turnId: string; text: string }>();
 
-export function finishAssistantMessage(itemId: string, completedText?: string): void {
+function finishAssistantMessage(itemId: string, completedText?: string): void {
   const buffered = streamingAssistantItems.get(itemId);
   streamingAssistantItems.delete(itemId);
   if (!buffered) process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);

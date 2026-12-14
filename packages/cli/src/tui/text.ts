@@ -20,8 +20,8 @@ export function sanitizeTerminalOutput(value: string): string {
   return sanitizeTerminalText(stripAnsi(value));
 }
 
-export const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
-export const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
 
 /** The cursor position one character to the left, keeping surrogate pairs (emoji) whole. */
 export function previousCursor(text: string, cursor: number): number {

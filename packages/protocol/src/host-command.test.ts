@@ -7,7 +7,6 @@ import {
   isApprovalDecision,
   parseHostCommand,
   roleChange,
-  pullRequestResultSchema,
   unsupportedHostCommand,
   usageReportSchema,
   type HostCommand,
@@ -78,8 +77,6 @@ describe("host commands", () => {
   });
 
   it("reads results from hosts leniently", () => {
-    expect(pullRequestResultSchema.parse({ branch: "multicode/fix-abc123" })).toEqual({ branch: "multicode/fix-abc123" });
-    expect(pullRequestResultSchema.safeParse({ base: "main" }).success).toBe(false);
     const report = { usage: [{ name: "Grace", prompts: 2, tokens: 1_500, costUsd: 0.02 }, { name: "Ada", prompts: 1, tokens: 0 }], promptLimit: null };
     expect(usageReportSchema.parse(report)).toEqual(report);
     expectTypeOf(usageReportSchema.parse(report)).toEqualTypeOf<UsageReport>();

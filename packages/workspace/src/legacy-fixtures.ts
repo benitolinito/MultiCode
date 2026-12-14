@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { sessionEndpoint, sessionsRoot } from "@multicode/session-core";
+import { sanitizeSessionId, sessionEndpoint, sessionsRoot } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
 import { acquireDirectCheckoutLease, inspectDirectCheckout, releaseDirectCheckoutLease } from "./direct-host.js";
-import { git, inspectRepository, sanitizeRoomId } from "./git.js";
+import { git, inspectRepository } from "./git.js";
 import { type DirectCheckoutLease, type DirectParticipantWorkspaceState, type ParticipantWorkspaceState, type RoomWorktrees } from "./types.js";
 
 /**
@@ -53,7 +53,7 @@ export async function prepareParticipantWorkspace(options: {
   dataDirectory?: string;
 }): Promise<ParticipantWorkspaceState> {
   const repository = await inspectRepository(options.cwd);
-  const roomId = sanitizeRoomId(options.roomId);
+  const roomId = sanitizeSessionId(options.roomId);
   const roomDirectory = path.join(options.dataDirectory ?? sessionsRoot(), "rooms", roomId);
   const workspacePath = path.join(roomDirectory, "workspace");
   const markerPath = path.join(roomDirectory, ".multicode-room.json");
@@ -83,7 +83,7 @@ export async function prepareDirectParticipantWorkspace(options: {
   dataDirectory?: string;
 }): Promise<DirectParticipantWorkspaceState> {
   const repository = await inspectDirectCheckout({ cwd: options.cwd, expectedBaseCommit: options.baseCommit });
-  const roomId = sanitizeRoomId(options.roomId);
+  const roomId = sanitizeSessionId(options.roomId);
   const sessionDirectory = path.join(options.dataDirectory ?? sessionsRoot(), "rooms", roomId);
   const markerPath = path.join(sessionDirectory, ".multicode-room.json");
   await mkdir(sessionDirectory, { recursive: true, mode: 0o700 });

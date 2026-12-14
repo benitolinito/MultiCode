@@ -23,7 +23,7 @@ export function nullSeparatedPaths(output: string): string[] {
   return output.split("\0").filter(Boolean);
 }
 
-export type MirrorChangeWarning =
+type MirrorChangeWarning =
   /** A trusted mirror: show a warning offering a review of the changes and the trust settings. */
   | { kind: "warning"; message: string; files: string[] }
   /** An untrusted mirror: VS Code does not run these files there, so a status-bar note is enough. */

@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
-import { endpointAt, sessionEndpoint } from "@multicode/session-core";
+import { endpointAt, sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
-import { git, inspectRepository, sanitizeRoomId, tree } from "./git.js";
+import { git, inspectRepository } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace, type RepositoryInfo } from "./types.js";
 
 export async function inspectDirectCheckout(options: { cwd: string; expectedBaseCommit?: string }): Promise<RepositoryInfo & { initialTree: string }> {
@@ -174,7 +174,7 @@ export async function closeDirectHostedWorkspace(workspace: DirectHostedWorkspac
   const root = await realpath(workspace.workspacePath);
   if (
     marker.version !== 4
-    || marker.roomId !== sanitizeRoomId(workspace.roomId)
+    || marker.roomId !== sanitizeSessionId(workspace.roomId)
     || marker.repositoryRoot !== root
     || marker.workspacePath !== root
     || marker.leasePath !== workspace.lease.path
@@ -308,7 +308,7 @@ async function verifyOwnedHostWorktrees(sharedPath: string, agentPath: string, r
   const validV3 = marker.version === 3
     && marker.workspacePath === shared
     && typeof marker.leasePath === "string";
-  if (marker.roomId !== sanitizeRoomId(roomId) || marker.agentPath !== agent || !validNonce || (!validV2 && !validV3)) throw new Error("Refusing destructive operation because the host workspace marker is invalid");
+  if (marker.roomId !== sanitizeSessionId(roomId) || marker.agentPath !== agent || !validNonce || (!validV2 && !validV3)) throw new Error("Refusing destructive operation because the host workspace marker is invalid");
   if (validV3) {
     const lease = JSON.parse(await readFile(marker.leasePath as string, "utf8")) as Record<string, unknown>;
     if (lease.version !== 3 || lease.roomId !== marker.roomId || lease.repositoryRoot !== shared || lease.nonce !== marker.creationNonce) {

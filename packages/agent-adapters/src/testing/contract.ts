@@ -99,7 +99,7 @@ export interface AdapterContractHarness<T extends Timeline = Timeline> {
 }
 
 /** Every AgentCapabilities key, checked at compile time so a new capability must be added here. */
-export const capabilityKeys = ["modelSelection", "effortSelection", "steering", "interruption", "approvals", "structuredQuestions", "compaction"] as const satisfies ReadonlyArray<keyof AgentCapabilities>;
+const capabilityKeys = ["modelSelection", "effortSelection", "steering", "interruption", "approvals", "structuredQuestions", "compaction"] as const satisfies ReadonlyArray<keyof AgentCapabilities>;
 type UnlistedCapability = Exclude<keyof AgentCapabilities, typeof capabilityKeys[number]>;
 const everyCapabilityListed: [UnlistedCapability] extends [never] ? true : never = true;
 void everyCapabilityListed;
@@ -116,7 +116,7 @@ function contractScenario(name: string, prompts: readonly string[], steps: reado
   };
 }
 
-export const contractScenarios = {
+const contractScenarios = {
   reply: contractScenario("reply", [contractPrompts.reply], [step.start(), step.prompt(), step.waitFor("turn.completed"), step.stop()]),
   twoReplies: contractScenario("two replies", [contractPrompts.reply, contractPrompts.second], [
     step.start(), step.prompt(), step.waitFor("turn.completed"), step.prompt(), step.waitFor("turn.completed"), step.stop(),

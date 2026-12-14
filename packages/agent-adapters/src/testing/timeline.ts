@@ -117,7 +117,7 @@ export async function writeTimeline(file: string, timeline: Timeline): Promise<v
   await writeFile(file, serializeTimeline(timeline), "utf8");
 }
 
-export interface PlaceholderValues {
+interface PlaceholderValues {
   workspace: string;
   home: string;
   tmp: string;

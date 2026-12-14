@@ -616,6 +616,3 @@ export function parseInvite(invite: string, defaultRelayUrl: string): ParsedInvi
   if (rest.length || (reviewerSecret !== undefined && !secretPattern.test(reviewerSecret))) throw new Error("The reviewer invite is incomplete or damaged");
   return { baseUrl, code, secret, ...(reviewerSecret ? { reviewerSecret } : {}), joinUrl: roomJoinUrl(baseUrl, code) };
 }
-
-/** The room token without its reviewer part: what an ordinary invite would be. */
-export function plainRoomToken(token: string): string { return token.split(".").slice(0, 2).join("."); }

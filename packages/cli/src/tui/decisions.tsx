@@ -23,7 +23,7 @@ function fileBody(file: ApprovalFileView): string {
 }
 
 /** `diff`: the lines are old/new or patch lines, so a leading "+" or "-" is colored (never a file's own content). */
-export interface FileDisplay { heading: string; lines: string[]; hidden: number; diff: boolean }
+interface FileDisplay { heading: string; lines: string[]; hidden: number; diff: boolean }
 
 /**
  * The command as it is shown in a box `width` columns wide, wrapped and cut at 20 lines, each file's first 12 lines, and what
@@ -125,7 +125,7 @@ export function QuestionPrompt({ pending, progress, actionable }: { pending: Pen
 export const freshProgress: QuestionProgress = { index: 0, selected: 0, picked: [], answers: {} };
 
 /** The keys a question prompt reads; ink's Key satisfies it. */
-export type QuestionKey = Partial<Pick<Key, "upArrow" | "downArrow" | "return" | "escape">>;
+type QuestionKey = Partial<Pick<Key, "upArrow" | "downArrow" | "return" | "escape">>;
 
 /**
  * Moving the highlight (↑↓) and toggling a pick (space, multi-select only).
@@ -144,7 +144,7 @@ export function questionNavigation(progress: QuestionProgress, question: AgentQu
   return undefined;
 }
 
-export type QuestionSubmission = { answer: string | string[] } | { cancel: true };
+type QuestionSubmission = { answer: string | string[] } | { cancel: true };
 
 /**
  * Answering (enter, or a number for single-choice questions) or skipping (esc).

@@ -14,7 +14,7 @@ export const shortDuration = (milliseconds: number) => {
   if (milliseconds < 10000) return (Math.max(0, milliseconds) / 1000).toFixed(1) + 's';
   return clock(milliseconds);
 };
-export const baseName = (path: string | undefined) => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+const baseName = (path: string | undefined) => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 export const shortCommand = (command: string | undefined) => {
   const compact = (command || 'command').replace(/\s+/g, ' ').trim();
   return compact.length > 80 ? compact.slice(0, 77) + '…' : compact;
@@ -69,9 +69,9 @@ export const modeOptions = (config: { permissionMode?: string; permissionModes?:
 export const effortLabel = (effort: string) => ({ none: 'No reasoning', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' } as Record<string, string>)[effort] || effort;
 
 // How a step reads in an activity: its glyph, its summary category, and its label.
-export interface StepPresentation { glyph: string; category: 'read' | 'search' | 'command' | 'edit' | 'other' | 'thinking'; label: string; detail?: string; file?: string }
+interface StepPresentation { glyph: string; category: 'read' | 'search' | 'command' | 'edit' | 'other' | 'thinking'; label: string; detail?: string; file?: string }
 // Turns a shell command into a readable step: reads and searches get their own verbs.
-export const commandPresentation = (command: string | undefined, running: boolean): StepPresentation => {
+const commandPresentation = (command: string | undefined, running: boolean): StepPresentation => {
   const compact = shortCommand(command);
   const lower = compact.toLowerCase();
   const isRead = ['cat ', 'sed ', 'head ', 'tail ', 'bat ', 'nl '].some(prefix => lower.startsWith(prefix) || lower.includes(' ' + prefix));
@@ -89,7 +89,7 @@ export const commandPresentation = (command: string | undefined, running: boolea
 const movedFrom = (value: string) => value.split(' → ')[0] || value;
 const fileLabel = (value: string) => value.split(' → ').map(part => baseName(part)).join(' → ') || 'a file';
 // Agent tools arrive as a display name plus a "Display name: value" summary.
-export const toolPresentation = (item: WebviewTimelineItem, running: boolean): StepPresentation => {
+const toolPresentation = (item: WebviewTimelineItem, running: boolean): StepPresentation => {
   const title = item.title || 'Tool';
   let summary = item.command || '';
   const subagent = summary.startsWith('Subagent · ');

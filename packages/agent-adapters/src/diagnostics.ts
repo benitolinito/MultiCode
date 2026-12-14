@@ -27,7 +27,7 @@ export function deliverDiagnostic(sink: AgentDiagnosticSink, entry: AgentDiagnos
 }
 
 /** Longest single diagnostic line kept; agent logs can carry whole files or payloads. */
-export const maximumDiagnosticLineLength = 2_000;
+const maximumDiagnosticLineLength = 2_000;
 
 export function capDiagnosticLine(line: string): string {
   return line.length > maximumDiagnosticLineLength ? `${line.slice(0, maximumDiagnosticLineLength)}…` : line;

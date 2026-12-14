@@ -44,7 +44,7 @@ import {
   type RoomServerMessage,
 } from "@multicode/protocol";
 import { RoomClient } from "@multicode/room-client";
-import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeRoomId, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
+import { hostFreshWorkspace, materializeRoomStateFixture, sanitizeSessionId, readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/cli/dist/room/compat-fixtures.js";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "@multicode/cli/dist/room/room-host.js";
 import { RoomStateStore, savedAgentModeFields, savedClaudeSandbox, type SavedRoom } from "@multicode/cli/dist/room/room-state.js";
 import { currentRoomStateVersion } from "@multicode/cli/dist/room/room-state-schema.js";
@@ -447,7 +447,7 @@ async function template(captured: Captured): Promise<{ templates: Record<string,
   const state = JSON.parse(await readFile(statePath, "utf8")) as Record<string, any>;
   const pointer = JSON.parse(await readFile(pointerPath, "utf8")) as Record<string, any>;
   // The marker sits in the workspace package's session directory, named by the lower-case room ID.
-  const sessionId = sanitizeRoomId(String(state.roomId));
+  const sessionId = sanitizeSessionId(String(state.roomId));
   const sessionDirectory = path.join(machine.home, ".multicode", "sessions", sessionId);
   const marker = JSON.parse(await readFile(path.join(sessionDirectory, ".multicode-session.json"), "utf8")) as Record<string, any>;
   const gitDirectory = path.resolve(repo, (await git(repo, ["rev-parse", "--git-common-dir"], env)).trim());

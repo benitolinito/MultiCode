@@ -61,7 +61,7 @@ export function parsePort(value: string): number {
   return port;
 }
 
-export function defaultPublicHost(listenHost: string): string {
+function defaultPublicHost(listenHost: string): string {
   if (listenHost !== "0.0.0.0" && listenHost !== "::") return listenHost;
   for (const addresses of Object.values(networkInterfaces())) {
     const address = addresses?.find((candidate) => candidate.family === "IPv4" && !candidate.internal);

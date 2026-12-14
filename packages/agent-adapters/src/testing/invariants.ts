@@ -1,6 +1,6 @@
 import type { AgentEvent } from "@multicode/protocol";
 
-export interface EventInvariantOptions {
+interface EventInvariantOptions {
   /** Accept every agent.error (for scenarios that provoke one on purpose). */
   allowErrors?: boolean;
   /**

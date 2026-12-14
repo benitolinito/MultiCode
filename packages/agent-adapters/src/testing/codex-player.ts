@@ -16,7 +16,7 @@ import {
   timelineMismatch,
 } from "./timeline.js";
 
-export interface CodexPlayer extends ReplayPlayer {
+interface CodexPlayer extends ReplayPlayer {
   /** Give this to the adapter as spawnProcess; playback starts when it is called. */
   readonly spawn: CodexSpawn;
 }

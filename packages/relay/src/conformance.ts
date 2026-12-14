@@ -7,17 +7,17 @@ import WebSocket from "ws";
  * Cloudflare Worker relay both run these tests, so they cannot drift apart.
  */
 
-export interface RelayUnderTestOptions {
+interface RelayUnderTestOptions {
   hostResumeWindowMs?: number;
   maxRoomsPerIp?: number;
   maxParticipantsPerRoom?: number;
 }
 
 /** Start (or reuse) a relay with these options and return its base URL, such as `ws://127.0.0.1:7337`. */
-export type StartRelay = (options: RelayUnderTestOptions) => Promise<{ base: string }>;
+type StartRelay = (options: RelayUnderTestOptions) => Promise<{ base: string }>;
 
 /** What a relay does beyond the shared contract; cases that depend on it run only where it holds. */
-export interface RelayCapabilities {
+interface RelayCapabilities {
   /**
    * The relay watches each reader's send backlog and closes a reader that
    * falls too far behind (the Node relay, above 4 MiB). The Worker sends
@@ -31,7 +31,7 @@ type Received = { text: unknown } | { binary: Uint8Array };
 /** What a participant's socket got when it was dropped: the relay's error controls, then the close. */
 export interface DropSequence { controls: Array<{ message: string; fatal?: boolean; code?: number }>; close: { code: number; reason: string } }
 /** How a client ended the connection: left the room, reconnected showing the reason, or reconnected silently. */
-export type OldClientOutcome = "fatal" | "notice" | "silent";
+type OldClientOutcome = "fatal" | "notice" | "silent";
 
 const legacyFatalReason = /room not found|invalid room|room key|participant limit|room (?:has )?(?:ended|closed)|ended the room|did not reconnect|update multicode|expired/i;
 

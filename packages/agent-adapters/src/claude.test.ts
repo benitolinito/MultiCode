@@ -5,7 +5,6 @@ import type { HookCallbackMatcher, PermissionMode, PermissionUpdate } from "@ant
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
-  assertToolPathsWithinWorkspace,
   ClaudeAgentAdapter,
   claudeApprovalRequest,
   claudeCodeExecutable,
@@ -1466,33 +1465,6 @@ describe("claudeCodeExecutable", () => {
 });
 
 describe("Claude adapter security and factory", () => {
-  it("rejects traversal and symlink escapes while allowing workspace paths", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "multicode-claude-root-"));
-    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-outside-"));
-    await mkdir(path.join(root, "src"));
-    await symlink(outside, path.join(root, "escape"));
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "src/new.ts" })).resolves.toBeUndefined();
-    await expect(assertToolPathsWithinWorkspace(root, "Read", { file_path: "../secret" })).rejects.toThrow(/escapes/);
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "escape/new.ts" })).rejects.toThrow(/escapes/);
-  });
-
-  it("follows dangling symlinks to where a write would land", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "multicode-claude-root-"));
-    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-outside-"));
-    await symlink(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
-    await symlink(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"));
-    await symlink("hop.txt", path.join(root, "chain.txt"));
-    await symlink(path.join(outside, "missing.txt"), path.join(root, "hop.txt"));
-    await symlink("loop", path.join(root, "loop"));
-    await symlink("not-yet.txt", path.join(root, "pending.txt"));
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling.txt" })).rejects.toThrow(/escapes/);
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "dangling-dir/new.ts" })).rejects.toThrow(/escapes/);
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "chain.txt" })).rejects.toThrow(/escapes/);
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "loop" })).rejects.toThrow();
-    // A link to a file not yet created inside the workspace is still fine.
-    await expect(assertToolPathsWithinWorkspace(root, "Write", { file_path: "pending.txt" })).resolves.toBeUndefined();
-  });
-
   it("refuses MultiCode's data and host-control paths through the policy passed by the factory", async () => {
     const base = await mkdtemp(path.join(tmpdir(), "multicode-claude-policy-"));
     const cwd = path.join(base, "workspace");

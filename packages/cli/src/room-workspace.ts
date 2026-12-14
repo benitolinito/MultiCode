@@ -8,7 +8,7 @@ import { egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gi
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 
-export async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
+async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
   try {
     const contents = await readFile(safeRoomFile(cwd, file).target);
     if (contents.includes(0)) return { path: file, additions: 0, deletions: 0, binary: true };

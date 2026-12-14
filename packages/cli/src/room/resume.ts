@@ -110,7 +110,7 @@ export async function restoringPausedRoom<T>(store: RoomStateStore, saved: Saved
 }
 
 /** What `multicode host` does with this checkout's paused room. `notResumed` says why a resume that was asked for will not happen. */
-export type ResumePlan = { kind: "resume"; saved: SavedRoom } | { kind: "new"; notResumed?: string } | { kind: "refuse"; reason: string };
+type ResumePlan = { kind: "resume"; saved: SavedRoom } | { kind: "new"; notResumed?: string } | { kind: "refuse"; reason: string };
 
 /**
  * Carry on the paused room, or start a new one, ending a paused room that will

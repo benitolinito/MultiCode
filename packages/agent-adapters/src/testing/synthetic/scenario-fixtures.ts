@@ -49,7 +49,7 @@ import {
  * synthetic. Real recordings replace them file by file.
  */
 
-export interface SyntheticFixture {
+interface SyntheticFixture {
   scenario: ScenarioName;
   timeline: Timeline;
   /** The thread a `resumesFrom` scenario continues. */
@@ -57,7 +57,7 @@ export interface SyntheticFixture {
 }
 
 /** The agent versions the synthetic fixtures stand in for: Codex testedThrough and the current Claude Code. */
-export const syntheticFixtureVersions = { codex: "0.157.0", claude: "2.1.341" } as const;
+const syntheticFixtureVersions = { codex: "0.157.0", claude: "2.1.341" } as const;
 
 const promptOf = (name: ScenarioName, index = 0): string => scenarios[name].prompts[index] ?? "";
 /** The command the approval scenarios ask for (see scenarios.ts). */

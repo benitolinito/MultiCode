@@ -39,7 +39,7 @@ const exists = (file: string) => access(file).then(() => true, () => false);
 
 describe("git hardening", () => {
   it("never runs the repository's fsmonitor or hooks during a checkpoint", async () => {
-    const { root, baseCommit, marker, script } = await repository();
+    const { root, baseCommit, marker } = await repository();
     const hook = `#!/bin/sh\ntouch '${marker}'\nexit 1\n`;
     await writeFile(path.join(path.dirname(root), "fsmonitor.sh"), hook);
     await chmod(path.join(path.dirname(root), "fsmonitor.sh"), 0o755);

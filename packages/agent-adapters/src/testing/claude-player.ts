@@ -20,7 +20,7 @@ import {
   unorderedClaudeCalls,
 } from "./timeline.js";
 
-export interface ClaudePlayer extends ReplayPlayer {
+interface ClaudePlayer extends ReplayPlayer {
   /** Give this to the adapter as queryFactory; playback starts when it is called. */
   readonly queryFactory: ClaudeQueryFactory;
   /** The SDK options of the adapter's query. */

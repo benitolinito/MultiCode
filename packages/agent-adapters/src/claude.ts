@@ -100,7 +100,7 @@ type InitializeAnswer = Awaited<ReturnType<NonNullable<ClaudeQuery["initializati
 export type ClaudeQueryFactory = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => ClaudeQuery;
 
 /** Compile-time check that the real SDK `query` is a ClaudeQueryFactory. */
-export type SdkQueryFitsClaudeQueryFactory = typeof sdkQuery extends ClaudeQueryFactory ? true : never;
+type SdkQueryFitsClaudeQueryFactory = typeof sdkQuery extends ClaudeQueryFactory ? true : never;
 const sdkQueryFits: SdkQueryFitsClaudeQueryFactory = true;
 void sdkQueryFits;
 
@@ -344,7 +344,7 @@ export interface ClaudeAgentAdapterOptions {
  * other services through them. A command that needs more asks to run outside
  * the sandbox, which goes to the room.
  */
-export function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
+function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
   return {
     enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true,
     network: { allowedDomains: [...allowedDomains], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false },
@@ -845,7 +845,7 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
 }
 
 /** One access a Claude tool call makes: a file access, or a shell command. */
-export type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string };
+type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string };
 
 const readTools = new Set(["Read", "NotebookRead"]);
 const listTools = new Set(["Glob", "LS"]);
@@ -967,22 +967,6 @@ async function strictestVerdict(policy: AgentPolicy, toolName: string, input: Js
 
 function refusal(toolName: string, verdict: PolicyVerdict): string {
   return `${toolName} ${verdict.message ?? "is not allowed"}`;
-}
-
-/**
- * Refuses a file tool call whose paths leave the workspace or touch
- * MultiCode's data, a host-control path or a credential store. A thin wrapper
- * over AgentPolicy, kept for existing callers; pass `policy` to reuse one.
- * Shell commands are not checked here (the adapter checks them itself).
- */
-export async function assertToolPathsWithinWorkspace(cwd: string, toolName: string, input: JsonObject, policy?: AgentPolicy): Promise<void> {
-  const accesses = claudeToolAccesses(toolName, input).flatMap((access) => access.operation === "command" ? [] : [access]);
-  if (accesses.length === 0) return;
-  const active = policy ?? await AgentPolicy.create({ workspace: cwd });
-  for (const access of accesses) {
-    const verdict = await active.evaluate(access);
-    if (verdict.decision === "deny") throw new Error(refusal(toolName, verdict));
-  }
 }
 
 interface PendingPermission {

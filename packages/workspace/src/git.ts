@@ -4,12 +4,9 @@ import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { sanitizeSessionId } from "@multicode/session-core";
 import { type ManagedRoomWorktree, type RepositoryInfo } from "./types.js";
 
-export const execFileAsync = promisify(execFile);
-/** The session directory name for a room id; the definition lives in session-core. */
-export const sanitizeRoomId = sanitizeSessionId;
+const execFileAsync = promisify(execFile);
 
 /**
  * Prepended to every git call MultiCode makes: no fsmonitor program and no
@@ -133,7 +130,7 @@ export function gitRawUnguarded(cwd: string, args: string[]): Promise<string> {
   return runGit(cwd, args, { guarded: false, retry: true });
 }
 
-export function isGitLockContention(error: unknown): boolean {
+function isGitLockContention(error: unknown): boolean {
   const value = error as { message?: unknown; stderr?: unknown };
   const detail = [value?.message, value?.stderr].filter((part): part is string => typeof part === "string").join("\n");
   return /Unable to create [^\r\n]*\.lock[^\r\n]*File exists|Another git process seems to be running/i.test(detail);
@@ -199,5 +196,3 @@ export async function inspectManagedRoomWorktree(cwd: string): Promise<ManagedRo
   // Markers written on Windows before roots were normalized hold git's `C:/x/y` form.
   return { version: value.version as 2 | 3, role, roomId: value.roomId, repositoryRoot: path.resolve(value.repositoryRoot), sessionDirectory };
 }
-
-export async function tree(cwd: string, commit: string): Promise<string> { return git(cwd, ["rev-parse", `${commit}^{tree}`]); }

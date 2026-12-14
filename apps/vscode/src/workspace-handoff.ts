@@ -16,7 +16,7 @@ import path from "node:path";
 export const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
 
 /** Longest display name a handoff keeps; a longer one falls back to the configured name. */
-export const maxHandoffNameLength = 64;
+const maxHandoffNameLength = 64;
 
 /** How many workspaces keep a handoff; the least recently updated ones are dropped first. */
 const maxStoredHandoffs = 20;
@@ -109,7 +109,7 @@ export function withWorkspaceHandoff(existing: Record<string, WorkspaceHandoff>,
   );
 }
 
-export interface WorkspaceHandoffInput {
+interface WorkspaceHandoffInput {
   workspace: string;
   connection: { relay: string; name: string; role: HandoffRole };
   /** Join mode only: the room token, kept in SecretStorage. A host handoff keeps no secret. */

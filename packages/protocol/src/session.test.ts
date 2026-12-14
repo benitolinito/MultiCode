@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, plainRoomToken, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 import { decisionDigest, helloFloorRefusal, hostFeatures, hostOutdatedMessage, type ProtocolCapability } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -159,7 +159,7 @@ describe("reviewer invites", () => {
   it("parses a reviewer invite, and an ordinary invite is its first two parts", () => {
     const token = `${code}.${secret}.${reviewerSecret}`;
     expect(parseInvite(token, publicRelayUrl)).toMatchObject({ code, secret, reviewerSecret });
-    expect(parseInvite(plainRoomToken(token), publicRelayUrl).reviewerSecret).toBeUndefined();
+    expect(parseInvite(`${code}.${secret}`, publicRelayUrl).reviewerSecret).toBeUndefined();
     expect(() => parseInvite(`${token}.extra`, publicRelayUrl)).toThrow(/reviewer invite/);
   });
 
@@ -235,7 +235,6 @@ describe("v2 reviewer invites", () => {
     const token = `${code}.${secret}.${minted.segment}`;
     expect(parseInvite(token, publicRelayUrl)).toMatchObject({ code, secret, reviewerSecret: minted.segment });
     expect(frozenParseInvite(token)).toEqual({ code, secret, reviewerSecret: minted.segment });
-    expect(plainRoomToken(token)).toBe(`${code}.${secret}`);
   });
 
   it("admits a v2 reviewer on a channel of its own, with only public keys on the host", () => {

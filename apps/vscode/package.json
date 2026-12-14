@@ -100,22 +100,7 @@
   },
   "activationEvents": [
     "onStartupFinished",
-    "onCommand:multicode.host",
-    "onCommand:multicode.join",
-    "onCommand:multicode.openChat",
-    "onCommand:multicode.sendPrompt",
-    "onCommand:multicode.doctor",
-    "onCommand:multicode.selectClaudeAuthentication",
-    "onCommand:multicode.configureClaudeApiKey",
-    "onCommand:multicode.forgetClaudeApiKey",
-    "onCommand:multicode.selectAgentMode",
-    "onCommand:multicode.selectClaudeMode",
-    "onCommand:multicode.stop",
-    "onCommand:multicode.openPreview",
-    "onView:multicode.chatView",
-    "onCommand:multicode.openPullRequest",
-    "onCommand:multicode.setPromptLimit",
-    "onCommand:multicode.showUsage"
+    "onCommand:multicode.selectClaudeMode"
   ],
   "contributes": {
     "viewsContainers": {

@@ -113,7 +113,7 @@ describe("room protocol", () => {
 });
 
 describe("productVersion", () => {
-  it("is a plain x.y.z release number, also served zod-free from ./version", async () => {
+  it("is a plain x.y.z release number, also in the zod-free version module", async () => {
     expect(productVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect((await import("./version.js")).productVersion).toBe(productVersion);
   });

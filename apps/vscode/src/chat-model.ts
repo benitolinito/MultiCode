@@ -79,10 +79,6 @@ export class ChatModel {
     this.add("error", message);
   }
 
-  submitted(name: string, text: string): void {
-    this.add("user", text, name);
-  }
-
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void {
     this.handleWorkspaceDiff(Date.now(), { ...diff, revision: `${turnId}:${revision}` }, turnId);
   }

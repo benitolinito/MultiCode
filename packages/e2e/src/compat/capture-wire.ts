@@ -26,13 +26,13 @@ import { promisify } from "node:util";
 import { openFrame, reviewerChannelKey, sessionKey, type SessionFrame } from "@multicode/protocol";
 import { cleanup, makeMachine, makeRepo, startRelay } from "../harness/harness.js";
 import { allWireFeatures, loadClientRoot, type CloseOutcome, type WireFeature } from "./old-client.js";
-import { startRecordingProxy, type ProxyEvent } from "./recording-proxy.js";
+import { startRecordingProxy } from "./recording-proxy.js";
 import { inProcessFeatures, runInProcessScenario, runProcessScenario, type CaptureRoom, type ScenarioResult } from "./scenario.js";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 export const wireFixturesRoot = path.join(repositoryRoot, "compat-fixtures/wire");
-export const manifestPath = path.join(wireFixturesRoot, "manifest.json");
+const manifestPath = path.join(wireFixturesRoot, "manifest.json");
 
 /** Each capture directory stays under this. */
 export const captureSizeBudgetBytes = 512 * 1024;
@@ -87,7 +87,7 @@ export interface FrameRecord {
   plaintext: unknown;
 }
 
-export interface RelayRecord {
+interface RelayRecord {
   i: number;
   side: "host" | "client";
   conn: number;
@@ -102,7 +102,7 @@ export interface RelayRecord {
   outcome?: CloseOutcome;
 }
 
-export interface DigestRecord {
+interface DigestRecord {
   kind: "approval" | "input";
   requestId: string | number;
   digest: string;
@@ -110,7 +110,7 @@ export interface DigestRecord {
   event: unknown;
 }
 
-export interface Capture {
+interface Capture {
   room: CaptureRoom;
   frames: FrameRecord[];
   relay: RelayRecord[];
@@ -276,7 +276,7 @@ function walk(value: unknown, prefix: string, keyPath: string, into: Set<string>
 }
 
 /** `dir:messageType[/eventType]:keyPath` for every key of every message, the messages inside room.history included. */
-export function messageShapes(dir: string, value: unknown, into = new Set<string>()): Set<string> {
+function messageShapes(dir: string, value: unknown, into = new Set<string>()): Set<string> {
   const message = value as { type?: unknown; event?: { type?: unknown }; entries?: Array<{ message?: unknown }> } | null;
   if (!message || typeof message !== "object" || typeof message.type !== "string") return into;
   const prefix = `${dir}:${message.type}${message.type === "agent.event" && typeof message.event?.type === "string" ? `/${message.event.type}` : ""}`;
@@ -302,7 +302,7 @@ export function shapeSet(frames: Array<Pick<FrameRecord, "dir" | "plaintext">>):
 }
 
 /** The hello shapes alone, for deciding whether a capture adds anything. */
-export function helloShapes(frames: Array<Pick<FrameRecord, "dir" | "plaintext">>): Set<string> {
+function helloShapes(frames: Array<Pick<FrameRecord, "dir" | "plaintext">>): Set<string> {
   return shapeSet(frames.filter((frame) => (frame.plaintext as { type?: unknown })?.type === "session.hello"));
 }
 
