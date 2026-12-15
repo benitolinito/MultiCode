@@ -35,9 +35,9 @@
         }
       } catch {}
     </script>
-    <link rel="stylesheet" href="multicode.css?v=shared-turn" />
+    <link rel="stylesheet" href="multicode.css?v=room-loop" />
     <script src="assets/signal.js" defer></script>
-    <script src="assets/demo.js?v=shared-turn" defer></script>
+    <script src="assets/demo.js?v=room-loop" defer></script>
     <script src="multicode.js" defer></script>
   </head>
   <body id="top">
@@ -53,11 +53,9 @@
       <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
       <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></symbol>
       <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h9"/></symbol>
-      <symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12m12-6a9 9 0 0 1-9 9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/></symbol>
       <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-15a3.5 3.5 0 0 1 0 6.6m2 3a5 5 0 0 1 4 5"/></symbol>
       <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6 4 13 8-13 8z"/></symbol>
       <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M7 5v14M17 5v14"/></symbol>
-      <symbol id="replay" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></symbol>
       <symbol id="pointer" viewBox="0 0 28 28"><path fill="currentColor" stroke="var(--paper)" d="m3 3 21 9-9 3-3 9z"/></symbol>
       <symbol id="code-icon" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5m-4-13-3 16"/></symbol>
       <symbol id="minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
@@ -129,9 +127,14 @@
         <div class="filetop" aria-hidden="true">
           <span class="lights"><i></i><i></i><i></i></span>
           <span class="ts">TS</span>messages.ts
-          <span class="mainbranch"><svg><use href="#branch"/></svg>main</span>
         </div>
-        <div class="roomtop" aria-hidden="true"><svg><use href="#mark"/></svg>Shared room<span class="online">2 connected</span></div>
+        <div class="roomtop">
+          <svg aria-hidden="true"><use href="#mark"/></svg>Shared room
+          <span class="online">2 connected</span>
+          <button class="toggle" type="button" title="Play demo" aria-label="Play demo" hidden>
+            <svg aria-hidden="true"><use href="#play"/></svg>
+          </button>
+        </div>
         <div class="diff" aria-hidden="true">
           <div><i>1</i><em>function</em> <b>mergeMessages</b>(</div>
           <div><i>2</i>  current: <u>Message</u>[],</div>
@@ -181,7 +184,6 @@
             <svg class="verdict" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 3 3 5-6"/></svg>
             <strong>3 tests passed</strong><svg aria-hidden="true"><use href="#chevron"/></svg>
           </button>
-          <span class="detail">messages.test.ts</span>
           <div class="report" id="report" hidden>
             <b>messages.test.ts</b>
             <ul>
@@ -190,12 +192,6 @@
               <li>Same text, different IDs <span>2 of 2</span></li>
             </ul>
           </div>
-        </div>
-        <div class="player" hidden>
-          <button class="toggle" type="button" title="Play demo" aria-label="Play demo"><svg aria-hidden="true"><use href="#play"/></svg></button>
-          <button class="reset" type="button" title="Restart demo" aria-label="Restart demo"><svg aria-hidden="true"><use href="#replay"/></svg></button>
-          <input type="range" min="0" max="10000" step="100" value="10000" aria-label="Demo position" />
-          <span class="clock" aria-hidden="true"><span>0:10</span> / 0:10</span>
         </div>
       </section>
 

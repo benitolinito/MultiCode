@@ -27,7 +27,6 @@
   const get = selector => scene.querySelector(selector);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const toggle = get(".toggle");
-  const seek = get(".player input");
   const button = get(".result");
   const report = get(".report");
   const lines = get(".diff");
@@ -43,15 +42,18 @@
   const answerText = answer.textContent;
   const lastLines = scene.querySelectorAll(".new ~ div");
   const cases = report.querySelectorAll("li");
-  const displayTime = get(".clock span");
-  const end = Number(seek.max);
   const luisAt = 760;
   const confirmAt = 1500;
   const replyAt = 2360;
   const testAt = 3710;
   const finishAt = 4580;
-  let elapsed = reduced.matches ? end : 0;
-  let playing = !reduced.matches;
+  const replySettledAt = finishAt + 360;
+  const resetAt = replySettledAt + 3000;
+  const collapseAt = resetAt + 180;
+  const end = resetAt + 420;
+  let still = reduced.matches;
+  let elapsed = still ? end : 0;
+  let playing = !still;
   let visible = false;
   let previous, frame, shownState, lastCue;
   const ease = x => 1 - (1 - x) ** 3;
@@ -71,7 +73,6 @@
     const fails = results.filter(test => !test.passed).length;
     const summary = running ? "Testing…" : fails ? fails + " test failed" : results.length + " tests passed";
     write(get(".result strong"), summary);
-    write(get(".detail"), !running && fails ? "Same text, different IDs" : "messages.test.ts");
     get(".verdict path").setAttribute(
       "d",
       running ? "M12 6v6l4 2" : fails ? "m9 9 6 6m-6 0 6-6" : "m7.5 12 3.2 3.2 5.8-6.4",
@@ -84,7 +85,7 @@
   }
 
   // Keep the label in the layout. Only the stroke, text opacity and ink change.
-  function renderConfirmation(t, still) {
+  function renderConfirmation(t) {
     const ms = still ? (t >= confirmAt ? 350 : 0) : Math.max(0, Math.min(350, t - confirmAt));
     if (ms === lastCue) return;
     lastCue = ms;
@@ -99,58 +100,54 @@
     confirmation.style.setProperty("--accent", (1 - progress(222, 350)) * 100 + "%");
   }
 
-  // Drive the conversation and diff from the same clock so seeking preserves their timing.
+  // Keep the conversation and diff on the same clock, including the return to Ben's prompt.
   function render(t) {
-    const still = reduced.matches;
     const fraction = (a, b) => (still ? Number(t >= a) : Math.max(0, Math.min(1, (t - a) / (b - a))));
     const replying = t >= replyAt;
     const testing = t >= testAt;
     const complete = t >= finishAt;
     const luis = ease(fraction(luisAt, 1120));
-    const insert = smooth(fraction(2900, 3330));
+    // Hold the completed reply, then fade the edit before closing the gap in the code.
+    // The static and reduced-motion views retain the completed example.
+    const resetting = !still && t >= resetAt && t < end;
+    const fade = resetting ? 1 - smooth(fraction(resetAt, collapseAt)) : 1;
+    const insert = resetting ? 1 - smooth(fraction(collapseAt, end)) : smooth(fraction(2900, 3330));
     const reveal = smooth(fraction(3140, 3580));
-    const result = ease(fraction(finishAt, finishAt + 360));
-    const reset = still || !playing || t === end ? 1 : 1 - smooth(fraction(9590, end));
-    opacity(steer, luis * reset);
+    const result = ease(fraction(finishAt, replySettledAt));
+    opacity(steer, luis * fade);
     steer.style.transform = "translateY(" + (1 - luis) * 4 + "px)";
-    renderConfirmation(t, still);
+    renderConfirmation(t);
     const emphasis = smooth(fraction(2420, 2780)) - smooth(fraction(2850, 3060));
     lines.style.setProperty("--focus-word", emphasis);
-    scene.toggleAttribute("data-edit", t >= 2870);
-    opacity(newLine, reveal);
+    scene.toggleAttribute("data-edit", t >= 2870 && fade > 0);
+    opacity(newLine, reveal * fade);
     newLine.style.clipPath = "inset(0 " + (100 - 100 * ease(reveal)) + "% 0 0)";
     newLine.style.setProperty("--caret", !still && t >= 3410 && t < 4140 ? 1 : 0);
     const keyLength = still ? 4 : Math.floor(4 * fraction(3290, 3690));
     write(get(".new mark"), "m.id".slice(0, keyLength));
     for (const line of lastLines) line.style.transform = "translateY(" + (insert - 1) * 100 + "%)";
-    opacity(lines, 0.85 + 0.15 * reset);
 
     const response = ease(fraction(replyAt, replyAt + 310));
-    reply.style.setProperty("--response", response * reset);
+    reply.style.setProperty("--response", response * fade);
     write(answer, complete ? answerText : "I’ll switch to IDs and rerun the tests.");
     const transition = 1 - fraction(finishAt - 130, finishAt);
-    opacity(answer, reset * (complete ? result : response * transition));
+    opacity(answer, fade * (complete ? result : response * transition));
     answer.style.transform = "translateY(" + (1 - (complete ? result : response)) * 4 + "px)";
     write(
       compact,
       complete ? "Both replies stay visible." : replying ? "Switching to IDs…" : "Matching by text…",
     );
-    opacity(compact, reset * (complete ? result : transition));
-    status(complete ? "passed" : testing ? "running" : "failed");
+    opacity(compact, fade * (complete ? result : transition));
+    status(!testing || fade === 0 ? "failed" : complete ? "passed" : "running");
     icon.style.transform =
       testing && !complete && !still ? "rotate(" + 360 * fraction(testAt, finishAt) + "deg)" : "none";
-    write(displayTime, "0:" + String(Math.floor(t / 1000)).padStart(2, "0"));
-    seek.style.setProperty("--time", (100 * t) / end + "%");
-    seek.value = t;
-    const seconds = (seek.valueAsNumber / 1000).toFixed(1) + " of " + end / 1000 + " seconds";
-    if (seek.getAttribute("aria-valuetext") !== seconds) seek.setAttribute("aria-valuetext", seconds);
   }
 
   function tick(now) {
     elapsed += Math.max(0, now - previous);
     previous = now;
     if (elapsed >= end) {
-      if (reduced.matches) return start(end, false);
+      if (still) return start(end, false);
       elapsed %= end;
     }
     render(elapsed);
@@ -185,15 +182,31 @@
     sync();
   }
   button.disabled = false;
-  get(".player").hidden = false;
+  toggle.hidden = false;
   button.addEventListener("click", () => {
     if (!report.hidden) return closeReport();
     report.hidden = false;
     button.setAttribute("aria-expanded", "true");
     sync();
   });
+  // Listen on the room itself so taps work on iOS and swipes never reveal the control.
+  let hideControls;
+  scene.addEventListener("click", event => {
+    clearTimeout(hideControls);
+    const tapped =
+      event.pointerType === "touch" ||
+      event.pointerType === "pen" ||
+      (event.detail > 0 && matchMedia("(hover: none)").matches);
+    if (!tapped || event.target.closest(".results")) {
+      scene.removeAttribute("data-controls");
+      return;
+    }
+    scene.setAttribute("data-controls", "");
+    if (playing) hideControls = setTimeout(() => scene.removeAttribute("data-controls"), 3000);
+  });
   document.addEventListener("click", event => {
     if (!event.target.closest(".results")) closeReport();
+    if (!scene.contains(event.target)) scene.removeAttribute("data-controls");
   });
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && !report.hidden) {
@@ -201,20 +214,12 @@
       button.focus();
     }
   });
-  get(".results").addEventListener("focusout", e => {
-    if (e.relatedTarget && !e.relatedTarget.closest(".results, .player")) closeReport();
+  scene.addEventListener("focusout", e => {
+    if (e.relatedTarget && !scene.contains(e.relatedTarget)) closeReport();
   });
-  seek.addEventListener("keydown", event => {
-    if (event.key === " ") {
-      event.preventDefault();
-      toggle.click();
-    }
-  });
-  seek.addEventListener("input", () => start(Number(seek.value), false));
   toggle.addEventListener("click", () =>
     start(elapsed >= end ? 0 : elapsed, !playing || !visible || !report.hidden, !visible),
   );
-  get(".reset").addEventListener("click", () => start(0, true, !visible));
   for (const person of document.querySelectorAll(".collaborator")) {
     person.disabled = false;
     person.addEventListener("click", () => {
@@ -222,7 +227,10 @@
       toggle.focus({ preventScroll: true });
     });
   }
-  reduced.addEventListener("change", () => start(reduced.matches ? end : 0, !reduced.matches));
+  reduced.addEventListener("change", event => {
+    still = event.matches;
+    start(still ? end : 0, !still);
+  });
   document.addEventListener("visibilitychange", sync);
   new IntersectionObserver(
     ([entry]) => {

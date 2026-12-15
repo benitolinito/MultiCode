@@ -133,7 +133,7 @@ Set headings in IBM Plex Sans at weight 520 for the hero and section headings an
 
 Center the reading column (67rem) inside a wider navigation bar (78rem). Put setup instructions and the keyboard illustration side by side at roughly equal widths. Split the FAQ into heading and detail columns (2:3). The closing band centers the heading over both actions.
 
-At 53rem the menu collapses, setup stacks and the conversation moves above the editor. Show Ben, Luis and a compact Codex reply above the changed lines. Keep the test count beside the filename on phones and short laptops. Reserve space for wrapping messages so the demo height stays fixed. At 43rem the cursors move below the actions and the display size changes to `clamp(2rem, 9.8vw, 4.1rem)`.
+At 53rem the menu collapses, setup stacks and the conversation moves above the editor. Show Ben, Luis and a compact Codex reply above the changed lines. Keep the test count beside the filename at every size. Reserve space for wrapping messages so the demo height stays fixed. At 43rem the cursors move below the actions and the display size changes to `clamp(2rem, 9.8vw, 4.1rem)`.
 
 ## Elevation & Depth
 
@@ -148,7 +148,8 @@ Use rounded rectangles for actions, commands and the room. Place teammate initia
 - **Navigation** stays visible during scrolling. Links turn blue on hover. GitHub becomes an icon at phone widths.
 - **Theme** defaults to dark. The footer selector saves the visitor’s choice for future visits.
 - **Install actions** pair a filled VS Code link with an outlined CLI link. On the blue closing band, the filled action turns white. Both rise slightly on hover and settle on press.
-- **Shared room** plays a 10-second loop when in view. Ben asks Codex to fix duplicate messages after reconnecting. Luis suggests comparing message IDs. Beside his name, draw the blue arrow and fade in “Steered Codex” over 350ms. Keep the label inline and the two cursor shortcuts beside the headline. Highlight the change from `m.text` to `m.id` on line 7. Show the passing test count within five seconds. Visitors can expand the test results, pause, restart, scrub or jump to either prompt using the hero cursors. Reduced motion shows the final state by default.
+- **Shared room** loops automatically when in view. Ben asks Codex to fix duplicate messages after reconnecting. Luis suggests comparing message IDs. Beside his name, draw the blue arrow and fade in “Steered Codex” over 350ms. Highlight the change from `m.text` to `m.id` on line 7. Show the passing test count within five seconds. Hold the completed reply for three seconds before returning to Ben’s prompt.
+- **Demo controls** appear in the room header on hover, keyboard focus or tap. Keep the timeline and toolbar out of the room. The test count opens the report and pauses the demo. The two cursor shortcuts beside the headline jump to either prompt. Reduced motion shows the final state by default.
 - **People and roles** shows how the host controls access. Changing Luis’s role updates a checklist of permissions.
 - **Supported tools** use monochrome marks with readable names. Editor links select the corresponding guide. Agent links open the compatibility question.
 - **Setup** has three tabs in order — VS Code, Cursor & Windsurf, and CLI. A blue rule (3px) marks the selected tab. On narrow screens, keep the labels and hide the icons. Each tab shows installation, then separate instructions for hosting and joining. The Cursor & Windsurf guide links to Open VSX and lets visitors copy the extension ID. Copy controls confirm success with a check and text. A failed copy selects the text for manual copying.
@@ -160,4 +161,4 @@ Use rounded rectangles for actions, commands and the room. Place teammate initia
 - **Do** pair queue colors with written states and mark added lines with a plus.
 - **Do** keep keyboard focus visible against paper, blue and editor backgrounds.
 - **Don't** recolor the editor when the page theme changes.
-- **Don't** animate the wave, cursors, code reveals or progress bars when reduced motion is requested.
+- **Don't** animate the wave, cursors or code reveals when reduced motion is requested.

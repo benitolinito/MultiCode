@@ -28,9 +28,10 @@ The Cursor, Windsurf, Codex and Claude Code marks come from [Lobe Icons](https:/
 
 ## Check a change
 
-- Scroll to the demo. It should start automatically, pause offscreen and loop after 10 seconds. Ben’s prompt is already visible. After Luis’s message appears, a blue arrow draws beside his name and **Steered Codex** fades in. Codex changes `m.text` to `m.id` on line 7. All three checks should pass within five seconds.
+- Scroll to the demo. It should start automatically and pause offscreen. Ben’s prompt is already visible. After Luis’s message appears, a blue arrow draws beside his name and **Steered Codex** fades in. Codex changes `m.text` to `m.id` on line 7. All three checks should pass within five seconds. The completed reply stays visible for three seconds before the loop restarts.
 - Open the test count before and after the edit. **Same text, different IDs** should change from **1 of 2** to **2 of 2**. Playback pauses while the report is open. Escape closes it and restores the previous playback state.
-- Try pause, resume, restart and seeking with the arrow keys. Select Ben’s or Luis’s cursor to play from that prompt. With reduced motion enabled the room should show the final result until you choose to play. With JavaScript disabled, the final diff and test count should still be visible.
+- Hover over the demo or tab into it to reveal the pause button at the top right. Use Space or Enter to pause and resume. On a phone, tap the conversation or code to reveal the control. It should hide after three seconds of playback. Scrolling should leave it hidden.
+- Select Ben’s or Luis’s cursor to play from that prompt. With reduced motion enabled the room should show the final result until you choose to play. With JavaScript disabled, the final diff and test count should still be visible.
 - Check a 390 × 844 viewport. Both prompts, the test count and the last changed line should fit before scrolling. At 375 × 667, scroll to the code to start playback. The room should stay the same height throughout.
 - Change Luis’s role in **People and roles** and check which permissions are available.
 - Select **Use the CLI** to open the terminal guide. Use the arrow keys to switch between VS Code, Cursor & Windsurf and CLI. Verify the install commands against the [project README](../README.md). Check that the Cursor & Windsurf tab copies `benitolinito.multicode` and links to the same [Open VSX listing](https://open-vsx.org/extension/benitolinito/multicode) as the FAQ.
