@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Codex rooms now rename a repository that a command moves into a subfolder, instead of only warning.** Codex's sandbox can't stop a command from building a folder in its temp folder and moving it into the workspace. When that folder holds a `.git`, VS Code's Git extension opens it the next time you open the workspace and runs the programs its config names, outside any sandbox. Now, after each command, MultiCode renames each new `.git`, `.vscode`, `.claude`, `.codex`, `.agents`, `.envrc` or `.gitattributes` it finds in a subfolder by adding `.multicode-quarantined-` and a random suffix, so git and VS Code don't use it, and tells the room and you which ones. Ones that were there when the room started are never touched. A repository made by a command the room approved to run outside the sandbox, such as `git clone`, is renamed too; rename its `.git` back once you've checked it.
+- On macOS, a nested repository already in the workspace no longer lets Codex's sandboxed commands create new ones in other folders. Before, if any subfolder had a `.git` when the room started (or a `.vscode`, `.gitattributes` and the like), Codex could create more of that name elsewhere without asking, and the room showed a warning. Now only the folders that already had one are left out of the rule, so the existing copies stay usable and read-only. On Linux and Windows, and for folder names with characters other than ASCII letters, digits, spaces, `.`, `_` and `-`, the warning stays, and new copies are renamed after each command as above.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

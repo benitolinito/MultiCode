@@ -1177,7 +1177,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       },
     });
     // Reads are enforced, so the room is not told that commands can read its secrets; it is told about this gap.
-    const warning = "Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (a sandboxed command created .git in a subfolder), so sandboxed commands may create them without asking; existing ones stay read-only";
+    const warning = "Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (a sandboxed command created .git in a subfolder), so sandboxed commands may create them without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
     expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
@@ -1197,13 +1197,35 @@ describe("CodexAppServerAdapter permission profile", () => {
     const nested = (sent(fake, "command/exec")[2]?.params?.command ?? []) as string[];
     expect(nested[0]).toBe("mkdir");
     expect(path.basename(nested[1] ?? "")).toBe(".codex");
-    const warning = "The workspace already has .git in subfolders, so Codex's sandboxed commands can create new ones in other folders without asking; the existing ones stay read-only";
+    const warning = "The workspace already has .git in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
     expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
     await adapter.stop();
   });
 
-  it("tells the room once about a protected name a command moved into a subfolder", async () => {
+  it("on macOS keeps new nested repositories blocked beside the existing ones, without a warning", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
+    const { adapter, fake } = await startProfiled(paths, { platform: "darwin" });
+    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, "vendor", "lib", ".git"))} = "read"`);
+    expect(filesystem).not.toContain(`"*/**/.git"`);
+    expect(filesystem).toContain(`"{[!Vv],v[!Ee],`);
+    // The self-test's subfolder is one the workspace can't already have a copy in, which the globs would leave out.
+    const nested = (sent(fake, "command/exec")[2]?.params?.command ?? []) as string[];
+    expect(path.basename(nested[1] ?? "")).toBe(".git");
+    expect(path.basename(path.dirname(nested[1] ?? ""))).toMatch(/^multicode-probe-[0-9a-f]{12}$/);
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
+    await adapter.stop();
+  });
+
+  /** How a notice names a protected name MultiCode renamed, such as `moved/.vscode (now .vscode.multicode-quarantined-1a2b3c4d)`. */
+  const renamedPattern = (file: string) => {
+    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|: )${escape(file)} \\(now ${escape(path.basename(file))}\\.multicode-quarantined-[0-9a-f]{8}\\)$`);
+  };
+
+  it("renames a protected name a command moved into a subfolder and tells the room, leaving the ones from launch", async () => {
     const paths = await profileFixture();
     await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
     await mkdir(path.join(paths.workspace, "pkg", ".idea"), { recursive: true });
@@ -1219,13 +1241,27 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
     const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
     expect(status).toMatchObject({ type: "agent.status", threadId: "thr_p", turnId: "turn_1", kind: "warning", tone: "warning" });
-    // The existing nested .git and names that packages ship (.idea) are not news.
-    expect(status.text).toMatch(/moves in a folder that contains one/);
-    expect(status.text.split(": ").at(-1)?.split(", ").sort()).toEqual([path.join("moved", ".vscode"), path.join("nestedrepo", ".git")]);
+    // The existing nested .git and names that packages ship (.idea) are not news, and stay where they are.
+    expect(status.text).toMatch(/MultiCode renamed them so that git and VS Code don't use them/);
+    const named = status.text.split(": ").at(-1)?.split(", ").sort() ?? [];
+    expect(named).toEqual([expect.stringMatching(renamedPattern(path.join("moved", ".vscode"))), expect.stringMatching(renamedPattern(path.join("nestedrepo", ".git")))]);
+    for (const file of [path.join("moved", ".vscode"), path.join("nestedrepo", ".git")]) {
+      const [renamed, ...others] = await readdir(path.join(paths.workspace, path.dirname(file)));
+      expect(others).toEqual([]);
+      expect(renamed?.startsWith(`${path.basename(file)}.multicode-quarantined-`)).toBe(true);
+    }
+    expect(await readdir(path.join(paths.workspace, "vendor", "lib"))).toEqual([".git"]);
+    expect(await readdir(path.join(paths.workspace, "other"))).toEqual([".idea"]);
     expect(diagnostics.some((entry) => entry.level === "notice" && entry.text === status.text)).toBe(true);
-    // Each path once: the next command finds nothing new.
+    // Each arrival once: the next command finds nothing new.
     fake.send(exited("cmd_2"));
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+    // The same path arriving again is renamed again.
+    await mkdir(path.join(paths.workspace, "nestedrepo", ".git"), { recursive: true });
+    fake.send(exited("cmd_3"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_3" });
+    expect(((await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>).text).toMatch(renamedPattern(path.join("nestedrepo", ".git")));
+    expect((await readdir(path.join(paths.workspace, "nestedrepo"))).filter((entry) => entry.startsWith(".git.multicode-quarantined-"))).toHaveLength(2);
     fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
     expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
     await adapter.stop();
@@ -1249,6 +1285,30 @@ describe("CodexAppServerAdapter permission profile", () => {
 
   const commandExited = (paths: ProfileFixture, id: string) => ({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "mv", cwd: paths.workspace, status: "completed", exitCode: 0 } } });
 
+  it.skipIf(process.platform === "win32")("reports a moved-in protected name it can't rename once, and leaves it", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const locked = path.join(paths.workspace, "locked");
+    await mkdir(path.join(locked, ".git"), { recursive: true });
+    // A folder the host can't write to, so the rename fails.
+    await chmod(locked, 0o555);
+    try {
+      fake.send(commandExited(paths, "cmd_1"));
+      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+      const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+      expect(status.text).toMatch(/and MultiCode could not rename them\. Check them before you open those folders or run git there: locked[\\/]\.git$/);
+      expect(await readdir(locked)).toEqual([".git"]);
+      fake.send(commandExited(paths, "cmd_2"));
+      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+      await adapter.stop();
+      expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  });
+
   it("says when the workspace grew too large to keep checking for moved-in protected names, and stops checking", async () => {
     const paths = await profileFixture();
     const { adapter, fake, diagnostics } = await startProfiled(paths, { workspaceScanLimits: { maxEntries: 40 } });
@@ -1262,7 +1322,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
     // What the partial walk found still reaches the room, and then that checking stopped.
     const found = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-    expect(found).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning", text: expect.stringMatching(/: moved[\\/]\.vscode$/) });
+    expect(found).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning", text: expect.stringMatching(renamedPattern(path.join("moved", ".vscode"))) });
     const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
     expect(stopped).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", tone: "warning" });
     expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace \(too many files, too slow, or an error\), so it has stopped looking for protected names such as \.git/);
@@ -1300,7 +1360,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
     expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
     const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-    expect(status).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", text: expect.stringMatching(/: late[\\/]\.git$/) });
+    expect(status).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", text: expect.stringMatching(renamedPattern(path.join("late", ".git"))) });
     expect(diagnostics.some((entry) => entry.level === "notice" && entry.text === status.text)).toBe(true);
     await adapter.stop();
   });
@@ -1317,7 +1377,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     fake.send(commandExited(paths, "cmd_1"));
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
     const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-    expect(status.text.split(": ").at(-1)).toBe(path.join(".env.backup", ".vscode"));
+    expect(status.text.split(": ").at(-1)).toMatch(renamedPattern(path.join(".env.backup", ".vscode")));
     await adapter.stop();
   });
 
@@ -1369,8 +1429,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
     await adapter.stop();
     const statuses = (await drain(adapter)).filter((event) => event.type === "agent.status");
-    expect(statuses).toEqual([expect.objectContaining({ kind: "warning", text: expect.stringMatching(/: late[\\/]\.vscode$/) })]);
-    expect(diagnostics.some((entry) => entry.level === "notice" && /late[\\/]\.vscode$/.test(entry.text))).toBe(true);
+    expect(statuses).toEqual([expect.objectContaining({ kind: "warning", text: expect.stringMatching(renamedPattern(path.join("late", ".vscode"))) })]);
+    expect(diagnostics.some((entry) => entry.level === "notice" && renamedPattern(path.join("late", ".vscode")).test(entry.text))).toBe(true);
   });
 
   it("ends the stream only after its last look, which outlasts Codex's exit in a larger workspace", async () => {
@@ -1383,7 +1443,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
     expect((await seen).map((event) => event.type === "agent.status" ? event.text : event.type)).toEqual([
       "agent.started",
-      expect.stringMatching(/: late[\\/]\.vscode$/),
+      expect.stringMatching(renamedPattern(path.join("late", ".vscode"))),
       "agent.exited",
     ]);
   });
@@ -1398,7 +1458,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     fake.send(commandExited(paths, "cmd_1"));
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
     const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-    expect(status.text).toMatch(/: x\\u001b\]52;c;aGk=\\u0007\\u000a\[codex\] fake\/\.git$/);
+    expect(status.text).toMatch(/: x\\u001b\]52;c;aGk=\\u0007\\u000a\[codex\] fake\/\.git \(now \.git\.multicode-quarantined-[0-9a-f]{8}\)$/);
     const notice = diagnostics.find((entry) => entry.level === "notice" && entry.text === status.text);
     expect(notice?.text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     await adapter.stop();

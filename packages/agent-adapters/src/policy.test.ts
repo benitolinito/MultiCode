@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, sandboxDomainWarnings, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, nestedExceptGlobs, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, sandboxDomainWarnings, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);
@@ -35,7 +35,7 @@ async function fixture(): Promise<Fixture> {
   return { base, workspace, home, dataDirectory, hostControl };
 }
 
-async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[] } = {}): Promise<AgentPolicy> {
+async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[]; platform?: NodeJS.Platform } = {}): Promise<AgentPolicy> {
   // No environment, so a credential store the developer's shell moved does not change what these tests expect.
   return AgentPolicy.create({ workspace: paths.workspace, home: paths.home, hostControlPaths: [paths.hostControl], environment: {}, ...extra });
 }
@@ -453,7 +453,8 @@ describe("codexRoomProfile", () => {
 
   it("denies host paths and credentials and protects workspace paths, all absolute", async () => {
     const paths = await fixture();
-    const policy = await policyFor(paths, { extraProtected: [".githooks"] });
+    // Not macOS, where an existing copy is excepted from its name's glob instead (nestedExceptGlobs).
+    const policy = await policyFor(paths, { extraProtected: [".githooks"], platform: "linux" });
     const profile = await codexRoomProfile({
       policy,
       denied: [path.join(paths.base, "codex-home", "auth.json")],
@@ -507,7 +508,7 @@ describe("codexRoomProfile", () => {
     expect(profile.extends).toBe(":workspace");
     expect(profile.globs).toContain("**/.env");
     expect(profile.globs).not.toContain("**/.env.*");
-    // New protected names cannot appear in subfolders; pkg/.vscode already exists, and a glob would make it unreadable.
+    // New protected names cannot appear in subfolders; pkg/.vscode already exists, and a plain glob would make it unreadable.
     expect(profile.globs.filter((glob) => glob.startsWith("*/**/"))).toEqual(["*/**/.git", "*/**/.codex", "*/**/.agents", "*/**/.claude", "*/**/.envrc", "*/**/.gitattributes"]);
     // Names read only at a project's root, which packages often ship, get no glob, so offline installs and extraction still work.
     for (const name of [".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
@@ -584,6 +585,82 @@ describe("codexRoomProfile", () => {
   });
 });
 
+/**
+ * The regex Codex 0.177 makes of a profile glob for Seatbelt, as captured from its policy: `*` is `[^/]*`, `**\/` is
+ * `(.*\/)?`, `?` is `[^/]`, `[!x]` is `[^x]`, `{a,b}` a group, and it matches regardless of case. Seatbelt's own
+ * mistakes with some classes are not modelled; the class shapes are checked separately, and against Codex in the live test.
+ */
+function codexGlobMatches(glob: string, file: string): boolean {
+  let pattern = "";
+  for (let index = 0; index < glob.length; index += 1) {
+    const character = glob.charAt(index);
+    if (glob.startsWith("**/", index)) { pattern += "(.*/)?"; index += 2; }
+    else if (character === "*") pattern += "[^/]*";
+    else if (character === "?") pattern += "[^/]";
+    else if (character === "[") {
+      const end = glob.indexOf("]", index + 2);
+      pattern += `[${glob.slice(index + 1, end).replace(/^!/, "^").replace(/\//g, "\\/")}]`;
+      index = end;
+    } else if (character === "{") pattern += "(?:";
+    else if (character === ",") pattern += "|";
+    else if (character === "}") pattern += ")";
+    else pattern += character.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+  }
+  return new RegExp(`^${pattern}$`, "i").test(file);
+}
+
+describe("nestedExceptGlobs", () => {
+  const denied = (globs: readonly string[], folder: string) => globs.some((glob) => codexGlobMatches(glob, `${folder}/.git`));
+
+  it("denies a new .git in every folder but the ones that had one, in any case", () => {
+    const globs = nestedExceptGlobs(".git", ["vendor/lib", "packages/a-b", "packages/A_c", "third party/x"], 1000);
+    if (!globs) throw new Error("expected globs");
+    for (const folder of ["vendor/lib", "VENDOR/Lib", "packages/a-b", "packages/a_c", "third party/x"]) expect(denied(globs, folder), folder).toBe(false);
+    for (const folder of ["sub", "vendor", "vendor/li", "vendor/lib2", "vendor/lib/inner", "vendor/x/y", "packages", "packages/a", "packages/a-c", "packages/a.b", "packages/a-b2", "packages/a_b", "third party", "third party/y", "x/vendor/lib"]) {
+      expect(denied(globs, folder), folder).toBe(true);
+    }
+  });
+
+  it("denies exactly the folders without one, for any set of folders it can spell", () => {
+    // Every folder path up to four characters over a small alphabet, against parents drawn from it.
+    const alphabet = ["a", "b", "-", ".", "_", "/", " ", "0"];
+    const folders: string[] = [""];
+    for (let length = 1; length <= 4; length += 1) for (const prefix of folders.filter((folder) => folder.length === length - 1)) for (const character of alphabet) folders.push(prefix + character);
+    const valid = folders.filter((folder) => folder && !folder.startsWith("/") && !folder.endsWith("/") && folder.split("/").every((segment) => segment !== "" && segment !== "." && segment !== ".."));
+    let random = 7;
+    const next = () => (random = (random * 1103515245 + 12345) % 2147483648) / 2147483648;
+    let checked = 0;
+    for (let round = 0; round < 200; round += 1) {
+      const parents = Array.from({ length: 1 + Math.floor(next() * 4) }, () => valid[Math.floor(next() * valid.length)] as string);
+      // A small budget, so the lists are split across globs too.
+      const globs = nestedExceptGlobs(".git", parents, 120 + Math.floor(next() * 400));
+      if (!globs) continue;
+      checked += 1;
+      for (const folder of valid) expect(denied(globs, folder), `${JSON.stringify(parents)} ${folder}`).toBe(!parents.includes(folder));
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  it("writes classes Seatbelt reads: letters in both cases, neighbours as ranges, a hyphen only first and before single characters", () => {
+    const classes = (globs: readonly string[]) => globs.flatMap((glob) => [...glob.matchAll(/\[!([^\]]+)\]/g)].map((match) => match[1] as string));
+    expect(classes(nestedExceptGlobs(".git", ["ab", "ac", "a/b"], 1000) ?? [])).toEqual(["Aa", "/B-Cb-c", "Bb"]);
+    expect(classes(nestedExceptGlobs(".git", ["a-", "a_", "a/x"], 1000) ?? [])).toEqual(["Aa", "-/_", "Xx"]);
+    expect(classes(nestedExceptGlobs(".git", ["a.", "a/x", "a0"], 1000) ?? [])).toEqual(["Aa", ".-0", "Xx"]);
+    // `-` beside `.`, or before a range, can't be written.
+    expect(nestedExceptGlobs(".git", ["a-", "a."], 1000)).toBeUndefined();
+    expect(nestedExceptGlobs(".git", ["a-", "ab", "ac"], 1000)).toBeUndefined();
+  });
+
+  it("gives up on folders it can't spell, that don't fit the budget, or that need too many globs", () => {
+    for (const parents of [["café"], ["a,b"], ["a{b}"], ["a[b]"], ["a*"], ["a\\b"], ["../x"], ["/abs"], ["a//b"], ["a/./b"], []]) {
+      expect(nestedExceptGlobs(".git", parents, 1000), JSON.stringify(parents)).toBeUndefined();
+    }
+    expect(nestedExceptGlobs(".git", ["x".repeat(200)], 300)).toBeUndefined();
+    expect(nestedExceptGlobs(".git", Array.from({ length: 200 }, (_, index) => `packages/some-package-name-${index}`), 900)).toBeUndefined();
+    expect(nestedExceptGlobs(".git", Array.from({ length: 30 }, (_, index) => `packages/some-package-name-${index}`), 900)?.length).toBeLessThanOrEqual(16);
+  });
+});
+
 describe("scanWorkspaceSensitivePaths", () => {
   it("finds credential-like files in ignored directories and nested protected paths, skipping templates and node_modules", async () => {
     const paths = await fixture();
@@ -620,10 +697,16 @@ describe("scanWorkspaceSensitivePaths", () => {
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const relative = scan.nestedProtected.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
     expect(relative).toEqual(["dist/.git", "web/node_modules/.vscode"]);
-    // So the profile protects the existing worktree's gitfile rather than hiding it with a glob.
-    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home }), nestedProtected: scan.nestedProtected });
+    // So the profile protects the existing worktree's gitfile rather than hiding it with a glob: on macOS by leaving
+    // it out of the glob, elsewhere by having none for the name.
+    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform: "linux" }), nestedProtected: scan.nestedProtected });
     expect(profile.nestedUnguarded).toEqual([".git", ".vscode"]);
     expect(profile.globs).not.toContain("*/**/.git");
+    const mac = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform: "darwin" }), nestedProtected: scan.nestedProtected });
+    expect(mac.nestedUnguarded).toEqual([]);
+    expect(mac.nestedGuarded).toEqual([".git", ".codex", ".agents", ".claude", ".vscode", ".envrc", ".gitattributes"]);
+    expect(mac.globs).toEqual(expect.arrayContaining(["{d,di,dis}/[.]git", "{[!Dd],d[!Ii],di[!Ss],dis[!Tt],dist?,dist/}*/**/.git"]));
+    expect(mac.globs).not.toContain("*/**/.git");
   });
 
   it("counts an existing nested name spelled with look-alike letters as that name", async () => {
@@ -631,7 +714,7 @@ describe("scanWorkspaceSensitivePaths", () => {
     // U+017F (long s) folds to s, as the scan reports it: the existing copy is a .vscode, so the profile leaves it readable.
     await mkdir(path.join(workspace, "pkg", ".v\u017fcode"), { recursive: true });
     const scan = await scanWorkspaceSensitivePaths(workspace);
-    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home }), nestedProtected: scan.nestedProtected });
+    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform: "linux" }), nestedProtected: scan.nestedProtected });
     expect(profile.nestedUnguarded).toEqual([".vscode"]);
     expect(profile.globs).not.toContain("*/**/.vscode");
   });
