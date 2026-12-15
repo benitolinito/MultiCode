@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { connect } from "node:net";
 import { closeCode, decodePipeData, encodePipeData, maxSealedPayloadBytes, parseInvite, pipeOp, roomJoinUrl, type HostControl, type KickKind } from "@multicode/protocol";
 import { RoomClient } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -52,6 +53,16 @@ describe("DirectTransport participant limits", () => {
     expect(delivered).toEqual([]);
   });
 
+  it("refuses an upgrade whose request-target is not a URL, and still admits a participant", async () => {
+    transport = new DirectTransport(code);
+    transport.attach({ open: () => {}, data: () => {}, close: () => {} });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    for (const target of ["//[", "http://["]) expect(await rawUpgrade(port, target)).toBe("HTTP/1.1 401 Unauthorized");
+    const socket = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+    await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+    socket.terminate();
+  });
+
   it("refuses text frames", async () => {
     const { socket, delivered, closed } = await directRoom();
     socket.send("hello");
@@ -59,6 +70,19 @@ describe("DirectTransport participant limits", () => {
     expect(delivered).toEqual([]);
   });
 });
+
+/** Send a WebSocket upgrade for a raw request-target and resolve with the status line of the answer ("" if the listener only hangs up). */
+function rawUpgrade(port: number, target: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1");
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => { received += chunk; });
+    socket.once("error", reject);
+    socket.once("close", () => resolve(received.split("\r\n")[0] ?? ""));
+    socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+  });
+}
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -85,6 +109,12 @@ describe("the loopback DirectTransport", () => {
     const { port } = await loopbackListener();
     expect(port).not.toBe(1);
     expect(await upgrades(`${roomJoinUrl(`ws://127.0.0.1:${port}/host-ui/x`, code).href}`)).toBe(false);
+  });
+
+  it("refuses an upgrade whose request-target is not a URL, and still admits its client", async () => {
+    const { port, base } = await loopbackListener();
+    for (const target of ["//[", "http://["]) expect(await rawUpgrade(port, target)).toBe("HTTP/1.1 401 Unauthorized");
+    expect(await upgrades(roomJoinUrl(base, code).href)).toBe(true);
   });
 
   it("accepts the RoomClient's request, and refuses a wrong secret, an Origin header and any other Host", async () => {

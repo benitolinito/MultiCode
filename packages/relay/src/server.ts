@@ -285,22 +285,12 @@ export class RelayServer {
     this.webSocketServer = webSocketServer;
     this.httpServer = httpServer;
 
+    // Nothing a request carries may throw out of this listener and take the relay down; a failure ends only its socket.
     httpServer.on("upgrade", (request, socket, head) => {
-      const url = new URL(request.url ?? "/", "http://relay.invalid");
-      const pathname = url.pathname;
-      const roomCode = roomCodeFromPath(pathname);
-      const legacy = pathname === "/host" || /^\/rooms\/[^/]+$/.test(pathname);
-      if (pathname !== "/v3/host" && !roomCode && !legacy) { this.rejectUpgrade(socket); return; }
-      // Browsers send Origin on every WebSocket upgrade; MultiCode's clients (Node `ws`) never do. Refusing it keeps
-      // a web page from creating rooms that count against its visitor's network.
-      if (request.headers.origin !== undefined) { this.rejectUpgrade(socket, "403 Forbidden"); return; }
-      webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-        this.alive.add(webSocket);
-        webSocket.on("pong", () => this.alive.add(webSocket));
-        if (legacy) this.refuseOutdatedClient(webSocket);
-        else if (roomCode) this.acceptParticipant(webSocket, roomCode);
-        else this.acceptHost(webSocket, networkKey(this.clientIp(request).ip), url.searchParams.has("room"));
-      });
+      try { this.upgrade(webSocketServer, request, socket, head); } catch (error) {
+        this.log("error", "relay.handler_error", { error: error instanceof Error ? error.message : String(error) });
+        socket.destroy();
+      }
     });
 
     try {
@@ -348,6 +338,26 @@ export class RelayServer {
     }
     if (httpServer) await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     this.log("info", "relay.stopped", {});
+  }
+
+  private upgrade(webSocketServer: WebSocketServer, request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    let url: URL;
+    // A request-target URL cannot parse (`//[`, say) names no route.
+    try { url = new URL(request.url ?? "/", "http://relay.invalid"); } catch { this.rejectUpgrade(socket); return; }
+    const pathname = url.pathname;
+    const roomCode = roomCodeFromPath(pathname);
+    const legacy = pathname === "/host" || /^\/rooms\/[^/]+$/.test(pathname);
+    if (pathname !== "/v3/host" && !roomCode && !legacy) { this.rejectUpgrade(socket); return; }
+    // Browsers send Origin on every WebSocket upgrade; MultiCode's clients (Node `ws`) never do. Refusing it keeps
+    // a web page from creating rooms that count against its visitor's network.
+    if (request.headers.origin !== undefined) { this.rejectUpgrade(socket, "403 Forbidden"); return; }
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      this.alive.add(webSocket);
+      webSocket.on("pong", () => this.alive.add(webSocket));
+      if (legacy) this.refuseOutdatedClient(webSocket);
+      else if (roomCode) this.acceptParticipant(webSocket, roomCode);
+      else this.acceptHost(webSocket, networkKey(this.clientIp(request).ip), url.searchParams.has("room"));
+    });
   }
 
   /** The address a host's rooms count against; each kind of doubtful address is logged once per relay, never the address itself. */

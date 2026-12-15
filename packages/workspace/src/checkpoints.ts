@@ -2,9 +2,10 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { sanitizeSessionId } from "@multicode/session-core";
-import { committedAttributesArgs, git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { committedAttributesArgs, git, gitRaw, gitStream, gitWithEnv, inspectRepository } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -277,6 +278,248 @@ export class MirrorPrerequisiteMissingError extends Error {
   }
 }
 
+/**
+ * How much a checkpoint may write into a participant's mirror: tree entries
+ * (files, directories and submodules), and the summed size of their blobs.
+ * `maxPackBytes` caps what git builds in memory while it stores the received
+ * objects: the summed size of the bundle's objects once inflated, counting
+ * each delta's own data and the object it rebuilds. `maxPathBytes` caps the
+ * summed length of the paths of the tree's entries: git holds each file's
+ * full path in the index it builds, and a chain of directories with long
+ * names, stored once in the bundle, gives every file below it a long path.
+ */
+export interface MirrorCheckoutLimits { maxEntries: number; maxBytes: number; maxPackBytes?: number; maxPathBytes?: number }
+
+/**
+ * A git tree can name one blob or subtree many times over, and a delta can
+ * rebuild an object thousands of times its own size, so a bundle within the
+ * 32 MiB relay limit can describe a far larger checkout. The byte caps allow
+ * 32 times the bundle limit, well above what a real repository's compressed
+ * objects expand to, and the path cap 64 MiB, more than twice what the paths
+ * of a repository of 250,000 files usually add up to.
+ */
+export const mirrorCheckoutLimits: Readonly<Required<MirrorCheckoutLimits>> = Object.freeze({ maxEntries: 250_000, maxBytes: 32 * maxCheckpointBytes, maxPackBytes: 32 * maxCheckpointBytes, maxPathBytes: 64 * 1024 * 1024 });
+
+/** Thrown, before anything is checked out, when a received checkpoint's tree, or its base's tree, exceeds the mirror's checkout limits. */
+export class MirrorCheckoutTooLargeError extends Error {
+  constructor(limit: string) {
+    super(`Workspace checkpoint is too large to check out into the shared workspace mirror (more than ${limit})`);
+    this.name = "MirrorCheckoutTooLargeError";
+  }
+}
+
+const byteCount = (bytes: number) => bytes % (1024 * 1024) ? `${bytes} bytes` : `${bytes / (1024 * 1024)} MiB`;
+
+const unreadableBundle = () => new Error("Received workspace checkpoint has an unreadable bundle");
+
+/** Pack entry types (gitformat-pack): 1 to 4 are whole objects (commit, tree, blob, tag), 6 and 7 deltas against a base named by offset or by hash. */
+const ofsDeltaType = 6;
+const refDeltaType = 7;
+
+/** Entries that inflate to at most this many bytes are inflated in one call; larger ones are streamed and their output dropped. */
+const inflateInOneCallBytes = 1024 * 1024;
+
+/**
+ * Inflated bytes after which the scan lets other work run before it goes on.
+ * Each entry also counts `scanEntryCost`, so a pack of many tiny entries
+ * yields at least every 2,048 of them.
+ */
+const scanYieldBytes = 8 * 1024 * 1024;
+const scanEntryCost = 4096;
+
+/**
+ * Inflate the zlib stream at the start of `data`, which must inflate to
+ * exactly `size` bytes. Returns how many bytes of `data` the stream takes
+ * and its first 20 inflated bytes. Never holds more than
+ * `inflateInOneCallBytes` of output.
+ */
+async function inflatePackEntry(data: Buffer, size: number): Promise<{ consumed: number; head: Buffer }> {
+  if (size <= inflateInOneCallBytes) {
+    let result: { buffer: Buffer; engine: { bytesWritten: number } };
+    try {
+      // `info` makes inflateSync return the engine as well, whose bytesWritten is the input the stream took.
+      result = inflateSync(data, { info: true, maxOutputLength: Math.max(size, 1) }) as unknown as typeof result;
+    } catch {
+      throw unreadableBundle();
+    }
+    if (result.buffer.length !== size) throw unreadableBundle();
+    return { consumed: result.engine.bytesWritten, head: result.buffer.subarray(0, 20) };
+  }
+  return new Promise((resolve, reject) => {
+    const inflate = createInflate();
+    let length = 0;
+    let head = Buffer.alloc(0);
+    inflate.on("data", (chunk: Buffer) => {
+      if (head.length < 20) head = Buffer.concat([head, chunk.subarray(0, 20 - head.length)]);
+      length += chunk.length;
+      if (length > size) {
+        inflate.destroy();
+        reject(unreadableBundle());
+      }
+    });
+    inflate.on("end", () => {
+      if (length === size) resolve({ consumed: inflate.bytesWritten, head });
+      else reject(unreadableBundle());
+    });
+    inflate.on("error", () => reject(unreadableBundle()));
+    inflate.end(data);
+  });
+}
+
+/**
+ * Walk the pack of a received bundle, without resolving its deltas, and throw
+ * MirrorCheckoutTooLargeError as soon as its objects pass `maxPackBytes`: each
+ * entry's inflated size, as its header declares, and for a delta also the
+ * size of the object it rebuilds, as the delta declares. Git allocates both
+ * in full while it indexes the pack (a delta of a few bytes can declare a
+ * result of gigabytes), so this runs before git sees the pack. Each entry is
+ * inflated, with its output dropped, only to find where the next one starts,
+ * and only after its declared size has been counted, so the scan's own work
+ * is bounded by `maxPackBytes` too. A bundle git could not read is refused.
+ *
+ * A mirror bundle holds the mirror base and checkpoint commits and at most
+ * the objects of their two trees: each a root tree and, once the trees pass
+ * the checkout check, at most `maxEntries` more objects. A pack whose header
+ * counts more entries than that is refused before any of them is read.
+ */
+export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<void> {
+  const maxBytes = limits.maxPackBytes;
+  // Signature, then capabilities (v3), prerequisites and references, one per line, then an empty line and the pack.
+  const headerEnd = bundle.indexOf("\n\n");
+  if (headerEnd === -1) throw unreadableBundle();
+  const header = bundle.toString("utf8", 0, headerEnd).split("\n");
+  if (header[0] !== "# v2 git bundle" && header[0] !== "# v3 git bundle") throw unreadableBundle();
+  const hashBytes = header.includes("@object-format=sha256") ? 32 : 20;
+  let offset = headerEnd + 2;
+  const byteAt = (at: number) => {
+    const value = bundle[at];
+    if (value === undefined) throw unreadableBundle();
+    return value;
+  };
+  if (bundle.length < offset + 12 || bundle.toString("latin1", offset, offset + 4) !== "PACK") throw unreadableBundle();
+  const version = bundle.readUInt32BE(offset + 4);
+  if (version !== 2 && version !== 3) throw unreadableBundle();
+  const entries = bundle.readUInt32BE(offset + 8);
+  if (entries > 2 * (limits.maxEntries + 1) + 2) throw new MirrorCheckoutTooLargeError(`${limits.maxEntries} files and directories`);
+  offset += 12;
+  let total = 0;
+  let sinceYield = 0;
+  const count = (bytes: number) => {
+    total += bytes;
+    if (total > maxBytes) throw new MirrorCheckoutTooLargeError(`${byteCount(maxBytes)} of git objects`);
+  };
+  /** A size varint as delta data begins with: 7 bits a byte, least significant first. */
+  const deltaSize = (head: Buffer, start: number): [number, number] => {
+    let value = 0;
+    let at = start;
+    for (let shift = 0; ; shift += 7) {
+      const byte = head[at];
+      if (byte === undefined || shift > 63) throw unreadableBundle();
+      at += 1;
+      value += (byte & 0x7f) * 2 ** shift;
+      if (!(byte & 0x80)) return [value, at];
+    }
+  };
+  for (let index = 0; index < entries; index += 1) {
+    // <type and size>: 3 bits of type and 4 of size, then 7 more bits of size a byte while the top bit is set.
+    let byte = byteAt(offset++);
+    const type = (byte >> 4) & 7;
+    let size = byte & 15;
+    for (let shift = 4; byte & 0x80; shift += 7) {
+      if (shift > 63) throw unreadableBundle();
+      byte = byteAt(offset++);
+      size += (byte & 0x7f) * 2 ** shift;
+    }
+    if (type === ofsDeltaType) {
+      do {
+        byte = byteAt(offset++);
+      } while (byte & 0x80);
+    } else if (type === refDeltaType) {
+      offset += hashBytes;
+    } else if (type < 1 || type > 4) {
+      throw unreadableBundle();
+    }
+    if (offset >= bundle.length) throw unreadableBundle();
+    count(size);
+    const { consumed, head } = await inflatePackEntry(bundle.subarray(offset), size);
+    offset += consumed;
+    if (type === ofsDeltaType || type === refDeltaType) {
+      // Delta data begins with the size of its base, then the size of the object it rebuilds.
+      const [, afterBase] = deltaSize(head, 0);
+      const [result] = deltaSize(head, afterBase);
+      count(result);
+    }
+    sinceYield += size + scanEntryCost;
+    if (sinceYield > scanYieldBytes) {
+      sinceYield = 0;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  // Only the pack's checksum follows its last entry.
+  if (offset + hashBytes !== bundle.length) throw unreadableBundle();
+}
+
+/**
+ * Walk `commit`'s whole tree (`ls-tree -r -t -l -z`, so every directory is
+ * listed as well as every file) and throw MirrorCheckoutTooLargeError as soon
+ * as its entries, blob bytes or path bytes pass `limits` (a directory's path
+ * counts as well as each file's). The listing is read as it streams: only
+ * each entry's header (mode, type, object, size) is kept, never its path, and
+ * git is stopped once a limit is passed, so the path cap also bounds how much
+ * of the listing is read. Blob sizes are what checkout writes only because
+ * `mirrorAttributes` turns off checkout conversions.
+ */
+async function assertCheckoutWithinLimits(workspacePath: string, commit: string, limits: MirrorCheckoutLimits): Promise<void> {
+  const maxPathBytes = limits.maxPathBytes ?? mirrorCheckoutLimits.maxPathBytes;
+  let entries = 0;
+  let bytes = 0;
+  let pathBytes = 0;
+  let header = "";
+  let inPath = false;
+  await gitStream(workspacePath, ["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit], (chunk) => {
+    for (let offset = 0; offset < chunk.length;) {
+      if (inPath) {
+        // A path can span chunks: each chunk's part of it counts as it arrives.
+        const end = chunk.indexOf(0, offset);
+        pathBytes += (end === -1 ? chunk.length : end) - offset;
+        if (pathBytes > maxPathBytes) throw new MirrorCheckoutTooLargeError(`${byteCount(maxPathBytes)} of file and directory paths`);
+        if (end === -1) break;
+        inPath = false;
+        offset = end + 1;
+        continue;
+      }
+      const tab = chunk.indexOf(9, offset);
+      header += chunk.toString("latin1", offset, tab === -1 ? chunk.length : tab);
+      if (header.length > 256) throw new Error("Received workspace checkpoint has an unreadable tree listing");
+      if (tab === -1) break;
+      // <mode> SP <type> SP <object> SP+ <size, or "-" for a tree or submodule>
+      const [, type, , size] = header.split(/ +/);
+      if (type === "blob") {
+        const blobBytes = Number(size);
+        if (!Number.isSafeInteger(blobBytes) || blobBytes < 0) throw new Error("Received workspace checkpoint has an unreadable tree listing");
+        bytes += blobBytes;
+      }
+      entries += 1;
+      if (entries > limits.maxEntries) throw new MirrorCheckoutTooLargeError(`${limits.maxEntries} files and directories`);
+      if (bytes > limits.maxBytes) throw new MirrorCheckoutTooLargeError(byteCount(limits.maxBytes));
+      header = "";
+      inPath = true;
+      offset = tab + 1;
+    }
+  });
+}
+
+/**
+ * Written to the mirror's `info/attributes`, which outranks every
+ * `.gitattributes` in the received tree: checkout writes each blob's bytes
+ * as they are, with no line-ending, `ident` or encoding conversion and no
+ * filter driver (git-lfs, say) from the participant's git config.
+ */
+const mirrorAttributes = "* -text -eol -ident -filter -working-tree-encoding\n";
+
+/** How long git may take to store a received checkpoint's objects. */
+const receiveTimeoutMs = 2 * 60_000;
+
 const commitHashPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 function mirrorLocation(realDataDirectory: string, roomId: string): { workspacePath: string; markerPath: string } {
@@ -380,13 +623,20 @@ export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory:
  * A thin bundle names the commit it was built against as `prerequisite`:
  * bundle verify checks only its boundary (the mirror base), so apply checks
  * that commit itself, and throws MirrorPrerequisiteMissingError before
- * changing anything when the mirror lacks it.
+ * changing anything when the mirror lacks it. A checkpoint whose tree would
+ * check out more than `checkoutLimits` allows, whose base commit's tree has
+ * more entries or path bytes than it allows in the index, or whose bundle's
+ * objects expand past its `maxPackBytes`, is refused with
+ * MirrorCheckoutTooLargeError, also before the working tree changes (and the
+ * last, before git reads the bundle at all).
  */
 export async function applyPortableWorkspaceCheckpoint(options: {
   dataDirectory: string;
   roomId: string;
   checkpoint: WorkspaceCheckpoint;
   prerequisite?: string;
+  /** Defaults to mirrorCheckoutLimits. */
+  checkoutLimits?: MirrorCheckoutLimits;
 }): Promise<MirroredWorkspaceState> {
   const roomId = sanitizeSessionId(options.roomId);
   const configuredDataDirectory = path.resolve(options.dataDirectory);
@@ -424,16 +674,35 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       if (status) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
     }
 
-    await writeFile(bundlePath, Buffer.from(options.checkpoint.bundle, "base64"));
+    const limits = options.checkoutLimits ?? mirrorCheckoutLimits;
+    const bundle = Buffer.from(options.checkpoint.bundle, "base64");
+    await assertBundleWithinLimits(bundle, { maxEntries: limits.maxEntries, maxPackBytes: limits.maxPackBytes ?? mirrorCheckoutLimits.maxPackBytes });
+    await writeFile(bundlePath, bundle);
     await git(workspacePath, ["bundle", "verify", bundlePath]);
     const localRef = `refs/multicode/received/${roomId}`;
-    await git(workspacePath, ["fetch", bundlePath, `+${options.checkpoint.ref}:${localRef}`]);
-    const receivedCommit = await git(workspacePath, ["rev-parse", localRef]);
-    if (receivedCommit !== options.checkpoint.commit) throw new Error("Received workspace checkpoint hash does not match the host");
-    const receivedCommitLine = await git(workspacePath, ["rev-list", "--parents", "-n", "1", receivedCommit]);
-    const receivedCommitParts = receivedCommitLine.split(/\s+/);
-    if (receivedCommitParts.length !== 2) throw new Error("Received workspace checkpoint does not contain a shared base snapshot");
-    const receivedBaseCommit = receivedCommitParts[1] as string;
+    // The received ref is what keeps marker.commit reachable; a refused checkpoint puts it back.
+    const previousReceived = await git(workspacePath, ["rev-parse", "-q", "--verify", localRef]).catch(() => "");
+    // The pack was measured above; one indexing thread and a time limit bound what is left of git's work on it.
+    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
+    let receivedCommit: string;
+    let receivedBaseCommit: string;
+    try {
+      receivedCommit = await git(workspacePath, ["rev-parse", localRef]);
+      if (receivedCommit !== options.checkpoint.commit) throw new Error("Received workspace checkpoint hash does not match the host");
+      const receivedCommitLine = await git(workspacePath, ["rev-list", "--parents", "-n", "1", receivedCommit]);
+      const receivedCommitParts = receivedCommitLine.split(/\s+/);
+      if (receivedCommitParts.length !== 2) throw new Error("Received workspace checkpoint does not contain a shared base snapshot");
+      receivedBaseCommit = receivedCommitParts[1] as string;
+      await assertCheckoutWithinLimits(workspacePath, receivedCommit, limits);
+      // The base is never checked out, but `reset --mixed` below writes an index entry for each of its
+      // paths (and every later apply reads it into the index again), so its entries and paths are capped too.
+      await assertCheckoutWithinLimits(workspacePath, receivedBaseCommit, { ...limits, maxBytes: Infinity });
+    } catch (error) {
+      await git(workspacePath, previousReceived ? ["update-ref", localRef, previousReceived] : ["update-ref", "-d", localRef]).catch(() => undefined);
+      throw error;
+    }
+    await mkdir(path.join(workspacePath, ".git", "info"), { recursive: true });
+    await writeFile(path.join(workspacePath, ".git", "info", "attributes"), mirrorAttributes);
     // The index holds only the base snapshot, so files added since then are untracked and
     // `reset --hard` would leave them behind. The working tree was verified to equal
     // marker.commit above; track that tree so files the new checkpoint deletes are removed.

@@ -532,7 +532,7 @@ compatibility rules in [RELEASING.md](RELEASING.md#3-compatibility-rules).
 - Only one agent turn runs at a time; other prompts wait in the queue.
 - The host device must remain online. A host that drops off for up to 10 minutes (sleep, a network change) resumes its room; after that the room closes. Restart with `--resume` to continue the agent's conversation in a new room, or host from a machine that stays on.
 - Participant mirrors are view-oriented; edits made inside a mirror are preserved locally but pause further synchronization instead of changing the host.
-- Encrypted workspace mirrors are limited to 32 MiB per checkpoint and do not materialize ignored dependency directories or nested submodule checkouts.
+- Encrypted workspace mirrors are limited to 32 MiB per checkpoint, and a participant refuses a checkpoint that would check out more than 250,000 files and directories, 1 GiB, or 64 MiB of file and directory paths. Mirrors check out each file's bytes as the host stored them, with no line-ending conversion (including `core.autocrlf`) or `.gitattributes` filters, and do not materialize ignored dependency directories or nested submodule checkouts.
 - A relay restart drops every connection. Hosts resume their rooms within 10 minutes; a room whose host does not return closes. Rooms waiting for a host that crashed still count toward the relay's per-network room limit until then.
 - The invitation secret is the room's only key: anyone holding the complete token can join until the room ends, and there is no forward secrecy if a token leaks later. Start a new room to revoke access.
 

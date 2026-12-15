@@ -7,7 +7,8 @@ import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
 import { plainNotice } from "./notice.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
-import type { HostToWebview, WebviewMessage, WebviewState } from "./webview-protocol.js";
+import type { TimelineItem } from "./chat-snapshot.js";
+import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "./webview-protocol.js";
 
 /**
  * An approval's patch files as one unified diff for renderWorkspaceDiff. A patch with no hunk (Codex sends a new or
@@ -78,6 +79,10 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private view: vscode.WebviewView | undefined;
   private disposed = false;
   private pendingMention: string | undefined;
+  /** HTML rendered for the retained timeline, by item and part, with the source it came from. */
+  private rendered = new Map<string, { source: string; html: string }>();
+  /** The source of each item part whose HTML the webview holds from the last state posted to it. */
+  private posted = new Map<string, string>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -90,6 +95,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((message: WebviewMessage) => void this.receive(message));
     view.onDidDispose(() => { if (this.view === view) this.view = undefined; });
+    this.posted.clear();
     this.publish();
   }
 
@@ -135,6 +141,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private async dispatch(message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case "ready":
+        // A webview that (re)loaded holds no HTML, so it is sent everything again.
+        this.posted.clear();
         this.publish();
         if (this.pendingMention) { this.post({ type: "insertMention", file: this.pendingMention }); this.pendingMention = undefined; }
         break;
@@ -227,20 +235,33 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private publish(): void {
     if (this.disposed || !this.view) return;
     const state = this.model.snapshot();
+    // Every room message publishes, so an item is rendered again only when its source changed, and its HTML is
+    // posted again only when the webview does not hold it from the last state. The caches keep only what this
+    // timeline still holds.
+    const rendered = new Map<string, { source: string; html: string }>();
+    const withHtml = (item: TimelineItem, field: "markdownHtml" | "diffHtml" | "planHtml", key: string, source: string, renderer: (source: string) => string): WebviewTimelineItem => {
+      const cached = this.rendered.get(key);
+      const html = cached?.source === source ? cached.html : renderer(source);
+      const held = this.posted.get(key) === source;
+      rendered.set(key, { source, html });
+      return held ? { ...item, sameHtml: true } : { ...item, [field]: html };
+    };
     const renderedState: WebviewState = {
       ...state,
       timeline: state.timeline.map((item) => {
         if (item.kind === "user" || item.kind === "assistant" || item.kind === "reasoning") {
-          return { ...item, markdownHtml: renderChatMarkdown(item.text) };
+          return withHtml(item, "markdownHtml", `markdown:${item.id}`, item.text, renderChatMarkdown);
         }
-        if (item.kind === "diff") return { ...item, diffHtml: renderWorkspaceDiff(item.text) };
-        if (item.kind === "approval" && item.approval?.plan) return { ...item, planHtml: renderChatMarkdown(item.approval.plan) };
+        if (item.kind === "diff") return withHtml(item, "diffHtml", `diff:${item.id}`, item.text, (text) => renderWorkspaceDiff(text));
+        if (item.kind === "approval" && item.approval?.plan) return withHtml(item, "planHtml", `plan:${item.id}`, item.approval.plan, renderChatMarkdown);
         // A Codex patch an approval would apply, through the same renderer as the turn's diff; shown while it is open.
         const patches = item.kind === "approval" && item.status === "pending" ? approvalPatchSource(item.approval?.files) : "";
-        if (patches) return { ...item, diffHtml: renderWorkspaceDiff(patches, Number.MAX_SAFE_INTEGER) };
+        if (patches) return withHtml(item, "diffHtml", `patch:${item.id}`, patches, (text) => renderWorkspaceDiff(text, Number.MAX_SAFE_INTEGER));
         return item;
       }),
     };
+    this.rendered = rendered;
+    this.posted = new Map([...rendered].map(([key, { source }]) => [key, source]));
     this.view.badge = state.connection === "connected" && state.participants.length > 0
       ? { value: state.participants.length, tooltip: `${state.participants.length} collaborator${state.participants.length === 1 ? "" : "s"}` }
       : undefined;

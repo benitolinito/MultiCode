@@ -51,7 +51,20 @@ export function languageForPath(file: string): string {
   return "text";
 }
 
-function tokenClass(token: string, language: string, source: string, end: number): TokenKind | undefined {
+/** The first index at or after `index` that is not whitespace (`\s`), or `source.length`. */
+function skipSpaceForward(source: string, index: number): number {
+  while (index < source.length && /\s/.test(source[index] as string)) index += 1;
+  return index;
+}
+
+/** The last index before `index` that is not whitespace (`\s`), or -1. */
+function skipSpaceBackward(source: string, index: number): number {
+  index -= 1;
+  while (index >= 0 && /\s/.test(source[index] as string)) index -= 1;
+  return index;
+}
+
+function tokenClass(token: string, language: string, source: string, start: number): TokenKind | undefined {
   if (token.startsWith("//") || token.startsWith("/*") || token.startsWith("<!--") || (token.startsWith("#") && commentLanguages.has(language))) return "comment";
   if (/^["'`]/.test(token)) return "string";
   if (/^(?:0x[\da-f]+|\d+(?:\.\d+)?)$/i.test(token)) return "number";
@@ -60,21 +73,71 @@ function tokenClass(token: string, language: string, source: string, end: number
   if ((languageKeywords[language] ?? commonKeywords).has(token) || commonKeywords.has(token)) return "keyword";
   if (constants.has(token)) return "constant";
   if (/^[A-Z][A-Za-z0-9_$]*$/.test(token)) return "type";
-  if (/^\s*\(/.test(source.slice(end))) return "function";
-  const before = source.slice(0, end - token.length);
-  if (/\.\s*$/.test(before) || (language === "css" && /^\s*:/.test(source.slice(end)))) return "property";
+  const next = source[skipSpaceForward(source, start + token.length)];
+  if (next === "(") return "function";
+  if (source[skipSpaceBackward(source, start)] === "." || (language === "css" && next === ":")) return "property";
   return undefined;
 }
 
-/** Return escaped, theme-tokenized HTML suitable for a code element. */
+/** Tokens other than comments and strings, tried in this order at one position. */
+const plainToken = /0x[\da-f]+|\d+(?:\.\d+)?|[A-Za-z_$][\w$-]*|[=!<>+\-*/%&|?:~^]+|[\s\S]/iy;
+const lineTerminator = /[\n\r\u2028\u2029]/;
+
+/**
+ * Splits source into highlight tokens in one pass. A comment or string that never closes is not a token: its opener
+ * falls through to the plain tokens. Each such failure is remembered, so a later opener that must fail the same way is
+ * not scanned again (an opener of the same kind before where the failed scan stopped meets the same end).
+ */
+function* tokens(source: string, hashComment: boolean): Generator<[start: number, end: number]> {
+  /** By closing delimiter: openers before this index cannot close. */
+  const unclosedBefore = new Map<string, number>();
+  const delimitedEnd = (start: number, open: string, close: string): number => {
+    if (start < (unclosedBefore.get(close) ?? -1)) return -1;
+    const found = source.indexOf(close, start + open.length);
+    if (found < 0) { unclosedBefore.set(close, Infinity); return -1; }
+    return found + close.length;
+  };
+  // A backslash escapes any one character but a line terminator; an unescaped quote closes.
+  const quotedEnd = (start: number, quote: string): number => {
+    if (start < (unclosedBefore.get(quote) ?? -1)) return -1;
+    for (let index = start + 1; index < source.length; index += 1) {
+      const character = source[index] as string;
+      if (character === quote) return index + 1;
+      if (character !== "\\") continue;
+      if (index + 1 >= source.length || lineTerminator.test(source[index + 1] as string)) { unclosedBefore.set(quote, index); return -1; }
+      index += 1;
+    }
+    unclosedBefore.set(quote, source.length);
+    return -1;
+  };
+  const lineEnd = (start: number): number => {
+    const newline = source.indexOf("\n", start);
+    return newline < 0 ? source.length : newline;
+  };
+  let start = 0;
+  while (start < source.length) {
+    const character = source[start] as string;
+    let end = -1;
+    if (source.startsWith("<!--", start)) end = delimitedEnd(start, "<!--", "-->");
+    else if (source.startsWith("/*", start)) end = delimitedEnd(start, "/*", "*/");
+    else if (source.startsWith("//", start) || (hashComment && character === "#")) end = lineEnd(start);
+    else if (character === "`" || character === '"' || character === "'") end = quotedEnd(start, character);
+    if (end < 0) {
+      plainToken.lastIndex = start;
+      end = start + (plainToken.exec(source)?.[0].length ?? 1);
+    }
+    yield [start, end];
+    start = end;
+  }
+}
+
+/** Return escaped, theme-tokenized HTML suitable for a code element. Linear in the source's length. */
 export function highlightCode(source: string, requestedLanguage = ""): string {
   const language = languageName(requestedLanguage);
-  const hashComment = commentLanguages.has(language) ? "|#[^\\n]*" : "";
-  const pattern = new RegExp(`<!--[\\s\\S]*?-->|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*${hashComment}|\`(?:\\\\.|[^\`\\\\])*\`|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|0x[\\da-f]+|\\d+(?:\\.\\d+)?|[A-Za-z_$][\\w$-]*|[=!<>+\\-*/%&|?:~^]+|[\\s\\S]`, "gi");
   let html = "";
-  for (const match of source.matchAll(pattern)) {
-    const token = match[0];
-    const kind = tokenClass(token, language, source, (match.index ?? 0) + token.length);
+  for (const [start, end] of tokens(source, commentLanguages.has(language))) {
+    const token = source.slice(start, end);
+    const kind = tokenClass(token, language, source, start);
     const escaped = escapeHtml(token);
     html += kind ? `<span class="tok-${kind}">${escaped}</span>` : escaped;
   }
@@ -93,6 +156,17 @@ interface DiffFile {
   lines: DiffLine[];
 }
 
+/**
+ * The new path in a `diff --git a/<old> b/<new>` header, as /^diff --git a\/(.+) b\/(.+)$/ would take it (the last ` b/` that leaves a
+ * path after it), found without that regex's backtracking, which is quadratic in a long header line.
+ */
+function diffHeaderPath(line: string): string | undefined {
+  const prefix = "diff --git a/";
+  if (!line.startsWith(prefix) || /[\r\n\u2028\u2029]/.test(line)) return undefined;
+  const separator = line.lastIndexOf(" b/", line.length - 4);
+  return separator > prefix.length ? line.slice(separator + 3) : undefined;
+}
+
 function parseWorkspaceDiff(source: string): DiffFile[] {
   const files: DiffFile[] = [];
   let current: DiffFile | undefined;
@@ -101,9 +175,9 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
   // Inside a hunk, `--- ` and `+++ ` are a removed `-- ` line and an added `++ ` line, not file headers.
   let inHunk = false;
   for (const line of source.split(/\r?\n/)) {
-    const fileMatch = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-    if (fileMatch) {
-      current = { path: fileMatch[2] as string, lines: [] };
+    const filePath = diffHeaderPath(line);
+    if (filePath !== undefined) {
+      current = { path: filePath, lines: [] };
       files.push(current);
       inHunk = false;
       continue;

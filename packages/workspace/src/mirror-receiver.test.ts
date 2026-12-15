@@ -11,6 +11,7 @@ import {
   createMirrorCommit,
   createWorkspaceCheckpoint,
   encryptWorkspaceCheckpointBundle,
+  MirrorCheckoutTooLargeError,
   MirrorReceiver,
   type MirroredWorkspaceState,
   type MirrorReceiverOptions,
@@ -80,7 +81,10 @@ function sealed(bundle: Buffer, checkpoint: { sequence: number; baseCommit: stri
   return { descriptor, chunks };
 }
 
-/** A host repository whose successive versions are mirrored with deterministic commits, in full or thin against `have`. */
+/**
+ * A host repository whose successive versions are mirrored with deterministic commits, in full or thin against `have`.
+ * A version is the host's file.txt with `content`, or the tree `content` writes in the repository.
+ */
 async function hostMirror() {
   const repository = await temporaryDirectory("multicode-receiver-thin-host-");
   await execFileAsync("git", ["init", "-q", repository]);
@@ -91,11 +95,17 @@ async function hostMirror() {
   await git(repository, "commit", "-qm", "base");
   const baseCommit = await git(repository, "rev-parse", "HEAD");
   const ref = `refs/multicode/mirrors/${roomId}`;
-  return async (sequence: number, content: string, have?: string) => {
-    await writeFile(path.join(repository, "file.txt"), content);
-    const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId, sequence, baseCommit, force: true });
-    if (!internal) throw new Error("Expected a checkpoint");
-    const { commit } = await createMirrorCommit({ root: repository, baseCommit, sourceTree: internal.commit });
+  return async (sequence: number, content: string | ((repository: string) => Promise<string>), have?: string) => {
+    let sourceTree: string;
+    if (typeof content === "string") {
+      await writeFile(path.join(repository, "file.txt"), content);
+      const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId, sequence, baseCommit, force: true });
+      if (!internal) throw new Error("Expected a checkpoint");
+      sourceTree = internal.commit;
+    } else {
+      sourceTree = await content(repository);
+    }
+    const { commit } = await createMirrorCommit({ root: repository, baseCommit, sourceTree });
     await git(repository, "update-ref", ref, commit);
     const full = sealed(await createMirrorBundle({ root: repository, ref, commit }), { sequence, baseCommit, commit, ref });
     const thin = have ? sealed(await createMirrorBundle({ root: repository, ref, commit, have }), { sequence, baseCommit, commit, ref, prerequisite: have }) : undefined;
@@ -429,6 +439,34 @@ describe("MirrorReceiver, thin bundles", () => {
     await deliver({ ...thin.descriptor, prerequisite: "f".repeat(40) }, thin.chunks);
     expect(requests(sent).at(-1)).toEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true });
     await expect(deliver({ ...second.full.descriptor, bundleHash: "0".repeat(64) }, second.full.chunks)).rejects.toThrow(/integrity/);
+  });
+
+  it("surfaces a thin checkpoint too large to check out, without asking for it again in full", async () => {
+    const version = await hostMirror();
+    const { mirror, sent, diagnostics, applied, deliver } = await receiver({ features });
+    const first = await version(1, "one\n");
+    await mirror.announced(first.full.descriptor);
+    await deliver(first.full.descriptor, first.full.chunks);
+    // 500 directories of the same 500 files: 250,500 entries from three small objects.
+    const second = await version(2, async (repository) => {
+      // The listing goes on stdin: as an argument it would pass Windows' 32,767-character command-line limit.
+      const tree = (entries: string) => new Promise<string>((resolve, reject) => {
+        const child = execFile("git", ["-C", repository, "mktree"], { encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+        child.stdin?.end(entries);
+      });
+      const blob = (await execFileAsync("sh", ["-c", 'printf x | git -C "$1" hash-object -w --stdin', "sh", repository])).stdout.trim();
+      const names = Array.from({ length: 500 }, (_, index) => `n${index}`);
+      const inner = await tree(names.map((name) => `100644 blob ${blob}\t${name}\n`).join(""));
+      return tree(names.map((name) => `040000 tree ${inner}\t${name}\n`).join(""));
+    }, first.commit);
+    await mirror.announced(second.full.descriptor);
+    const asked = requests(sent).length;
+    const thin = second.thin as ReturnType<typeof sealed>;
+    await expect(deliver(thin.descriptor, thin.chunks)).rejects.toBeInstanceOf(MirrorCheckoutTooLargeError);
+    expect(requests(sent)).toHaveLength(asked);
+    expect(diagnostics.filter(({ event }) => event === "workspace.checkpoint_thin_failed")).toEqual([]);
+    expect(applied.at(-1)).toMatchObject({ sequence: 1, commit: first.commit });
+    expect(await readFile(path.join(applied[0]?.root as string, "file.txt"), "utf8")).toBe("one\n");
   });
 
   it("adopts an announced checkpoint the mirror already holds, acknowledging it with no transfer, unless the mirror changed", async () => {

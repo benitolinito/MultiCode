@@ -1,3 +1,4 @@
+import { connect } from "node:net";
 import { closeCode, type RelayControl } from "@multicode/protocol";
 import { afterAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -27,6 +28,17 @@ describe("Node relay", () => {
     await new Promise((resolve) => host.once("message", resolve));
     expect(await health()).toMatchObject({ rooms: 1 });
     host.terminate();
+  });
+
+  it("refuses an upgrade whose request-target is not a URL and keeps serving", async () => {
+    const { base, port } = await start();
+    for (const target of ["//[", "http://["]) expect(await rawUpgrade(port, target)).toBe("HTTP/1.1 404 Not Found");
+    expect(await (await fetch(`http://127.0.0.1:${port}/health`)).json()).toMatchObject({ ok: true });
+    const host = new Peer(new WebSocket(`${base}/v3/host`));
+    await new Promise((resolve) => host.socket.once("open", resolve));
+    host.send({ t: "create" });
+    await host.control("created");
+    host.socket.terminate();
   });
 
   describe("per-IP room limit", () => {
@@ -84,3 +96,16 @@ describe("Node relay", () => {
     expect(await host.closed).toEqual({ code: 1001, reason: "The relay is restarting" });
   });
 });
+
+/** Send a WebSocket upgrade for a raw request-target and resolve with the status line of the answer ("" if the server only hangs up). */
+function rawUpgrade(port: number, target: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1");
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => { received += chunk; });
+    socket.once("error", reject);
+    socket.once("close", () => resolve(received.split("\r\n")[0] ?? ""));
+    socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+  });
+}
