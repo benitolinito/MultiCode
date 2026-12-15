@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -320,6 +322,44 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it.skipIf(process.platform === "win32")("appends only a regular CLAUDE.md inside the workspace, without waiting on a FIFO", async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-md-outside-"));
+    await writeFile(path.join(outside, "secret.txt"), "HOST_SECRET=1");
+    const appended = async (setup: (cwd: string) => Promise<void>) => {
+      const fake = fakeQueryFactory();
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+      const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-md-"));
+      await setup(cwd);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const started = await Promise.race([adapter.start({ cwd }), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 2_000); })]);
+        expect(started, "still waiting on CLAUDE.md").toBeDefined();
+        return (fake.options().systemPrompt as { append?: string }).append;
+      } finally {
+        clearTimeout(timer);
+        // Without the fix, a read of a FIFO is still blocked here: open a writer so it returns.
+        const fifo = lstatSync(path.join(cwd, "CLAUDE.md")).isFIFO();
+        for (let idle = 0; fifo && idle < 5; idle += 1) {
+          try { closeSync(openSync(path.join(cwd, "CLAUDE.md"), constants.O_WRONLY | constants.O_NONBLOCK)); idle = 0; } catch { /* no reader */ }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await adapter.stop();
+      }
+    };
+    // An agent in another room on this checkout can make any of these without asking.
+    expect(await appended(async (cwd) => { execFileSync("mkfifo", [path.join(cwd, "CLAUDE.md")]); })).toBeUndefined();
+    expect(await appended((cwd) => symlink(path.join(outside, "secret.txt"), path.join(cwd, "CLAUDE.md")))).toBeUndefined();
+    expect(await appended((cwd) => symlink("/dev/zero", path.join(cwd, "CLAUDE.md")))).toBeUndefined();
+    // A link to a file in the workspace is still read, and a large file is cut at the limit.
+    expect(await appended(async (cwd) => {
+      await writeFile(path.join(cwd, "AGENTS.md"), "Use tabs.");
+      await symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
+    })).toContain("Use tabs.");
+    const large = await appended((cwd) => writeFile(path.join(cwd, "CLAUDE.md"), "x".repeat(200 * 1024)));
+    expect(large).toMatch(/^Project instructions from CLAUDE\.md in the workspace root \(truncated\):/);
+    expect(large?.match(/x/g)?.length).toBe(64 * 1024);
+  });
+
   it("resumes a previous Claude session and opts into project settings only when asked", async () => {
     const fake = fakeQueryFactory();
     const resumeSessionId = "00000000-0000-4000-8000-0000000000aa";
@@ -441,10 +481,12 @@ describe("ClaudeAgentAdapter", () => {
     for (const loadProjectSettings of [false, true]) {
       const fake = fakeQueryFactory();
       // A Claude.ai sign-in (no API key) is where Claude Code would connect them.
-      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH }, loadProjectSettings });
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH, ENABLE_CLAUDEAI_MCP_SERVERS: "true" }, loadProjectSettings });
       await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-connectors-")) });
-      // A flag setting, which a project's own disableClaudeAiConnectors: false cannot override.
+      // A flag setting, which a project's own disableClaudeAiConnectors: false cannot override, and the variable an
+      // older Claude Code reads instead, whatever the host's environment says.
       expect(fake.options().settings, String(loadProjectSettings)).toMatchObject({ disableClaudeAiConnectors: true });
+      expect(fake.options().env?.ENABLE_CLAUDEAI_MCP_SERVERS, String(loadProjectSettings)).toBe("false");
       await adapter.stop();
     }
   });

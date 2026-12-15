@@ -10,8 +10,15 @@ import { err } from "./output.js";
 
 /** Untracked files are read this many bytes at a time, so a large one is never held in memory whole. */
 const untrackedChunkBytes = 64 * 1024;
+/**
+ * Bytes of untracked files one summary reads to count their lines. The agent can leave large files, or many hard
+ * links to one, and the summary runs before every turn is reported finished, so an unbounded count would hold the
+ * turn and the queue behind it. A file larger than what is left shows as binary, as git shows a very large file.
+ */
+const untrackedSummaryBytes = 16 * 1024 * 1024;
 
-async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
+/** `budget.bytes` is what is left of untrackedSummaryBytes, and goes down by what this read. */
+async function untrackedFileSummary(cwd: string, file: string, budget: { bytes: number }): Promise<WorkspaceDiffFile> {
   const binary = { path: file, additions: 0, deletions: 0, binary: true };
   try {
     // The agent can leave a FIFO, a device or a link to one among the untracked files. Opened without following
@@ -20,7 +27,7 @@ async function untrackedFileSummary(cwd: string, file: string): Promise<Workspac
     const handle = await open(safeRoomFile(cwd, file).target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const info = await handle.stat();
-      if (!info.isFile()) return binary;
+      if (!info.isFile() || info.size > budget.bytes) return binary;
       const decoder = new TextDecoder("utf-8", { fatal: true });
       const chunk = Buffer.alloc(Math.min(untrackedChunkBytes, info.size));
       let breaks = 0;
@@ -28,6 +35,7 @@ async function untrackedFileSummary(cwd: string, file: string): Promise<Workspac
       for (let position = 0; position < info.size;) {
         const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
         if (!bytesRead) break;
+        budget.bytes -= bytesRead;
         const bytes = chunk.subarray(0, bytesRead);
         if (bytes.includes(0)) return binary;
         decoder.decode(bytes, { stream: true });
@@ -118,7 +126,9 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
     files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);
     const trackedPaths = new Set(files.map((file) => file.path));
     const untrackedPaths = untracked.split("\0").filter((file) => file && file.length <= 2_048 && !trackedPaths.has(file) && allowed(file)).slice(0, 64 - files.length);
-    files.push(...await Promise.all(untrackedPaths.map((file) => untrackedFileSummary(cwd, file))));
+    // One at a time, in git's order, so the same files are counted each time the budget runs out.
+    const budget = { bytes: untrackedSummaryBytes };
+    for (const file of untrackedPaths) files.push(await untrackedFileSummary(cwd, file, budget));
   } catch (error) {
     if (error instanceof GitConfigChangedError) throw error;
     combined = `Unable to read workspace diff: ${error instanceof Error ? error.message : String(error)}`;

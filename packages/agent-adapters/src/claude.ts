@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { access, open, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -448,12 +448,34 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Largest CLAUDE.md MultiCode appends to the system prompt. */
 const maximumProjectInstructionsBytes = 64 * 1024;
 
+/** `cwd` is the workspace's real path. */
 async function projectInstructions(cwd: string): Promise<string | undefined> {
   try {
-    const contents = await readFile(path.join(cwd, "CLAUDE.md"), "utf8");
-    if (!contents.trim()) return undefined;
-    const truncated = Buffer.byteLength(contents) > maximumProjectInstructionsBytes;
-    const body = truncated ? Buffer.from(contents).subarray(0, maximumProjectInstructionsBytes).toString("utf8") : contents;
+    // CLAUDE.md can be a link, often to AGENTS.md, but an agent in another room on this checkout can also leave a
+    // FIFO, a device or a link out of the workspace there without asking. Only a regular file inside the workspace is
+    // read, opened without waiting for a writer, and no further than the limit, so none of them can hold the room's
+    // start or put a file from elsewhere on the host into the room's instructions.
+    const target = await realpath(path.join(cwd, "CLAUDE.md"));
+    const relative = path.relative(cwd, target);
+    if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    let bytes: Buffer;
+    try {
+      if (!(await handle.stat()).isFile()) return undefined;
+      const buffer = Buffer.alloc(maximumProjectInstructionsBytes + 1);
+      let length = 0;
+      while (length < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      bytes = buffer.subarray(0, length);
+    } finally {
+      await handle.close();
+    }
+    const truncated = bytes.length > maximumProjectInstructionsBytes;
+    const body = bytes.subarray(0, maximumProjectInstructionsBytes).toString("utf8");
+    if (!body.trim()) return undefined;
     return `Project instructions from CLAUDE.md in the workspace root${truncated ? " (truncated)" : ""}:\n\n${body}`;
   } catch {
     return undefined;
@@ -1214,6 +1236,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // would add it to the room's context. settings.autoMemoryEnabled below turns it off too; each alone does on
       // 2.1.337 and 2.1.347.
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      // The older switch for the host's claude.ai connectors, for a Claude Code that predates the
+      // disableClaudeAiConnectors setting below.
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       // The SDK sets sdk-ts only when the variable is unset, so a host started from another Claude Code's shell would
       // pass that one's entrypoint on, and Claude Code changes some behaviour by entrypoint.
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
-import { access, chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -249,6 +249,23 @@ describe("readWorkspaceDiff", () => {
       // Without the fix, reads are still blocked here.
       await Promise.all([path.join(outside, "pipe"), path.join(root, "notes")].map(releaseFifo));
     }
+  });
+
+  it("counts lines of untracked files only up to a shared byte budget, so hard links to a large file cannot hold the turn", async () => {
+    const root = await repository();
+    // 6.5 MB of text and three hard links to it: 26 MB to read for 6.5 MB on disk.
+    const lines = 500_000;
+    await writeFile(path.join(root, "big0.txt"), "line of text\n".repeat(lines));
+    for (const index of [1, 2, 3]) await link(path.join(root, "big0.txt"), path.join(root, `big${index}.txt`));
+    await writeFile(path.join(root, "small.txt"), "one\ntwo\n");
+
+    const files = Object.fromEntries(((await readWorkspaceDiff(root, "r1")).files ?? []).map((file) => [file.path, file]));
+    // Two fit in the 16 MiB budget; the rest show as binary, as git shows a very large file, and a small file after
+    // them still fits in what is left.
+    expect(files["big0.txt"]).toEqual({ path: "big0.txt", additions: lines, deletions: 0 });
+    expect(files["big1.txt"]).toEqual({ path: "big1.txt", additions: lines, deletions: 0 });
+    for (const name of ["big2.txt", "big3.txt"]) expect(files[name], name).toEqual({ path: name, additions: 0, deletions: 0, binary: true });
+    expect(files["small.txt"]).toEqual({ path: "small.txt", additions: 2, deletions: 0 });
   });
 
   it("shows a consented, tracked .env and skips the diff when every change is withheld", async () => {
