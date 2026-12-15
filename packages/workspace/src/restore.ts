@@ -1,7 +1,7 @@
 import { mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { committedAttributesArgs, git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -55,7 +55,7 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
     if (restore.length) {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
-      await gitWithEnv(repository.root, ["--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
+      await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
     }
     for (const file of files.filter((candidate) => !present.has(candidate))) {
       await unlink(path.join(repository.root, ...file.split("/"))).catch((error: NodeJS.ErrnoException) => {
@@ -73,7 +73,7 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
   const repository = await inspectRepository(cwd);
   const inHead = (await treeEntries(cwd, "HEAD", [relative])).has(relative);
   if (inHead) {
-    await git(repository.root, ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", relative]);
+    await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", relative]);
     return;
   }
   await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
@@ -86,5 +86,6 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
 export async function stageFile(cwd: string, file: string): Promise<void> {
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
-  await git(repository.root, ["--literal-pathspecs", "add", "-A", "--", relative]);
+  // Adding hashes the file through its clean filter, chosen by HEAD's .gitattributes (see committedAttributesArgs).
+  await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative]);
 }

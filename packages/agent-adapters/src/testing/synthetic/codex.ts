@@ -44,6 +44,9 @@ function message(value: object): JsonRpcMessage {
   return value as JsonRpcMessage;
 }
 
+/** The thread `config` the adapter sends when Codex lists no MCP servers. */
+export const codexRoomThreadConfig = { mcp_servers: {}, features: { apps: false, plugins: false } };
+
 /** Codex wrote this. */
 export const codexOut = (value: object): CodexEntry => ({ k: "out", msg: message(value) });
 /** The adapter wrote this. */
@@ -123,8 +126,8 @@ function codexTurn(id: string, status: TurnStatus): Turn {
 }
 
 /**
- * initialize, initialized, model/list and thread/start, answered as Codex
- * does. Uses request ids 1 to 3. The model list is never empty, so start()
+ * initialize, initialized, model/list, config/read and thread/start, answered
+ * as Codex does, with no MCP servers configured. Uses request ids 1 to 4. The model list is never empty, so start()
  * never falls back to the developer's cached catalog. `permissionMode` is the
  * adapter's: plan opens the thread read-only under `untrusted`, as Codex
  * reports it back.
@@ -139,9 +142,11 @@ export function codexHandshake(options: { threadId: string; models?: readonly Mo
     codexIn({ method: "initialized", params: {} }),
     codexIn({ id: 2, method: "model/list", params: {} }),
     codexOut({ id: 2, result: { data: models, nextCursor: null } satisfies ModelListResponse }),
-    codexIn({ id: 3, method: "thread/start", params: { cwd: "{{workspace}}", approvalPolicy, approvalsReviewer: "user", sandbox: plan ? "read-only" : "workspace-write" } satisfies ThreadStartParams }),
+    codexIn({ id: 3, method: "config/read", params: { includeLayers: false, cwd: "{{workspace}}" } }),
+    codexOut({ id: 3, result: { config: { mcp_servers: {} }, origins: {}, layers: null } }),
+    codexIn({ id: 4, method: "thread/start", params: { cwd: "{{workspace}}", approvalPolicy, approvalsReviewer: "user", sandbox: plan ? "read-only" : "workspace-write", config: codexRoomThreadConfig } satisfies ThreadStartParams }),
     codexOut({
-      id: 3,
+      id: 4,
       result: {
         thread: codexThread(options.threadId),
         model: models[0]?.model ?? syntheticCodexModel.model,

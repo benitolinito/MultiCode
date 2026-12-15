@@ -37,6 +37,7 @@ export function gitVersionCheck(version: string | null): DoctorCheck {
     ...(atLeast(2, 9) ? [] : ["repository hooks can run during MultiCode's git work (core.hooksPath needs 2.9)"]),
     ...(atLeast(2, 26) ? [] : ["sensitive files cannot be filtered from shared checkpoints and the git config tripwire is off (needs 2.26)"]),
     ...(atLeast(2, 31) ? [] : ["gh can run repository hooks when opening pull requests (git config overrides need 2.31)"]),
+    ...(atLeast(2, 43) ? [] : ["an uncommitted .gitattributes can choose the filters MultiCode's undo and checkpoints run (attr.tree needs 2.43)"]),
   ];
   return { name: "Git", ok: true, ...(gaps.length ? { warn: true } : {}), detail: gaps.length ? `${version} · ${gaps.join("; ")}` : version };
 }

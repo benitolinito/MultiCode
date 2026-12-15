@@ -2,7 +2,7 @@
  * Host checkout leases, participant mirrors, workspace checkpoints, and
  * cleanup of workspaces left by older versions. Each concern lives in its own module; this file is the public API.
  */
-export { inspectRepository, inspectManagedRoomWorktree, git, gitRaw, gitDiffArgs, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, GitConfigChangedError, type GitConfigCheck } from "./git.js";
+export { inspectRepository, inspectManagedRoomWorktree, git, gitRaw, gitDiffArgs, committedAttributesArgs, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, GitConfigChangedError, type GitConfigCheck } from "./git.js";
 export { RepositoryConfigGuard } from "./config-guard.js";
 export type { RepositoryInfo, DirectCheckoutLease, DirectHostedWorkspace, ManagedRoomWorktree, MirroredWorkspaceState, MirrorTreeFilter, WorkspaceCheckpointCommit } from "./types.js";
 export { inspectDirectCheckout, prepareDirectHostedWorkspace, resumeDirectHostedWorkspace, releaseDirectCheckoutLease, isStaleCheckoutLease, closeDirectHostedWorkspace, cleanupLegacyHostedWorkspace } from "./direct-host.js";

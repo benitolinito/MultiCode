@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
-import { type ScriptedCodex, scriptedCodex, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
+import { type ScriptedCodex, scriptedCodex, scriptedCodexConfig, scriptedCodexModels, startScripted } from "./testing/fake-codex.js";
 
 /** Every event until the adapter's stream ends. */
 async function drain(adapter: CodexAppServerAdapter): Promise<AgentEvent[]> {
@@ -536,6 +536,7 @@ lines.on("line", (line) => {
     return reply(id, { thread: { id: "thr_known" }, model: "gpt-x", reasoningEffort: "low" });
   }
   if (method === "thread/start") return reply(id, { thread: { id: "thr_new" }, model: "gpt-x", reasoningEffort: "high" });
+  if (method === "config/read") return reply(id, { config: { mcp_servers: {} } });
   reply(id, {});
 });
 `);
@@ -677,9 +678,10 @@ describe("CodexAppServerAdapter process seam", () => {
     fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
     await fake.nextWrite();
     fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: scriptedCodexConfig });
     fake.send({ id: (await fake.nextWrite()).id as number, result: { thread: { id: "thr_c" } } });
     await expect(started).resolves.toEqual({ threadId: "thr_c" });
-    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
+    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", ...codexRoomLaunchFlags({ CODEX_HOME: codexHome }), "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
     expect(adapter.configuration().models).toMatchObject([{ model: "cached-model", displayName: "Cached" }]);
     await adapter.stop();
   });
@@ -768,6 +770,7 @@ describe("CodexAppServerAdapter process seam", () => {
     fake.send({ id: (await fake.nextWrite()).id as number, result: {} });
     await fake.nextWrite();
     fake.send({ id: (await fake.nextWrite()).id as number, result: { data: [] } });
+    fake.send({ id: (await fake.nextWrite()).id as number, result: scriptedCodexConfig });
     fake.stderr("auth: not logged in\n");
     await fake.flush();
     fake.send({ id: (await fake.nextWrite()).id as number, error: { message: "unauthorized" } });
@@ -823,24 +826,31 @@ describe("CodexAppServerAdapter permission profile", () => {
     "permissionProfile/list": () => profileListed,
     "command/exec": () => ({ result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } }),
     "model/list": () => ({ result: { data: scriptedCodexModels } }),
+    "config/read": () => ({ result: scriptedCodexConfig }),
     "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", activePermissionProfile: applied } }),
     "thread/resume": (params) => ({ result: { thread: { id: params.threadId }, model: "gpt-test", activePermissionProfile: applied } }),
   };
 
-  /** Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are answered. */
+  /**
+   * Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are
+   * answered, and after a resumed thread, its thread/memoryMode/set.
+   */
   async function answer(fake: ScriptedCodex, handlers: Handlers, threads = 1): Promise<void> {
     let answered = 0;
-    while (answered < threads) {
+    let resumed = false;
+    while (answered < threads || resumed) {
       const message = await fake.nextWrite();
       if (message.id === undefined || !message.method) continue;
       const handler = handlers[message.method] ?? defaultHandlers[message.method];
       const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : { result: {} };
       if (reply) fake.send({ id: message.id, ...reply });
       if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
+      if (message.method === "thread/resume") resumed = reply !== null && "result" in reply;
+      if (message.method === "thread/memoryMode/set") resumed = false;
     }
   }
 
-  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode; platform?: NodeJS.Platform } = {}) {
+  async function startProfiled(paths: ProfileFixture, options: { handlers?: Handlers; threads?: number; resumeThreadId?: string; spawnProcess?: CodexSpawn; fake?: ScriptedCodex; probeTimeoutMs?: number; permissionMode?: AgentPermissionMode; platform?: NodeJS.Platform; environment?: NodeJS.ProcessEnv; workspaceScanLimits?: { maxEntries?: number; now?: () => number }; scanned?: { sensitiveFiles: string[]; nestedProtected: string[] } } = {}) {
     const fake = options.fake ?? scriptedCodex();
     const diagnostics: AgentDiagnostic[] = [];
     const adapter = new CodexAppServerAdapter({
@@ -851,6 +861,9 @@ describe("CodexAppServerAdapter permission profile", () => {
       ...(options.probeTimeoutMs ? { sandboxProbeTimeoutMs: options.probeTimeoutMs } : {}),
       ...(options.resumeThreadId ? { resumeThreadId: options.resumeThreadId } : {}),
       ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      ...(options.workspaceScanLimits ? { workspaceScanLimits: options.workspaceScanLimits } : {}),
+      ...options.scanned,
     });
     const started = adapter.start({ cwd: paths.workspace });
     await answer(fake, options.handlers ?? {}, options.threads);
@@ -877,11 +890,18 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(start?.params).not.toHaveProperty("sandbox");
     // The self-test ran under the profile and left nothing behind.
     const execs = sent(fake, "command/exec");
-    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room"]);
+    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room", "multicode-room"]);
     const [cat, canary] = (execs[0]?.params?.command ?? []) as string[];
     expect(cat).toBe("cat");
     expect(path.dirname(canary ?? "")).toBe(paths.dataDirectory);
     expect(path.basename(canary ?? "")).toMatch(/^sandbox-canary-[0-9a-f]{12}$/);
+    // The subfolder check runs in a throwaway directory of its own, which is gone afterwards.
+    const [mkdirCommand, nested] = (execs[2]?.params?.command ?? []) as string[];
+    expect(mkdirCommand).toBe("mkdir");
+    expect(path.basename(nested ?? "")).toBe(".git");
+    expect(execs[2]?.params?.cwd).toBe(path.dirname(path.dirname(nested ?? "")));
+    expect(path.basename(String(execs[2]?.params?.cwd))).toMatch(/^multicode-sandbox-probe-/);
+    await expect(readdir(String(execs[2]?.params?.cwd))).rejects.toThrow();
     expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
     expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
@@ -951,7 +971,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     void rejecting;
     expect(spawned).toHaveLength(2);
     expect(spawned[0]).toContain("default_permissions=\"multicode-room\"");
-    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
     expect(sent(second, "permissionProfile/list")).toEqual([]);
     expect(sent(second, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
@@ -973,7 +993,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     };
     const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
     expect(spawned).toHaveLength(2);
-    expect(spawned[1]).toEqual(["app-server", "--stdio"]);
+    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     const status = adapter.sandboxStatus();
     expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
@@ -1012,6 +1032,106 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  it("starts every Codex with the room's launch flags: core environment and operational variables only, no memories", async () => {
+    expect(codexRoomLaunchFlags({ PATH: "/bin", GITHUB_TOKEN: "ghp_x", HTTPS_PROXY: "http://u:p@proxy:1", NPM_TOKEN: "npm_x", GOPROXY: "https://u:p@proxy" })).toEqual([
+      "-c", "shell_environment_policy.inherit=\"core\"",
+      "-c", "memories.use_memories=false",
+      "-c", "memories.generate_memories=false",
+    ]);
+    // Variables that hold no secret and that commands need are copied in, as TOML strings; Windows names keep their case.
+    expect(codexRoomLaunchFlags({ LANG: "en_US.UTF-8", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent \"x\"", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\P", lc_weird: "x", GITHUB_TOKEN: "ghp_x" })).toEqual([
+      "-c", "shell_environment_policy.inherit=\"core\"",
+      "-c", "shell_environment_policy.set.LANG=\"en_US.UTF-8\"",
+      "-c", "shell_environment_policy.set.LC_ALL=\"C\"",
+      "-c", "shell_environment_policy.set.SSH_AUTH_SOCK=\"/tmp/agent \\\"x\\\"\"",
+      "-c", "shell_environment_policy.set.SystemRoot=\"C:\\\\Windows\"",
+      "-c", "shell_environment_policy.set.lc_weird=\"x\"",
+      "-c", "memories.use_memories=false",
+      "-c", "memories.generate_memories=false",
+    ]);
+    // Where toolchains and their caches live: a sandboxed build can't download them again.
+    const toolchain = { CARGO_HOME: "/opt/cargo", RUSTUP_HOME: "/opt/rustup", GOPATH: "/opt/go", GOMODCACHE: "/opt/go/mod", JAVA_HOME: "/opt/java", VIRTUAL_ENV: "/w/.venv", XDG_CACHE_HOME: "/c", TERM: "xterm-256color" };
+    expect(codexRoomLaunchFlags(toolchain)).toEqual([
+      "-c", "shell_environment_policy.inherit=\"core\"",
+      ...Object.entries(toolchain).flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${JSON.stringify(value)}`]),
+      "-c", "memories.use_memories=false",
+      "-c", "memories.generate_memories=false",
+    ]);
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const args = fake.spawned[0]?.args ?? [];
+    const flags = codexRoomLaunchFlags(process.env);
+    expect(args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
+    expect(args).toContain("default_permissions=\"multicode-room\"");
+    await adapter.stop();
+    // A Codex without permission profiles keeps them too.
+    const unsupported = await startProfiled(await profileFixture(), { handlers: { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) } });
+    expect(unsupported.adapter.sandboxStatus()).toMatchObject({ cause: "unsupported" });
+    expect(unsupported.fake.spawned[0]?.args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
+    await unsupported.adapter.stop();
+  });
+
+  it("turns off the host's MCP servers, ChatGPT apps and plugins in the room's thread", async () => {
+    const paths = await profileFixture();
+    const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
+    const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
+    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: false, cwd: paths.workspace }]);
+    const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false } };
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
+    // config/read comes before the thread opens, after the sandbox checks.
+    const methods = fake.written().flatMap((message) => message.method ? [message.method] : []);
+    expect(methods.indexOf("config/read")).toBeLessThan(methods.indexOf("thread/start"));
+    await adapter.stop();
+
+    const resumed = await startProfiled(await profileFixture(), { resumeThreadId: "thr_saved", handlers: { "config/read": () => configRead } });
+    expect(sent(resumed.fake, "thread/resume")[0]?.params).toMatchObject({ threadId: "thr_saved", config });
+    await resumed.adapter.stop();
+  });
+
+  it("builds the thread config from config/read, and refuses one it cannot read", () => {
+    expect(codexRoomThreadConfig({ config: { mcp_servers: null } })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
+    expect(codexRoomThreadConfig({ config: {} })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
+    expect(() => codexRoomThreadConfig({})).toThrow(/can't turn off the host's MCP servers/);
+    expect(() => codexRoomThreadConfig({ config: { mcp_servers: ["payroll"] } })).toThrow(/can't read/);
+  });
+
+  it.each([
+    ["an error", () => ({ error: { code: -32600, message: "unknown variant `config/read`" } })],
+    ["no config", () => ({ result: {} })],
+  ])("does not open the room's thread when config/read gives %s", async (_name, handler) => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: paths.workspace });
+    void answer(fake, { "config/read": handler }).catch(() => undefined);
+    await expect(started).rejects.toThrow(/^Codex did not report its configuration.*, so MultiCode can't turn off the host's MCP servers for the room/);
+    expect(sent(fake, "thread/start")).toEqual([]);
+    expect(sent(fake, "thread/resume")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("turns memories off for a resumed thread, and still opens when Codex cannot", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
+    await fake.flush();
+    expect(sent(fake, "thread/memoryMode/set").map((message) => message.params)).toEqual([{ threadId: "thr_saved", mode: "disabled" }]);
+    await adapter.stop();
+
+    // A new thread already starts with memories off, from the launch flags.
+    const fresh = await startProfiled(await profileFixture());
+    expect(sent(fresh.fake, "thread/memoryMode/set")).toEqual([]);
+    await fresh.adapter.stop();
+
+    const older = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const resumed = new CodexAppServerAdapter({ spawnProcess: older.spawn, resumeThreadId: "thr_saved", onDiagnostic: (entry) => diagnostics.push(entry) });
+    const started = resumed.start({ cwd: paths.workspace });
+    void answer(older, { "thread/memoryMode/set": () => ({ error: { code: -32600, message: "unknown variant `thread/memoryMode/set`" } }) }, 1).catch(() => undefined);
+    await expect(started).resolves.toEqual({ threadId: "thr_saved" });
+    expect(diagnostics).toContainEqual({ level: "log", text: expect.stringContaining("Codex did not turn off memories for the resumed conversation") });
+    await resumed.stop();
+  });
+
   it("reports partial when the self-test can read the canary", async () => {
     const paths = await profileFixture();
     const { adapter } = await startProfiled(paths, {
@@ -1041,6 +1161,242 @@ describe("CodexAppServerAdapter permission profile", () => {
     });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("wrote to .git") });
     expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("warns but keeps full enforcement when only a sandboxed command creating .git in a subfolder gets through", async () => {
+    const paths = await profileFixture();
+    let probe: string | undefined;
+    const { adapter, fake, diagnostics } = await startProfiled(paths, {
+      handlers: {
+        "command/exec": async (params) => {
+          const command = params.command as string[];
+          if (command[0] === "mkdir") { probe = command[1]; await mkdir(command[1] as string); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
+          return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+        },
+      },
+    });
+    // Reads are enforced, so the room is not told that commands can read its secrets; it is told about this gap.
+    const warning = "Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (a sandboxed command created .git in a subfolder), so sandboxed commands may create them without asking; existing ones stay read-only";
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.includes("created .git in a subfolder"))).toBe(true);
+    await expect(readdir(path.dirname(path.dirname(probe ?? "")))).rejects.toThrow();
+    await adapter.stop();
+  });
+
+  it("warns when a protected name already exists in a subfolder, and checks another name", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
+    const { adapter, fake } = await startProfiled(paths);
+    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, "vendor", "lib", ".git"))} = "read"`);
+    expect(filesystem).not.toContain(`"*/**/.git"`);
+    expect(filesystem).toContain(`"*/**/.vscode" = "none"`);
+    const nested = (sent(fake, "command/exec")[2]?.params?.command ?? []) as string[];
+    expect(nested[0]).toBe("mkdir");
+    expect(path.basename(nested[1] ?? "")).toBe(".codex");
+    const warning = "The workspace already has .git in subfolders, so Codex's sandboxed commands can create new ones in other folders without asking; the existing ones stay read-only";
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
+    expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
+    await adapter.stop();
+  });
+
+  it("tells the room once about a protected name a command moved into a subfolder", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
+    await mkdir(path.join(paths.workspace, "pkg", ".idea"), { recursive: true });
+    const { adapter, fake, diagnostics } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const exited = (id: string) => ({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "mv", cwd: paths.workspace, status: "completed", exitCode: 0 } } });
+    // What `mv $TMPDIR/built moved` leaves: the glob stops `mkdir moved/.vscode`, not a folder that arrives with one.
+    await mkdir(path.join(paths.workspace, "moved", ".vscode"), { recursive: true });
+    await mkdir(path.join(paths.workspace, "nestedrepo", ".git"), { recursive: true });
+    await mkdir(path.join(paths.workspace, "other", ".idea"), { recursive: true });
+    fake.send(exited("cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status).toMatchObject({ type: "agent.status", threadId: "thr_p", turnId: "turn_1", kind: "warning", tone: "warning" });
+    // The existing nested .git and names that packages ship (.idea) are not news.
+    expect(status.text).toMatch(/moves in a folder that contains one/);
+    expect(status.text.split(": ").at(-1)?.split(", ").sort()).toEqual([path.join("moved", ".vscode"), path.join("nestedrepo", ".git")]);
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text === status.text)).toBe(true);
+    // Each path once: the next command finds nothing new.
+    fake.send(exited("cmd_2"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
+    expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
+  const commandExited = (paths: ProfileFixture, id: string) => ({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "mv", cwd: paths.workspace, status: "completed", exitCode: 0 } } });
+
+  it("says when the workspace grew too large to keep checking for moved-in protected names, and stops checking", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths, { workspaceScanLimits: { maxEntries: 40 } });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    // A command fills the workspace past the walk's cap, then moves in a repository the walk reaches only after it.
+    await mkdir(path.join(paths.workspace, "build", "out"), { recursive: true });
+    for (let index = 0; index < 60; index += 1) await writeFile(path.join(paths.workspace, "build", "out", `f${index}`), "");
+    await mkdir(path.join(paths.workspace, "moved", ".vscode"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    // What the partial walk found still reaches the room, and then that checking stopped.
+    const found = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(found).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning", text: expect.stringMatching(/: moved[\\/]\.vscode$/) });
+    const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(stopped).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", tone: "warning" });
+    expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace \(too many files, too slow, or an error\), so it has stopped looking for protected names such as \.git/);
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual(expect.arrayContaining([found.text, stopped.text]));
+    // Told once: later commands are not checked, so a repository moved in now goes unreported rather than half-checked.
+    await mkdir(path.join(paths.workspace, "later", ".git"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_2"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
+  it("says at start when the workspace is too large to look for moved-in protected names", async () => {
+    const paths = await profileFixture();
+    for (let index = 0; index < 60; index += 1) await writeFile(path.join(paths.workspace, `f${index}`), "");
+    const { adapter, fake, diagnostics } = await startProfiled(paths, { workspaceScanLimits: { maxEntries: 40 } });
+    const [warning] = adapter.sandboxStatus().warnings;
+    expect(warning).toMatch(/^MultiCode could not finish checking the workspace \(too many files, too slow, or an error\), so some credential-like files .*, and it won't look for protected names such as \.git that Codex's commands move into subfolders/);
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text === `${warning}.`)).toBe(true);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await mkdir(path.join(paths.workspace, "moved", ".git"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
+  it("looks again when the turn ends, for a folder a background process moved in after its command returned", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await mkdir(path.join(paths.workspace, "late", ".git"), { recursive: true });
+    fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
+    expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", text: expect.stringMatching(/: late[\\/]\.git$/) });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text === status.text)).toBe(true);
+    await adapter.stop();
+  });
+
+  it("watches a folder with a credential-like name for moved-in protected names, without reporting the ones already there", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, ".env.d", ".git"), { recursive: true });
+    const { adapter, fake } = await startProfiled(paths);
+    // The folder is denied whole, so its .git costs the rest of the workspace nothing.
+    expect(adapter.sandboxStatus().warnings.some((warning) => /already has/.test(warning))).toBe(false);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await mkdir(path.join(paths.workspace, ".env.backup", ".vscode"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status.text.split(": ").at(-1)).toBe(path.join(".env.backup", ".vscode"));
+    await adapter.stop();
+  });
+
+  it("does not report a protected name already in a credential-like folder when the caller passes its own scan", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, ".env.d", ".git"), { recursive: true });
+    // The caller's lists say nothing about names inside credential-like folders, so start() still looks.
+    const { adapter, fake } = await startProfiled(paths, { scanned: { sensitiveFiles: [path.join(paths.workspace, ".env.d")], nestedProtected: [] } });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
+  it("stops Codex at once and walks at most once more, though Codex keeps reporting commands", async () => {
+    const paths = await profileFixture();
+    let fake: ScriptedCodex | undefined;
+    let flooding = false;
+    let clockReads = 0;
+    let commands = 0;
+    // Each walk reads the clock; a busy Codex reports another command every time it does.
+    const now = () => {
+      if (flooding) { clockReads += 1; fake?.send(commandExited(paths, `cmd_${++commands}`)); }
+      return Date.now();
+    };
+    const started = await startProfiled(paths, { workspaceScanLimits: { now } });
+    fake = started.fake;
+    const events = started.adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    flooding = true;
+    fake.send(commandExited(paths, "cmd_0"));
+    // A walk is running when the room stops.
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_0" });
+    await started.adapter.stop();
+    expect(fake.killed).toEqual(["SIGTERM"]);
+    // The running walk and stop()'s, two clock reads each in this one-folder workspace.
+    expect(clockReads).toBeLessThanOrEqual(4);
+    const settled = clockReads;
+    fake.send(commandExited(paths, "cmd_late"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(clockReads).toBe(settled);
+  });
+
+  it("looks once more before it stops", async () => {
+    const paths = await profileFixture();
+    const { adapter, diagnostics } = await startProfiled(paths);
+    await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
+    await adapter.stop();
+    const statuses = (await drain(adapter)).filter((event) => event.type === "agent.status");
+    expect(statuses).toEqual([expect.objectContaining({ kind: "warning", text: expect.stringMatching(/: late[\\/]\.vscode$/) })]);
+    expect(diagnostics.some((entry) => entry.level === "notice" && /late[\\/]\.vscode$/.test(entry.text))).toBe(true);
+  });
+
+  it("ends the stream only after its last look, which outlasts Codex's exit in a larger workspace", async () => {
+    const paths = await profileFixture();
+    await Promise.all(Array.from({ length: 400 }, (_, index) => mkdir(path.join(paths.workspace, `d${index}`, "x"), { recursive: true })));
+    const { adapter } = await startProfiled(paths);
+    // A consumer already waiting, as the room's is, gets nothing pushed after the stream ends.
+    const seen = drain(adapter);
+    await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
+    await adapter.stop();
+    expect((await seen).map((event) => event.type === "agent.status" ? event.text : event.type)).toEqual([
+      "agent.started",
+      expect.stringMatching(/: late[\\/]\.vscode$/),
+      "agent.exited",
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("escapes control characters in the moved-in names it reports", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    // A name that would write the host's clipboard (OSC 52) and print a line of its own.
+    await mkdir(path.join(paths.workspace, "x\u001b]52;c;aGk=\u0007\n[codex] fake", ".git"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status.text).toMatch(/: x\\u001b\]52;c;aGk=\\u0007\\u000a\[codex\] fake\/\.git$/);
+    const notice = diagnostics.find((entry) => entry.level === "notice" && entry.text === status.text);
+    expect(notice?.text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    await adapter.stop();
+  });
+
+  it("denies the credential stores Codex's environment moves out of the home directory", async () => {
+    const paths = await profileFixture();
+    const moved = path.join(paths.home, "..", "moved");
+    const { adapter, fake } = await startProfiled(paths, { environment: { CODEX_HOME: path.join(moved, "codex"), CARGO_HOME: path.join(moved, "cargo"), XDG_CONFIG_HOME: path.join(moved, "xdg") } });
+    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    for (const target of [["codex", "auth.json"], ["cargo", "credentials.toml"], ["xdg", "gh"]]) {
+      expect(filesystem).toContain(`${JSON.stringify(path.resolve(moved, ...target))} = "none"`);
+    }
     await adapter.stop();
   });
 
@@ -1395,16 +1751,20 @@ describe("CodexAppServerAdapter permission profile", () => {
   it("reports the sandbox without starting a thread", async () => {
     const paths = await profileFixture();
     const fake = scriptedCodex();
-    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined }, paths.workspace);
-    for (let index = 0; index < 4; index += 1) {
+    let clockReads = 0;
+    const now = () => { clockReads += 1; return Date.now(); };
+    const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined, workspaceScanLimits: { now } }, paths.workspace);
+    for (let index = 0; index < 5; index += 1) {
       const message = await fake.nextWrite();
       if (message.id === undefined) { index -= 1; continue; }
       const reply = await defaultHandlers[message.method ?? ""]?.((message.params ?? {}) as Record<string, unknown>);
       if (reply) fake.send({ id: message.id, ...reply });
     }
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
-    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec"]);
+    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
+    // Only the walk that builds the profile (two clock reads in this one-folder workspace): with no thread, stop() has nothing to look for.
+    expect(clockReads).toBe(2);
   });
 
   it("reports the sandbox unverified on Windows, where the self-test cannot run", async () => {

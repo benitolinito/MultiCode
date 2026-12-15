@@ -63,6 +63,7 @@ function planningCodex(tokens: number[]): { spawn: CodexSpawn; turnStarts: Array
     const reply = (result: Record<string, unknown>) => send({ id: message.id, result });
     switch (message.method) {
       case "model/list": return reply({ data: [{ id: "gpt-test", model: "gpt-test", displayName: "GPT Test", description: "", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [] }] });
+      case "config/read": return reply({ config: { mcp_servers: {} } });
       case "thread/start": return reply({ thread: { id: "thr" }, model: "gpt-test" });
       case "collaborationMode/list": return reply({ data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] });
       case "turn/start": {

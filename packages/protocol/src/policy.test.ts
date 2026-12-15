@@ -47,6 +47,11 @@ describe("protected workspace paths", () => {
     "a/.envrc",
     ".mcp.json",
     "pkg/.mcp.json",
+    ".gitattributes",
+    "pkg/.gitattributes",
+    ".GitAttributes",
+    ".lfsconfig",
+    "vendor/.lfsconfig",
     ".claude/settings.json",
     ".codex/config.toml",
     ".agents/skills/x.md",
@@ -75,7 +80,7 @@ describe("protected workspace paths", () => {
     ".github/ISSUE_TEMPLATE/x",
     "pkg/.github/workflows/ci.yml",
     ".gitignore",
-    ".gitattributes",
+    ".gitattributes.bak",
     ".gitmodules",
     "src/git/x",
     "src/.gitkeep",
@@ -89,12 +94,14 @@ describe("protected workspace paths", () => {
   it("gives every rule a reason", () => {
     for (const rule of protectedWorkspaceRules) expect(rule.why.length).toBeGreaterThan(10);
     expect(protectedWorkspaceRule(".husky/pre-commit", "linux")?.id).toBe("git-hooks");
+    expect(protectedWorkspaceRule("pkg/.gitattributes", "linux")?.id).toBe("git-attributes");
   });
 
   it("separates workspace control files from git and MultiCode data", () => {
     expect(isWorkspaceControlPath(".vscode/settings.json", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".github/workflows/ci.yml", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".envrc", "linux")).toBe(true);
+    expect(isWorkspaceControlPath(".lfsconfig", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".git/config", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".multicode/x", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".vscode/.git/x", "linux")).toBe(true);

@@ -240,6 +240,24 @@ describe("readWorkspaceDiff", () => {
     await expect(access(marker)).rejects.toThrow();
   });
 
+  it("runs no clean filter that only an uncommitted .gitattributes names", async () => {
+    const root = await repository();
+    const marker = path.join(root, "..", `${path.basename(root)}-filtered`);
+    roots.push(marker);
+    const script = path.join(root, "..", `${path.basename(root)}-filter.sh`);
+    roots.push(script);
+    await writeFile(script, `#!/bin/sh\ntouch '${marker}'\ncat\n`);
+    await chmod(script, 0o755);
+    // A filter the host configured, as git-lfs does; the agent's .gitattributes points its changed file at it.
+    await run("git", ["config", "filter.probe.clean", script], { cwd: root });
+    await writeFile(path.join(root, ".gitattributes"), "*.txt filter=probe\n");
+    await writeFile(path.join(root, "a.txt"), "two\n");
+
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect(diff.text).toContain("+two");
+    await expect(access(marker)).rejects.toThrow();
+  });
+
   it("stops while the git config tripwire is tripped instead of sending an error preview", async () => {
     const root = await repository();
     const guard = await RepositoryConfigGuard.snapshot(root);

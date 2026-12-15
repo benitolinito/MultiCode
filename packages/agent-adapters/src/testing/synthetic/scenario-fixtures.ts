@@ -24,6 +24,7 @@ import {
   agentDelta,
   agentMessage,
   codexHandshake,
+  codexRoomThreadConfig,
   codexIn,
   codexKilled,
   codexOut,
@@ -99,7 +100,7 @@ function codexCommand(decision: "accept" | "decline"): CodexEntry[] {
   const name = decision === "accept" ? "command-approved" : "command-declined";
   return [
     ...codexHandshake({ threadId }),
-    ...turnStart(4, { ...turn1, text: promptOf(name) }),
+    ...turnStart(5, { ...turn1, text: promptOf(name) }),
     commandApprovalRequest(0, { ...turn1, itemId: "cmd_1", command: outsideCommand, reason: "Writes outside the workspace" }),
     commandApprovalAnswer(0, { decision }),
     ...(decision === "accept"
@@ -113,17 +114,20 @@ function codexCommand(decision: "accept" | "decline"): CodexEntry[] {
 
 /** The handshake of an adapter resuming `threadId`: thread/resume in place of thread/start. */
 function codexResumeHandshake(): CodexEntry[] {
-  const handshake = codexHandshake({ threadId }).slice(0, 5);
-  const started = codexHandshake({ threadId })[6];
+  const handshake = codexHandshake({ threadId }).slice(0, 7);
+  const started = codexHandshake({ threadId })[8];
   const startResult = started?.k === "out" ? started.msg.result as Omit<ThreadResumeResponse, "collaborationMode" | "initialTurnsPage" | "turnsBackwardsCursor" | "itemsBackwardsCursor"> : undefined;
   if (!startResult) throw new Error("codexHandshake no longer ends with the thread/start answer");
   return [
     ...handshake,
-    codexIn({ id: 3, method: "thread/resume", params: { threadId, cwd: "{{workspace}}", approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write", excludeTurns: true } satisfies ThreadResumeParams }),
+    codexIn({ id: 4, method: "thread/resume", params: { threadId, cwd: "{{workspace}}", approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write", config: codexRoomThreadConfig, excludeTurns: true } satisfies ThreadResumeParams }),
     codexOut({
-      id: 3,
+      id: 4,
       result: { ...startResult, thread: codexThread(threadId), collaborationMode: null, initialTurnsPage: null, turnsBackwardsCursor: null, itemsBackwardsCursor: null } satisfies ThreadResumeResponse,
     }),
+    // A resumed thread keeps the memory mode it was created with, so the adapter turns memories off for it.
+    codexIn({ id: 5, method: "thread/memoryMode/set", params: { threadId, mode: "disabled" } }),
+    codexOut({ id: 5, result: {} }),
   ];
 }
 
@@ -133,15 +137,15 @@ function codexFixtures(): SyntheticFixture[] {
     return { ...timeline, meta: { ...timeline.meta, agentVersion: syntheticFixtureVersions.codex } };
   };
   return [
-    { scenario: "reply", timeline: at("reply", [...codexHandshake({ threadId }), ...codexReply(turn1, 4, promptOf("reply"), "pong"), codexKilled]) },
+    { scenario: "reply", timeline: at("reply", [...codexHandshake({ threadId }), ...codexReply(turn1, 5, promptOf("reply"), "pong"), codexKilled]) },
     { scenario: "command-approved", timeline: at("command-approved", codexCommand("accept")) },
     { scenario: "command-declined", timeline: at("command-declined", codexCommand("decline")) },
     {
       scenario: "compact",
       timeline: at("compact", [
         ...codexHandshake({ threadId }),
-        ...codexReply(turn1, 4, promptOf("compact"), "pong"),
-        ...compactStart(5, { threadId }),
+        ...codexReply(turn1, 5, promptOf("compact"), "pong"),
+        ...compactStart(6, { threadId }),
         // Codex compacts in a turn it opens itself.
         turnStarted(threadId, "turn_c"),
         itemStarted({ threadId, turnId: "turn_c", item: contextCompaction("compact_1") }),
@@ -153,7 +157,7 @@ function codexFixtures(): SyntheticFixture[] {
     {
       scenario: "resume",
       resumeThreadId: threadId,
-      timeline: at("resume", [...codexResumeHandshake(), ...codexReply(turn2, 4, promptOf("resume"), "pong"), codexKilled]),
+      timeline: at("resume", [...codexResumeHandshake(), ...codexReply(turn2, 6, promptOf("resume"), "pong"), codexKilled]),
     },
   ];
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { sanitizeSessionId } from "@multicode/session-core";
-import { git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { committedAttributesArgs, git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -22,8 +22,9 @@ async function captureTreeAt(root: string, head: string): Promise<string> {
   try {
     const environment = { GIT_INDEX_FILE: indexPath };
     await gitWithEnv(root, ["read-tree", head], environment);
-    await gitWithEnv(root, ["add", "-A", "--", "."], environment);
-    return await gitWithEnv(root, ["write-tree"], environment);
+    await gitWithEnv(root, [...committedAttributesArgs, "add", "-A", "--", "."], environment);
+    // write-tree rehashes racily clean entries, through the same filters.
+    return await gitWithEnv(root, [...committedAttributesArgs, "write-tree"], environment);
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }

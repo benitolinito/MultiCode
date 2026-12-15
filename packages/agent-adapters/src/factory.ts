@@ -20,7 +20,7 @@ export interface CreateAgentAdapterOptions {
   /** The starting approval mode, for any provider (`sandboxed` is Codex only). Wins over `claude.permissionMode`. */
   permissionMode?: AgentPermissionMode;
   claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId" | "steering">;
-  codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion" | "sensitiveFiles" | "nestedProtected" | "sandboxSelfTest">;
+  codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion" | "sensitiveFiles" | "nestedProtected" | "nestedInSensitive" | "sandboxSelfTest">;
 }
 
 export function createAgentAdapter(options: CreateAgentAdapterOptions): AgentAdapter {

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { type AgentDiagnosticSink, redactSecrets } from "@multicode/agent-adapters";
 import { err } from "./output.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 /**
  * The host's agent log: what Codex and Claude Code print on stderr, and the
@@ -76,7 +77,8 @@ export function agentDiagnostics(provider: string, options: AgentDiagnosticsOpti
     if (shownAt !== undefined && at - shownAt < noticeRepeatMs) return;
     shownNotices.set(text, at);
     for (const [notice, seenAt] of shownNotices) if (at - seenAt >= noticeRepeatMs) shownNotices.delete(notice);
-    writeNotice(err.muted(`[${provider}] ${text}`));
+    // A notice can carry names an agent chose, such as a folder its command made, so no escape sequence reaches the terminal.
+    writeNotice(err.muted(`[${provider}] ${sanitizeTerminalText(text)}`));
   };
 
   return { sink, path: file, flush: () => queue };

@@ -60,12 +60,14 @@ function codexHandshake(start: "thread/start" | "thread/resume" = "thread/start"
     sent({ method: "initialized", params: {} }),
     sent({ id: 12, method: "model/list", params: {} }),
     out({ id: 12, result: { data: scriptedCodexModels } }),
-    sent({ id: 13, method: start, params: { cwd: "{{workspace}}" } }),
-    out({ id: 13, result: { thread: { id: thread }, model: "gpt-test" } }),
+    sent({ id: 13, method: "config/read", params: {} }),
+    out({ id: 13, result: { config: { mcp_servers: {} } } }),
+    sent({ id: 14, method: start, params: { cwd: "{{workspace}}" } }),
+    out({ id: 14, result: { thread: { id: thread }, model: "gpt-test" } }),
   ];
 }
 
-function codexTurnStart(turn: string, requestId = 14): CodexEntry[] {
+function codexTurnStart(turn: string, requestId = 15): CodexEntry[] {
   return [
     sent({ id: requestId, method: "turn/start", params: {} }),
     out({ id: requestId, result: { turn: { id: turn } } }),
@@ -182,9 +184,9 @@ describe("playCodex", () => {
     const player = playCodex(codexTimeline([...codexHandshake("thread/resume"), killed]), { workspace: cwd });
     const adapter = codexAdapter(player);
     await expect(runScenario(adapter, scenarios.reply, { provider: "codex", cwd, player }))
-      .rejects.toThrow(/step 1 start; player at entry 5 of 8[\s\S]*Timeline mismatch at entry 5: adapter sent thread\/start request 3, expected thread\/resume request 13/);
-    expect(() => player.assertConsumed()).toThrow(/Timeline mismatch at entry 5/);
-    expect(player.failure()?.message).toMatch(/Preceding entries:\n {2}#0 in initialize request 11[\s\S]*#4 out response to 12/);
+      .rejects.toThrow(/step 1 start; player at entry 7 of 10[\s\S]*Timeline mismatch at entry 7: adapter sent thread\/start request 4, expected thread\/resume request 14/);
+    expect(() => player.assertConsumed()).toThrow(/Timeline mismatch at entry 7/);
+    expect(player.failure()?.message).toMatch(/Preceding entries:\n {2}#2 in initialized notification[\s\S]*#6 out response to 13/);
     await adapter.stop();
   });
 
@@ -198,7 +200,7 @@ describe("playCodex", () => {
     const player = playCodex(codexApproval("accept"), { workspace: cwd });
     const adapter = codexAdapter(player);
     await expect(runScenario(adapter, scenarios["command-declined"], { provider: "codex", cwd, player }))
-      .rejects.toThrow(/Timeline mismatch at entry 11: adapter sent response to 0: \{"decision":"decline"\}, expected response to 0: \{"decision":"accept"\}/);
+      .rejects.toThrow(/Timeline mismatch at entry 13: adapter sent response to 0: \{"decision":"decline"\}, expected response to 0: \{"decision":"accept"\}/);
     await adapter.stop();
   });
 
@@ -207,7 +209,7 @@ describe("playCodex", () => {
     const player = playCodex(codexTimeline([...codexHandshake(), ...codexTurnStart("turn_1")]), { workspace: cwd });
     const adapter = codexAdapter(player);
     const failure = await runScenario(adapter, scenarios.reply, { provider: "codex", cwd, player, waitTimeoutMs: 100 }).then(() => new Error("expected a timeout"), (error: unknown) => error as Error);
-    expect(failure.message).toMatch(/Scenario reply \(codex\) step 3 waitFor\(turn\.completed\); player at entry 10 of 10; last events:\n {2}\{"type":"agent\.started"[\s\S]*"turn\.started"[\s\S]*timed out after 100 ms/);
+    expect(failure.message).toMatch(/Scenario reply \(codex\) step 3 waitFor\(turn\.completed\); player at entry 12 of 12; last events:\n {2}\{"type":"agent\.started"[\s\S]*"turn\.started"[\s\S]*timed out after 100 ms/);
     await adapter.stop();
   });
 
@@ -265,7 +267,7 @@ describe("playClaude", () => {
     const events = await runScenario(claudeAdapter(player), scenarios.reply, { provider: "claude", cwd, player });
     player.assertConsumed();
     scenarios.reply.expect(events);
-    expect(player.options().settings).toEqual({ disableSkillShellExecution: true });
+    expect(player.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
   });
 
   it("expands {{workspace}} so a recorded Edit inside it passes the real workspace guard", async () => {

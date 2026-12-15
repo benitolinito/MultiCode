@@ -39,6 +39,20 @@ export function noHooksPath(platform: NodeJS.Platform = process.platform, home =
   return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(home) ? path.win32.join(home, ".multicode", "no-hooks") : "/dev/null";
 }
 
+/**
+ * Global options for host git that checks files out of a snapshot or hashes
+ * the working tree (undo, revert, capture and the status check before them,
+ * the room's preview of the workspace diff, and staging a file):
+ * git reads attributes from HEAD's
+ * committed .gitattributes, not the working tree's, so a .gitattributes an
+ * agent wrote cannot pick the filter programs, such as Git LFS's download,
+ * that git runs on those files. Attributes not yet committed don't apply
+ * either. `attr.tree` needs git 2.43; older git ignores it. With an unborn
+ * HEAD git falls back to the working tree's, but inspectRepository refuses a
+ * repository without a commit, so these commands never run there.
+ */
+export const committedAttributesArgs: readonly string[] = ["-c", "attr.tree=HEAD"];
+
 /** `git diff` arguments that never run external diff programs or textconv filters from the repository's config. */
 export function gitDiffArgs(args: string[]): string[] { return ["diff", "--no-ext-diff", "--no-textconv", ...args]; }
 
@@ -153,7 +167,8 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
   const [head, branch, status, gitDir] = await Promise.all([
     git(root, ["rev-parse", "HEAD"]),
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ""),
-    git(root, ["status", "--porcelain=v1"]),
+    // Status hashes changed files through their clean filters, so it reads attributes as undo and capture do.
+    git(root, [...committedAttributesArgs, "status", "--porcelain=v1"]),
     git(root, ["rev-parse", "--git-dir"]),
   ]);
 
