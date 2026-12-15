@@ -470,6 +470,14 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const late = await resume(created.code);
     const silent = await resume(created.code);
     await endRoom(host);
+    // The host sees its close before the relay may have handled it, and until then the room would still take a resume.
+    // Wait until the relay turns a participant away, so `late` asks only once the room has ended.
+    await expect.poll(async () => {
+      const probe = await open(`/v3/rooms/${created.code}`);
+      const reply = await Promise.race([probe.control("error").then((error) => (error as { code?: number }).code), new Promise<string>((resolve) => setTimeout(() => resolve("open"), 100))]);
+      probe.socket.close();
+      return reply;
+    }, { timeout: 3_000 }).toBe(closeCode.notFound);
     late.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
     expect(await late.control("error")).toMatchObject({ code: closeCode.notFound });
     expect((await silent.closed).code).toBe(closeCode.setupTimeout);
