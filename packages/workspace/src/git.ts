@@ -10,9 +10,12 @@ const execFileAsync = promisify(execFile);
 
 /**
  * Prepended to every git call MultiCode makes: no fsmonitor program and no
- * hooks, so a repository's own config cannot run code through MultiCode's
- * git work. An empty fsmonitor reads as false on git 2.36+ and as "no hook"
- * before; `=false` would make old git run a program called `false`.
+ * hooks. It blocks only those two: a repository's own config can still run
+ * programs through other settings, such as a `filter.<driver>.clean` or
+ * `.process` command while git status or add reads the worktree, so git work
+ * in a repository is only as safe as that repository's config. An empty
+ * fsmonitor reads as false on git 2.36+ and as "no hook" before; `=false`
+ * would make old git run a program called `false`.
  */
 export const hardenedGitArgs: readonly string[] = hardenedGitArgsFor();
 

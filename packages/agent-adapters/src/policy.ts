@@ -6,9 +6,11 @@ import {
   type AgentPolicySummary,
   type AgentProvider,
   type PolicyVerdict,
+  foldPolicyCase,
   isSensitiveReadPath,
   isSensitiveWorkspacePath,
   normalizePolicyPath,
+  normalizePolicySegment,
   protectedWorkspaceRule,
 } from "@multicode/protocol";
 
@@ -425,7 +427,7 @@ export class AgentPolicy {
 
   private comparable(target: string): string {
     const normalized = path.resolve(target).normalize("NFC");
-    return this.platform === "darwin" || this.platform === "win32" ? normalized.toLowerCase() : normalized;
+    return this.platform === "darwin" || this.platform === "win32" ? foldPolicyCase(normalized) : normalized;
   }
 
   private within(parent: string, target: string): boolean {
@@ -944,7 +946,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
       const name = child.name;
       const absolute = path.join(directory, name);
       const nested = directory !== root;
-      if (nested && nestedProtectedNames.includes(name.toLowerCase())) (sensitiveDirectories.has(directory) ? nestedInSensitive : nestedProtected).push(absolute);
+      if (nested && nestedProtectedNames.includes(normalizePolicySegment(name))) (sensitiveDirectories.has(directory) ? nestedInSensitive : nestedProtected).push(absolute);
       if (shallow.has(directory)) continue;
       if (isSensitiveWorkspacePath(name)) {
         sensitiveFiles.push(absolute);
@@ -952,7 +954,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
         if (child.isDirectory()) { shallow.add(absolute); sensitiveDirectories.add(absolute); queue.push(absolute); }
         continue;
       }
-      if (!child.isDirectory() || name.toLowerCase() === ".git") continue;
+      if (!child.isDirectory() || normalizePolicySegment(name) === ".git") continue;
       if (unscannedDirectories.has(name.toLowerCase())) shallow.add(absolute);
       queue.push(absolute);
     }

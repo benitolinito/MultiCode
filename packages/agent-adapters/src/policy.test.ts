@@ -73,6 +73,29 @@ describe("AgentPolicy.evaluate", () => {
     expect(await policy.evaluate({ operation: "read", path: ".vscode/settings.json" })).toMatchObject({ decision: "allow" });
   });
 
+  it("asks before writes to protected paths spelled as a case-insensitive volume would read them, though none exists yet", async () => {
+    const paths = await fixture();
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const policy = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, platform });
+      // U+017F (long s) is s on APFS and NTFS; dotless i also folds to i, more broadly than APFS.
+      for (const file of [".v\u017fcode/tasks.json", ".hu\u017fky/pre-commit", ".mcp.j\u017fon", "pkg/.mcp.j\u017fon", ".agent\u017f/skills/x/SKILL.md", ".github/workflow\u017f/ci.yml", ".\u0131dea/workspace.xml"]) {
+        expect(await policy.evaluate({ operation: "write", path: file }), `${platform} ${file}`).toMatchObject({ decision: "ask", rule: "protected-write" });
+      }
+    }
+  });
+
+  it("compares host paths with full case folding on darwin and win32", async () => {
+    const paths = await fixture();
+    // Dotless i is i on NTFS, and so in the policy's comparisons.
+    const alias = path.join(paths.home, ".mult\u0131code", "x");
+    const darwin = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, platform: "darwin" });
+    expect(darwin.isWithin(paths.dataDirectory, alias)).toBe(true);
+    expect(darwin.isWithin(path.join(paths.base, "Stra\u00dfe"), path.join(paths.base, "STRASSE", "x"))).toBe(true);
+    expect(darwin.evaluateCommand(`cat ${alias}`)).toMatchObject({ decision: "deny", rule: "host-control" });
+    const linux = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, platform: "linux" });
+    expect(linux.isWithin(paths.dataDirectory, alias)).toBe(false);
+  });
+
   it("asks through a workspace link named like a protected directory", async () => {
     const paths = await fixture();
     await mkdir(path.join(paths.workspace, "settings"));
@@ -203,6 +226,13 @@ describe("AgentPolicy.evaluateCommand", () => {
     ["git status", "default"],
     ["npm test", "default"],
     ["cat .env.example", "default"],
+    ["printf x > .v\u017fcode/tasks.json", "ask"],
+    ["cp x .hu\u017fky/pre-commit", "ask"],
+    ["echo {} > .mcp.j\u017fon", "ask"],
+    ["cp skill.md .agent\u017f/skills/x/SKILL.md", "ask"],
+    ["cp ci.yml .github/workflow\u017f/ci.yml", "ask"],
+    ["cat id_r\u017fa", "ask"],
+    ["cat keys/id_ecd\u017fa", "ask"],
   ])("%s gives %s", async (command, decision) => {
     const paths = await fixture();
     await mkdir(path.join(paths.base, "home", ".aws"), { recursive: true });
@@ -571,10 +601,12 @@ describe("scanWorkspaceSensitivePaths", () => {
     await writeFile(path.join(workspace, "pkg", ".gitattributes"), "");
     await writeFile(path.join(workspace, ".gitattributes"), "");
     await mkdir(path.join(workspace, ".vscode"), { recursive: true });
+    // U+017F (long s): a case-insensitive volume reads this as lib/.vscode.
+    await mkdir(path.join(workspace, "lib", ".v\u017fcode"), { recursive: true });
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const relative = (files: string[]) => files.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
     expect(relative(scan.sensitiveFiles)).toEqual([".env", "config/.env.production"]);
-    expect(relative(scan.nestedProtected)).toEqual(["pkg/.envrc", "pkg/.gitattributes", "pkg/.vscode", "vendor/lib/.git"]);
+    expect(relative(scan.nestedProtected)).toEqual(["lib/.v\u017fcode", "pkg/.envrc", "pkg/.gitattributes", "pkg/.vscode", "vendor/lib/.git"]);
     expect(scan.truncated).toBe(false);
   });
 

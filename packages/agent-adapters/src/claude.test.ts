@@ -1761,6 +1761,27 @@ describe("Claude agent policy enforcement", () => {
     });
   }
 
+  it("asks in auto-edit mode before writes to protected paths spelled as a case-insensitive volume would read them", async () => {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-long-s-")));
+    const cwd = path.join(base, "workspace");
+    await mkdir(cwd);
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit", policy: { home: base, platform: "darwin" } });
+    const { threadId } = await adapter.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = (toolName: string, toolInput: Record<string, unknown>) =>
+      guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    const ask = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.any(String) } };
+    // U+017F (long s) is s on APFS, so each of these opens the protected path.
+    for (const file of [".vſcode/tasks.json", ".huſky/pre-commit", ".mcp.jſon", ".agentſ/skills/x/SKILL.md", ".github/workflowſ/ci.yml"]) {
+      await expect(hook("Write", { file_path: file, content: "x" }), file).resolves.toEqual(ask);
+    }
+    await expect(hook("Bash", { command: "printf x > .vſcode/tasks.json" })).resolves.toEqual(ask);
+    await expect(hook("Write", { file_path: "src/a.ts", content: "x" })).resolves.toEqual({});
+    await adapter.stop();
+  });
+
   it("keeps credential-like files out of a Grep that has no file filter, in the hook and in canUseTool", async () => {
     const { adapter, hook, permission } = await enforced("grep-exclusion", "ask");
     const updated = await hook("Grep", { pattern: "TOKEN", path: "src" });

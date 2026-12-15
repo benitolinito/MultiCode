@@ -23,6 +23,7 @@ program.command("doctor").description("Check local prerequisites")
   .option("--agent <agent>", "agent provider: codex or claude", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
+  .option("--no-repository", "for a folder you do not trust: skip the repository and Codex sandbox checks, which read the current folder, and run the other checks from the home directory")
   .action(doctor);
 
 program.command("agent-login", { hidden: true }).description("Report how the agent CLI is signed in, as JSON")

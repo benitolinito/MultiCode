@@ -1,4 +1,6 @@
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -85,6 +87,12 @@ describe("controlFileChanges", () => {
     expect(controlFileChanges([...control, "src/x", ".gitignore", "src/x"])).toEqual(control);
   });
 
+  it("picks control files spelled as a case-insensitive volume would read them", () => {
+    // U+017F (long s) is s on APFS, so these are .vscode/tasks.json and .mcp.json in the mirror.
+    const control = [".vſcode/tasks.json", ".mcp.jſon", ".huſky/pre-commit", ".github/workflowſ/ci.yml", ".agentſ/skills/x/SKILL.md"];
+    expect(controlFileChanges([...control, "src/x"])).toEqual(control);
+  });
+
   it("ignores ordinary files", () => {
     expect(controlFileChanges(["src/x", ".gitignore", "README.md", ""])).toEqual([]);
   });
@@ -147,23 +155,28 @@ describe("ensureTrustedToHost", () => {
   });
 });
 
-describe("Host command", () => {
-  function memento() {
-    const values = new Map<string, unknown>();
-    return { keys: () => [...values.keys()], get: (key: string, fallback?: unknown) => values.has(key) ? values.get(key) : fallback, update: (key: string, value: unknown) => { values.set(key, value); return Promise.resolve(); }, setKeysForSync: () => undefined };
-  }
+function memento() {
+  const values = new Map<string, unknown>();
+  return { keys: () => [...values.keys()], get: (key: string, fallback?: unknown) => values.has(key) ? values.get(key) : fallback, update: (key: string, value: unknown) => { values.set(key, value); return Promise.resolve(); }, setKeysForSync: () => undefined };
+}
 
+function activateExtension(): { subscriptions: { dispose(): unknown }[] } {
+  const context = {
+    subscriptions: [] as { dispose(): unknown }[],
+    extensionPath: "/extension",
+    extensionUri: { fsPath: "/extension", path: "/extension", toString: () => "/extension" },
+    globalStorageUri: { fsPath: "/nonexistent/multicode-storage" },
+    globalState: memento(),
+    workspaceState: memento(),
+    secrets: { get: () => Promise.resolve(undefined), store: () => Promise.resolve(), delete: () => Promise.resolve(), onDidChange: () => ({ dispose: () => undefined }) },
+  };
+  activate(context as unknown as ExtensionContext);
+  return context;
+}
+
+describe("Host command", () => {
   it("starts no CLI in an untrusted folder", async () => {
-    const context = {
-      subscriptions: [] as { dispose(): unknown }[],
-      extensionPath: "/extension",
-      extensionUri: { fsPath: "/extension", path: "/extension", toString: () => "/extension" },
-      globalStorageUri: { fsPath: "/nonexistent/multicode-storage" },
-      globalState: memento(),
-      workspaceState: memento(),
-      secrets: { get: () => Promise.resolve(undefined), store: () => Promise.resolve(), delete: () => Promise.resolve(), onDidChange: () => ({ dispose: () => undefined }) },
-    };
-    activate(context as unknown as ExtensionContext);
+    const context = activateExtension();
     try {
       const host = commands.get("multicode.host");
       expect(host).toBeDefined();
@@ -176,5 +189,43 @@ describe("Host command", () => {
     } finally {
       for (const subscription of context.subscriptions) subscription.dispose();
     }
+  });
+});
+
+describe("Check Setup command", () => {
+  function fakeChild() {
+    const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    return child;
+  }
+
+  async function runDoctor(): Promise<{ args: string[]; cwd: unknown }> {
+    const context = activateExtension();
+    try {
+      spawn.mockClear();
+      spawn.mockImplementation(fakeChild);
+      await commands.get("multicode.doctor")?.();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const [, args, options] = spawn.mock.calls[0] as [string, string[], { cwd?: unknown }];
+      return { args, cwd: options.cwd };
+    } finally {
+      spawn.mockReset();
+      for (const subscription of context.subscriptions) subscription.dispose();
+    }
+  }
+
+  it("runs doctor outside an untrusted folder and skips the checks that read it", async () => {
+    const { args, cwd } = await runDoctor();
+    expect(args).toContain("--no-repository");
+    expect(cwd).toBe(homedir());
+    expect(cwd).not.toBe("/repo");
+  });
+
+  it("runs the full doctor in a trusted folder", async () => {
+    trust.isTrusted = true;
+    const { args, cwd } = await runDoctor();
+    expect(args).not.toContain("--no-repository");
+    expect(cwd).toBe("/repo");
   });
 });

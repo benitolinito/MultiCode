@@ -196,6 +196,7 @@ Codex runs without MultiCode's sandbox profile when it is too old to have permis
 
 - **Joining and viewing work in Restricted Mode.** The shared workspace a participant receives is code someone else wrote, and you don't need to trust it. When VS Code asks whether you trust the authors of the mirror folder, you can say no: prompts, approvals, previews and diffs still work. In Restricted Mode MultiCode ignores the workspace's values for `multicode.claudeProjectSettings`, `multicode.claudeMode`, `multicode.codexMode`, `multicode.relayUrl`, `multicode.defaultAgent` and `multicode.promptLimit`, and uses your User settings instead.
 - **Hosting needs a trusted folder**, because the agent runs with that folder's code. In an untrusted folder, **MultiCode: Host Room** stops and offers **Manage Workspace Trust**. If you used to host from untrusted folders, trust them first.
+- **MultiCode: Check Setup in an untrusted folder** runs `multicode doctor --no-repository` from your home directory, so neither Git nor the agent runs in the folder (a folder's own `.git` config can make `git status` run its programs). The repository and Codex sandbox checks show as skipped until you trust the folder.
 - **Warnings for a trusted mirror.** If you chose to trust the mirror, MultiCode warns you whenever a checkpoint changes files that can run code or change your tools there: `.vscode/`, `.idea/`, `.devcontainer/`, `.envrc`, `.husky/`, `.mcp.json`, `.gitattributes`, `.lfsconfig`, `.claude/`, `.codex/`, `.agents/`, or `.github/workflows/`. **Review Changes** opens them as a diff between the previous checkpoint and the new one. In an untrusted mirror these files have no effect, so the change is only noted in the status bar tooltip.
 - Virtual workspaces aren't supported, because hosting and the mirror need a real folder on disk.
 
@@ -242,6 +243,8 @@ Check the hosting environment from the repository you want the agent to modify:
 multicode doctor
 ANTHROPIC_API_KEY=... multicode doctor --agent claude
 ```
+
+`multicode doctor --no-repository` is for a folder you do not trust. It skips the repository and Codex sandbox checks, which read the current folder (`git status` there would run any filter programs that folder's own `.git` config names), and runs Git and the agent's version and sign-in checks from your home directory instead.
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
 launcher to host with Codex or Claude, or paste a room token to join. Inside a room,

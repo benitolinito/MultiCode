@@ -1651,6 +1651,25 @@ describe("CodexAppServerAdapter permission profile", () => {
       for (const id of [101, 102, 103, 104, 105, 106, 107, 108]) expect(reply(fake, id)).toBeUndefined();
     });
 
+    it("auto-edit puts to the room a patch to a protected path spelled as a case-insensitive volume would read it", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit", platform: "darwin" });
+      // U+017F (long s) is s on APFS, so each of these writes the protected path.
+      const files = [".vſcode/tasks.json", ".huſky/pre-commit", ".mcp.jſon", ".agentſ/skills/x/SKILL.md", ".github/workflowſ/ci.yml"];
+      const ids = files.map((file, index) => {
+        patch(fake, `fc_long_s_${index}`, [path.join(paths.workspace, file)]);
+        askToPatch(fake, 160 + index, `fc_long_s_${index}`);
+        return 160 + index;
+      });
+      patch(fake, "fc_plain", [path.join(paths.workspace, "src", "new.ts")]);
+      askToPatch(fake, 170, "fc_plain");
+      await vi.waitFor(() => expect(reply(fake, 170)).toEqual({ id: 170, result: { decision: "accept" } }));
+      await vi.waitFor(() => expect([...adapter["pendingApprovals"].keys()].sort()).toEqual(ids));
+      await adapter.stop();
+      expect(asked(await drain(adapter)).sort()).toEqual(ids);
+      for (const id of ids) expect(reply(fake, id)).toBeUndefined();
+    });
+
     it("switches between ask and auto-edit for the next approval in the same turn", async () => {
       const paths = await profileFixture();
       const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
