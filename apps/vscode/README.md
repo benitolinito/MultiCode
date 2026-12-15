@@ -1,14 +1,14 @@
-<p align="center">
-  <img src="media/multicode-square.png" width="128" alt="MultiCode logo">
-</p>
-
 # MultiCode
 
-**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Teammates join from VS Code or a terminal to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
+**AI pair programming in VS Code with Codex or Claude Code.** Invite a teammate into the session running on your machine. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
-[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://benitolinito.github.io/MultiCode/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues)
+[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://benitolinito.github.io/MultiCode/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://benitolinito.github.io/MultiCode/join/)
 
-Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own. They work through the agent rather than editing the host's files themselves.
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://benitolinito.github.io/MultiCode/#product)
+
+Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+**Guides** · [Share Codex](https://benitolinito.github.io/MultiCode/guides/share-codex-session/) · [Use Claude Code together](https://benitolinito.github.io/MultiCode/guides/share-claude-code-session/) · [Pair in VS Code](https://benitolinito.github.io/MultiCode/guides/pair-programming-vs-code/) · [Review AI-generated code](https://benitolinito.github.io/MultiCode/guides/review-ai-code/)
 
 ## Get started
 
@@ -74,7 +74,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Configure Claude API Key** and **MultiCode: Forget Claude API Key** — store or remove an Anthropic API key in VS Code SecretStorage.
 - **MultiCode: Select Agent Approval Mode** — Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only).
-- **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only).
+- **MultiCode: Open Pull Request** — preview the title, description and commit message. Check prompt excerpts and co-author information before confirming the push and draft (host only).
 - **MultiCode: Limit Prompts per Participant** — cap how many prompts each participant may run (host only; the host and reviewers are exempt).
 - **MultiCode: Show Room Usage** — see each person's prompts, tokens, and estimated cost, and the room's total.
 - **MultiCode: Add File to Prompt** — mention the file in the chat composer (also in the explorer and editor context menus). You can also type @ in the composer.

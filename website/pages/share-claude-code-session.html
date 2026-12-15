@@ -1,0 +1,18 @@
+<h1>How to use Claude Code with multiple developers</h1>
+<p>Run one Claude Code session on the host’s machine and invite the team to a MultiCode room. Everyone follows the same conversation and diffs. Claude support is experimental.</p>
+
+<h2>Choose how the host signs in</h2>
+<p>Everyone needs <a href="../../#workflow">MultiCode and Node.js 22.5+</a>. The host also installs Claude Code 2.1.239 or newer and opens a clean Git checkout with at least one commit. Guests can join without Claude credentials.</p>
+<p>In VS Code, run <strong>MultiCode: Configure Claude API Key</strong> to store a key on the host. If your team already uses a cloud provider or company gateway, check the <a href="https://github.com/benitolinito/MultiCode#vs-code-extension">authentication options</a> first. All participants’ prompts count toward the host’s usage.</p>
+
+<h2>Start with a plan</h2>
+<p>Run <strong>MultiCode: Check Setup</strong>, then <strong>MultiCode: Host Room</strong> and choose Claude. Use <strong>Plan only</strong> to discuss the approach before editing. If you prefer the CLI, configure authentication on the host and run these commands in the repository.</p>
+<pre><code>multicode doctor
+multicode host --agent claude --claude-mode plan</code></pre>
+<p>Send the copied invite or terminal token privately. Each developer follows the <a href="../../join/">join guide</a>. Keep API keys on the host and out of shared prompts.</p>
+
+<h2>Divide the work in one conversation</h2>
+<p>For a database migration, Ben could ask Claude to find every caller of the old schema. Luis could queue a second question about which older clients still need to work.</p>
+<blockquote>Which reads would break if we deploy the schema first? Include a rollback plan.</blockquote>
+<p>Leave a follow-up queued to let Claude finish its current step. Use <strong>Steer</strong> for an urgent correction. With Claude this interrupts the current step and can cancel an in-progress tool call.</p>
+<p>Once you agree on the plan, the host can switch to <strong>Ask before changes</strong> and request the first small edit. <a href="../review-ai-code/">Review the diff together</a> before continuing.</p>

@@ -2,14 +2,13 @@ export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/ite
 
 export function inviteShareText(token: string): string {
   return [
-    "Join my MultiCode session:",
+    "Join my MultiCode session",
     "",
-    "1. Install MultiCode for VS Code:",
-    marketplaceExtensionUrl,
+    "In VS Code, run “MultiCode: Join Room” and paste the token below.",
+    "Install for VS Code: " + marketplaceExtensionUrl,
+    "Cursor, Windsurf or terminal: https://benitolinito.github.io/MultiCode/join/",
     "",
-    "2. In VS Code, run “MultiCode: Join Room”.",
-    "",
-    "3. Paste this complete invitation token:",
+    "Keep this full token private:",
     token.trim(),
   ].join("\n");
 }

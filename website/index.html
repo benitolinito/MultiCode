@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#090d15" />
-    <title>MultiCode — Share one coding agent with your team</title>
+    <title>MultiCode — Multiplayer Codex &amp; Claude Code Sessions</title>
     <meta name="description" content="Share one Codex or Claude Code session in VS Code or the terminal. Queue prompts, watch the agent work, and review changes together. Free and open source." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MultiCode" />
@@ -21,6 +21,25 @@
     <meta name="twitter:description" content="Share a coding agent in VS Code or the terminal. Free, open source and end-to-end encrypted." />
     <meta name="twitter:image" content="https://benitolinito.github.io/MultiCode/assets/multicode-social.png" />
     <meta name="twitter:image:alt" content="Ben and Luis’s cursors point to the MultiCode logo between two waves of blue dots." />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "MultiCode",
+        "url": "https://benitolinito.github.io/MultiCode/",
+        "description": "Share one Codex or Claude Code session with teammates in VS Code or a terminal. Queue prompts, steer the agent and review changes together.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Linux, Windows",
+        "license": "https://github.com/benitolinito/MultiCode/blob/main/LICENSE",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "sameAs": [
+          "https://github.com/benitolinito/MultiCode",
+          "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode",
+          "https://open-vsx.org/extension/benitolinito/multicode",
+          "https://www.npmjs.com/package/@benitolinito/multicode"
+        ]
+      }
+    </script>
     <link rel="canonical" href="https://benitolinito.github.io/MultiCode/" />
     <link rel="icon" href="assets/multicode-mark.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
@@ -35,7 +54,7 @@
         }
       } catch {}
     </script>
-    <link rel="stylesheet" href="multicode.css?v=room-loop" />
+    <link rel="stylesheet" href="multicode.css?v=guides" />
     <script src="assets/signal.js" defer></script>
     <script src="assets/demo.js?v=room-loop" defer></script>
     <script src="multicode.js" defer></script>
@@ -210,7 +229,7 @@
       <section class="setup wrap" id="workflow" aria-labelledby="setup-heading">
         <div class="guides">
           <h2 id="setup-heading">Get started.</h2>
-          <p>Everyone needs <a href="https://github.com/benitolinito/MultiCode#requirements">Node.js 22.5 or later</a>.</p>
+          <p>Everyone needs <a href="https://github.com/benitolinito/MultiCode#requirements">Node.js 22.5 or later</a>. <a href="join/">Have an invite?</a></p>
           <div class="tabs" role="tablist" aria-label="Setup instructions" hidden>
             <button type="button" role="tab" id="vscode-tab" aria-controls="vscode-setup" aria-selected="true">
               <svg aria-hidden="true"><use href="#vscode"/></svg>VS Code
@@ -384,6 +403,13 @@
         <div>
           <h2 id="faq-heading">Questions?</h2>
           <a class="text-link" href="https://github.com/benitolinito/MultiCode#readme">Explore the docs <svg aria-hidden="true"><use href="#out"/></svg></a>
+          <nav class="guide-links" id="guides" aria-labelledby="guide-heading">
+            <h3 id="guide-heading">Guides</h3>
+            <a href="guides/share-codex-session/">Share a Codex session</a>
+            <a href="guides/share-claude-code-session/">Use Claude Code with your team</a>
+            <a href="guides/pair-programming-vs-code/">Pair program in VS Code</a>
+            <a href="guides/review-ai-code/">Review AI-generated code together</a>
+          </nav>
         </div>
         <div>
           <details name="faq">

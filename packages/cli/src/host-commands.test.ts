@@ -32,6 +32,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     resolveInput: record("resolveInput", Promise.resolve()),
     reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
     end: record("end", undefined),
+    previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
   };
   return { engine, calls };
@@ -58,6 +59,10 @@ describe("parseSlashCommand", () => {
     ["/limit 3", { command: { type: "limit", limit: "3" } }],
     ["/limit off", { command: { type: "limit", limit: "off" } }],
     ["/limit", { command: { type: "usage" }, view: "limit" }],
+    ["/pr --preview", { command: { type: "pr-preview" } }],
+    ["/pr --preview Fix it", { command: { type: "pr-preview", title: "Fix it" } }],
+    ["/pr Title --preview", { error: "Usage: /pr [--preview] [title]" }],
+    ["/pr --prevew", { error: "Usage: /pr [--preview] [title]" }],
     ["/pr", { command: { type: "pr" } }],
     ["/pr Fix the parser\n\nAnd its tests", { command: { type: "pr", title: "Fix the parser\n\nAnd its tests" } }],
     ["/participants", { command: { type: "status" }, view: "participants" }],
@@ -101,6 +106,8 @@ describe("executeHostCommand", () => {
     [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],
     [{ type: "usage" }, "usageReport", []],
     [{ type: "reviewer-invite" }, "reviewerInvite", [false]],
+    [{ type: "pr-preview", title: "T", creditMultiCode: true }, "previewPullRequest", [{ title: "T", creditMultiCode: true }]],
+    [{ type: "pr", previewId: "id" }, "openPullRequest", [{ draft: true, previewId: "id" }]],
     [{ type: "pr", title: "T" }, "openPullRequest", [{ title: "T", draft: true }]],
     [{ type: "pr", draft: false }, "openPullRequest", [{ draft: false }]],
     [{ type: "end" }, "end", []],

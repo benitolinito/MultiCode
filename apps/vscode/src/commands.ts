@@ -106,13 +106,22 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
   if (!report(c.actions.host())) return;
   const title = await vscode.window.showInputBox({
     title: "Open a pull request",
-    prompt: "Commits the room's changes to a new branch, pushes it, and opens a draft pull request that lists the room's prompts and credits everyone who prompted. Your working tree is left as it is.",
+    prompt: "Preview the draft, including prompt excerpts and contributor details, before pushing a new branch.",
     placeHolder: "Title (leave empty to use the first prompt)",
     ignoreFocusOut: true,
   });
   if (title === undefined) return;
+  const preview = report(await c.actions.previewPr(title.trim()));
+  if (!preview) return;
+  const publish = "Push and Open Draft";
+  const choice = await vscode.window.showWarningMessage(
+    `Push a new branch and open a draft against ${preview.base}?`,
+    { modal: true, detail: `${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}` },
+    publish,
+  );
+  if (choice !== publish) return;
   await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Opening a pull request…" }, async () => {
-    const result = report(await c.actions.pr(title.trim()));
+    const result = report(await c.actions.pr(title.trim(), preview.previewId));
     if (!result) return;
     if (result.url) {
       if (await vscode.window.showInformationMessage("Opened a draft pull request.", "Open Pull Request")) await vscode.env.openExternal(vscode.Uri.parse(result.url));

@@ -1,0 +1,16 @@
+<h1>AI pair programming in VS Code</h1>
+<p>Pair with a teammate through one coding agent in VS Code. The host keeps the working copy. Your partner sees a read-only preview and can guide the agent from their own editor.</p>
+
+<h2>Open the project on one machine</h2>
+<p>Install <a href="https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode">MultiCode for VS Code</a> and Node.js 22.5 or newer on both machines. Use VS Code 1.96+ or install from <a href="https://open-vsx.org/extension/benitolinito/multicode">Open VSX</a> in Cursor or Windsurf. Check that both people have the same MultiCode version.</p>
+<p>On the host, open a clean Git repository with a commit. Run <strong>MultiCode: Check Setup</strong> from the Command Palette. Sign in to <a href="../share-codex-session/">Codex</a> or <a href="../share-claude-code-session/">Claude Code</a> (experimental).</p>
+
+<h2>Connect the second editor</h2>
+<p>Ben runs <strong>MultiCode: Host Room</strong>, picks his agent and privately sends Luis the copied invite. Luis opens the Command Palette with <kbd>⌘ ⇧ P</kbd> on Mac or <kbd>Ctrl Shift P</kbd> on Windows and Linux, then runs <strong>MultiCode: Join Room</strong> and pastes the full token.</p>
+<p>Luis can follow the files in a separate MultiCode preview. His existing folders stay untouched. He can <a href="../../join/">join from the terminal</a> instead if he only needs the conversation and diffs.</p>
+
+<h2>Take turns driving the fix</h2>
+<p>For a failing checkout test, Ben starts by narrowing the scope.</p>
+<blockquote>Reproduce the rounding error on a two-item cart. Write one failing test before changing the total.</blockquote>
+<p>Luis watches the test appear and checks the inputs. If Codex uses the wrong currency, Luis can queue the correction and choose <strong>Steer</strong>. Otherwise, his next prompt waits for Ben’s turn to finish.</p>
+<p>Switch drivers for the fix. Luis requests the smallest edit, Ben checks the changed lines, and the agent reruns the test. Both people can prompt while the host controls who can approve commands.</p>

@@ -1,8 +1,8 @@
 {
   "name": "multicode",
-  "displayName": "MultiCode",
-  "description": "Share one Codex or Claude Code session with your team: queue prompts, steer the agent, watch it work live, and review its changes together. End-to-end encrypted.",
-  "version": "0.5.4",
+  "displayName": "MultiCode — Multiplayer Codex & Claude Code",
+  "description": "AI pair programming in VS Code. Share one Codex or Claude Code session, steer the agent together, and review live diffs. End-to-end encrypted.",
+  "version": "0.5.5",
   "private": true,
   "publisher": "benitolinito",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "type": "git",
     "url": "https://github.com/benitolinito/MultiCode.git"
   },
-  "homepage": "https://github.com/benitolinito/MultiCode#readme",
+  "homepage": "https://benitolinito.github.io/MultiCode/",
   "bugs": {
     "url": "https://github.com/benitolinito/MultiCode/issues"
   },
@@ -34,6 +34,9 @@
     "agentic coding",
     "ai",
     "pair programming",
+    "ai pair programming",
+    "shared codex session",
+    "multiplayer claude code",
     "mob programming",
     "remote pair programming",
     "collaboration",

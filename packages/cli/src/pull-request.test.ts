@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveExecutable } from "./agent.js";
-import { coAuthors, compareUrl, openPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
+import { coAuthors, compareUrl, openPullRequest, previewPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
@@ -54,15 +54,33 @@ describe("pull requests from a room", () => {
   it("titles, credits, and describes the room's work", () => {
     expect(pullRequestTitle(prompts)).toBe("Fix the add function");
     expect(pullRequestTitle(prompts, "  Custom  ")).toBe("Custom");
-    expect(pullRequestTitle([])).toBe("Changes from a MultiCode room");
+    expect(pullRequestTitle([])).toBe("Shared workspace changes");
     expect(slugify("Fix the add() function!")).toBe("fix-the-add-function");
     expect(coAuthors(prompts, { name: "Ada", email: "ada@example.com" })).toEqual([{ name: "Grace Hopper", email: "grace@example.com" }]);
     const body = pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 });
-    expect(body).toContain("room with Ada, Grace and Lin.");
+    expect(body).toContain("Contributors: Ada, Grace and Lin.");
+    expect(body).not.toMatch(/multicode/i);
+    expect(pullRequestBody([], { files: 1, additions: 2, deletions: 1 })).not.toMatch(/multicode/i);
+    expect(pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 }, true)).toContain("[MultiCode](https://benitolinito.github.io/MultiCode/)");
     expect(body).toContain("2. **Grace:** Also add a \\*test\\*");
     expect(body).toContain("1 file changed, +2 −1");
     expect(compareUrl("git@github.com:acme/app.git", "main", "multicode/x")).toBe("https://github.com/acme/app/compare/main...multicode%2Fx?expand=1");
     expect(compareUrl("https://gitlab.com/acme/app.git", "main", "b")).toBeUndefined();
+  });
+
+  it("previews locally and refuses a stale preview before pushing", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "math.js"), "a + b\n");
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview.title).toBe("Fix the add function");
+    expect(preview.body).toContain("1 file changed");
+    expect(preview.commitMessage).toContain("Co-authored-by: Grace Hopper <grace@example.com>");
+    expect(preview.body).not.toContain("MultiCode");
+    const options = { cwd: work, prompts, previewId: preview.previewId };
+    await expect(openPullRequest({ ...options, creditMultiCode: true })).rejects.toThrow(/changed after preview/);
+    await writeFile(path.join(work, "math.js"), "b + a\n");
+    await expect(openPullRequest(options)).rejects.toThrow(/changed after preview/);
+    expect(await git(remote, "branch", "--list")).toBe("* main");
   });
 
   it("pushes a branch with the room's changes and leaves the host's checkout untouched", async () => {
@@ -75,7 +93,8 @@ describe("pull requests from a room", () => {
     // No GitHub CLI on PATH: the branch is still pushed and the result says how to open the pull request.
     vi.stubEnv("PATH", await pathWithGitOnly());
 
-    const result = await openPullRequest({ cwd: work, prompts });
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    const result = await openPullRequest({ cwd: work, prompts, previewId: preview.previewId });
     expect(result).toMatchObject({ base: "main", files: 2, additions: 2, deletions: 1 });
     expect(result.url).toBeUndefined();
     expect(result.branch).toMatch(/^multicode\/fix-the-add-function-[0-9a-f]{6}$/);

@@ -158,7 +158,7 @@ must exist and the job must run on `main` of `benitolinito/MultiCode`.
 ### Store accounts
 
 The extension ID is `benitolinito.multicode`: the `publisher` and `name` in
-`apps/vscode/package.json`, with the display name "MultiCode". It replaces
+`apps/vscode/package.json`, with the display name "MultiCode — Multiplayer Codex & Claude Code". It replaces
 `benitolinito1.multicode-vscode` ("MultiCode — Shared Codex & Claude
 Sessions"), which VS Code treats as a different extension and which gets no
 further releases. `apps/vscode/src/old-publisher.ts` still handles machines

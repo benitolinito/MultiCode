@@ -54,7 +54,8 @@ export class RoomActions {
 
   mode(mode: AgentPermissionMode): Promise<ActionResult> { return this.hostOnly({ type: "mode", mode }, "", "Only the host can change the agent's approval mode."); }
   limit(limit: string): Promise<ActionResult<HostCommandResult<"limit">>> { return this.hostOnly({ type: "limit", limit }, "Could not change the prompt limit: "); }
-  pr(title: string): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", ...(title ? { title } : {}), draft: true }, "Could not open a pull request: "); }
+  previewPr(title: string): Promise<ActionResult<HostCommandResult<"pr-preview">>> { return this.hostOnly({ type: "pr-preview", ...(title ? { title } : {}) }, "Could not preview the pull request: "); }
+  pr(title: string, previewId: string): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", previewId, ...(title ? { title } : {}), draft: true }, "Could not open a pull request: "); }
   usage(): Promise<ActionResult<HostCommandResult<"usage">>> { return this.hostOnly({ type: "usage" }, "Could not read room usage: ", "Room usage is shown while a room is running."); }
 
   async reviewerInvite(): Promise<ActionResult<string>> {

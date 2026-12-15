@@ -29,8 +29,19 @@ describe("host commands", () => {
 
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
-    const known = hostCommandSchema.options.map((option) => option.shape.type.value).filter((type) => type !== "role" && type !== "revoke-grants");
+    // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
+    for (const type of ["role", "revoke-grants", "pr-preview"]) covered.add(type);
+    const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
+  });
+
+  it("keeps preview distinct from publishing and validates opt-in credit", () => {
+    const preview = { type: "pr-preview", title: "Fix the parser", creditMultiCode: true };
+    const publish = { type: "pr", previewId: "approved", creditMultiCode: true };
+    expect(parseHostCommand(preview)).toEqual({ ok: true, command: preview });
+    expect(parseHostCommand(publish)).toEqual({ ok: true, command: publish });
+    expect(parseHostCommand({ ...preview, creditMultiCode: "false" }).ok).toBe(false);
+    expect(hostCommandTimeoutMs("pr-preview")).toBe(120_000);
   });
 
   it("strips unknown fields instead of rejecting them", () => {

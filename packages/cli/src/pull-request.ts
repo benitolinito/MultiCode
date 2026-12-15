@@ -1,13 +1,15 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, git as workspaceGit, hardenedGitEnv } from "@multicode/workspace";
-import type { PullRequestResult } from "@multicode/protocol";
+import type { PullRequestPreview, PullRequestResult } from "@multicode/protocol";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
 
 interface PullRequestOptions {
   cwd: string;
   prompts: PromptRecord[];
   title?: string;
+  creditMultiCode?: boolean;
+  previewId?: string;
   /** Open as a draft (the default) so the host reviews it before asking for review. */
   draft?: boolean;
 }
@@ -51,7 +53,7 @@ export async function readGitAuthor(cwd: string): Promise<GitAuthor | undefined>
 
 /** The pull request title: the one given, or the room's first prompt. */
 export function pullRequestTitle(prompts: PromptRecord[], title?: string): string {
-  const chosen = title?.trim() || prompts[0]?.text.split("\n").find((line) => line.trim()) || "Changes from a MultiCode room";
+  const chosen = title?.trim() || prompts[0]?.text.split("\n").find((line) => line.trim()) || "Shared workspace changes";
   return oneLine(chosen, 72);
 }
 
@@ -69,10 +71,10 @@ export function coAuthors(prompts: PromptRecord[], self?: GitAuthor): GitAuthor[
 }
 
 /** The pull request description: who took part, what they asked for, and the size of the change. */
-export function pullRequestBody(prompts: PromptRecord[], stats: { files: number; additions: number; deletions: number }): string {
+export function pullRequestBody(prompts: PromptRecord[], stats: { files: number; additions: number; deletions: number }, creditMultiCode = false): string {
   const names = [...new Set(prompts.map((prompt) => prompt.name))];
   const people = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  const lines = [people ? `Made in a [MultiCode](https://benitolinito.github.io/MultiCode/) room with ${people}.` : "Made in a [MultiCode](https://benitolinito.github.io/MultiCode/) room.", ""];
+  const lines = people ? [`Contributors: ${people}.`, ""] : [];
   if (prompts.length) {
     lines.push("## Prompts", "");
     const shown = prompts.slice(-50);
@@ -81,6 +83,7 @@ export function pullRequestBody(prompts: PromptRecord[], stats: { files: number;
     lines.push("");
   }
   lines.push("## Changes", "", `${stats.files} ${stats.files === 1 ? "file" : "files"} changed, +${stats.additions} −${stats.deletions}`);
+  if (creditMultiCode) lines.push("", "Created with [MultiCode](https://benitolinito.github.io/MultiCode/).");
   return lines.join("\n");
 }
 
@@ -103,13 +106,8 @@ async function remoteAndBase(cwd: string): Promise<{ remote: string; base: strin
   return { remote, base };
 }
 
-/**
- * Commits the room's changes onto a new branch and opens a pull request. The
- * commit is built in a temporary index, so the host's working tree, index, and
- * current branch are left exactly as they are while the room keeps running.
- * Sensitive files (such as .env) are never included.
- */
-export async function openPullRequest(options: PullRequestOptions): Promise<PullRequestResult> {
+/** Prepare the exact filtered tree and text without making a commit or contacting the remote. */
+async function preparePullRequest(options: PullRequestOptions) {
   const root = await git(options.cwd, ["rev-parse", "--show-toplevel"]);
   const head = await git(root, ["rev-parse", "HEAD"]);
   // The same egress filter as room checkpoints, but a pull request never takes a sensitive file, consented or not.
@@ -126,18 +124,34 @@ export async function openPullRequest(options: PullRequestOptions): Promise<Pull
   if (!stats.files) throw new Error("There are no changes to put in a pull request yet.");
 
   const title = pullRequestTitle(options.prompts, options.title);
-  const body = pullRequestBody(options.prompts, stats);
+  const body = pullRequestBody(options.prompts, stats, options.creditMultiCode);
   const selfEmail = await gitOptional(root, ["config", "user.email"]);
   const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
-  const message = [title, `Prompts from a MultiCode room by ${[...new Set(options.prompts.map((prompt) => prompt.name))].join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
+  const message = [title, `Prompts by ${[...new Set(options.prompts.map((prompt) => prompt.name))].join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
+  const { remote, base } = await remoteAndBase(root);
+  const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
+  const commitMessage = message.join("\n\n");
+  const previewId = createHash("sha256").update(JSON.stringify([head, tree, remote, remoteUrl, base, commitMessage, body])).digest("hex");
+  return { root, head, tree, stats, message, remote, remoteUrl, preview: { title, body, commitMessage, base, previewId } };
+}
+
+export async function previewPullRequest(options: PullRequestOptions): Promise<PullRequestPreview> {
+  return (await preparePullRequest(options)).preview;
+}
+
+/** Commit on a new branch, leaving the host's checkout, index and current branch alone. */
+export async function openPullRequest(options: PullRequestOptions): Promise<PullRequestResult> {
+  const { root, head, tree, stats, message, remote, remoteUrl, preview } = await preparePullRequest(options);
+  const { title, body, base } = preview;
+  if (options.previewId !== undefined && options.previewId !== preview.previewId) {
+    throw new Error("The pull request changed after preview. Review it again before publishing.");
+  }
   const commit = await git(root, ["commit-tree", tree, "-p", head, ...message.flatMap((paragraph) => ["-m", paragraph])]).catch((error: Error) => {
     throw new Error(/user\.(email|name)|identity/i.test(error.message) ? "Set your git name and email (git config user.name / user.email) before opening a pull request." : error.message);
   });
 
-  const { remote, base } = await remoteAndBase(root);
   const branch = `multicode/${slugify(title)}-${randomBytes(3).toString("hex")}`;
   await git(root, ["push", "--quiet", remote, `${commit}:refs/heads/${branch}`]);
-  const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
   const result: PullRequestResult = { branch, base, ...stats };
   const manual = compareUrl(remoteUrl, base, branch);
 

@@ -6,7 +6,7 @@ import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { parseSlashCommand, pullRequestLines, usageLines } from "./host-commands.js";
+import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -112,11 +112,23 @@ program.command("limit").description("Limit how many prompts each participant ma
   const report = await control(options).request({ type: "limit", limit: count });
   console.log(out.success(report.promptLimit ? `${out.label("Prompt limit")} ${out.value(String(report.promptLimit))} ${out.muted("per participant")}` : out.label("Prompt limit removed")));
 });
-program.command("pr").description("Open a draft pull request with the room's changes, crediting everyone who prompted").option("--title <title>", "pull request title (defaults to the first prompt)").option("--ready", "open it ready for review instead of as a draft").option("--json", "print JSON").option("--session <room-id>").action(async (options: { title?: string; ready?: boolean; json?: boolean; session?: string }) => {
-  const result = await control(options).request({ type: "pr", ...(options.title ? { title: options.title } : {}), draft: !options.ready });
-  if (options.json) { console.log(JSON.stringify(result)); return; }
-  for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
-});
+program.command("pr").description("Push the room’s changes and open a pull request with prompts and contributor credits")
+  .option("--title <title>", "pull request title (defaults to the first prompt)")
+  .option("--preview", "show the proposed pull request and commit message without pushing")
+  .option("--credit-multicode", "include a link to MultiCode in the pull request description")
+  .option("--ready", "open it ready for review instead of as a draft")
+  .option("--json", "print JSON").option("--session <room-id>")
+  .action(async (options: { title?: string; preview?: boolean; creditMulticode?: boolean; ready?: boolean; json?: boolean; session?: string }) => {
+    const fields = { ...(options.title ? { title: options.title } : {}), ...(options.creditMulticode ? { creditMultiCode: true } : {}) };
+    if (options.preview) {
+      const preview = await control(options).request({ type: "pr-preview", ...fields });
+      console.log(options.json ? JSON.stringify(preview) : pullRequestPreviewText(preview));
+      return;
+    }
+    const result = await control(options).request({ type: "pr", ...fields, draft: !options.ready });
+    if (options.json) { console.log(JSON.stringify(result)); return; }
+    for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
+  });
 program.command("end").description("End the room hosted from this checkout, whether it is running or paused").option("--session <room-id>").action(endRoom);
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
   const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });

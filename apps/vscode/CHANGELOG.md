@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.5.5
+
+- **Join a teammate’s room.** Invitations now include [setup instructions](https://benitolinito.github.io/MultiCode/join/) for VS Code, Cursor, Windsurf and the terminal. The private token stays separate from the link.
+- **Review a pull request before pushing.** VS Code shows the proposed description and commit message for confirmation. Hosts can also run `multicode pr --preview` or `/pr --preview`. Contributor credits stay in place. The project link is now opt-in with `--credit-multicode`.
+- Search for **MultiCode — Multiplayer Codex & Claude Code** in the extension marketplace. The extension ID remains `benitolinito.multicode`. The listings now include an animated example and [four collaboration guides](https://benitolinito.github.io/MultiCode/#guides).
+
 ## 0.5.4
 
 - **Claude rooms now run in the mode they show.** Claude Code started every MultiCode room in its default mode, whatever mode the room was set to. A plan room could edit files (each edit still asked the room), and an auto-edit room asked before every edit. MultiCode now asks Claude Code for the room's mode as soon as it starts and checks it again at the start of every turn. If Claude Code won't take the room's mode, the room is warned. If it reports a mode that lets Claude do more than the room's mode, MultiCode refuses Claude's tool calls until that is sorted out.

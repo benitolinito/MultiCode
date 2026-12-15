@@ -10,7 +10,7 @@ import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../outpu
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-actions.js";
-import { openPullRequest } from "../pull-request.js";
+import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
 import { CheckpointPublisher } from "./checkpoint-publisher.js";
@@ -319,8 +319,12 @@ export class HostedRoom implements HostEngine {
   resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope): Promise<void> { return this.grants.resolve(requestId, decision, this.options.name, scope); }
   revokeGrants(): number { return this.grants.revokeAll(`${this.options.name} revoked them`); }
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> { return this.adapter.resolveInput(requestId, answers, { actorName: this.options.name }); }
-  openPullRequest({ title, draft }: { title?: string; draft: boolean }): ReturnType<HostEngine["openPullRequest"]> {
-    return openPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...(title !== undefined ? { title } : {}), draft });
+  previewPullRequest(options: Parameters<HostEngine["previewPullRequest"]>[0]): ReturnType<HostEngine["previewPullRequest"]> {
+    return previewPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...options });
+  }
+
+  openPullRequest(options: Parameters<HostEngine["openPullRequest"]>[0]): ReturnType<HostEngine["openPullRequest"]> {
+    return openPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...options });
   }
 
   /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */

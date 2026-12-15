@@ -7,7 +7,7 @@ import type { UsageReport } from "./usage.js";
  * (`multicode status`, `multicode pr` and the other session subcommands).
  * The union describes exactly what hosts already accept, so a new client works
  * with every existing host and no version negotiation is needed: a command a
- * host does not know (only `role` so far) is answered with
+ * host does not know is answered with
  * `unsupportedHostCommand`, which is the feature probe.
  *
  * The approval, answer and workspace-action schemas live here, not in
@@ -64,8 +64,10 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("usage") }),
   z.object({ type: z.literal("limit"), limit: z.union([z.string(), z.number(), z.null()]).exactOptional() }),
   z.object({ type: z.literal("reviewer-invite"), rotate: z.boolean().exactOptional() }),
+  // Use a distinct type. An older host strips unknown fields on "pr" and would push a branch.
+  z.object({ type: z.literal("pr-preview"), title: z.string().exactOptional(), creditMultiCode: z.boolean().exactOptional() }),
   /** An absent `draft` opens a draft. */
-  z.object({ type: z.literal("pr"), title: z.string().exactOptional(), draft: z.boolean().exactOptional() }),
+  z.object({ type: z.literal("pr"), title: z.string().exactOptional(), draft: z.boolean().exactOptional(), creditMultiCode: z.boolean().exactOptional(), previewId: z.string().min(1).exactOptional() }),
   z.object({ type: z.literal("end") }),
   /** Drop every session grant. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("revoke-grants") }),
@@ -88,6 +90,14 @@ export interface HostStatus {
 
 /** One command a session grant allows without asking: exact text, in exactly this directory. */
 export interface SessionGrant { command: string; cwd?: string; actorName: string }
+
+export interface PullRequestPreview {
+  title: string;
+  body: string;
+  commitMessage: string;
+  base: string;
+  previewId: string;
+}
 
 export interface PullRequestResult {
   branch: string;
@@ -117,6 +127,7 @@ export interface HostCommandResults {
   usage: UsageReport;
   limit: UsageReport;
   "reviewer-invite": { token: string; command: string };
+  "pr-preview": PullRequestPreview;
   pr: PullRequestResult;
   end: { ending: true };
   "revoke-grants": { revoked: number };
@@ -127,7 +138,7 @@ export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T]
 export function hostCommandTimeoutMs(type: HostCommandType): number {
   if (type === "workspace.action") return 30_000;
   if (type === "end") return 15_000;
-  if (type === "pr") return 120_000;
+  if (type === "pr" || type === "pr-preview") return 120_000;
   return 5_000;
 }
 

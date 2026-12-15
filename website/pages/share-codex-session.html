@@ -1,0 +1,19 @@
+<h1>How to share a Codex session with a teammate</h1>
+<p>Start a MultiCode room in your Git checkout. A teammate can join from VS Code or a terminal, see Codex work, and steer the same turn without cloning the repo.</p>
+
+<h2>Get the host ready</h2>
+<p>Both people need <a href="../../#workflow">MultiCode and Node.js 22.5+</a>. Only the host needs Git, a repository with at least one commit, and a signed-in agent. Use Codex CLI 0.157.0 or newer, or the Codex bundled with the ChatGPT extension in VS Code.</p>
+<p>To host from the terminal, run <code>codex login</code> if you haven’t signed in. In the repository, check for uncommitted files and verify your setup.</p>
+<pre><code>git status --short
+multicode doctor</code></pre>
+<p>Commit or stash any changes, including untracked files. Start the room before giving Codex the task. MultiCode shares the session you start here.</p>
+
+<h2>Invite your teammate</h2>
+<p>Run <strong>MultiCode: Host Room</strong> from the Command Palette and choose Codex. From the CLI, run <code>multicode host</code>. Keep the host running and send the complete invite privately. Anyone with the token can see the room’s history.</p>
+<p>Your teammate can follow the <a href="../../join/">joining instructions</a> and paste the token into <strong>MultiCode: Join Room</strong>. Only the host’s account is charged for agent usage.</p>
+
+<h2>Try steering a live turn</h2>
+<p>Ben asks Codex to fix duplicate messages after reconnecting. Luis sees it grouping replies by their text. That would discard one of two separate replies that both say “Thanks!”</p>
+<blockquote>Use the message ID instead. Two replies can have the same text.</blockquote>
+<p>Luis queues that correction and chooses <strong>Steer</strong> while Codex is still working. The instruction reaches the current turn. If the task can wait, leave it in the queue for the next turn.</p>
+<p><a href="../../#product">Watch the example</a> and open the test count. A replayed ID should appear once, while two different IDs with identical text should both survive.</p>

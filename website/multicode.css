@@ -916,3 +916,9 @@ footer small { color: var(--text); width: 100%; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+
+/* Reading paths shared by the FAQ and individual guides. */
+.guide-links { display: grid; margin-top: 2.25rem; justify-items: start; }
+.guide-links h3 { margin-bottom: .65rem; font-size: 1.4rem; }
+.guide-links a { color: var(--blue); padding-block: .55rem; font-size: 1rem; }
+.guide-links a:hover { text-decoration: underline; }

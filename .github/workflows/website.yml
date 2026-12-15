@@ -30,13 +30,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Publish only the site itself, not its README.
-      - name: Collect site files
-        run: |
-          mkdir -p _site
-          cp website/index.html website/multicode.css website/multicode.js _site/
-          cp -R website/assets _site/assets
-          touch _site/.nojekyll
+      - name: Build landing page, guides and sitemap
+        env:
+          GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+        run: node website/build.mjs
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
@@ -44,7 +41,7 @@ jobs:
       - name: Upload site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: _site
+          path: website/dist
 
   deploy:
     name: Deploy to GitHub Pages

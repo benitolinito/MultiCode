@@ -66,6 +66,7 @@ describe("InteractiveCli", () => {
     const { child, instance, lines } = await startHost();
     const frame = instance.lastFrame() ?? "";
     expect(frame).toContain("multicode join TEST1-ROOM2.secret");
+    expect(frame).toContain("https://benitolinito.github.io/MultiCode/join/");
     expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
     expect(frame).toContain("TEST1-ROOM2");
 

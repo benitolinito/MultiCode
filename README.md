@@ -1,10 +1,14 @@
 # MultiCode
 
-**Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Everyone else joins the room to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
+**Share one Codex or Claude Code session with your team.** Pair in VS Code, Cursor, Windsurf or the terminal. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Open VSX](https://open-vsx.org/extension/benitolinito/multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://benitolinito.github.io/MultiCode/)
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Open VSX](https://open-vsx.org/extension/benitolinito/multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://benitolinito.github.io/MultiCode/) · [Join a room](https://benitolinito.github.io/MultiCode/join/)
 
-Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own; they work through the agent rather than editing the host's files themselves.
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://benitolinito.github.io/MultiCode/#product)
+
+Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+**Guides** · [Share Codex](https://benitolinito.github.io/MultiCode/guides/share-codex-session/) · [Use Claude Code together](https://benitolinito.github.io/MultiCode/guides/share-claude-code-session/) · [Pair in VS Code](https://benitolinito.github.io/MultiCode/guides/pair-programming-vs-code/) · [Review AI-generated code](https://benitolinito.github.io/MultiCode/guides/review-ai-code/)
 
 ## Quick start
 
@@ -113,7 +117,7 @@ From the sidebar you can also:
 - **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
 - **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
 - **See who used what** — the People panel and the **Usage** panel show each person's prompts, tokens, and estimated cost, and the room's total.
-- **Open a pull request** — the host's **Pull request** button on the latest changes card commits the room's changes to a new `multicode/…` branch, pushes it, and opens a draft pull request with the GitHub CLI. The description lists every prompt and who wrote it, and everyone who prompted is credited with a `Co-authored-by` trailer. The commit is built off to the side, so the host's working tree, index, and current branch are not touched, and sensitive files such as `.env` are left out. Without the GitHub CLI the branch is still pushed and MultiCode links to GitHub's compare page.
+- **Open a pull request** — the host’s **Pull request** button previews the draft and commit message. After confirmation, MultiCode commits the room's changes to a new `multicode/…` branch, pushes it, and opens a draft pull request with the GitHub CLI. The description includes excerpts of the last 50 prompts and their authors. Contributors who share their Git identity can receive a `Co-authored-by` trailer. Check the preview for private details before publishing. The commit is built off to the side, so the host's working tree, index, and current branch are not touched, and sensitive files such as `.env` are left out. Without the GitHub CLI the branch is still pushed and MultiCode links to GitHub's compare page.
 - **Get notified** — when VS Code or the sidebar is out of view, MultiCode notifies you if an approval or question is waiting for you, your queued prompt starts or a long one finishes, or someone mentions you with `@name` in a prompt. Turn this off with `multicode.notifications`.
 
 **Usage and limits.** Every room tracks each person's prompts and the tokens their turns used, plus the cost when the agent reports it (Claude does; on a Claude.ai plan it is the API-equivalent price). The host can cap how many prompts each participant may run with `multicode.promptLimit`, `--prompt-limit`, `/limit <count|off>`, or **MultiCode: Limit Prompts per Participant**; the host and reviewers are exempt, and participants see how many they have left.
@@ -292,6 +296,8 @@ multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
 > [!WARNING]
 > Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
 
+Use `multicode pr --preview` or `/pr --preview` to inspect the draft locally. The normal `multicode pr` and `/pr` commands push immediately. MultiCode 0.5.5 hosts omit the project link unless you explicitly use `multicode pr --credit-multicode`. Add that flag to the preview too if you want to see the exact attribution.
+
 Host-terminal controls include `/participants`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
@@ -313,6 +319,7 @@ multicode approve <request> accept-session --session <room-id>   # allow this ex
 multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
 multicode usage --session <room-id>            # prompts, tokens, and cost per person
 multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
+multicode pr --preview --session <room-id>   # preview the text locally without pushing
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
 multicode end --session <room-id>             # end the room, running or paused
 multicode export <room-id> --format patch|branch|commit

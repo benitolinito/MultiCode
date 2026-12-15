@@ -1,13 +1,14 @@
 # MultiCode CLI
 
-**Share one Codex or Claude Code session with your team, from the terminal.**
-One person hosts the coding agent on their own machine. Teammates join from a
-terminal or from VS Code to queue prompts, steer the agent, watch it work
-live, and review its changes. Free, open source (MIT), and end-to-end encrypted.
-Claude Code support is experimental.
+**Share one Codex or Claude Code session from your terminal.** Teammates can join from the CLI or VS Code. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
-It's built for pairing, mob programming, and reviewing an agent's work as a
-team. Teammates don't need a clone of the repository or an agent of their own.
+[Website](https://benitolinito.github.io/MultiCode/) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [GitHub](https://github.com/benitolinito/MultiCode) · [Join a room](https://benitolinito.github.io/MultiCode/join/)
+
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://benitolinito.github.io/MultiCode/#product)
+
+Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+**Guides** · [Share Codex](https://benitolinito.github.io/MultiCode/guides/share-codex-session/) · [Use Claude Code together](https://benitolinito.github.io/MultiCode/guides/share-claude-code-session/) · [Pair in VS Code](https://benitolinito.github.io/MultiCode/guides/pair-programming-vs-code/) · [Review AI-generated code](https://benitolinito.github.io/MultiCode/guides/review-ai-code/)
 
 ## Quick start
 
@@ -29,6 +30,14 @@ agent (see [Install](#install)). New joiners can prompt. Only the host, and the
 people the host makes reviewers, can approve the agent's commands and edits.
 The agent runs on the host's account, so everyone's prompts count against the
 host's API usage or plan.
+
+## Preview a pull request
+
+In a second terminal in the host checkout, run `multicode pr --preview`.
+Check the proposed title, prompt excerpts and commit message for private details.
+`multicode pr` pushes the branch and asks GitHub CLI to open a draft. A MultiCode
+link is optional on 0.5.5 hosts. Add `--credit-multicode` to both the preview
+and publish commands to include it.
 
 ## Install
 

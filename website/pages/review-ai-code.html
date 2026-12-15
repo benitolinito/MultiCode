@@ -1,0 +1,17 @@
+<h1>How to review AI-generated code together</h1>
+<p>Use a shared MultiCode room to review a coding agent’s changes as they happen. A teammate can read the diff and question an assumption before the host opens a pull request.</p>
+
+<h2>Give reviewers the right access</h2>
+<p>Start a <a href="../share-codex-session/">Codex</a> or <a href="../share-claude-code-session/">Claude Code</a> room in a clean checkout. Share the invite privately. Late joiners can see the earlier prompts and command output.</p>
+<p>Ordinary invites allow prompting by default. The host can change roles in the People panel. A viewer can read diffs. A prompter can ask for a test. Give reviewer access only to people you trust to approve commands and undo turns on the host.</p>
+
+<h2>Review the behavior before the patch</h2>
+<p>In the <a href="../../#product">duplicate message example</a>, Ben wants reconnecting to be safe. Luis spots a problem with grouping messages by text. Two people can send the same reply. Ask the agent to demonstrate the boundary cases.</p>
+<blockquote>Replay one message twice. Then send two messages with identical text and different IDs. Show the failing test before editing the merge function.</blockquote>
+<p>Check that the diff uses the ID as the key. Verify that a replay leaves one copy, two distinct messages survive, and their order stays the same. Ask for the actual test output and inspect any unrelated changes.</p>
+
+<h2>Decide what to publish</h2>
+<p>Review requested commands before approving them. If a change goes too far, pause the work and review the <a href="https://github.com/benitolinito/MultiCode#git-safety-model">Git safety model</a> before undoing a turn.</p>
+<p>In MultiCode 0.5.5 or later, the host can inspect the proposed title and description from a second terminal in the same checkout.</p>
+<pre><code>multicode pr --preview</code></pre>
+<p>Check the prompt excerpts and contributor details for anything private. If they’re appropriate for the repository, run <strong>MultiCode: Open Pull Request</strong> in VS Code or <code>multicode pr</code> in the terminal. This pushes a new branch. With GitHub CLI configured, it also opens a draft.</p>

@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
@@ -22,7 +23,8 @@ export interface HostEngine {
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
   reviewerInvite(rotate: boolean): { token: string; command: string };
   end(): void;
-  openPullRequest(options: { title?: string; draft: boolean }): Promise<PullRequestResult>;
+  previewPullRequest(options: { title?: string; creditMultiCode?: boolean }): Promise<HostCommandResult<"pr-preview">>;
+  openPullRequest(options: { title?: string; draft: boolean; creditMultiCode?: boolean; previewId?: string }): Promise<PullRequestResult>;
 }
 
 export function executeHostCommand<C extends HostCommand>(engine: HostEngine, command: C): Promise<HostCommandResult<C["type"]>>;
@@ -44,7 +46,14 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
     case "reviewer-invite": return engine.reviewerInvite(Boolean(command.rotate));
-    case "pr": return engine.openPullRequest({ ...(command.title !== undefined ? { title: command.title } : {}), draft: command.draft !== false });
+    case "pr-preview": {
+      const { type: _, ...options } = command;
+      return engine.previewPullRequest(options);
+    }
+    case "pr": {
+      const { type: _, ...options } = command;
+      return engine.openPullRequest({ ...options, draft: command.draft !== false });
+    }
     case "end": engine.end(); return { ending: true };
     case "revoke-grants": return { revoked: engine.revokeGrants() };
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
@@ -77,7 +86,11 @@ export function parseSlashCommand(text: string): SlashCommand {
     try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }
   if ((match = /^\/limit(?:\s+(\S+))?$/.exec(text))) return match[1] ? { command: { type: "limit", limit: match[1] } } : { command: { type: "usage" }, view: "limit" };
-  if ((match = /^\/pr(?:\s+([\s\S]+))?$/.exec(text))) return { command: { type: "pr", ...(match[1] ? { title: match[1] } : {}) } };
+  if ((match = /^\/pr\s+--preview(?:\s+([\s\S]+))?$/.exec(text))) return { command: { type: "pr-preview", ...(match[1] ? { title: match[1] } : {}) } };
+  if ((match = /^\/pr(?:\s+([\s\S]+))?$/.exec(text))) {
+    if (match[1] && /(?:^|\s)--/.test(match[1])) return { error: "Usage: /pr [--preview] [title]" };
+    return { command: { type: "pr", ...(match[1] ? { title: match[1] } : {}) } };
+  }
   if ((match = /^\/(grant|revoke)\s+(\S+)\s+(viewer|prompter|reviewer)$/.exec(text))) return { command: { type: "role", participant: match[2] as string, capability: match[3] as GrantableCapability, grant: match[1] === "grant" } };
   return { prompt: text };
 }
@@ -92,6 +105,10 @@ export function usageLines(report: UsageReport): string[] {
   return lines;
 }
 
+export function pullRequestPreviewText(preview: HostCommandResult<"pr-preview">): string {
+  return stripVTControlCharacters(`Preview for ${preview.base} (nothing pushed)\n\n${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`);
+}
+
 export function pullRequestLines(result: PullRequestResult): string[] {
   const size = `${result.files} ${result.files === 1 ? "file" : "files"}, +${result.additions} −${result.deletions}`;
   if (result.url) return [`Opened a draft pull request (${size}): ${result.url}`];
@@ -104,6 +121,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (command.type === "usage") return usageLines(result as UsageReport);
+  if (command.type === "pr-preview") return [pullRequestPreviewText(result as HostCommandResult<"pr-preview">)];
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];

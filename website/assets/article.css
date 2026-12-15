@@ -1,0 +1,22 @@
+header nav { min-height: var(--nav-height); justify-content: space-between; }
+header a:last-child { color: var(--blue); padding-block: .75rem; }
+.reading { max-width: 43rem; padding-block: clamp(3rem, 7vw, 6rem); }
+.reading h1 { font-size: clamp(2.35rem, 5.4vw, 4.1rem); line-height: 1.075; }
+.reading h2 { font-size: clamp(1.6rem, 3vw, 2rem); margin: 2.75rem 0 1.2rem; }
+.reading article { color: var(--text); font-size: 1.075rem; line-height: 1.7; overflow-wrap: anywhere; }
+.reading :is(h1, h2, strong, kbd, code) { color: var(--ink); }
+.reading p, .reading li { margin-top: 1rem; }
+.reading h1 + p { font-size: clamp(1.15rem, 2.5vw, 1.3rem); line-height: 1.55; margin-top: 1.5rem; }
+.reading p a, .reading li::marker { color: var(--blue); }
+.reading a:hover { text-decoration: underline; }
+.reading ol { padding-left: 1.4rem; }
+.reading li { padding-left: .4rem; }
+.reading kbd { font: 650 .95em "DM Sans", sans-serif; }
+.reading code { font: .9em/1.65 var(--mono); }
+.reading pre { background: var(--wash); border-radius: .65rem; padding: 1rem 1.25rem; margin-block: 1.4rem; white-space: pre-wrap; }
+.reading blockquote { margin: 1.6rem 0; padding: .15rem 0 .15rem 1.25rem; border-left: 3px solid var(--blue); color: var(--ink); }
+.reading .guide-links { margin-top: 3rem; border-top: 1px solid var(--rule); }
+.install-links { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: 1.5rem; font-size: 1rem; }
+@media (max-width: 30rem) {
+  .install-links a { flex: 1 1 100%; }
+}
