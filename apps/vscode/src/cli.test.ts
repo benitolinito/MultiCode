@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Memento } from "vscode";
 
 interface Inspected { defaultValue?: string; globalValue?: string; workspaceValue?: string; workspaceFolderValue?: string }
@@ -99,6 +100,38 @@ describe("executable settings", () => {
     set("claudeExecutable", { globalValue: "/opt/claude" });
     expect(new MultiCodeCli("/nonexistent/extension", output).command()).toEqual({ executable: "/opt/multicode", prefixArgs: [] });
     expect(agentExecutable("claude")).toBe("/opt/claude");
+  });
+});
+
+describe("command", () => {
+  // An installed extension: the CLI is bundled as dist/multicode-cli.mjs.
+  const extension = mkdtempSync(path.join(tmpdir(), "multicode-cli-command-"));
+  const bundledCli = path.join(extension, "dist", "multicode-cli.mjs");
+  mkdirSync(path.dirname(bundledCli));
+  writeFileSync(bundledCli, "");
+  afterAll(() => rmSync(extension, { recursive: true, force: true }));
+  const nodeDirectory = "C:\\Program Files\\nodejs";
+  const windows = (...found: string[]) => ({ platform: "win32" as const, environment: { Path: `.;${nodeDirectory};C:\\tools` }, exists: (candidate: string) => found.includes(candidate) });
+
+  it("starts the bundled CLI with node from PATH on Windows, never a node.exe in the workspace it runs in", () => {
+    const cli = new MultiCodeCli(extension, output, [], windows("node.exe", `${nodeDirectory}\\node.exe`));
+    expect(cli.command()).toEqual({ executable: `${nodeDirectory}\\node.exe`, prefixArgs: [bundledCli] });
+  });
+
+  it("finds a configured program name on PATH on Windows, and keeps a configured path", () => {
+    set("executable", { globalValue: "multicode-dev" });
+    expect(new MultiCodeCli(extension, output, [], windows("C:\\tools\\multicode-dev.exe")).command()).toEqual({ executable: "C:\\tools\\multicode-dev.exe", prefixArgs: [] });
+    set("executable", { globalValue: "C:\\tools\\multicode.exe" });
+    expect(new MultiCodeCli(extension, output, [], windows()).command()).toEqual({ executable: "C:\\tools\\multicode.exe", prefixArgs: [] });
+  });
+
+  it("fails as spawn would when Windows has no Node.js on PATH, rather than spawn a bare node", () => {
+    expect(() => new MultiCodeCli(extension, output, [], windows("node.exe")).command()).toThrow(expect.objectContaining({ code: "ENOENT", message: "spawn node ENOENT" }));
+  });
+
+  it("runs node by name elsewhere, as before", () => {
+    expect(new MultiCodeCli(extension, output, [], { platform: "darwin", exists: () => false }).command()).toEqual({ executable: "node", prefixArgs: [bundledCli] });
+    expect(new MultiCodeCli(extension, output, [], { platform: "linux", exists: () => false }).command()).toEqual({ executable: "node", prefixArgs: [bundledCli] });
   });
 });
 

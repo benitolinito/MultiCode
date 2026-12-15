@@ -91,9 +91,12 @@ describe("resolveWindowsCommand", () => {
 });
 
 describe("windowsLaunch", () => {
-  it("runs an .exe directly, and a missing command as given so spawn reports it", () => {
+  it("runs an .exe directly, and fails a missing command as spawn would rather than let Windows look in the workspace", () => {
     expect(windowsLaunch("codex", ["app-server"], { PATH: "C:\\bin" }, { exists: (candidate) => candidate === "C:\\bin\\codex.exe" })).toEqual({ file: "C:\\bin\\codex.exe", args: ["app-server"], windowsVerbatimArguments: false });
-    expect(windowsLaunch("codex", ["app-server"], { PATH: "C:\\bin" }, { exists: () => false })).toEqual({ file: "codex", args: ["app-server"], windowsVerbatimArguments: false });
+    // A codex.exe in the working directory is not on PATH, so the bare name must not reach spawn.
+    expect(() => windowsLaunch("codex", ["app-server"], { PATH: "C:\\bin" }, { exists: (candidate) => !candidate.startsWith("C:\\bin\\") })).toThrow(expect.objectContaining({ code: "ENOENT", syscall: "spawn codex", message: "spawn codex ENOENT" }));
+    // A path is never looked up in the working directory, so a missing one still goes to spawn to report.
+    expect(windowsLaunch("C:\\tools\\codex", ["app-server"], {}, { exists: () => false })).toEqual({ file: "C:\\tools\\codex", args: ["app-server"], windowsVerbatimArguments: false });
   });
 
   it("runs a batch file that is not an npm shim through cmd.exe, so every argument reaches Codex unchanged after cmd and the shim's %* parse it", () => {

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
-import type { AgentCredentials, MultiCodeCli } from "./cli.js";
+import type { AgentCredentials, CliCommand, MultiCodeCli } from "./cli.js";
 
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
 const unknownOption = /unknown option '(--[a-z0-9-]+)'/;
@@ -62,7 +62,14 @@ export class RoomProcess {
    * (`hostUiEnv`); a CLI that predates it ignores the variable.
    */
   start(mode: "host" | "join", args: readonly string[], cwd: string, options: { credentials?: AgentCredentials | undefined; env?: NodeJS.ProcessEnv } = {}): void {
-    const command = this.cli.command();
+    let command: CliCommand;
+    try {
+      command = this.cli.command();
+    } catch (error) {
+      // No Node.js on PATH (Windows): reported as a failed spawn would be.
+      this.events.onError(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
     this.stopping = false;
     // The CLI reports the room's state as JSON lines on fd 3 (see `sessionStatusFdEnv`); stdout and stderr are its text log.
     const child = spawn(command.executable, [...command.prefixArgs, ...args], {

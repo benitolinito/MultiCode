@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import * as vscode from "vscode";
 import { describeUsage, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
-import { agentExecutable } from "./cli.js";
+import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
 import { inviteShareText } from "./invite.js";
 import { plainNotice } from "./notice.js";
@@ -217,7 +217,13 @@ export async function doctor(c: MultiCodeController, provider = vscode.workspace
   const { args: authArgs, credentials } = await c.signIn.doctorLaunch(provider);
   c.output.appendLine(`$ multicode doctor --agent ${provider}${trusted ? "" : " --no-repository"}\n`);
   if (!trusted) c.output.appendLine(`This folder is not trusted, so the repository${provider === "codex" ? " and Codex sandbox" : ""} checks are skipped. Trust the folder and run Check Setup again to include them.\n`);
-  const command = c.cli.command();
+  let command: CliCommand;
+  try {
+    command = c.cli.command();
+  } catch (error) {
+    c.reportLaunchError(error instanceof Error ? error : new Error(String(error)));
+    return;
+  }
   const configuredExecutable = agentExecutable(provider);
   const args = [...command.prefixArgs, "doctor", "--agent", provider, ...authArgs, ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : []), ...(trusted ? [] : ["--no-repository"])];
   const child = spawn(command.executable, args, { cwd: trusted ? c.workspaceDirectory(false) : homedir(), env: c.cli.environment(credentials) });

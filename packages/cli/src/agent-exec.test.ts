@@ -17,10 +17,10 @@ describe("agentCommand", () => {
     expect(agentCommand("/opt/My Tools/claude", ["--version"], {}, { platform: "darwin" })).toEqual({ file: "/opt/My Tools/claude", args: ["--version"], windowsVerbatimArguments: false });
   });
 
-  it("runs an .exe found on Windows directly, and a missing command as given so it fails with ENOENT", () => {
+  it("runs an .exe found on Windows directly, and fails a missing command with ENOENT without spawning the bare name", () => {
     const exists = files(`${npm}\\codex.exe`);
     expect(agentCommand("codex", ["login", "status"], environment, { platform: "win32", files: { exists } })).toEqual({ file: `${npm}\\codex.exe`, args: ["login", "status"], windowsVerbatimArguments: false });
-    expect(agentCommand("claude", ["--version"], environment, { platform: "win32", files: { exists } })).toEqual({ file: "claude", args: ["--version"], windowsVerbatimArguments: false });
+    expect(() => agentCommand("claude", ["--version"], environment, { platform: "win32", files: { exists } })).toThrow(expect.objectContaining({ code: "ENOENT", message: "spawn claude ENOENT" }));
   });
 
   it("starts npm's claude.cmd shim's script with node, as the Codex adapter does, without cmd.exe", () => {
@@ -68,6 +68,13 @@ describe("execAgentFile", () => {
     expect(killed).toBe(true);
   });
 
+  it("reports an agent missing from PATH on Windows through the callback, as a failed spawn", async () => {
+    const failure = await new Promise<Error & { code?: unknown }>((resolve, reject) => {
+      execAgentFile("claude", ["--version"], { encoding: "utf8", env: environment }, (error) => error ? resolve(error) : reject(new Error("ran")), { platform: "win32", files: { exists: files() } });
+    });
+    expect(failure.code).toBe("ENOENT");
+  });
+
   it("answers a probe that finishes in time with its output", async () => {
     const output = await new Promise<string>((resolve, reject) => {
       execAgentFile(process.execPath, ["-e", "console.log('codex-cli 1.2.3')"], { encoding: "utf8", timeout: 10_000 }, (error, stdout) => error ? reject(error) : resolve(stdout));
@@ -77,7 +84,7 @@ describe("execAgentFile", () => {
 
   it("fails through the callback when the command cannot be prepared", async () => {
     const error = await new Promise<(Error & { code?: unknown }) | null>((resolve) => {
-      execAgentFile("codex", Array.from({ length: 200 }, () => "x".repeat(200)), { encoding: "utf8" }, (failure) => resolve(failure), { platform: "win32", files: { exists: files(`${npm}\\codex.exe`) } });
+      execAgentFile("codex", Array.from({ length: 200 }, () => "x".repeat(200)), { encoding: "utf8", env: environment }, (failure) => resolve(failure), { platform: "win32", files: { exists: files(`${npm}\\codex.exe`) } });
     });
     expect(error).toMatchObject({ code: "E2BIG", message: expect.stringMatching(/Windows allows 32766$/) });
   });

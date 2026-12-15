@@ -105,6 +105,21 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
   });
 });
 
+describe("RoomProcess.start", () => {
+  it("reports a CLI command that cannot be prepared, such as Windows with no Node.js on PATH, as a launch error", () => {
+    const missing = Object.assign(new Error("spawn node ENOENT"), { code: "ENOENT" });
+    const errors: Error[] = [];
+    const room = new RoomProcess(
+      { command: () => { throw missing; }, environment: () => ({ ...process.env }) },
+      { append: () => undefined },
+      { onStatus: () => undefined, onExit: () => undefined, onError: (error) => errors.push(error) },
+    );
+    room.start("join", ["join"], directory);
+    expect(errors).toEqual([missing]);
+    expect(room.running).toBe(false);
+  });
+});
+
 describe("codexModeArguments", () => {
   const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; enum?: string[] }> } } };
   const setting = manifest.contributes.configuration.properties["multicode.codexMode"];

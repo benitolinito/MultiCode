@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **On Windows, MultiCode no longer runs a `git.exe`, `gh.exe` or `node.exe` it finds in the folder it works in.** Windows looks in the current folder for a program before it looks on your `PATH`, so one committed to a repository you opened in Restricted Mode, or written into a room's mirror by its host, could run when you joined a room, when a checkpoint arrived, or when the host opened a pull request. MultiCode now runs Git, the GitHub CLI and Node.js from your `PATH` only, and tells Windows not to look in the current folder for any other program it runs by name. If Codex or another program MultiCode needs isn't on your `PATH`, MultiCode now says it can't find it instead of looking in the workspace.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

@@ -4,6 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { programPath } from "@multicode/protocol/windows-command";
 import { type ManagedRoomWorktree, type RepositoryInfo } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -154,7 +155,8 @@ async function runGit(cwd: string, args: string[], options: GitOptions & { guard
     let timedOut = false;
     let timer: NodeJS.Timeout | undefined;
     try {
-      const run = execFileAsync("git", [...hardenedGitArgs, ...args], {
+      // git runs in mirrors and workspaces that others write; on Windows a git.exe there must not run instead of the user's.
+      const run = execFileAsync(programPath("git"), [...hardenedGitArgs, ...args], {
         cwd,
         ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         encoding: "utf8",
@@ -202,7 +204,7 @@ export function gitRawUnguarded(cwd: string, args: string[]): Promise<string> {
 export async function gitStream(cwd: string, args: string[], onData: (chunk: Buffer) => void): Promise<void> {
   await assertConfigUnchanged(cwd);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("git", [...hardenedGitArgs, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(programPath("git"), [...hardenedGitArgs, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let settled = false;
     let stderr = "";
     const settle = (error?: unknown) => {
