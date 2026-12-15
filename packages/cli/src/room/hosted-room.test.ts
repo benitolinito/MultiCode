@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
-import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
+import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
@@ -367,16 +367,19 @@ describe("HostedRoom", () => {
     // As a host that has since exited left it.
     const { pid: _pid, ...saved } = await savedRoom();
     await store.save(saved);
-    // Another process holds the room's control socket and answers everything as the room's host would.
+    // Another process holds the room's control socket (on Windows, the pipe name the exited host held) and answers everything as the
+    // room's host would.
+    const at = sessionEndpoint(saved.roomId);
+    const token = (await readFile(at.tokenPath, "utf8")).trim();
     const received: string[] = [];
     const stranger = createServer((socket) => socket.on("data", (data) => { received.push(String(data)); socket.write(`${JSON.stringify({ ok: true, result: { roomId: saved.roomId, ending: true } })}\n`); }));
-    await new Promise<void>((resolve) => stranger.listen(sessionEndpoint(saved.roomId).socketPath, resolve));
+    await new Promise<void>((resolve) => stranger.listen(controlAddress(at.socketPath, token), resolve));
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
       await endRoom({});
       expect(log.mock.calls.flat().join("\n")).toContain(`Ended paused room ${saved.code}`);
       expect((await store.load(repo)).status).toBe("none");
-      expect(received.join("")).not.toContain(await readFile(sessionEndpoint(saved.roomId).tokenPath, "utf8").then((token) => token.trim()));
+      expect(received.join("")).not.toContain(token);
       expect(received.join("")).not.toContain('"end"');
     } finally {
       vi.restoreAllMocks();

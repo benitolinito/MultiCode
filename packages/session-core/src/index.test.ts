@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { endpointAt, LocalIpcServer, loadOrCreateRoomSecret, requestLocalIpc, roomSecret } from "./index.js";
+import { controlAddress, endpointAt, LocalIpcServer, loadOrCreateRoomSecret, requestLocalIpc, roomSecret } from "./index.js";
 
 // Short on purpose: the Windows path, driven with a Unix socket elsewhere, adds a suffix, and a Unix socket path must fit in about 104 bytes.
 const temporaryRoot = process.platform === "win32" ? tmpdir() : "/tmp";
@@ -61,9 +61,11 @@ describe("authenticated room IPC", () => {
     await server.listen(socketPath);
     try {
       expect(await requestLocalIpc(socketPath, "correct-token", "hello")).toEqual({ echo: "hello" });
-      // A client with another token can't check the host's proof, so it sends nothing; the host refuses a request with the wrong token.
-      await expect(requestLocalIpc(socketPath, "wrong-token", "hello")).rejects.toThrow("could not prove it is the room's host");
-      expect(await rawRequest(socketPath, { token: "wrong-token", id: "1", payload: "hello" })).toEqual({ ok: false, error: "Unauthorized local IPC request" });
+      // A client with another token can't check the host's proof, so it sends nothing; on Windows it looks for another pipe name and finds none.
+      if (process.platform === "win32") await expect(requestLocalIpc(socketPath, "wrong-token", "hello")).rejects.toMatchObject({ code: "ENOENT" });
+      else await expect(requestLocalIpc(socketPath, "wrong-token", "hello")).rejects.toThrow("could not prove it is the room's host");
+      // The host refuses a request with the wrong token.
+      expect(await rawRequest(controlAddress(socketPath, "correct-token"), { token: "wrong-token", id: "1", payload: "hello" })).toEqual({ ok: false, error: "Unauthorized local IPC request" });
     } finally {
       await server.close();
     }
@@ -71,7 +73,8 @@ describe("authenticated room IPC", () => {
 
   it("sends neither the token nor the command to a process that can't prove it is the host, and takes none of its answers", async () => {
     const { socketPath } = await freshEndpoint();
-    const forger = await stranger(socketPath, (request) => ({ id: request.id, ok: true, result: { roomId: "room", ending: true } }));
+    // Where a client with this token looks: on Windows, a pipe name an earlier host with the same token held, taken once it exited.
+    const forger = await stranger(controlAddress(socketPath, "secret-token"), (request) => ({ id: request.id, ok: true, result: { roomId: "room", ending: true } }));
     try {
       await expect(requestLocalIpc(socketPath, "secret-token", { type: "end" })).rejects.toThrow("could not prove it is the room's host");
       expect(forger.received).toHaveLength(1);
@@ -83,7 +86,7 @@ describe("authenticated room IPC", () => {
 
   it("refuses an answer that isn't an object instead of crashing", async () => {
     const { socketPath } = await freshEndpoint();
-    const forger = await stranger(socketPath, () => null);
+    const forger = await stranger(controlAddress(socketPath, "secret-token"), () => null);
     try {
       await expect(requestLocalIpc(socketPath, "secret-token", { type: "end" })).rejects.toThrow("could not prove it is the room's host");
     } finally {
@@ -107,7 +110,7 @@ describe("authenticated room IPC", () => {
     const server = new LocalIpcServer("correct-token", async (payload) => payload === "big" ? "x".repeat(1024 * 1024) : { echo: payload });
     await server.listen(socketPath);
     try {
-      const client = createConnection(socketPath);
+      const client = createConnection(controlAddress(socketPath, "correct-token"));
       client.on("error", () => undefined);
       await new Promise<void>((resolve) => client.once("connect", () => resolve()));
       client.pause();

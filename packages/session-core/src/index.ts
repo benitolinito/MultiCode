@@ -43,7 +43,7 @@ export function sessionEndpoint(roomId: string, options: { root?: string | undef
  * only holders of the token can work out keeps another user from guessing or claiming the name, and since each host writes a new token,
  * each host gets a name of its own.
  */
-function controlAddress(socketPath: string, token: string, platform: NodeJS.Platform): string {
+export function controlAddress(socketPath: string, token: string, platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" ? `${socketPath}-${createHmac("sha256", token).update("multicode control pipe").digest("hex").slice(0, 32)}` : socketPath;
 }
 
@@ -54,6 +54,9 @@ function hostProof(token: string, challenge: string): string {
 
 /** What a host before challenges answers one with, as it does any request without the token. */
 const legacyRefusal = "Unauthorized local IPC request";
+
+/** Something listens on a Windows room's bare pipe name, where only a host from before pipe names had a suffix would be. */
+class OlderHostError extends Error {}
 
 export function roomSecret(): string {
   return randomBytes(32).toString("base64url");
@@ -176,7 +179,7 @@ export async function requestLocalIpc<T = unknown>(socketPath: string, token: st
       failed = true; clearTimeout(timer);
       if (platform !== "win32" || error.code !== "ENOENT") { reject(error); return; }
       // No pipe under this token's name. A host from before pipe names had a suffix would be on the bare name; connecting sends nothing.
-      void connects(socketPath).then((older) => reject(older ? new Error("The room's host runs an older version of MultiCode, which can't prove to this one that it is the room's host. Restart the room's host with this version, or stop it with Ctrl+C in its terminal.") : error));
+      void connects(socketPath).then((older) => reject(older ? new OlderHostError("The room's host runs an older version of MultiCode, which can't prove to this one that it is the room's host. Restart the room's host with this version, or stop it with Ctrl+C in its terminal.") : error));
     });
     // After a reply (or an error) this is a no-op; before one, the host hung up and waiting for the timeout gains nothing.
     socket.once("close", () => { clearTimeout(timer); if (!failed) reject(new Error("The room's host closed the connection")); });
@@ -251,19 +254,27 @@ export function loadOrCreateRoomSecret(file: string, configured?: string): Promi
   });
 }
 
-async function hasLiveDaemon(directory: string, roomId: string): Promise<boolean> {
+async function hasLiveDaemon(directory: string, roomId: string, platform?: NodeJS.Platform): Promise<boolean> {
   const { socketPath, tokenPath } = endpointAt(roomId, directory);
   try {
-    const status = await requestLocalIpc<{ roomId?: unknown }>(socketPath, (await readFile(tokenPath, "utf8")).trim(), { type: "status" }, 500);
+    const status = await requestLocalIpc<{ roomId?: unknown }>(socketPath, (await readFile(tokenPath, "utf8")).trim(), { type: "status" }, 500, platform ? { platform } : {});
     // Hosts report the room code's form (`HH5U4LJM3N`); session directories are named in lower case.
     return typeof status.roomId === "string" && status.roomId.toLowerCase() === roomId.toLowerCase();
-  } catch { return false; }
+  } catch (error) {
+    // Not a live room, since it can't be checked, but the user has to hear why the room they are hosting doesn't answer.
+    if (error instanceof OlderHostError) throw error;
+    return false;
+  }
 }
 
-/** Find the one live room associated with a checkout, ignoring historical markers. */
-export async function discoverLiveSession(cwd: string, options: { root?: string | undefined; probe?: (directory: string, roomId: string) => Promise<boolean> } = {}): Promise<SessionEndpoint> {
-  const root = options.root ?? sessionsRoot(); const probe = options.probe ?? hasLiveDaemon; const resolvedCwd = path.resolve(cwd);
-  const matches: SessionEndpoint[] = [];
+/**
+ * Find the one live room associated with a checkout, ignoring historical markers. When none is live but a room's host is from an older
+ * version that can't be checked, that is the error, so a command without `--session` says to restart the host. `platform` exists for tests.
+ */
+export async function discoverLiveSession(cwd: string, options: { root?: string | undefined; probe?: (directory: string, roomId: string) => Promise<boolean>; platform?: NodeJS.Platform } = {}): Promise<SessionEndpoint> {
+  const root = options.root ?? sessionsRoot(); const resolvedCwd = path.resolve(cwd);
+  const probe = options.probe ?? ((directory: string, roomId: string) => hasLiveDaemon(directory, roomId, options.platform));
+  const matches: SessionEndpoint[] = []; let older: OlderHostError | undefined;
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory()) continue;
     const directory = path.join(root, entry.name);
@@ -272,10 +283,12 @@ export async function discoverLiveSession(cwd: string, options: { root?: string 
       if (![marker.repositoryRoot, marker.sharedPath, marker.agentPath].some((candidate) => candidate && path.resolve(candidate) === resolvedCwd)) continue;
       const roomId = marker.roomId ?? entry.name;
       if (await probe(directory, roomId)) matches.push(endpointAt(roomId, directory));
-    } catch {
+    } catch (error) {
+      if (error instanceof OlderHostError) older ??= error;
       // Ignore unrelated and incomplete historical session directories.
     }
   }
+  if (matches.length === 0 && older) throw older;
   if (matches.length === 0) throw new Error("No live MultiCode session is associated with this checkout; specify --session <room-id>");
   if (matches.length > 1) throw new Error(`Multiple live MultiCode sessions are associated with this checkout (${matches.map((match) => match.roomId).join(", ")}); specify --session <room-id>`);
   return matches[0] as SessionEndpoint;
