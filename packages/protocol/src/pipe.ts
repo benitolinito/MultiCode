@@ -21,9 +21,10 @@ export const pipeDataHeaderBytes = 5;
 export const maxSealedPayloadBytes = maxPipeFrameBytes - pipeDataHeaderBytes;
 /**
  * The most a host may keep in flight (sent and not yet acknowledged) to one
- * reader. Relays may close a reader whose backlog grows past 4 MiB (the Node
- * relay does, with `closeCode.tooSlow`; older Node relays used 1013); staying
- * under this budget leaves room for the room's broadcasts to the same reader.
+ * reader. Relays may close a reader whose backlog grows past 4 MiB (both
+ * MultiCode relays do, with `closeCode.tooSlow`; older Node relays used 1013,
+ * and older Workers never closed one); staying under this budget leaves room
+ * for the room's broadcasts to the same reader.
  * A host must treat such a close as non-fatal: the reader reconnects and
  * catches up.
  */

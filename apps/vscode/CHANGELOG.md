@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- The public relay now disconnects a connection that has stopped keeping up with the room, once about 4 MiB is waiting for it, instead of holding everything sent to it. Before, someone who stopped reading could make the relay keep a growing backlog for every message in the room. A participant cut off this way reconnects by itself and catches up. A host that falls this far behind is disconnected the same way, and the room waits for it to resume, as after a dropped connection; participants see that the host is reconnecting. The self-hosted Node relay already did this.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

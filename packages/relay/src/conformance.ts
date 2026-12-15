@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { closeCode, decodePipeData, encodePipeData, maxCloseReasonBytes, maxPipeFrameBytes, maxSealedPayloadBytes, pipeOp, type ParticipantControl, type RelayControl } from "@multicode/protocol";
 import { afterEach, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -15,16 +16,6 @@ interface RelayUnderTestOptions {
 
 /** Start (or reuse) a relay with these options and return its base URL, such as `ws://127.0.0.1:7337`. */
 type StartRelay = (options: RelayUnderTestOptions) => Promise<{ base: string }>;
-
-/** What a relay does beyond the shared contract; cases that depend on it run only where it holds. */
-interface RelayCapabilities {
-  /**
-   * The relay watches each reader's send backlog and closes a reader that
-   * falls too far behind (the Node relay, above 4 MiB). The Worker sends
-   * without backpressure, so it has nothing to measure.
-   */
-  measuresReaderBacklog?: boolean;
-}
 
 type Received = { text: unknown } | { binary: Uint8Array };
 
@@ -152,7 +143,7 @@ export class Peer {
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
-export function relayConformance(start: StartRelay, capabilities: RelayCapabilities = {}): void {
+export function relayConformance(start: StartRelay): void {
   const peers: Peer[] = [];
   const hosts = new WeakSet<Peer>();
   afterEach(async () => {
@@ -731,7 +722,10 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(host.texts().filter((message) => message.t === "close" || message.t === "error")).toEqual([]);
   });
 
-  it.runIf(capabilities.measuresReaderBacklog)("closes a reader that falls far behind an unwindowed burst, without ending the room for it", { timeout: 60_000 }, async () => {
+  // Each relay closes a connection more than 4 MiB behind (`closeCode.tooSlow`) rather than holding all that is sent
+  // to it. Payloads are random: workerd compresses WebSocket messages (permessage-deflate) to `ws` clients, so a
+  // filled buffer would cross the wire as a few bytes and never back the relay up.
+  it("closes a reader that falls far behind an unwindowed burst, without ending the room for it", { timeout: 60_000 }, async () => {
     const { open, host: createHost } = await relay();
     const { host, created } = await createHost();
     const alice = await open(`/v3/rooms/${created.code}`);
@@ -739,8 +733,7 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const stalling = stall(alice, 5_000);
     // 24 MiB: well past anything loopback socket buffers absorb, and well under the host's 96 MiB burst allowance.
     const size = 170 * 1024;
-    const frame = encodePipeData(pipeOp.direct, aliceConn, new Uint8Array(size).fill(7));
-    for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(frame);
+    for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
     await stalling;
 
     const closed = await alice.closed;
@@ -749,6 +742,59 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     expect(alice.texts().filter((message) => message.t === "error" && (message as { fatal?: boolean }).fatal === true)).toEqual([]);
     expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("closes every reader that falls far behind a broadcast, and keeps the room for the others", { timeout: 60_000 }, async () => {
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const readers: Array<{ reader: Peer; conn: number }> = [];
+    for (let index = 0; index < 3; index += 1) {
+      const reader = await open(`/v3/rooms/${created.code}`);
+      readers.push({ reader, conn: await openConn(host) });
+    }
+    const stalling = Promise.all(readers.map(({ reader }) => stall(reader, 5_000)));
+    const size = 170 * 1024;
+    for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.broadcast, 0, randomBytes(size)));
+    await stalling;
+
+    for (const { reader } of readers) {
+      expect(await reader.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
+      expect(errors(reader)).toEqual([]);
+    }
+    const told: number[] = [];
+    for (const _ of readers) told.push((await host.control<Extract<RelayControl, { t: "close" }>>("close")).conn);
+    expect(told.sort((a, b) => a - b)).toEqual(readers.map(({ conn }) => conn));
+    // The room carries on: a participant who joins now gets the next broadcast.
+    expect(host.socket.readyState).toBe(WebSocket.OPEN);
+    const late = await open(`/v3/rooms/${created.code}`);
+    await openConn(host);
+    host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(3)));
+    expect(await late.binary()).toEqual(bytes(3));
+  });
+
+  it("closes a host that falls far behind its participants, and keeps the room for it to resume", { timeout: 60_000 }, async () => {
+    const { open, host: createHost, resumeHost } = await relay();
+    const { host, created } = await createHost();
+    const participants: Array<{ participant: Peer; conn: number }> = [];
+    for (let index = 0; index < 16; index += 1) {
+      const participant = await open(`/v3/rooms/${created.code}`);
+      participants.push({ participant, conn: await openConn(host) });
+    }
+    const stalling = stall(host, 5_000);
+    // Each participant sends its whole 2 MiB burst allowance, 32 MiB in all, so none is rate-limited.
+    const size = 170 * 1024;
+    for (const { participant } of participants) for (let index = 0; index < 12; index += 1) participant.socket.send(randomBytes(size));
+    await stalling;
+
+    expect(await host.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
+    for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
+    // A close the host's client reconnects on: the room waits for it, with everyone still in it.
+    const { host: resumed, resumed: confirmation } = await resumeHost(created);
+    expect([...confirmation.conns].sort((a, b) => a - b)).toEqual(participants.map(({ conn }) => conn));
+    for (const { participant } of participants) expect(await participant.control("host")).toEqual({ t: "host", status: "back" });
+    const first = participants[0]!;
+    first.participant.socket.send(bytes(6));
+    expect(decodePipeData(await resumed.binary())).toEqual({ op: pipeOp.direct, conn: first.conn, payload: bytes(6) });
   });
 
   it("refuses participant frames that would not fit in the host's frame once the pipe header is added", async () => {

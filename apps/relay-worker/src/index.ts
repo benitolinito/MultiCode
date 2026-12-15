@@ -44,6 +44,10 @@ export interface Env {
 const setupTimeoutMs = 5_000;
 // Set by the Worker for the room it routes to; a client cannot reach a Durable Object directly.
 const routeHeader = "x-multicode-route";
+// The Node relay's bound. A connection this far behind has stopped reading, and the runtime would otherwise keep
+// everything sent to it in memory; a host stays under it per reader (`relayReaderInFlightBudgetBytes`).
+const maxSocketBufferedBytes = 4 * 1024 * 1024;
+const tooSlowReason = "Connection is too slow to keep up with the room";
 
 // The Workers runtime only accepts 1000 and 3000–4999 as close codes; every code in `closeCode` is in that range.
 
@@ -372,8 +376,9 @@ export class Room extends DurableObject<Env> {
       return;
     }
     const host = this.host();
-    if (!host) { control(socket, { t: "error", message: "The host is reconnecting; that message was not delivered." }); return; }
-    send(host, encodePipeData(pipeOp.direct, conn, new Uint8Array(message)));
+    if (!host || !this.deliver(host, encodePipeData(pipeOp.direct, conn, new Uint8Array(message)))) {
+      control(socket, { t: "error", message: "The host is reconnecting; that message was not delivered." });
+    }
   }
 
   private fromHost(socket: WebSocket, message: string | ArrayBuffer): void {
@@ -390,20 +395,36 @@ export class Room extends DurableObject<Env> {
       }
       return;
     }
-    if (!this.hostBytes.take(Math.max(1, message.byteLength)).allowed) {
-      socket.serializeAttachment({ role: "gone" } satisfies Attachment);
-      closeSocket(socket, closeCode.rateLimited, "Rate limit exceeded");
-      void this.hostAway();
-      return;
-    }
+    if (!this.hostBytes.take(Math.max(1, message.byteLength)).allowed) { this.dropHost(socket, closeCode.rateLimited, "Rate limit exceeded"); return; }
     let frame: ReturnType<typeof decodePipeData>;
     try { frame = decodePipeData(new Uint8Array(message)); } catch { control(socket, { t: "error", message: "Invalid data frame" }); return; }
     if (frame.op === pipeOp.broadcast) {
-      for (const participant of this.participants()) send(participant.socket, frame.payload);
+      for (const participant of this.participants()) this.deliver(participant.socket, frame.payload);
       return;
     }
     const target = this.participants().find((participant) => participant.conn === frame.conn);
-    if (target) send(target.socket, frame.payload);
+    if (target) this.deliver(target.socket, frame.payload);
+  }
+
+  /**
+   * Send room data, as the Node relay does: a connection more than 4 MiB behind is closed rather than sent more,
+   * so one that stops reading cannot make the room hold everything sent to it. Nothing is skipped quietly: a slow
+   * participant is dropped (the host gets `close`) and reconnects to catch up; a slow host is dropped like a
+   * rate-limited one, and the room waits for it to resume. Returns whether the data was sent.
+   */
+  private deliver(socket: WebSocket, data: Uint8Array): boolean {
+    if (socket.bufferedAmount <= maxSocketBufferedBytes) { send(socket, data); return true; }
+    const attachment = socket.deserializeAttachment() as Attachment;
+    if (attachment.role === "participant") this.dropParticipant(socket, attachment.conn, tooSlowReason, closeCode.tooSlow, false);
+    else if (attachment.role === "host") this.dropHost(socket, closeCode.tooSlow, tooSlowReason);
+    return false;
+  }
+
+  /** Close the host's connection with a code its client reconnects on, and tell participants now that it is away. */
+  private dropHost(socket: WebSocket, code: number, reason: string): void {
+    socket.serializeAttachment({ role: "gone" } satisfies Attachment);
+    closeSocket(socket, code, reason);
+    void this.hostAway();
   }
 
   /**
