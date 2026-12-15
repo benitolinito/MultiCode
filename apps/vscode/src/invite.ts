@@ -6,7 +6,7 @@ export function inviteShareText(token: string): string {
     "",
     "In VS Code, run “MultiCode: Join Room” and paste the token below.",
     "Install for VS Code: " + marketplaceExtensionUrl,
-    "Cursor, Windsurf or terminal: https://benitolinito.github.io/MultiCode/join/",
+    "Cursor, Windsurf or terminal: https://multicode.party/join/",
     "",
     "Keep this full token private:",
     token.trim(),

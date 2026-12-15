@@ -11,7 +11,7 @@ describe("inviteShareText", () => {
     expect(invitation).toContain(marketplaceExtensionUrl);
     expect(invitation).toContain("MultiCode: Join Room");
     expect(invitation.split("\n").at(-1)).toBe(token);
-    expect(invitation.match(/https?:\/\/\S+/g)).toEqual([marketplaceExtensionUrl, "https://benitolinito.github.io/MultiCode/join/"]);
+    expect(invitation.match(/https?:\/\/\S+/g)).toEqual([marketplaceExtensionUrl, "https://multicode.party/join/"]);
     expect(invitation.split(token)).toHaveLength(2);
     expect(invitation).not.toContain("FXSGG-NC3GC\n");
   });

@@ -56,7 +56,7 @@ export function npmManifest(version) {
     version,
     description: "Multiplayer Codex and Claude Code in your terminal. Share a session, queue prompts, steer the agent and review live diffs with teammates in VS Code or the CLI.",
     keywords: ["multicode", "cli", "terminal", "codex", "openai codex", "claude code", "claude", "coding agent", "ai coding", "ai agent", "pair programming", "ai pair programming", "code review", "vscode", "mob programming", "collaboration", "multiplayer", "shared session", "end-to-end encryption"],
-    homepage: "https://benitolinito.github.io/MultiCode/",
+    homepage: "https://multicode.party/",
     bugs: { url: "https://github.com/benitolinito/MultiCode/issues" },
     repository: { type: "git", url: repositoryUrl, directory: "packages/cli" },
     license: "MIT",

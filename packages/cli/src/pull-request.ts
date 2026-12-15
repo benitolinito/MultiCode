@@ -83,7 +83,7 @@ export function pullRequestBody(prompts: PromptRecord[], stats: { files: number;
     lines.push("");
   }
   lines.push("## Changes", "", `${stats.files} ${stats.files === 1 ? "file" : "files"} changed, +${stats.additions} −${stats.deletions}`);
-  if (creditMultiCode) lines.push("", "Created with [MultiCode](https://benitolinito.github.io/MultiCode/).");
+  if (creditMultiCode) lines.push("", "Created with [MultiCode](https://multicode.party/).");
   return lines.join("\n");
 }
 

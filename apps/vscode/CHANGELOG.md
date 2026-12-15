@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.5.6
+
+- **MultiCode has a new home at [multicode.party](https://multicode.party/).** Room invitations, the VS Code extension, the CLI and the optional pull request credit now link to the new site. [Joining instructions](https://multicode.party/join/) work across VS Code, Cursor, Windsurf and the terminal. Your private room token stays separate from the link.
+
 ## 0.5.5
 
 - **Join a teammate’s room.** Invitations now include [setup instructions](https://benitolinito.github.io/MultiCode/join/) for VS Code, Cursor, Windsurf and the terminal. The private token stays separate from the link.

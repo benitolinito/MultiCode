@@ -42,7 +42,7 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
           <Text bold>Invite teammates</Text>
           <Text color="cyan">{item.command}</Text>
           <Text dimColor>Or in VS Code, run "MultiCode: Join Room" and paste the token. Share it privately.</Text>
-          <Text dimColor>Joining guide: https://benitolinito.github.io/MultiCode/join/</Text>
+          <Text dimColor>Joining guide: https://multicode.party/join/</Text>
           {item.localOnly ? <Text color="yellow">Only this machine can reach this room. Host without --local to invite people elsewhere.</Text> : null}
         </Box>
       );

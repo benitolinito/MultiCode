@@ -82,7 +82,7 @@ function reportReady(ready: {
     console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);
   }
   console.log(`  ${out.muted("VS Code:")} ${out.value("https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode")}`);
-  console.log(`  ${out.muted("Joining guide:")} ${out.value("https://benitolinito.github.io/MultiCode/join/")}`);
+  console.log(`  ${out.muted("Joining guide:")} ${out.value("https://multicode.party/join/")}`);
   // The terminal UI shows the same statement from the hosting event's config.
   printPolicyStatement(ready.agentConfig);
   console.log(`\n${chalk.green("●")} ${out.label("Ready for prompts")} ${out.muted("Type a prompt and press Enter. Shared prompts run in queue order.")}`);

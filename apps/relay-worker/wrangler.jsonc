@@ -16,7 +16,7 @@
     "MAX_PARTICIPANTS_PER_ROOM": "32",
     "HOST_RESUME_WINDOW_MS": "600000",
     // People who open the relay's address in a browser are sent to the website.
-    "WEBSITE_URL": "https://benitolinito.github.io/MultiCode/"
+    "WEBSITE_URL": "https://multicode.party/"
   },
   "observability": { "enabled": true }
 }

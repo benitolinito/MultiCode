@@ -2,13 +2,13 @@
 
 **AI pair programming in VS Code with Codex or Claude Code.** Invite a teammate into the session running on your machine. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
-[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://benitolinito.github.io/MultiCode/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://benitolinito.github.io/MultiCode/join/)
+[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://multicode.party/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://multicode.party/join/)
 
-[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://benitolinito.github.io/MultiCode/#product)
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/#product)
 
 Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
 
-**Guides** · [Share Codex](https://benitolinito.github.io/MultiCode/guides/share-codex-session/) · [Use Claude Code together](https://benitolinito.github.io/MultiCode/guides/share-claude-code-session/) · [Pair in VS Code](https://benitolinito.github.io/MultiCode/guides/pair-programming-vs-code/) · [Review AI-generated code](https://benitolinito.github.io/MultiCode/guides/review-ai-code/)
+**Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
 ## Get started
 

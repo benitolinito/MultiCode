@@ -61,7 +61,7 @@ describe("pull requests from a room", () => {
     expect(body).toContain("Contributors: Ada, Grace and Lin.");
     expect(body).not.toMatch(/multicode/i);
     expect(pullRequestBody([], { files: 1, additions: 2, deletions: 1 })).not.toMatch(/multicode/i);
-    expect(pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 }, true)).toContain("[MultiCode](https://benitolinito.github.io/MultiCode/)");
+    expect(pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 }, true)).toContain("[MultiCode](https://multicode.party/)");
     expect(body).toContain("2. **Grace:** Also add a \\*test\\*");
     expect(body).toContain("1 file changed, +2 −1");
     expect(compareUrl("git@github.com:acme/app.git", "main", "multicode/x")).toBe("https://github.com/acme/app/compare/main...multicode%2Fx?expand=1");

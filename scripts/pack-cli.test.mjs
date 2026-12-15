@@ -23,7 +23,7 @@ describe("npmManifest", () => {
       files: ["bin/multicode.mjs"],
       engines: { node: ">=22.5" },
       license: "MIT",
-      homepage: "https://benitolinito.github.io/MultiCode/",
+      homepage: "https://multicode.party/",
       bugs: { url: "https://github.com/benitolinito/MultiCode/issues" },
       publishConfig: { access: "public", provenance: true },
     });
