@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
+  type ClaudeAgentAdapterOptions,
   claudeApprovalRequest,
   claudeClientComposedSince,
   claudeToolArguments,
@@ -325,10 +326,10 @@ describe("ClaudeAgentAdapter", () => {
   it.skipIf(process.platform === "win32")("appends only a regular CLAUDE.md inside the workspace, without waiting on a FIFO", async () => {
     const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-md-outside-"));
     await writeFile(path.join(outside, "secret.txt"), "HOST_SECRET=1");
-    const appended = async (setup: (cwd: string) => Promise<void>) => {
+    const appended = async (setup: (cwd: string) => Promise<void>, options: (cwd: string) => Partial<ClaudeAgentAdapterOptions> = () => ({})) => {
       const fake = fakeQueryFactory();
-      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
-      const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-md-"));
+      const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-md-")));
+      const adapter = new ClaudeAgentAdapter({ ...options(cwd), queryFactory: fake.factory });
       await setup(cwd);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -350,19 +351,28 @@ describe("ClaudeAgentAdapter", () => {
     expect(await appended(async (cwd) => { execFileSync("mkfifo", [path.join(cwd, "CLAUDE.md")]); })).toBeUndefined();
     expect(await appended((cwd) => symlink(path.join(outside, "secret.txt"), path.join(cwd, "CLAUDE.md")))).toBeUndefined();
     expect(await appended((cwd) => symlink("/dev/zero", path.join(cwd, "CLAUDE.md")))).toBeUndefined();
-    // Sandboxed Codex can't read .env, a key or git's config, but it can link CLAUDE.md to one without asking.
+    const linked = (file: string, contents: string) => async (cwd: string) => {
+      await mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+      await writeFile(path.join(cwd, file), contents);
+      await symlink(file, path.join(cwd, "CLAUDE.md"));
+    };
+    // Sandboxed Codex can't read .env or a private key, but it can link CLAUDE.md to one without asking. Files in
+    // .git are left out as a precaution, though sandboxed Codex can read them.
     for (const [file, contents] of [[".env", "AWS_SECRET_ACCESS_KEY=canary"], ["config/.ENV.local", "TOKEN=canary"], ["deploy/id_ed25519", "canary"], [".git/config", "url = https://canary@example.com"], [".git/HEAD", "canary"]] as const) {
-      expect(await appended(async (cwd) => {
-        await mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
-        await writeFile(path.join(cwd, file), contents);
-        await symlink(file, path.join(cwd, "CLAUDE.md"));
-      }), file).toBeUndefined();
+      expect(await appended(linked(file, contents)), file).toBeUndefined();
     }
     expect(await appended(async (cwd) => {
       await writeFile(path.join(cwd, ".env"), "AWS_SECRET_ACCESS_KEY=canary");
       await symlink(".env", path.join(cwd, "AGENTS.md"));
       await symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
     }), "through another link").toBeUndefined();
+    // The policy refuses a credential store an environment variable keeps in the repository, though its name looks
+    // harmless, and sandboxed Codex can't read it either.
+    expect(await appended(linked("kubeconfig", "token: canary"), (cwd) => ({ environment: { ...process.env, KUBECONFIG: path.join(cwd, "kubeconfig") } })), "KUBECONFIG").toBeUndefined();
+    expect(await appended(linked("secrets/aws", "aws_secret_access_key = canary"), (cwd) => ({ environment: { ...process.env, AWS_SHARED_CREDENTIALS_FILE: path.join(cwd, "secrets", "aws") } })), "AWS_SHARED_CREDENTIALS_FILE").toBeUndefined();
+    // So is MultiCode's data directory, and a file in a git directory not named .git.
+    expect(await appended(linked("room-data/secret.json", "canary"), (cwd) => ({ policy: { dataDirectory: path.join(cwd, "room-data") } })), "data directory").toBeUndefined();
+    expect(await appended(linked("repo.git/HEAD", "canary"), (cwd) => ({ policy: { gitDirectories: [path.join(cwd, "repo.git")] } })), "git directory").toBeUndefined();
     // A link to a file in the workspace is still read, and a large file is cut at the limit.
     expect(await appended(async (cwd) => {
       await writeFile(path.join(cwd, "AGENTS.md"), "Use tabs.");

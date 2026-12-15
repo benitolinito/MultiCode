@@ -39,7 +39,7 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, formatTokens, isGitMetadataPath, isSensitiveReadPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
+import { agentStatus, formatTokens, isGitMetadataPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -448,19 +448,21 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Largest CLAUDE.md MultiCode appends to the system prompt. */
 const maximumProjectInstructionsBytes = 64 * 1024;
 
-/** `cwd` is the workspace's real path. */
-async function projectInstructions(cwd: string): Promise<string | undefined> {
+/** `cwd` is the workspace's real path; `policy` is the room's AgentPolicy for it. */
+async function projectInstructions(cwd: string, policy: AgentPolicy): Promise<string | undefined> {
   try {
     // CLAUDE.md can be a link, often to AGENTS.md, but an agent in another room on this checkout can also leave a
     // FIFO, a device or a link there without asking: out of the workspace, or to a file in it that the room's policy
-    // asks before reading, such as `.env`, a private key or git's config. Sandboxed Codex cannot read those, but it
-    // can link to them. Only a regular file inside the workspace, outside `.git` and not credential-like, is read,
-    // opened without waiting for a writer, and no further than the limit, so none of them can hold the room's start
-    // or put a file the room was never asked about into the room's instructions.
+    // refuses or asks before reading, such as `.env`, a private key, or a credential store an environment variable
+    // keeps in the repository (KUBECONFIG, say). Sandboxed Codex cannot read those, but it can link to them. Only a
+    // regular file the policy lets Claude read without asking is read, opened without waiting for a writer, and no
+    // further than the limit, so none of them can hold the room's start or put a file the room was never asked about
+    // into the room's instructions. Files in a git directory are left out as a precaution too, though the policy
+    // lets Claude, and sandboxed Codex, read most of them.
     const target = await realpath(path.join(cwd, "CLAUDE.md"));
     const relative = path.relative(cwd, target);
-    if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
-    if (isSensitiveReadPath(relative) || isGitMetadataPath(relative)) return undefined;
+    if ((await policy.evaluate({ operation: "read", path: target })).decision !== "allow") return undefined;
+    if (isGitMetadataPath(relative) || policy.gitDirectoryPaths().some((directory) => policy.isWithin(directory, target))) return undefined;
     const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let bytes: Buffer;
     try {
@@ -1225,7 +1227,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       }
     };
     const loadProjectSettings = this.options.loadProjectSettings === true;
-    const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
+    const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd, policy);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and
     // gives the same UUID to Claude as its session ID so the conversation can
     // be resumed by a later host process.
