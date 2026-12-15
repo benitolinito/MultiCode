@@ -350,6 +350,19 @@ describe("ClaudeAgentAdapter", () => {
     expect(await appended(async (cwd) => { execFileSync("mkfifo", [path.join(cwd, "CLAUDE.md")]); })).toBeUndefined();
     expect(await appended((cwd) => symlink(path.join(outside, "secret.txt"), path.join(cwd, "CLAUDE.md")))).toBeUndefined();
     expect(await appended((cwd) => symlink("/dev/zero", path.join(cwd, "CLAUDE.md")))).toBeUndefined();
+    // Sandboxed Codex can't read .env, a key or git's config, but it can link CLAUDE.md to one without asking.
+    for (const [file, contents] of [[".env", "AWS_SECRET_ACCESS_KEY=canary"], ["config/.ENV.local", "TOKEN=canary"], ["deploy/id_ed25519", "canary"], [".git/config", "url = https://canary@example.com"], [".git/HEAD", "canary"]] as const) {
+      expect(await appended(async (cwd) => {
+        await mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+        await writeFile(path.join(cwd, file), contents);
+        await symlink(file, path.join(cwd, "CLAUDE.md"));
+      }), file).toBeUndefined();
+    }
+    expect(await appended(async (cwd) => {
+      await writeFile(path.join(cwd, ".env"), "AWS_SECRET_ACCESS_KEY=canary");
+      await symlink(".env", path.join(cwd, "AGENTS.md"));
+      await symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
+    }), "through another link").toBeUndefined();
     // A link to a file in the workspace is still read, and a large file is cut at the limit.
     expect(await appended(async (cwd) => {
       await writeFile(path.join(cwd, "AGENTS.md"), "Use tabs.");

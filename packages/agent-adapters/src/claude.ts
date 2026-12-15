@@ -39,7 +39,7 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
+import { agentStatus, formatTokens, isGitMetadataPath, isSensitiveReadPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -452,12 +452,15 @@ const maximumProjectInstructionsBytes = 64 * 1024;
 async function projectInstructions(cwd: string): Promise<string | undefined> {
   try {
     // CLAUDE.md can be a link, often to AGENTS.md, but an agent in another room on this checkout can also leave a
-    // FIFO, a device or a link out of the workspace there without asking. Only a regular file inside the workspace is
-    // read, opened without waiting for a writer, and no further than the limit, so none of them can hold the room's
-    // start or put a file from elsewhere on the host into the room's instructions.
+    // FIFO, a device or a link there without asking: out of the workspace, or to a file in it that the room's policy
+    // asks before reading, such as `.env`, a private key or git's config. Sandboxed Codex cannot read those, but it
+    // can link to them. Only a regular file inside the workspace, outside `.git` and not credential-like, is read,
+    // opened without waiting for a writer, and no further than the limit, so none of them can hold the room's start
+    // or put a file the room was never asked about into the room's instructions.
     const target = await realpath(path.join(cwd, "CLAUDE.md"));
     const relative = path.relative(cwd, target);
     if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
+    if (isSensitiveReadPath(relative) || isGitMetadataPath(relative)) return undefined;
     const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let bytes: Buffer;
     try {
