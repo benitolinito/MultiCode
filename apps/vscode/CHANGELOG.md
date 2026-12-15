@@ -4,7 +4,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
-- The public relay now disconnects a connection that has stopped keeping up with the room, once about 4 MiB is waiting for it, instead of holding everything sent to it. Before, someone who stopped reading could make the relay keep a growing backlog for every message in the room. A participant cut off this way reconnects by itself and catches up. A host that falls this far behind is disconnected the same way, and the room waits for it to resume, as after a dropped connection; participants see that the host is reconnecting. The self-hosted Node relay already did this.
+- The public relay now disconnects a connection that has stopped keeping up with the room, once about 4 MiB is waiting for it, instead of holding everything sent to it. Before, someone who stopped reading could make the relay keep a growing backlog for every message in the room. A participant cut off this way reconnects by itself and catches up. A host that falls this far behind is disconnected the same way, and the room waits for it to resume, as after a dropped connection; participants see that the host is reconnecting. The self-hosted Node relay already did this. Until what was waiting for a disconnected connection has been delivered or that connection has ended, it still takes a place in the room, so someone can't get around the limit by joining, stalling and being disconnected again and again.
 
 ## 0.5.7
 

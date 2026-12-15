@@ -27,5 +27,6 @@ How it maps onto Cloudflare:
 - `/v3/rooms/CODE` connects a participant to that room's Durable Object.
 - Rooms use the WebSocket Hibernation API, so a quiet room costs nothing. Rate-limit counters live in memory and reset when a room hibernates.
 - A connection more than 4 MiB behind on what the room sends it is closed with `4012` (too slow), as on the Node relay, so the room never holds an unbounded backlog for it. Clients reconnect on that code; a host closed this way is treated like one that dropped, and the room waits for it to resume.
+- The runtime sends a close behind whatever is already queued and keeps that backlog for as long as the TCP connection lasts, so a closed connection's backlog counts against the room's participant limit until it is delivered or the connection ends. A participant who joins while it does is refused as full; a host's resume is refused as busy (hosts retry) only while those backlogs take more than the limit plus the host's own place. So a room holds at most about one 4 MiB backlog for each participant place, plus one for its host.
 - A `Network` Durable Object per IP address enforces the open-rooms-per-network limit.
 - The relay does not ping; clients ping it (`keepAlive` in `@multicode/protocol`) and reconnect when a ping goes unanswered.

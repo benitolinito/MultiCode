@@ -643,22 +643,22 @@ export function relayConformance(start: StartRelay): void {
   });
 
   /**
-   * Stop reading a participant's TCP socket for `ms`, as a reader on a stalled
-   * link would. `ws` resumes its socket when its parser drains, so re-pause
-   * until the stall is over.
+   * Stop reading a participant's TCP socket for `until` milliseconds, or until
+   * that promise settles, as a reader on a stalled link would. `ws` resumes its socket when its parser
+   * drains, so re-pause until the stall is over.
    */
-  function stall(peer: Peer, ms: number): Promise<void> {
+  function stall(peer: Peer, until: number | Promise<unknown>): Promise<void> {
     const raw = (peer.socket as unknown as { _socket: import("node:net").Socket })._socket;
     let stalled = true;
     const hold = () => { if (stalled) raw.pause(); };
     raw.on("resume", hold);
     raw.pause();
-    return new Promise((resolve) => setTimeout(() => {
+    const over = typeof until === "number" ? new Promise((resolve) => setTimeout(resolve, until)) : until;
+    return over.then(() => {
       stalled = false;
       raw.off("resume", hold);
       raw.resume();
-      resolve();
-    }, ms));
+    });
   }
 
   /** A recognizable payload: its index up front, then bytes that depend on it. */
@@ -795,6 +795,43 @@ export function relayConformance(start: StartRelay): void {
     const first = participants[0]!;
     first.participant.socket.send(bytes(6));
     expect(decodePipeData(await resumed.binary())).toEqual({ op: pipeOp.direct, conn: first.conn, payload: bytes(6) });
+  });
+
+  // A relay cannot always drop a closed connection's backlog at once (workerd sends the close behind it, and keeps it
+  // for as long as the TCP connection lasts), so a reader closed for falling behind keeps its place in the room until
+  // its connection ends. Otherwise one could join, stall and be closed over and over, leaving a backlog each time.
+  it("keeps a reader closed for falling behind in the room's participant count until its connection ends", { timeout: 60_000 }, async () => {
+    const { open, host: createHost } = await relay({ maxParticipantsPerRoom: 1 });
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = await openConn(host);
+    let release!: () => void;
+    const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
+    const size = 170 * 1024;
+    for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
+    // An invalid frame's error comes back after the relay has handled every frame before it, so alice is closed by now.
+    host.socket.send(bytes(pipeOp.direct));
+    expect(await host.control("error")).toMatchObject({ message: "Invalid data frame" });
+
+    const bob = await open(`/v3/rooms/${created.code}`);
+    expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/), fatal: true, code: closeCode.full });
+    expect((await bob.closed).code).toBe(closeCode.full);
+
+    // Once alice's connection is gone, so is what the relay held for it, and her place is free again.
+    alice.socket.terminate();
+    release();
+    await stalling;
+    expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
+    let carol: Peer | undefined;
+    await expect.poll(async () => {
+      const peer = await open(`/v3/rooms/${created.code}`);
+      const refused = await Promise.race([peer.closed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000))]);
+      if (!refused) carol = peer;
+      return refused;
+    }, { timeout: 20_000, interval: 500 }).toBe(false);
+    const carolConn = await openConn(host);
+    host.socket.send(encodePipeData(pipeOp.direct, carolConn, bytes(5)));
+    expect(await (carol as Peer).binary()).toEqual(bytes(5));
   });
 
   it("refuses participant frames that would not fit in the host's frame once the pipe header is added", async () => {

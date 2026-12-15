@@ -253,6 +253,22 @@ export class Room extends DurableObject<Env> {
     return found;
   }
 
+  /**
+   * How many connections' worth of data the room still holds for connections that are closed or closing. The runtime
+   * cannot drop a connection outright: a close waits behind what is already queued, so one that never reads keeps
+   * its backlog for as long as its TCP connection lasts. Counting that against the participant limit keeps a reader
+   * from joining, stalling and being closed over and over, leaving another backlog behind each time.
+   */
+  private heldConnections(): number {
+    // A connection closed for falling behind is past the bound by at most one frame, so it counts as exactly one;
+    // smaller backlogs (a connection closed for another reason while not reading) add up.
+    let held = 0;
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState !== WebSocket.OPEN) held += Math.min(socket.bufferedAmount, maxSocketBufferedBytes);
+    }
+    return Math.floor(held / maxSocketBufferedBytes);
+  }
+
   private nextDeadline(): number | undefined {
     const deadlines = this.ctx.getWebSockets()
       .map((socket) => socket.deserializeAttachment() as Attachment)
@@ -316,6 +332,14 @@ export class Room extends DurableObject<Env> {
       refuse(socket, "The host ended the room", closeCode.ended);
       return;
     }
+    // A host closed for falling behind leaves its backlog held too, so a host that keeps resuming and stalling could
+    // otherwise pile one up per connection. The host has one place beyond the participant limit; it is only refused
+    // while closed connections hold more than that, which an old connection that just lost its network seldom does.
+    // A host retries a busy refusal until the backlog is delivered or its connection ends.
+    if (this.participants().length + this.heldConnections() > this.maxParticipants) {
+      refuse(socket, "The relay is still clearing this room's old connections", closeCode.busy);
+      return;
+    }
     // The room moves to the network now hosting it, so it cannot be held from one network while it counts against another.
     if (room.ownerIp !== route.ip) {
       const network = this.env.NETWORKS.get(this.env.NETWORKS.idFromName(route.ip));
@@ -355,7 +379,7 @@ export class Room extends DurableObject<Env> {
   private async addParticipant(socket: WebSocket): Promise<void> {
     const room = this.room;
     if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); return; } // FROZEN: matched by deployed clients
-    if (this.participants().length >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
+    if (this.participants().length + this.heldConnections() >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
     const conn = room.nextConnection++;
     await this.ctx.storage.put("room", room);
     socket.serializeAttachment({ role: "participant", conn } satisfies Attachment);
