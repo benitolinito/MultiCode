@@ -798,41 +798,50 @@ export function relayConformance(start: StartRelay): void {
   });
 
   // A relay cannot always drop a closed connection's backlog at once (workerd sends the close behind it, and keeps it
-  // for as long as the TCP connection lasts), so a reader closed for falling behind keeps its place in the room until
-  // its connection ends. Otherwise one could join, stall and be closed over and over, leaving a backlog each time.
-  it("keeps a reader closed for falling behind in the room's participant count until its connection ends", { timeout: 60_000 }, async () => {
-    const { open, host: createHost } = await relay({ maxParticipantsPerRoom: 1 });
-    const { host, created } = await createHost();
-    const alice = await open(`/v3/rooms/${created.code}`);
-    const aliceConn = await openConn(host);
-    let release!: () => void;
-    const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
-    const size = 170 * 1024;
-    for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
-    // An invalid frame's error comes back after the relay has handled every frame before it, so alice is closed by now.
-    host.socket.send(bytes(pipeOp.direct));
-    expect(await host.control("error")).toMatchObject({ message: "Invalid data frame" });
+  // for as long as the TCP connection lasts, even once the reader has answered the close), so a reader closed for
+  // falling behind keeps its place in the room until its connection ends. Otherwise one could join, stall and be closed
+  // over and over, leaving a backlog each time. A relay may refuse the next participant as full, or as busy (which
+  // participants retry) when only closed connections take the places.
+  for (const answers of [false, true]) {
+    it(`keeps a reader closed for falling behind in the room's participant count until its connection ends${answers ? ", after it answers the close without reading" : ""}`, { timeout: 60_000 }, async () => {
+      const { open, host: createHost } = await relay({ maxParticipantsPerRoom: 1 });
+      const { host, created } = await createHost();
+      const alice = await open(`/v3/rooms/${created.code}`);
+      const aliceConn = await openConn(host);
+      let release!: () => void;
+      const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
+      const size = 170 * 1024;
+      for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
+      // An invalid frame's error comes back after the relay has handled every frame before it, so alice is closed by now.
+      host.socket.send(bytes(pipeOp.direct));
+      expect(await host.control("error")).toMatchObject({ message: "Invalid data frame" });
+      if (answers) {
+        // A close frame written straight to the socket: alice still reads nothing, and her TCP connection stays open.
+        (alice.socket as unknown as { _sender: { close(code: number, reason: string, mask: boolean, done: () => void): void } })._sender.close(4000, "bye", true, () => {});
+      }
 
-    const bob = await open(`/v3/rooms/${created.code}`);
-    expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/), fatal: true, code: closeCode.full });
-    expect((await bob.closed).code).toBe(closeCode.full);
+      const bob = await open(`/v3/rooms/${created.code}`);
+      const refusal = await Promise.race([bob.closed.then((closed) => closed.code), new Promise<string>((resolve) => setTimeout(() => resolve("admitted"), 5_000))]);
+      expect([closeCode.full, closeCode.busy]).toContain(refusal);
 
-    // Once alice's connection is gone, so is what the relay held for it, and her place is free again.
-    alice.socket.terminate();
-    release();
-    await stalling;
-    expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
-    let carol: Peer | undefined;
-    await expect.poll(async () => {
-      const peer = await open(`/v3/rooms/${created.code}`);
-      const refused = await Promise.race([peer.closed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000))]);
-      if (!refused) carol = peer;
-      return refused;
-    }, { timeout: 20_000, interval: 500 }).toBe(false);
-    const carolConn = await openConn(host);
-    host.socket.send(encodePipeData(pipeOp.direct, carolConn, bytes(5)));
-    expect(await (carol as Peer).binary()).toEqual(bytes(5));
-  });
+      // Once alice's connection is gone, so is what the relay held for it, and her place is free again. A Worker is not
+      // told when a connection that answered its close drops later, so that one reads its backlog instead.
+      if (!answers) alice.socket.terminate();
+      release();
+      await stalling;
+      expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
+      let carol: Peer | undefined;
+      await expect.poll(async () => {
+        const peer = await open(`/v3/rooms/${created.code}`);
+        const refused = await Promise.race([peer.closed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000))]);
+        if (!refused) carol = peer;
+        return refused;
+      }, { timeout: 20_000, interval: 500 }).toBe(false);
+      const carolConn = await openConn(host);
+      host.socket.send(encodePipeData(pipeOp.direct, carolConn, bytes(5)));
+      expect(await (carol as Peer).binary()).toEqual(bytes(5));
+    });
+  }
 
   it("refuses participant frames that would not fit in the host's frame once the pipe header is added", async () => {
     const { open, host: createHost } = await relay();

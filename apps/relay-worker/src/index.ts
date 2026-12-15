@@ -18,6 +18,7 @@ import {
   type RelayControl,
 } from "@multicode/protocol/pipe";
 import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { HeldBacklogs, type HeldState } from "./held.js";
 
 /**
  * The MultiCode relay on Cloudflare Workers.
@@ -48,6 +49,10 @@ const routeHeader = "x-multicode-route";
 // everything sent to it in memory; a host stays under it per reader (`relayReaderInFlightBudgetBytes`).
 const maxSocketBufferedBytes = 4 * 1024 * 1024;
 const tooSlowReason = "Connection is too slow to keep up with the room";
+// How long a closed connection's backlog counts against its room at most (see `HeldBacklogs`): about how long a
+// server's TCP stack keeps trying a peer that vanished, so a backlog left by a lost network is usually gone by then.
+const heldBacklogMs = 15 * 60_000;
+const clearingReason = "The relay is still clearing this room's old connections";
 
 // The Workers runtime only accepts 1000 and 3000–4999 as close codes; every code in `closeCode` is in that range.
 
@@ -161,11 +166,13 @@ export class Room extends DurableObject<Env> {
   // Token buckets are kept in memory; they reset when an idle room hibernates, which only ever loosens them.
   private readonly participantLimits = new Map<number, { frames: TokenBucket; bytes: TokenBucket }>();
   private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
+  private held = this.heldBacklogs({ slots: [] });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       this.room = await ctx.storage.get<RoomState>("room");
+      this.held = this.heldBacklogs((await ctx.storage.get<HeldState>("held")) ?? { slots: [] });
       // After a deploy or restart every connection is gone. Give the host the usual window to resume.
       if (this.room && this.room.hostAwayUntil === null && !this.host()) {
         this.room.hostAwayUntil = Date.now() + this.hostResumeWindowMs;
@@ -209,16 +216,21 @@ export class Room extends DurableObject<Env> {
     else if (attachment.role === "participant") this.fromParticipant(socket, attachment.conn, message);
   }
 
-  override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
+  override async webSocketClose(socket: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
     // Complete the close handshake, repeating the client's code and reason where the runtime allows it.
     try {
       if (code === 1000 || (code >= 3000 && code <= 4999)) socket.close(code, reason);
       else socket.close();
     } catch { /* already closed */ }
+    // A connection that dropped took its backlog with it. One that sent a close frame may still be holding its backlog
+    // unread, and the socket leaves getWebSockets() now, so it is charged here. (A close frame can carry 1006; only a
+    // real drop is unclean.)
+    if (wasClean) this.chargeBacklog(socket); else this.held.dropped(socket);
     await this.disconnected(socket, code);
   }
 
   override async webSocketError(socket: WebSocket): Promise<void> {
+    this.chargeBacklog(socket);
     await this.disconnected(socket, 1006);
   }
 
@@ -253,20 +265,19 @@ export class Room extends DurableObject<Env> {
     return found;
   }
 
+  private heldBacklogs(state: HeldState): HeldBacklogs<WebSocket> {
+    return new HeldBacklogs<WebSocket>(state, (saved) => { void this.ctx.storage.put("held", saved); }, { holdMs: heldBacklogMs, placeBytes: maxSocketBufferedBytes });
+  }
+
   /**
-   * How many connections' worth of data the room still holds for connections that are closed or closing. The runtime
-   * cannot drop a connection outright: a close waits behind what is already queued, so one that never reads keeps
-   * its backlog for as long as its TCP connection lasts. Counting that against the participant limit keeps a reader
-   * from joining, stalling and being closed over and over, leaving another backlog behind each time.
+   * Charge what is still queued for a connection that is no longer open against the room (see `HeldBacklogs`), so a
+   * reader cannot join, stall and leave over and over, leaving a backlog each time. `role` is the one it had; without
+   * it, the socket's attachment says.
    */
-  private heldConnections(): number {
-    // A connection closed for falling behind is past the bound by at most one frame, so it counts as exactly one;
-    // smaller backlogs (a connection closed for another reason while not reading) add up.
-    let held = 0;
-    for (const socket of this.ctx.getWebSockets()) {
-      if (socket.readyState !== WebSocket.OPEN) held += Math.min(socket.bufferedAmount, maxSocketBufferedBytes);
-    }
-    return Math.floor(held / maxSocketBufferedBytes);
+  private chargeBacklog(socket: WebSocket, role?: "host" | "participant"): void {
+    if (!this.room) return;
+    const attachment = socket.deserializeAttachment() as Attachment;
+    this.held.closed(socket, role ?? (attachment.role === "host" || attachment.role === "participant" ? attachment.role : undefined));
   }
 
   private nextDeadline(): number | undefined {
@@ -333,11 +344,11 @@ export class Room extends DurableObject<Env> {
       return;
     }
     // A host closed for falling behind leaves its backlog held too, so a host that keeps resuming and stalling could
-    // otherwise pile one up per connection. The host has one place beyond the participant limit; it is only refused
-    // while closed connections hold more than that, which an old connection that just lost its network seldom does.
-    // A host retries a busy refusal until the backlog is delivered or its connection ends.
-    if (this.participants().length + this.heldConnections() > this.maxParticipants) {
-      refuse(socket, "The relay is still clearing this room's old connections", closeCode.busy);
+    // otherwise pile one up per connection. Its latest connection's backlog never counts here, so a host whose network
+    // died while the room was full gets straight back in; older ones do, and the host has one place beyond the
+    // participant limit. A host retries a busy refusal until those backlogs are delivered, dropped or expired.
+    if (this.participants().length + this.held.places({ exceptHost: true }) > this.maxParticipants) {
+      refuse(socket, clearingReason, closeCode.busy);
       return;
     }
     // The room moves to the network now hosting it, so it cannot be held from one network while it counts against another.
@@ -367,6 +378,7 @@ export class Room extends DurableObject<Env> {
     if (previous) {
       previous.serializeAttachment({ role: "gone" } satisfies Attachment);
       try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ } // FROZEN: matched by deployed clients
+      this.chargeBacklog(previous, "host");
     }
     socket.serializeAttachment({ role: "host" } satisfies Attachment);
     room.hostAwayUntil = null;
@@ -379,7 +391,11 @@ export class Room extends DurableObject<Env> {
   private async addParticipant(socket: WebSocket): Promise<void> {
     const room = this.room;
     if (!room) { refuse(socket, "Room not found. It may have ended; ask the host for a new invite.", closeCode.notFound); return; } // FROZEN: matched by deployed clients
-    if (this.participants().length + this.heldConnections() >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
+    const open = this.participants().length;
+    if (open >= this.maxParticipants) { refuse(socket, `Room participant limit of ${this.maxParticipants} reached`, closeCode.full); return; } // FROZEN: matched by deployed clients
+    // Full only because closed connections' backlogs still take places: a close with no control, which participants
+    // retry, since those places free up once the backlogs are delivered, dropped or expired.
+    if (open + this.held.places() >= this.maxParticipants) { closeSocket(socket, closeCode.busy, clearingReason); return; }
     const conn = room.nextConnection++;
     await this.ctx.storage.put("room", room);
     socket.serializeAttachment({ role: "participant", conn } satisfies Attachment);
@@ -448,6 +464,7 @@ export class Room extends DurableObject<Env> {
   private dropHost(socket: WebSocket, code: number, reason: string): void {
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
     closeSocket(socket, code, reason);
+    this.chargeBacklog(socket, "host");
     void this.hostAway();
   }
 
@@ -460,6 +477,7 @@ export class Room extends DurableObject<Env> {
     this.participantLimits.delete(conn);
     if (fatal) refuse(socket, reason, code);
     else closeSocket(socket, code, reason);
+    this.chargeBacklog(socket, "participant");
     const host = this.host();
     if (host) control(host, { t: "close", conn });
   }
@@ -500,6 +518,7 @@ export class Room extends DurableObject<Env> {
       else if (attachment.role === "host") closeSocket(socket, closeCode.ended, reason);
     }
     this.participantLimits.clear();
+    this.held = this.heldBacklogs({ slots: [] });
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     const next = this.nextDeadline();

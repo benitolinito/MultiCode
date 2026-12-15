@@ -87,8 +87,11 @@ export type ParticipantControl =
 
 /**
  * WebSocket close codes on every pipe hop. A host that closes its socket with
- * 1000 ends the room. Host-socket only: hostReplaced, setupTimeout, badSetup,
- * busy. Host → relay only: hostPaused. Relays and clients from before this
+ * 1000 ends the room. Host-socket only: hostReplaced, setupTimeout, badSetup.
+ * busy is mostly for hosts; the Worker relay also closes a joining
+ * participant with it, and no control first, while closed connections'
+ * backlogs fill the room (participants reconnect on it). Host → relay only:
+ * hostPaused. Relays and clients from before this
  * table used other codes for some of these, so `closeDisposition` decides by
  * code only where every generation agrees.
  */
