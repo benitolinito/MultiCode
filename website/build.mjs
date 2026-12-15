@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const source = fileURLToPath(new URL(".", import.meta.url));
 const dist = join(source, "dist");
-const base = "https://benitolinito.github.io/MultiCode/";
+const base = "https://multicode.party/";
 const read = path => readFileSync(join(source, path), "utf8");
 const write = (path, text) => writeFileSync(join(dist, path), text);
 mkdirSync(dist, { recursive: true });
@@ -20,6 +20,7 @@ if (verification) {
 }
 write("index.html", home);
 write(".nojekyll", "");
+write("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${base}sitemap.xml\n`);
 
 // Each article starts with a plain-text title and summary for search and link previews.
 const pages = readdirSync(join(source, "pages")).filter(file => file.endsWith(".html")).map(file => {

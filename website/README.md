@@ -4,7 +4,9 @@ The marketing site is plain HTML, CSS, and JavaScript. The example room plays a 
 
 ## Production deployment
 
-The site is published to GitHub Pages at <https://benitolinito.github.io/MultiCode/> by `.github/workflows/website.yml` whenever `website/` changes on `main`. The workflow runs `node website/build.mjs` and publishes only `website/dist/`. The build uses Node’s standard library. It copies the homepage and assets and generates the join page, guides and sitemap.
+The site is published to GitHub Pages at <https://multicode.party/> by `.github/workflows/website.yml` whenever `website/` changes on `main`. The workflow runs `node website/build.mjs` and publishes only `website/dist/`. The build uses Node’s standard library. It copies the homepage and assets and generates the join page, guides, sitemap and robots.txt.
+
+The custom domain is configured in the repository’s GitHub Pages settings. The workflow publishes at the root of `multicode.party`. In Cloudflare, keep the four GitHub Pages A records and four AAAA records on the root, and point `www` to `benitolinito.github.io` with a CNAME. Use DNS only. GitHub Pages manages HTTPS and redirects. Check the [GitHub Pages domain instructions](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) before changing DNS.
 
 ## Run locally
 
@@ -19,13 +21,13 @@ Rebuild after editing. For a new guide, create `pages/<slug>.html` with a plain-
 
 ## Search and discovery
 
-Use the URL-prefix property `https://benitolinito.github.io/MultiCode/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://benitolinito.github.io/MultiCode/sitemap.xml). Inspect the homepage and four guides after deployment.
+Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and four guides after deployment.
 
 Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The site has no tracking scripts. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
 
 ## Link previews
 
-The homepage points to a static [share banner](assets/multicode-social.png) and [Apple touch icon](assets/apple-touch-icon.png). Keep the Open Graph and Twitter image URLs absolute, including the `/MultiCode/` path. The title appears in the link caption.
+The homepage points to a static [share banner](assets/multicode-social.png) and [Apple touch icon](assets/apple-touch-icon.png). Keep the Open Graph and Twitter image URLs absolute under `https://multicode.party/assets/`. The title appears in the link caption.
 
 To refresh the PNGs, serve the source directory with `python3 -m http.server 18473 --bind 127.0.0.1 --directory website` and open the [local artwork](http://127.0.0.1:18473/social-card.html) in a desktop browser at least 1200 CSS pixels wide. Once the fonts load, capture `#banner` at 1200 × 630 and `#icon` at 180 × 180 in CSS pixels. The artwork reuses the homepage logo, cursor labels and fonts. Only the PNGs are published.
 
