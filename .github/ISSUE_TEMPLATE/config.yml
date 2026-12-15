@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Join a room
+    url: https://multicode.party/join/
+    about: How to join a room from VS Code, Cursor, Windsurf or a terminal.
+  - name: Website and guides
+    url: https://multicode.party/
+    about: Quickstart, FAQ and guides for hosting and joining.

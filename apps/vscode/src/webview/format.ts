@@ -11,7 +11,8 @@ export const clock = (milliseconds: number) => {
 };
 export const shortDuration = (milliseconds: number) => {
   if (!Number.isFinite(milliseconds)) return '';
-  if (milliseconds < 10000) return (Math.max(0, milliseconds) / 1000).toFixed(1) + 's';
+  if (milliseconds < 1000) return '<1s';
+  if (milliseconds < 10000) return (milliseconds / 1000).toFixed(1) + 's';
   return clock(milliseconds);
 };
 const baseName = (path: string | undefined) => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;

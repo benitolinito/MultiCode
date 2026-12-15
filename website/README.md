@@ -21,9 +21,13 @@ Rebuild after editing. For a new guide, create `pages/<slug>.html` with a plain-
 
 ## Search and discovery
 
-Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and four guides after deployment.
+Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and five guides after deployment.
 
-Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The site has no tracking scripts. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
+Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
+
+## Visitor counts
+
+Visitors are counted with [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/). Its beacon sets no cookies and collects no personal data. It records page views, referrers, browsers and countries. In the Cloudflare dashboard, add `multicode.party` under **Analytics & Logs → Web Analytics** and choose the JavaScript snippet, since the DNS records are not proxied. Add only the snippet’s token as a GitHub Actions repository variable named `CLOUDFLARE_WEB_ANALYTICS_TOKEN`, then rerun **Publish website**. The build adds the beacon to every page. Without the variable, the site has no analytics. Ad blockers hide some visits, so treat the numbers as a lower bound.
 
 ## Link previews
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { type Interface } from "node:readline";
-import { canRun, displayNameRule, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { createInterface, type Interface } from "node:readline";
+import { Writable } from "node:stream";
+import { canRun, displayNameRule, extractInvite, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -53,16 +54,69 @@ export function takeEnvironmentInvite(env: NodeJS.ProcessEnv = process.env): str
 }
 
 /**
+ * Ask for the invite at a hidden prompt, so the token stays out of shell
+ * history and off the screen. The whole invite message may be pasted: its
+ * lines are gathered until a pause (`pauseMs`) with no unfinished line, and
+ * then the invite in them is used, or the reason there is none reported.
+ */
+export function promptForInvite(options: { input?: NodeJS.ReadableStream & { isTTY?: boolean }; output?: NodeJS.WritableStream; pauseMs?: number } = {}): Promise<string> {
+  const { input = process.stdin, output = process.stderr, pauseMs = 150 } = options;
+  output.write("Paste the invite message or room token, then press Enter (it stays hidden): ");
+  // Nothing typed or pasted is echoed.
+  const hidden = new Writable({ write: (_chunk, _encoding, callback) => callback() });
+  const reader = createInterface({ input, output: hidden, terminal: input.isTTY === true });
+  return new Promise<string>((resolve, reject) => {
+    let pasted = "";
+    let settled = false;
+    let pause: NodeJS.Timeout | undefined;
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(pause);
+      output.write("\n");
+      reader.close();
+      finish();
+    };
+    const judge = (final = false): void => {
+      // Only blank lines so far, or the rest of a paste still on its way.
+      if (!final && (!pasted.trim() || reader.line)) return;
+      try {
+        const invite = extractInvite(pasted);
+        parseInvite(invite, defaultRelayUrl);
+        settle(() => resolve(invite));
+      } catch (error) {
+        settle(() => reject(error instanceof Error ? error : new Error(String(error))));
+      }
+    };
+    reader.on("line", (line) => {
+      pasted += `${line}\n`;
+      clearTimeout(pause);
+      pause = setTimeout(() => judge(), pauseMs);
+    });
+    reader.on("SIGINT", () => settle(() => reject(new Error("Cancelled"))));
+    reader.on("close", () => {
+      if (settled) return;
+      // Input ended (Ctrl+D) partway through a line: that line counts too.
+      pasted += reader.line;
+      if (pasted.trim()) judge(true);
+      settle(() => reject(new Error("No room token was entered")));
+    });
+  });
+}
+
+/**
  * Join a room from the terminal: follow the shared agent session and add prompts to its queue.
- * Without `inviteArgument`, the invite comes from `joinInviteEnv`, which keeps it off the command line.
+ * The invite comes from `inviteArgument`, else from `joinInviteEnv` (how a program that starts join keeps it
+ * off the command line), else from a hidden prompt.
  */
 export async function joinRoom(inviteArgument: string | undefined, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
-  // Taken out of the environment either way; a token typed on the command line wins.
+  // Taken out of the environment either way; an invite typed on the command line wins.
   const fromEnvironment = takeEnvironmentInvite();
-  const inviteOrCode = inviteArgument ?? fromEnvironment;
-  if (!inviteOrCode) throw new Error("Give the complete room token: multicode join <full-token>");
-  // The host would refuse the hello; say why before connecting.
+  const given = inviteArgument ?? fromEnvironment;
+  // The host would refuse the hello; say why before connecting or asking for the invite.
   if (!validDisplayName(options.name.trim())) throw new Error(`Invalid --name: ${displayNameRule}.`);
+  if (given === undefined && !process.stdin.isTTY) throw new Error("Pass the room token: multicode join <token>. Or run multicode join in a terminal to paste it at a hidden prompt.");
+  const inviteOrCode = given === undefined ? await promptForInvite() : extractInvite(given);
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
   // Room content is end-to-end encrypted either way; TLS still hides the room code and traffic from the network.
   if (!/^wss?:\/\//i.test(inviteOrCode)) remoteUrl(invite.baseUrl, "");

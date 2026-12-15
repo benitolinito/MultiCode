@@ -30,7 +30,7 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const turnUndone = Boolean(item.turnId && (state.undoneTurnIds || []).includes(item.turnId));
   if (turnUndone) {
     head.append(node('span', 'undone-label', 'Undone'));
-  } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove) {
+  } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove && state.connection === 'connected') {
     head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed', () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
   }
   head.append(review);

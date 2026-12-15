@@ -24,7 +24,7 @@ describe("public join command", () => {
       .rejects.toMatchObject({ stderr: expect.stringContaining("Invalid room code") });
     const { MULTICODE_JOIN_INVITE: _unset, ...env } = process.env;
     await expect(execFileAsync(process.execPath, [cli, "join", "--bootstrap-only"], { env }))
-      .rejects.toMatchObject({ stderr: expect.stringContaining("Give the complete room token") });
+      .rejects.toMatchObject({ stderr: expect.stringContaining("Pass the room token") });
   });
 
   it("documents both extension options", async () => {

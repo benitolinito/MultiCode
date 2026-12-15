@@ -20,6 +20,7 @@ export type HostToWebview =
   | { type: "state"; state: WebviewState }
   | { type: "insertMention"; file: string }
   | { type: "fileResults"; requestId?: number; files: string[] }
+  | { type: "sendResult"; action: "submit" | "queueUpdate"; requestId: number; sent: boolean }
   | { type: "actionFailed"; action: "agentMode" };
 
 /** Webview → extension. Fields are optional because the extension validates everything it receives. */
@@ -34,9 +35,9 @@ export type WebviewMessage =
   | { type: "revertFile"; file?: string | undefined }
   | { type: "acceptFile"; file?: string | undefined }
   | { type: "fileSearch"; requestId?: number | undefined; query?: string | undefined }
-  | { type: "submit"; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
+  | { type: "submit"; requestId?: number | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
   | { type: "agentSettings"; model?: string | undefined; effort?: string | undefined }
-  | { type: "queueUpdate"; promptId?: string | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
+  | { type: "queueUpdate"; requestId?: number | undefined; promptId?: string | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
   | { type: "queueRemove"; promptId?: string | undefined }
   | { type: "queueSteer"; promptId?: string | undefined }
   | { type: "agentMode"; mode?: string | undefined }

@@ -640,3 +640,43 @@ export function parseInvite(invite: string, defaultRelayUrl: string): ParsedInvi
   if (rest.length || (reviewerSecret !== undefined && !secretPattern.test(reviewerSecret))) throw new Error("The reviewer invite is incomplete or damaged");
   return { baseUrl, code, secret, ...(reviewerSecret ? { reviewerSecret } : {}), joinUrl: roomJoinUrl(baseUrl, code) };
 }
+
+/** A direct invite URL, up to whitespace or a quote; trailing punctuation is trimmed off afterwards. */
+const inviteUrlPattern = /wss?:\/\/[^\s'"`<>]+/gi;
+/** `CODE.secret` or `CODE.secret.reviewerSecret`, not touching other token characters. A sentence's final dot may follow. */
+const inviteTokenPattern = /(?<![A-Za-z0-9_.-])[A-Za-z0-9]{5}-?[A-Za-z0-9]{5}(?:\.[A-Za-z0-9_-]{40,}){1,2}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])/g;
+
+/**
+ * The one invite in pasted text: a whole invite message, a `multicode join`
+ * line, a direct invite URL, or a bare token. Returns that token or URL, for
+ * `parseInvite`, which stays the authority on whether it is valid. Text with
+ * no whitespace and no complete invite comes back trimmed, so `parseInvite`
+ * can say what is wrong with it. Throws when the text holds no invite, or two
+ * different ones.
+ */
+export function extractInvite(text: string): string {
+  const trimmed = text.trim();
+  const found = new Map<string, { candidate: string; url: boolean }>();
+  const add = (candidate: string, url: boolean): void => {
+    let parsed: ParsedInvite;
+    try { parsed = parseInvite(candidate, "wss://relay.invalid"); } catch { return; }
+    const key = [parsed.code, parsed.secret, parsed.reviewerSecret ?? ""].join(".");
+    // The same token as a URL and bare: the URL also says where the room is.
+    if (!found.has(key) || (url && !found.get(key)?.url)) found.set(key, { candidate, url });
+  };
+  const withoutUrls = trimmed.replace(inviteUrlPattern, (match) => {
+    add(match.replace(/[.,;:!?)\]]+$/, ""), true);
+    return " ";
+  });
+  for (const match of withoutUrls.matchAll(inviteTokenPattern)) add(match[0], false);
+  const invites = [...found.values()];
+  if (invites.length > 1) throw new Error("That text has more than one room token. Paste one invite at a time.");
+  if (invites[0]) return invites[0].candidate;
+  if (trimmed && !/\s/.test(trimmed)) return trimmed;
+  // A bare token that a terminal or chat app wrapped across lines.
+  const unwrapped = trimmed.replace(/\s+/g, "");
+  if (unwrapped) {
+    try { parseInvite(unwrapped, "wss://relay.invalid"); return unwrapped; } catch { /* not a wrapped token */ }
+  }
+  throw new Error(trimmed ? "No room token found in that text. Paste the whole invite message, or just the token." : "Paste the invite message or the room token.");
+}

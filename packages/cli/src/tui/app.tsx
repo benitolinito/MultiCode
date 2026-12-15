@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { extractInvite, joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
@@ -48,7 +48,9 @@ export function InteractiveCli({
   const { columns = 80 } = useWindowSize();
   const [screen, setScreen] = useState<Screen>("launcher");
   const [selected, setSelected] = useState(0);
+  /** What was typed or pasted on the join screen: a token, or a whole invite message. */
   const [token, setToken] = useState("");
+  const [joinError, setJoinError] = useState<string | undefined>(undefined);
   const [pendingHost, setPendingHost] = useState<{ provider: AgentProvider; login?: AgentLogin } | undefined>(undefined);
   const [consentChoice, setConsentChoice] = useState(1);
   const [launcherNotice, setLauncherNotice] = useState<string | undefined>(undefined);
@@ -226,7 +228,8 @@ export function InteractiveCli({
   };
 
   usePaste((pasted) => {
-    if (screen === "join") { setToken((current) => `${current}${pasted.replace(/\s+/g, "")}`); return; }
+    // Line breaks are kept: they separate a pasted invite message's token from the words around it.
+    if (screen === "join") { setJoinError(undefined); setToken((current) => `${current}${pasted.replace(/\r\n?/g, "\n")}`); return; }
     if (screen !== "session" || ended) return;
     const at = now();
     lastKeyAt.current = at;
@@ -259,11 +262,17 @@ export function InteractiveCli({
   };
 
   const handleJoinKey = (input: string, key: Key): void => {
-    if (key.escape) { setToken(""); setScreen("launcher"); return; }
+    if (key.escape) { setToken(""); setJoinError(undefined); setScreen("launcher"); return; }
     if (key.ctrl && input === "c") { exit(); return; }
-    if (key.return) { if (token.trim()) startSession("join", token.trim()); return; }
+    if (key.return) {
+      if (!token.trim()) return;
+      // The session gets only the token or link; the session itself says what is wrong with one that doesn't work.
+      try { startSession("join", extractInvite(token)); } catch (error) { setJoinError(error instanceof Error ? error.message : String(error)); }
+      return;
+    }
+    setJoinError(undefined);
     if (key.backspace || key.delete) setToken((current) => current.slice(0, -1));
-    else if (input && !key.ctrl && !key.meta) setToken((current) => `${current}${input}`.replace(/\s+/g, ""));
+    else if (input && !key.ctrl && !key.meta) setToken((current) => `${current}${input.replace(/\r\n?/g, "\n")}`);
   };
 
   const handleSessionKey = (input: string, key: Key): void => {
@@ -405,7 +414,7 @@ export function InteractiveCli({
   if (screen === "launcher") return <Launcher selected={selected} cwd={options.cwd} notice={launcherNotice} />;
   if (screen === "checking") return <CheckingLogin provider={pendingHost?.provider ?? "codex"} cwd={options.cwd} />;
   if (screen === "consent" && pendingHost?.login) return <PlanConsent login={pendingHost.login} selected={consentChoice} cwd={options.cwd} />;
-  if (screen === "join") return <JoinPrompt token={token} cwd={options.cwd} />;
+  if (screen === "join") return <JoinPrompt token={token} error={joinError} cwd={options.cwd} />;
 
   const width = Math.max(40, columns);
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));

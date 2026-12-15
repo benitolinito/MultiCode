@@ -1,0 +1,50 @@
+name: Feature request
+description: Suggest an idea or an improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please check the [open issues](https://github.com/benitolinito/MultiCode/issues) first in case someone has already suggested it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem or the workflow, not only the solution.
+      placeholder: When two of us review the same diff, I can't tell which files my teammate has already checked.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: How you'd like it to work.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where would you use it?
+      multiple: true
+      options:
+        - VS Code
+        - Cursor
+        - Windsurf
+        - Another VS Code-based editor
+        - CLI
+        - Relay
+        - Website or docs
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      multiple: true
+      options:
+        - Codex
+        - Claude Code
+        - Not specific to an agent
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything else?
+      description: Workarounds you use today, or other tools that do this well.
