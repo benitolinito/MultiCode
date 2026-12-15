@@ -141,8 +141,8 @@ describe("ApprovalPrompt with a command's run options", () => {
     const frame = instance.lastFrame() ?? "";
     expect(outsideSandboxWarning).toMatch(/^Runs outside the sandbox \(dangerouslyDisableSandbox\)/);
     expect(frame).toContain("⚠ Runs outside the sandbox (dangerouslyDisableSandbox)");
-    expect(frame).toContain("Runs in the background (run_in_background)");
-    expect(frame).toContain("Time limit: 10 min (timeout)");
+    expect(frame).toContain("Runs in the background");
+    expect(frame).toContain("Time limit: 10 min");
     // Between the command and the options.
     expect(frame.indexOf("curl x")).toBeLessThan(frame.indexOf("⚠ Runs outside"));
     instance.unmount();

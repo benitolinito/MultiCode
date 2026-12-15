@@ -90,7 +90,7 @@ export interface ApprovalRequest {
   /**
    * How a command runs, when that differs from the default (Claude's Bash options): outside the sandbox
    * (`dangerouslyDisableSandbox`, only in a room with a sandbox), in the background (`run_in_background`), or with a
-   * timeout the call sets (`timeout`).
+   * timeout the call sets (`timeout`). A Claude Monitor always runs in the background, until its `timeout_ms`.
    * Optional and additive, like `arguments`.
    */
   outsideSandbox?: true;

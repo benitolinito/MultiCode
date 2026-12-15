@@ -431,8 +431,8 @@ const monitorWhy = "MultiCode asks the room before every Monitor, including one 
  */
 const shellTools = new Set(["Bash", "PowerShell", "Monitor"]);
 
-/** How long a Monitor runs when its call sets no timeout_ms (Claude Code's MonitorInput: 300000 ms). */
-const claudeMonitorDefaultTimeoutMs = 300_000;
+/** How long a Monitor runs when its call sets no timeout_ms, and the most it runs (Claude Code's MonitorInput). */
+const claudeMonitorDefaultTimeoutMs = 300_000, claudeMonitorMaxTimeoutMs = 1_800_000;
 
 /** The shell command a shell tool call runs; undefined for other tools and for a Monitor that watches a WebSocket. */
 function shellCommand(toolName: string, input: JsonObject): string | undefined {
@@ -582,7 +582,7 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
     // For Bash, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
     // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
     // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset).
-    const limit = toolName === "Bash" ? input.timeout : toolName === "Monitor" ? input.timeout_ms ?? claudeMonitorDefaultTimeoutMs : undefined;
+    const limit = toolName === "Bash" ? input.timeout : toolName === "Monitor" ? Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs) : undefined;
     const timeout = typeof limit === "number" && Number.isFinite(limit) ? { timeoutMs: limit } : {};
     const background = toolName === "Monitor" || (toolName === "Bash" && input.run_in_background === true);
     const run = { ...(toolName === "Bash" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };

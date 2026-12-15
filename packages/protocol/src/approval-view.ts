@@ -173,8 +173,8 @@ const duration = (milliseconds: number): string => milliseconds % 60_000 === 0 ?
 function commandRunNotes(background: boolean, timeoutMs: unknown): string[] {
   const timeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? duration(timeoutMs) : undefined;
   return [
-    ...(background ? ["Runs in the background (run_in_background): it keeps running while the agent carries on."] : []),
-    ...(timeout === undefined ? [] : background ? [`Time limit: ${timeout} (timeout)`] : [`After ${timeout} (timeout), Claude Code may move it to the background, where it keeps running.`]),
+    ...(background ? ["Runs in the background: it keeps running while the agent carries on."] : []),
+    ...(timeout === undefined ? [] : background ? [`Time limit: ${timeout}`] : [`After ${timeout}, Claude Code may move it to the background, where it keeps running.`]),
   ];
 }
 

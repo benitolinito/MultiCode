@@ -96,7 +96,7 @@ describe("renderApproval's command run options", () => {
     const { outsideSandboxWarning } = await import("@multicode/protocol");
     const { chatViewStyles } = await import("../chat-view-styles.js");
     expect(chatViewStyles).toContain(".decision-danger {");
-    const runNotes = ["Runs in the background (run_in_background): it keeps running while the agent carries on.", "Time limit: 10 min (timeout)"];
+    const runNotes = ["Runs in the background: it keeps running while the agent carries on.", "Time limit: 10 min"];
     const card = renderApproval(item({ outsideSandbox: true, runNotes }), false);
     const warning = card.querySelector(".decision-danger");
     expect(warning?.textContent).toBe(outsideSandboxWarning);

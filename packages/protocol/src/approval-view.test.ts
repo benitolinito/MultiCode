@@ -241,11 +241,11 @@ describe("approvalView with a command's run options", () => {
 
   it("warns about a command outside the sandbox and says how it runs, in the text join and VS Code print", () => {
     const view = approvalView(bash({ outsideSandbox: true, background: true, timeoutMs: 600_000 }));
-    expect(view).toMatchObject({ command: "curl x", outsideSandbox: true, runNotes: ["Runs in the background (run_in_background): it keeps running while the agent carries on.", "Time limit: 10 min (timeout)"] });
-    expect(approvalText(view)).toBe(`Run?\nCommand: curl x\nWarning: ${outsideSandboxWarning}\nRuns in the background (run_in_background): it keeps running while the agent carries on.\nTime limit: 10 min (timeout)`);
+    expect(view).toMatchObject({ command: "curl x", outsideSandbox: true, runNotes: ["Runs in the background: it keeps running while the agent carries on.", "Time limit: 10 min"] });
+    expect(approvalText(view)).toBe(`Run?\nCommand: curl x\nWarning: ${outsideSandboxWarning}\nRuns in the background: it keeps running while the agent carries on.\nTime limit: 10 min`);
     // A foreground command isn't cut short at its timeout: Claude Code may move it to the background, where it keeps running.
-    expect(approvalView(bash({ timeoutMs: 45_000 })).runNotes).toEqual(["After 45 s (timeout), Claude Code may move it to the background, where it keeps running."]);
-    expect(approvalView(bash({ timeoutMs: 1500 })).runNotes).toEqual(["After 1500 ms (timeout), Claude Code may move it to the background, where it keeps running."]);
+    expect(approvalView(bash({ timeoutMs: 45_000 })).runNotes).toEqual(["After 45 s, Claude Code may move it to the background, where it keeps running."]);
+    expect(approvalView(bash({ timeoutMs: 1500 })).runNotes).toEqual(["After 1500 ms, Claude Code may move it to the background, where it keeps running."]);
   });
 
   it("shows nothing for the defaults or malformed values, or without a command", () => {
@@ -259,7 +259,7 @@ describe("approvalView with a command's run options", () => {
 
   it("reads Claude's Bash input when a host sends no typed request", () => {
     const view = approvalView(request("claude.tool.Bash", { toolName: "Bash", input: { command: "ls", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 300_000 } }));
-    expect(view).toMatchObject({ command: "ls", outsideSandbox: true, runNotes: [expect.stringMatching(/^Runs in the background/), "Time limit: 5 min (timeout)"] });
+    expect(view).toMatchObject({ command: "ls", outsideSandbox: true, runNotes: [expect.stringMatching(/^Runs in the background/), "Time limit: 5 min"] });
     // A typed request is the whole story: the input's flags don't add to it.
     expect(approvalView({ ...request("claude.tool.Bash", { toolName: "Bash", input: { command: "ls", dangerouslyDisableSandbox: true } }), request: { kind: "command", title: "Run?", command: "ls" } })).not.toHaveProperty("outsideSandbox");
   });

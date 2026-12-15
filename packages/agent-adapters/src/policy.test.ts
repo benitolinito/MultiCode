@@ -626,6 +626,16 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(profile.globs).not.toContain("*/**/.git");
   });
 
+  it("counts an existing nested name spelled with look-alike letters as that name", async () => {
+    const { workspace, home } = await fixture();
+    // U+017F (long s) folds to s, as the scan reports it: the existing copy is a .vscode, so the profile leaves it readable.
+    await mkdir(path.join(workspace, "pkg", ".v\u017fcode"), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home }), nestedProtected: scan.nestedProtected });
+    expect(profile.nestedUnguarded).toEqual([".vscode"]);
+    expect(profile.globs).not.toContain("*/**/.vscode");
+  });
+
   it("lists the entries of a folder with a credential-like name for nested protected names, apart from the profile's", async () => {
     const { workspace, home } = await fixture();
     await mkdir(path.join(workspace, ".env.d", ".git"), { recursive: true });
