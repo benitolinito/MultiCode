@@ -22,7 +22,8 @@ export interface HostEngine {
   revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
   reviewerInvite(rotate: boolean): { token: string; command: string };
-  end(): void;
+  /** Resolves when the room is ending; see `HostCommandResults["end"]` for `ended`. */
+  end(): Promise<HostCommandResults["end"]>;
   previewPullRequest(options: { title?: string; creditMultiCode?: boolean }): Promise<HostCommandResult<"pr-preview">>;
   openPullRequest(options: { title?: string; draft: boolean; creditMultiCode?: boolean; previewId?: string }): Promise<PullRequestResult>;
 }
@@ -37,11 +38,14 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "mode": return engine.changeMode(command.mode);
     case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])); return { resolved: true };
     case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
-    case "capabilities": engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]); return { updated: true };
+    case "capabilities": {
+      const { warning } = engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]);
+      return { updated: true, ...(warning ? { warning } : {}) };
+    }
     case "role": {
       const participant = roleChange(engine.room.participants(), command);
-      engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
-      return { participant };
+      const { warning } = engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
+      return { participant, ...(warning ? { warning } : {}) };
     }
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
@@ -54,7 +58,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
       const { type: _, ...options } = command;
       return engine.openPullRequest({ ...options, draft: command.draft !== false });
     }
-    case "end": engine.end(); return { ending: true };
+    case "end": return engine.end();
     case "revoke-grants": return { revoked: engine.revokeGrants() };
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
   }
@@ -125,6 +129,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
+  if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning((result as HostCommandResults["role"]).warning as string)];
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
   // The room announces a new limit, which prints it here too.
   return [];

@@ -122,14 +122,16 @@ export interface HostCommandResults {
   mode: { mode: string };
   "approval.resolve": { resolved: true };
   "input.resolve": { resolved: true };
-  capabilities: { updated: true };
-  role: { participant: RoomParticipant };
+  /** `warning`: what the change did not do, such as a revoke the person can undo by rejoining with the reviewer invite. Hosts before it omit it. */
+  capabilities: { updated: true; warning?: string };
+  role: { participant: RoomParticipant; warning?: string };
   usage: UsageReport;
   limit: UsageReport;
   "reviewer-invite": { token: string; command: string };
   "pr-preview": PullRequestPreview;
   pr: PullRequestResult;
-  end: { ending: true };
+  /** `ended`: set when the host was still taking a resumed room back on the relay, so it ended the room there before answering; false if the relay could not, and its saved state is kept. Hosts before it omit it. */
+  end: { ending: true; ended?: boolean };
   "revoke-grants": { revoked: number };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];

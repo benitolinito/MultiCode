@@ -159,8 +159,9 @@ program.command("answer").description("Answer a pending structured agent questio
 program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await control(options).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
 for (const grant of [true, false]) program.command(grant ? "grant" : "revoke").description(`${grant ? "Grant" : "Revoke"} a participant capability`).argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (query: string, capability: string, options: { session?: string }) => {
   if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability");
-  const participant = await control(options).setRole(query, capability as GrantableCapability, grant);
+  const { participant, warning } = await control(options).setRole(query, capability as GrantableCapability, grant);
   console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${participant.name}`));
+  if (warning) console.error(err.warning(warning));
 });
 program.command("export").description("Export a preserved room as a patch, branch, or commit").argument("<room-id>").option("--format <format>", "patch, branch, or commit", "patch").option("--output <path>").option("--branch <name>").action(async (roomId: string, options: { format: string; output?: string; branch?: string }) => { if (!["patch", "branch", "commit"].includes(options.format)) throw new Error("Invalid export format"); await exportRoom(roomId, options as { format: "patch" | "branch" | "commit"; output?: string; branch?: string }); });
 program.command("leave").description("Remove a preserved room workspace").argument("<room-id>").option("--force").action(cleanupRoomWorkspace);

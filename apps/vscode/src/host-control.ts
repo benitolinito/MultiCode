@@ -12,11 +12,19 @@ export class HostControl {
     try { return await this.client.request(command); } catch (error) { throw new Error(describeHostControlError(error, this.ready), { cause: error }); }
   }
 
-  /** One participant at a time; returns a message for each that failed. The client falls back to `status` plus `capabilities` on a host without `role`. */
-  async setRole(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<string[]> {
-    const failures: string[] = [];
-    for (const id of participantIds) await this.client.setRole(id, capability, grant).catch((error: unknown) => failures.push(`${id}: ${describeHostControlError(error, this.ready)}`));
-    return failures;
+  /**
+   * One participant at a time; returns a message for each that failed, and the host's warnings about the changes that
+   * went through. The client falls back to `status` plus `capabilities` on a host without `role`.
+   */
+  async setRole(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<{ failures: string[]; warnings: string[] }> {
+    const failures: string[] = [], warnings: string[] = [];
+    for (const id of participantIds) {
+      await this.client.setRole(id, capability, grant).then(
+        ({ warning }) => { if (warning) warnings.push(warning); },
+        (error: unknown) => { failures.push(`${id}: ${describeHostControlError(error, this.ready)}`); },
+      );
+    }
+    return { failures, warnings };
   }
 }
 

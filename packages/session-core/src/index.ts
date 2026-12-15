@@ -246,16 +246,17 @@ export class HostControlClient {
     return requestLocalIpc(socketPath, (await readFile(tokenPath, "utf8")).trim(), command, timeoutMs);
   }
 
-  /** Grant or revoke one capability of a participant named by id, or else by exact name. */
-  async setRole(participant: string, capability: GrantableCapability, grant: boolean): Promise<RoomParticipant> {
+  /** Grant or revoke one capability of a participant named by id, or else by exact name. `warning`: what the host says the change did not do. */
+  async setRole(participant: string, capability: GrantableCapability, grant: boolean): Promise<HostCommandResult<"role">> {
     try {
-      return (await this.request({ type: "role", participant, capability, grant })).participant;
+      const { participant: changed, warning } = await this.request({ type: "role", participant, capability, grant });
+      return { participant: changed, ...(warning ? { warning } : {}) };
     } catch (error) {
       if (!(error instanceof Error) || error.message !== unsupportedHostCommand) throw error;
     }
     // legacy: remove with the minimum-host-version gate (protocol-evolution). Hosts without `role` take the whole capability set.
     const changed = roleChange((await this.request({ type: "status" })).participants, { participant, capability, grant });
-    await this.request({ type: "capabilities", participantId: changed.id, capabilities: changed.capabilities });
-    return changed;
+    const { warning } = await this.request({ type: "capabilities", participantId: changed.id, capabilities: changed.capabilities });
+    return { participant: changed, ...(warning ? { warning } : {}) };
   }
 }

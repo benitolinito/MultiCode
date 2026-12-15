@@ -52,7 +52,13 @@ export function closeReason(text: string, maxBytes = maxCloseReasonBytes): strin
 
 export type HostControl =
   | { t: "create" }
-  | { t: "resume"; code: string; resumeToken: string }
+  /**
+   * `end`: end the room instead of taking it over. The relay ends it without
+   * counting it against the network asking, so a full network can still end
+   * it, and refuses the connection with `closeCode.ended`. Relays that predate
+   * it resume the room as usual, and the host then ends it with a 1000 close.
+   */
+  | { t: "resume"; code: string; resumeToken: string; end?: boolean }
   /**
    * Close one connection, for example one that never proved it holds the room
    * key. `fatal: false` asks it to reconnect instead (the host restarted, say):

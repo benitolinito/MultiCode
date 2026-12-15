@@ -176,8 +176,10 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     // closes the client starts (the host's 1000/4020) need the relay's echo within it, or `ws` reports
     // 1006 and the restart test's 4020 assertion fails. As no test waits out a close any more, the
     // Worker's rooms never hibernate here; apps/relay-worker/test/hibernation.test.ts covers that.
-    const open = async (path: string) => {
-      const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000 } as WebSocket.ClientOptions);
+    /** `from`: the client address to report, as the Node relay's default (X-Forwarded-For) and Cloudflare (CF-Connecting-IP) see it. */
+    const open = async (path: string, from?: string) => {
+      const headers = from ? { "x-forwarded-for": from, "cf-connecting-ip": from } : undefined;
+      const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000, ...(headers ? { headers } : {}) } as WebSocket.ClientOptions);
       const peer = new Peer(socket);
       peers.push(peer);
       if (path.startsWith("/v3/host")) hosts.add(peer);
@@ -380,6 +382,108 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     await expectOldClientsUnchanged(alice, "hostEnded");
     await resumed.closed;
     await endRoom((await createWhenFree()).host);
+  });
+
+  it("counts a resumed room against the network that resumed it", async () => {
+    // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
+    const { open, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
+    const create = async (from: string) => {
+      const peer = await open("/v3/host", from);
+      peer.send({ t: "create" });
+      return { peer, reply: await peer.next<{ t?: string; code?: number } & Partial<Extract<RelayControl, { t: "created" }>>>((value) => "text" in value) };
+    };
+    const resumeFrom = async (created: Extract<RelayControl, { t: "created" }>, from: string) => {
+      const peer = await open(`/v3/host?room=${created.code}`, from);
+      peer.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
+      return { peer, reply: await peer.next<{ t?: string; code?: number }>((value) => "text" in value) };
+    };
+    const first = await create("198.51.100.23");
+    expect(first.reply.t).toBe("created");
+    const moved = await resumeFrom(first.reply as Extract<RelayControl, { t: "created" }>, "192.0.2.50");
+    expect(moved.reply.t).toBe("resumed");
+    // The room left the creating network's quota with its host...
+    const second = await create("198.51.100.23");
+    expect(second.reply.t).toBe("created");
+    // ...and counts against the resuming network, which is now full: no new room there, and no room moves in.
+    expect(await create("192.0.2.50")).toMatchObject({ reply: { t: "error", code: closeCode.busy } });
+    expect(await resumeFrom(second.reply as Extract<RelayControl, { t: "created" }>, "192.0.2.50")).toMatchObject({ reply: { t: "error", code: closeCode.busy } });
+    // The refused resume left the room with its host.
+    expect(second.peer.socket.readyState).toBe(WebSocket.OPEN);
+    await endRoom(moved.peer);
+    await endRoom(second.peer);
+  });
+
+  it("ends a paused room for a host on a full network, freeing the slot it held without taking one", async () => {
+    // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
+    const { open, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
+    const [home, office] = ["203.0.113.7", "203.0.113.8"];
+    const create = async (from: string) => {
+      const peer = await open("/v3/host", from);
+      peer.send({ t: "create" });
+      return { peer, reply: await peer.next<{ t?: string; code?: number } & Partial<Extract<RelayControl, { t: "created" }>>>((value) => "text" in value) };
+    };
+    const paused = await create(home);
+    const created = paused.reply as Extract<RelayControl, { t: "created" }>;
+    expect(created.t).toBe("created");
+    const participant = await open(`/v3/rooms/${created.code}`);
+    paused.peer.socket.close(closeCode.hostPaused, "The host is restarting");
+    await paused.peer.closed;
+    const officeRoom = await create(office);
+    expect(officeRoom.reply.t).toBe("created");
+    const ender = await open(`/v3/host?room=${created.code}`, office);
+    ender.send({ t: "resume", code: created.code, resumeToken: created.resumeToken, end: true });
+    expect(await ender.control("error")).toMatchObject({ code: closeCode.ended });
+    expect(await participant.control("error")).toMatchObject({ code: closeCode.ended });
+    // The office keeps its own room, and home has its slot back.
+    expect(officeRoom.peer.socket.readyState).toBe(WebSocket.OPEN);
+    const again = await create(home);
+    expect(again.reply.t).toBe("created");
+    await endRoom(officeRoom.peer);
+    await endRoom(again.peer);
+  });
+
+  it("keeps a resumed room counted against its new network when a second resume from there drops", async () => {
+    // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
+    const { open } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
+    // Two resumes race to move the room; the ordering varies, so try several rooms, each on networks of its own.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const [creator, resumer] = [`198.18.${attempt}.1`, `198.18.${attempt}.2`];
+      const old = await open("/v3/host", creator);
+      old.send({ t: "create" });
+      const created = await old.control<Extract<RelayControl, { t: "created" }>>("created");
+      const [dropped, kept] = [await open(`/v3/host?room=${created.code}`, resumer), await open(`/v3/host?room=${created.code}`, resumer)];
+      const hello = { t: "resume", code: created.code, resumeToken: created.resumeToken };
+      dropped.send(hello);
+      kept.send(hello);
+      dropped.socket.close(4020, "The host is restarting");
+      expect(await kept.next((value) => "text" in value), `attempt ${attempt}`).toMatchObject({ t: "resumed" });
+      // The resuming network holds the room, so with a limit of one it has no slot for another.
+      const extra = await open("/v3/host", resumer);
+      extra.send({ t: "create" });
+      expect(await extra.next((value) => "text" in value), `attempt ${attempt}`).toMatchObject({ t: "error", code: closeCode.busy });
+    }
+  });
+
+  it("refuses a resume that was still connecting when its room ended, and times out one that never says hello", async () => {
+    const { open, host: createHost, resume, endRoom } = await relay();
+    const { host, created } = await createHost();
+    const late = await resume(created.code);
+    const silent = await resume(created.code);
+    await endRoom(host);
+    // The host sees its close before the relay may have handled it, and until then the room would still take a resume.
+    // Wait until the relay turns a participant away, so `late` asks only once the room has ended.
+    await expect.poll(async () => {
+      const probe = await open(`/v3/rooms/${created.code}`);
+      const reply = await Promise.race([probe.control("error").then((error) => (error as { code?: number }).code), new Promise<string>((resolve) => setTimeout(() => resolve("open"), 100))]);
+      probe.socket.close();
+      return reply;
+    }, { timeout: 3_000 }).toBe(closeCode.notFound);
+    late.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
+    expect(await late.control("error")).toMatchObject({ code: closeCode.notFound });
+    expect((await silent.closed).code).toBe(closeCode.setupTimeout);
+    // Neither connection brought the room back.
+    const participant = await open(`/v3/rooms/${created.code}`);
+    expect(await participant.control("error")).toMatchObject({ code: closeCode.notFound });
   });
 
   it("pauses on the host's restart close code", async () => {
@@ -691,6 +795,22 @@ export function relayConformance(start: StartRelay, capabilities: RelayCapabilit
     const pong = new Promise<Buffer>((resolve) => host.socket.once("pong", resolve));
     host.socket.ping(Buffer.from("are you there"));
     expect((await pong).toString()).toBe("are you there");
+  });
+
+  it("refuses browser upgrades, which carry an Origin header, so a web page cannot use its visitor's room quota", async () => {
+    const { base, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    for (const path of ["/v3/host", `/v3/host?room=${created.code}`, `/v3/rooms/${created.code}`]) {
+      const socket = new WebSocket(`${base}${path}`, { origin: "https://example.com", maxPayload: maxPipeFrameBytes });
+      const status = await new Promise<number | undefined>((resolve) => {
+        socket.once("unexpected-response", (_request, response) => { resolve(response.statusCode); socket.terminate(); });
+        socket.once("open", () => { resolve(undefined); socket.terminate(); });
+        socket.once("error", () => resolve(undefined));
+      });
+      expect(status, path).toBe(403);
+    }
+    // The refused participant never reached the room.
+    expect(host.texts()).toEqual([]);
   });
 
   it("tells clients from before the pipe protocol to update", async () => {

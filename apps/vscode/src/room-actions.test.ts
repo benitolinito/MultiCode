@@ -21,7 +21,7 @@ const actions: Array<{ name: string; route: Route; bridge?: string; command?: st
   { name: "role", route: "host-only", command: "role", run: (room) => room.role(["p2"], "reviewer", true) },
 ];
 
-function session(mode: "host" | "join", connected: boolean, options: { hostControl?: boolean; hostError?: Error } = {}) {
+function session(mode: "host" | "join", connected: boolean, options: { hostControl?: boolean; hostError?: Error; roleWarning?: string } = {}) {
   const bridgeCalls: string[] = [];
   const hostCommands: string[] = [];
   const bridge = new Proxy({}, { get: (_target, name: string) => () => { bridgeCalls.push(name); return connected; } }) as RoomSessionView["bridge"];
@@ -30,7 +30,7 @@ function session(mode: "host" | "join", connected: boolean, options: { hostContr
       hostCommands.push(command.type);
       return options.hostError ? Promise.reject(options.hostError) : Promise.resolve({ token: "K7MNP-4XQ2R.s.r" } as never);
     },
-    setRole: (ids) => { hostCommands.push("role"); return Promise.resolve(options.hostError ? ids.map((id) => `${id}: ${options.hostError!.message}`) : []); },
+    setRole: (ids) => { hostCommands.push("role"); return Promise.resolve({ failures: options.hostError ? ids.map((id) => `${id}: ${options.hostError!.message}`) : [], warnings: options.roleWarning ? [options.roleWarning] : [] }); },
   };
   const room = new RoomActions(() => ({ mode, bridge, hostControl: options.hostControl === false ? undefined : hostControl }));
   return { room, bridgeCalls, hostCommands };
@@ -81,9 +81,14 @@ describe("RoomActions routing table", () => {
     expect(await room.role(["p2"], "prompter", false)).toMatchObject({ reason: "error", message: expect.stringContaining("p2: The room is still starting.") });
   });
 
+  it("a role change that went through carries the host's warning", async () => {
+    const { room } = session("host", true, { roleWarning: "Grace can become a reviewer again by rejoining with the invite." });
+    expect(await room.role(["p2"], "reviewer", false)).toEqual({ ok: true, value: undefined, warning: "Grace can become a reviewer again by rejoining with the invite." });
+  });
+
   it("the host's approval carries no truncation acknowledgement; a participant's does", async () => {
     const commands: unknown[] = [];
-    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve([]) } }));
+    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve({ failures: [], warnings: [] }) } }));
     await host.approve("r1", "accept", { acknowledgeTruncated: true });
     expect(commands).toEqual([{ type: "approval.resolve", requestId: "r1", decision: "accept" }]);
     const sent: unknown[] = [];
@@ -94,7 +99,7 @@ describe("RoomActions routing table", () => {
 
   it("sends 'Allow for this session' to the host's control socket and over the bridge alike", async () => {
     const commands: unknown[] = [];
-    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve([]) } }));
+    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve({ failures: [], warnings: [] }) } }));
     await host.approve("r1", "accept", { scope: "session" });
     expect(commands).toEqual([{ type: "approval.resolve", requestId: "r1", decision: "accept", scope: "session" }]);
     const sent: unknown[] = [];

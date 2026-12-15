@@ -5,11 +5,13 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { HostControlClient } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { WebSocketServer, type WebSocket } from "ws";
+import { endRoom } from "../host.js";
 import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
@@ -81,7 +83,8 @@ describe("HostedRoom", () => {
   const connections: string[] = [];
   /** Status kinds and `ready`, in the order they were reported. */
   const order: string[] = [];
-  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: () => undefined, status: (event) => { statuses.push(event); order.push(event.kind); }, connection: (state) => { connections.push(state); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
+  const errors: string[] = [];
+  const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: (line) => { errors.push(line); }, status: (event) => { statuses.push(event); order.push(event.kind); }, connection: (state) => { connections.push(state); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
 
   beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
   afterAll(async () => {
@@ -104,6 +107,7 @@ describe("HostedRoom", () => {
     statuses.length = 0;
     connections.length = 0;
     order.length = 0;
+    errors.length = 0;
     delete process.env[hostUiEnv];
     delete process.env[sessionStatusFdEnv];
     process.chdir(cwd);
@@ -250,6 +254,109 @@ describe("HostedRoom", () => {
     await expect(offline.start()).rejects.toThrow();
     await offline.stop();
     expect((await store.load(repo)).status).toBe("ok");
+  });
+
+  /** A relay on a full network: it refuses every resume as busy, and answers an end with `answerEnd`. Records what hosts sent it. */
+  async function fullNetworkRelay(answerEnd: (socket: WebSocket) => void) {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise((resolve) => server.once("listening", resolve));
+    const hellos: HostControl[] = [];
+    server.on("connection", (socket) => socket.once("message", (data) => {
+      const hello = JSON.parse(data.toString()) as HostControl;
+      hellos.push(hello);
+      if (hello.t === "resume" && hello.end) { answerEnd(socket); return; }
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
+      socket.close(closeCode.busy, "This network already has 5 open rooms");
+    }));
+    return { url: `ws://127.0.0.1:${(server.address() as { port: number }).port}`, hellos, close: () => new Promise<void>((resolve) => { for (const client of server.clients) client.terminate(); server.close(() => resolve()); }) };
+  }
+
+  /** Pause a room, then restart it against `url` and end it over IPC with `end` while its reopen is still trying. */
+  async function endDuringBusyReopen(url: string, hellos: HostControl[], end: (roomId: string) => Promise<void>) {
+    await freshRepo();
+    const paused = await open(scriptedAgent());
+    await paused.start();
+    await paused.pause();
+    const saved = await savedRoom();
+    const resumeToken = saved.transport.kind === "relay" ? saved.transport.resumeToken : "";
+    // The real relay still holds the paused room; this test's relay stands in for a full network.
+    await new RelayTransport(relayUrl).endPausedRoom(saved.code, resumeToken);
+    const resumed = await open(scriptedAgent(), { ...saved, transport: { kind: "relay", url, resumeToken } }, url);
+    const starting = resumed.start();
+    await vi.waitFor(() => expect(hellos).toHaveLength(1));
+    await end(resumed.status().roomId);
+    // Its start gives up quietly: the room was ended, not lost.
+    await expect(starting).resolves.toBeUndefined();
+    expect(await resumed.done).toBe("ended");
+    return { saved, resumeToken };
+  }
+
+  it("(c2) ends a resumed room on the relay when ended while a full network holds up its reopen, and forgets it", async () => {
+    const relayed = await fullNetworkRelay((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }));
+      socket.close(closeCode.ended, "The host ended the room");
+    });
+    try {
+      const { saved, resumeToken } = await endDuringBusyReopen(relayed.url, relayed.hellos, async (roomId) => {
+        // The reply comes once the relay has ended the room.
+        await expect(HostControlClient.forSession(roomId).request({ type: "end" })).resolves.toEqual({ ending: true, ended: true });
+      });
+      expect(relayed.hellos).toEqual([{ t: "resume", code: saved.code, resumeToken }, { t: "resume", code: saved.code, resumeToken, end: true }]);
+      expect((await store.load(repo)).status).toBe("none");
+      expect(errors).toEqual([]);
+    } finally {
+      await relayed.close();
+    }
+  });
+
+  it("(c3) says so, and keeps a resumed room's state, when the relay can't end it either", async () => {
+    const relayed = await fullNetworkRelay((socket) => socket.terminate());
+    try {
+      // `multicode end` says so too, rather than that the room ended.
+      const { saved } = await endDuringBusyReopen(relayed.url, relayed.hellos, async (session) => {
+        await expect(endRoom({ session })).rejects.toThrow("The host could not end the room on the relay, so its saved state is kept. Run multicode end to try again.");
+      });
+      expect(relayed.hellos.at(-1)).toMatchObject({ end: true });
+      expect((await store.load(repo)).status).toBe("ok");
+      expect(errors).toEqual([expect.stringMatching(new RegExp(`^Could not end room ${saved.code} on the relay \\(.+\\); its saved state is kept\\. Run multicode end to try again\\.$`))]);
+    } finally {
+      await relayed.close();
+    }
+  });
+
+  it("(c4) ends a resumed room ended while it saves before reopening, without reopening it", async () => {
+    const relayed = await fullNetworkRelay((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }));
+      socket.close(closeCode.ended, "The host ended the room");
+    });
+    try {
+      await freshRepo();
+      const paused = await open(scriptedAgent());
+      await paused.start();
+      await paused.pause();
+      const saved = await savedRoom();
+      const resumeToken = saved.transport.kind === "relay" ? saved.transport.resumeToken : "";
+      await new RelayTransport(relayUrl).endPausedRoom(saved.code, resumeToken);
+      const resumed = await open(scriptedAgent(), { ...saved, transport: { kind: "relay", url: relayed.url, resumeToken } }, relayed.url);
+      // Hold every save until the end has arrived.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const save = store.save.bind(store);
+      const saving = vi.spyOn(store, "save").mockImplementation(async (room) => { await held; return save(room); });
+      const starting = resumed.start();
+      await vi.waitFor(() => expect(saving).toHaveBeenCalled());
+      const ending = HostControlClient.forSession(resumed.status().roomId).request({ type: "end" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      release();
+      await expect(ending).resolves.toEqual({ ending: true, ended: true });
+      await expect(starting).resolves.toBeUndefined();
+      expect(await resumed.done).toBe("ended");
+      expect(relayed.hellos).toEqual([{ t: "resume", code: saved.code, resumeToken, end: true }]);
+      expect((await store.load(repo)).status).toBe("none");
+    } finally {
+      vi.restoreAllMocks();
+      await relayed.close();
+    }
   });
 
   it("(d) settles done with 'ended' after an IPC end", async () => {

@@ -96,7 +96,7 @@ describe("host commands", () => {
   it("types each command's result", () => {
     expectTypeOf<HostCommandType>().toEqualTypeOf<HostCommand["type"]>();
     expectTypeOf<HostCommandResult<"status">>().toEqualTypeOf<HostStatus>();
-    expectTypeOf<HostCommandResult<"role">>().toEqualTypeOf<{ participant: RoomParticipant }>();
+    expectTypeOf<HostCommandResult<"role">>().toEqualTypeOf<{ participant: RoomParticipant; warning?: string }>();
     expectTypeOf<HostCommandResult<"usage">>().toEqualTypeOf<UsageReport>();
     expectTypeOf<HostCommandResult<"limit">>().toEqualTypeOf<UsageReport>();
     expectTypeOf<HostCommandResult<"pr">>().toEqualTypeOf<PullRequestResult>();
