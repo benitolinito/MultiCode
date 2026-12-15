@@ -63,7 +63,7 @@ function renderUsagePanel() {
   elements.usagePanel.replaceChildren(head, rows, foot);
 }
 export function openUsage() {
-  closePopover('commands', 'mentions');
+  closePopover('room', 'commands', 'mentions');
   renderUsagePanel();
   showPanel(elements.usagePanel, elements.usageChip);
 }

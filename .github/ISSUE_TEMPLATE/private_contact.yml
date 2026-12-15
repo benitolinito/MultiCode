@@ -1,0 +1,25 @@
+name: Ask for a private contact
+description: For a security problem or a code of conduct report. Share no details here.
+title: "Private contact request"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Don't describe the problem, and don't name anyone. Open it so the maintainer knows you need to talk in private. The maintainer will reply here to arrange a private way to share the details.
+  - type: dropdown
+    id: topic
+    attributes:
+      label: What is it about?
+      options:
+        - A security problem
+        - A code of conduct report
+        - I'd rather not say
+    validations:
+      required: true
+  - type: checkboxes
+    id: no-details
+    attributes:
+      label: Before you submit
+      options:
+        - label: This issue contains no details of the problem, no names, no room token and no other secret.
+          required: true

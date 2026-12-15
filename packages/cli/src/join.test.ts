@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode, testWelcome } from "../../room-client/src/test-host.js";
 import { productVersion, type RoomParticipant } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
-import { joinRoom, outdatedHint, participantCommand } from "./join.js";
+import { joinRoom, outdatedHint, participantCommand, promptForInvite } from "./join.js";
 
 /** What the participant types, and how they leave, without a real stdin or signals. */
 const typed = vi.hoisted(() => ({ line: undefined as ((text: string) => void) | undefined, leave: undefined as (() => Promise<void>) | undefined }));
@@ -182,6 +183,81 @@ describe("joinRoom", () => {
     type("/undo");
     await vi.waitFor(() => expect(host.received).toContainEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } }));
     expect(host.received.filter((message) => (message as { type: string }).type === "workspace.action")).toHaveLength(1);
+  });
+});
+
+describe("joining without an invite argument", () => {
+  /** The prompt over in-memory streams; `written` is everything it showed. */
+  function prompt(terminal = false) {
+    const input = Object.assign(new PassThrough(), terminal ? { isTTY: true } : {}), output = new PassThrough();
+    let written = "";
+    output.on("data", (chunk: Buffer) => { written += chunk.toString(); });
+    return { input, answer: promptForInvite({ input, output, pauseMs: 20 }), written: () => written };
+  }
+  const token = `${testRoomCode}.${secret}`;
+
+  it("joins with a pasted invite message, its token, or a join line, and shows none of it", async () => {
+    const message = prompt();
+    message.input.write(`Join my MultiCode room.\n\nnpx @benitolinito/multicode join\n\nRoom token (keep it private):\n${token}\n`);
+    await expect(message.answer).resolves.toBe(token);
+    expect(message.written()).toContain("Paste the invite message or room token");
+    expect(message.written()).not.toContain(secret);
+
+    const bare = prompt();
+    bare.input.write(`${token}\n`);
+    await expect(bare.answer).resolves.toBe(token);
+
+    const line = prompt();
+    line.input.write(`npx @benitolinito/multicode join ${token}\n`);
+    await expect(line.answer).resolves.toBe(token);
+  });
+
+  it("in a terminal, waits for a message's last line when the paste ends without a line break", async () => {
+    const message = prompt(true);
+    message.input.write(`Join my MultiCode room.\nRoom token (keep it private):\n${token}`);
+    let answered = false;
+    void message.answer.finally(() => { answered = true; });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(answered).toBe(false);
+    message.input.write("\r");
+    await expect(message.answer).resolves.toBe(token);
+    expect(message.written()).not.toContain(secret);
+  });
+
+  it("says what is wrong with a damaged token, a message without one, or two different ones", async () => {
+    const damaged = prompt();
+    damaged.input.write(`${testRoomCode}\n`);
+    await expect(damaged.answer).rejects.toThrow(/secret after the dot/);
+
+    const none = prompt();
+    none.input.write("Join my MultiCode room.\nhttps://multicode.party/join/\n");
+    await expect(none.answer).rejects.toThrow(/No room token found/);
+
+    const two = prompt();
+    two.input.write(`${token}\n${testRoomCode}.${randomBytes(32).toString("base64url")}\n`);
+    await expect(two.answer).rejects.toThrow(/more than one room token/);
+
+    const empty = prompt();
+    empty.input.end();
+    await expect(empty.answer).rejects.toThrow(/No room token was entered/);
+  });
+
+  it("refuses to wait for a prompt nobody can answer", async () => {
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    try {
+      await expect(joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false })).rejects.toThrow(/Pass the room token/);
+    } finally {
+      if (tty) Object.defineProperty(process.stdin, "isTTY", tty); else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
+
+  it("finds the invite in a pasted argument", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    await joinRoom(`Join my MultiCode room.\nmulticode join '${directInvite(host.url)}'\n`, { name: "Grace", bootstrapOnly: true, credit: false });
+    expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
   });
 });
 

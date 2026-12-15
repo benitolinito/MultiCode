@@ -48,6 +48,11 @@ export class ChatModel {
     this.roomLabel = roomLabel;
   }
 
+  /** Keep the last room intact until its next welcome refreshes it. */
+  reconnecting(): void {
+    if (this.connection === "connected") this.connection = "reconnecting";
+  }
+
   stopping(): void {
     this.connection = "stopping";
     this.add("system", "Stopping the room…");
@@ -118,7 +123,7 @@ export class ChatModel {
         // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
         for (const warning of fact.newWarnings) this.upsert(at, `policy:${at}:${Math.random()}`, "system", warning, undefined, "warning");
         break;
-      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt, at); break;
+      case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt, at, fact.kind === "promptSteered"); break;
       case "interruptRequested": this.add("system", `${fact.name} stopped the turn`, undefined, at); break;
       // The turn's streams and tools were settled just before; its thinking is over.
       case "turnEnded": this.agentStatus = undefined; this.renderReasoning(at, fact.turnId, true); break;
@@ -133,7 +138,7 @@ export class ChatModel {
       case "streamDelta": case "streamCompleted": {
         const completed = fact.kind === "streamCompleted", text = completed ? fact.text : fact.chunk;
         if (fact.stream === "reasoning") this.updateReasoning(at, fact.turnId, fact.itemId, text, completed);
-        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : `${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`, agentName, completed ? "completed" : undefined);
+        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : `${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`, agentName, completed ? "completed" : undefined, undefined, { turnId: fact.turnId });
         break;
       }
       case "toolStarted": {
@@ -282,7 +287,8 @@ export class ChatModel {
   /** "Starting a shared agent room…" has served its purpose once the room answers; say it connected in its place. */
   private replaceStartingLine(text: string, at: number): void {
     const starting = [...this.timeline].reverse().find((item) => item.kind === "system" && (item.text === startingLine.host || item.text === startingLine.join));
-    if (starting) starting.text = text; else this.add("system", text, undefined, at);
+    if (starting) { starting.text = text; starting.status = "connected"; }
+    else this.upsert(at, `connected:${at}`, "system", text, undefined, "connected");
   }
 
   private addError(message: string, at: number): void {
@@ -354,9 +360,9 @@ export class ChatModel {
     this.add("error", `${kind === "approval" ? "Approval" : "Input"} ${requestId} was not sent: ${failure}`, kind === "approval" ? "Approval" : "Input");
   }
 
-  private addPrompt(prompt: QueuedPrompt, at: number): void {
+  private addPrompt(prompt: QueuedPrompt, at: number, steered = false): void {
     const id = `prompt:${prompt.promptId}`;
-    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
+    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
   }
 
   /** When the turn started, while the room (as the message being applied found it) has it running. */
