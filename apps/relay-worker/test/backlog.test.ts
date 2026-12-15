@@ -125,11 +125,23 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
     expect(bob.texts()).toEqual([]);
 
     // The runtime does not say when a connection that answered its close drops later, so the place frees once the
-    // backlog is delivered (or after 15 minutes). A room full of open connections still refuses for good.
+    // backlog is delivered (or after 15 minutes). A room full of open connections still refuses for good. A join is
+    // told apart by the host's `open`, not by a wait: `ws` reports a refusal's close only once the relay ends TCP or
+    // `closeTimeout` (1 s) passes, so a 1 s timer took some refusals for joins and carol then joined unrefused.
     read();
     await expect.poll(async () => {
-      const peer = await open(`/v3/rooms/${created.code}`);
-      return Promise.race([peer.closed.then(() => "refused"), new Promise<string>((resolve) => setTimeout(() => resolve("joined"), 1_000))]);
+      // Listen before connecting: the room tells the host while it accepts the connection.
+      let onMessage: ((data: WebSocket.RawData, isBinary: boolean) => void) | undefined;
+      const opened = new Promise<string>((resolve) => {
+        onMessage = (data, isBinary) => { if (!isBinary && (JSON.parse(data.toString()) as { t?: string }).t === "open") resolve("joined"); };
+        host.socket.on("message", onMessage);
+      });
+      try {
+        const peer = await open(`/v3/rooms/${created.code}`);
+        return await Promise.race([peer.closed.then(() => "refused"), opened]);
+      } finally {
+        if (onMessage) host.socket.off("message", onMessage);
+      }
     }, { timeout: 20_000, interval: 500 }).toBe("joined");
     const carol = await open(`/v3/rooms/${created.code}`);
     expect(await carol.control("error")).toMatchObject({ message: "Room participant limit of 2 reached", fatal: true, code: closeCode.full });

@@ -12,8 +12,9 @@
  * its close and dropped later stops being charged at the time limit.
  *
  * The charge is saved, because hibernation forgets the sockets' objects but not their queues. It is saved per
- * minute of expiry, so it stays small however many connections close. Only plain data is used here, so it can be
- * tested without the runtime.
+ * minute of expiry, so it stays small however many connections close. Only the bytes are saved, so a charge held when
+ * the room hibernates can no longer be matched to its socket: it lasts until `holdMs` even if its backlog is delivered.
+ * Only plain data is used here, so it can be tested without the runtime.
  */
 
 /** The part of a socket this needs: what is still queued for it, which reaches 0 once all of it is delivered. */
