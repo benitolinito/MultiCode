@@ -20,7 +20,7 @@ const jobBlock = (workflow, job) => {
   return lines.slice(start, end === -1 ? undefined : end).join("\n");
 };
 
-/** The non-comment lines of a YAML block, so a comment that mentions npx doesn't count. */
+/** The non-comment lines of a YAML block, so a comment that names a tool doesn't count. */
 const code = (block) => block.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
 
 describe("release tools", () => {
@@ -55,7 +55,15 @@ describe("release tools", () => {
     const release = jobBlock(read(".github/workflows/build-vscode-extension.yml"), "release");
     expect(release).toMatch(/sparse-checkout: \.github\/release-tools\n/);
     expect(release).toMatch(/working-directory: \.github\/release-tools\n\s+run: npm ci --ignore-scripts\n/);
-    expect(code(release)).not.toMatch(/npx[^\n]*(vsce|ovsx)/);
+    // Every vsce or ovsx the job names must be the locked binary. Fetching
+    // either another way (npx, npm exec, pnpm dlx, npm install -g) would
+    // name it as a package spec or a bare command instead.
+    const binDir = `${toolsDir}/node_modules/.bin/`;
+    const runs = [...code(release).matchAll(/(\S*?)\b(vsce|ovsx)(?![\w-])/g)];
+    expect(runs.length).toBeGreaterThanOrEqual(2);
+    for (const [run, prefix] of runs) {
+      expect({ run, locked: prefix.endsWith(binDir) }).toEqual({ run, locked: true });
+    }
     const install = release.indexOf("npm ci --ignore-scripts");
     for (const tool of ["vsce", "ovsx"]) {
       const publish = release.indexOf(`${toolsDir}/node_modules/.bin/${tool} publish`);

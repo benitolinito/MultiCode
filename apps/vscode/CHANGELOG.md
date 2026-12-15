@@ -4,7 +4,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
-- The tools that upload MultiCode to the Visual Studio Marketplace, Open VSX and npm now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension or CLI. A new version now reaches a release only after it has been out for a week and its update has passed the same checks as any other change.
+- The tools that upload MultiCode to the Visual Studio Marketplace and Open VSX now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension. New versions of these tools now normally arrive through an update that waits a week after they come out and passes the same checks as any other change.
 
 ## 0.5.7
 
