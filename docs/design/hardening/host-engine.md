@@ -95,7 +95,7 @@ session-core gains a runtime dependency on @multicode/protocol for the timeout a
 - endpoint.ts:
   - `sessionsRoot(home = homedir())`
   - `sanitizeSessionId(id)`, moved from workspace/git.ts sanitizeRoomId. workspace re-exports it under the old name.
-  - `sessionEndpoint(roomId, {root?, platform?}) → {roomId, directory, socketPath, tokenPath}`. The id is sanitized. The pipe is `\\.\pipe\multicode-<id>` on win32 (pipe names are case-insensitive, so the lower-case id matches the host's upper-case code) and `<directory>/daemon.sock` elsewhere.
+  - `sessionEndpoint(roomId, {root?, platform?}) → {roomId, directory, socketPath, tokenPath}`. The id is sanitized. The pipe is `\\.\pipe\multicode-<id>` on win32 (pipe names are case-insensitive, so the lower-case id matches the host's upper-case code) and `<directory>/daemon.sock` elsewhere. Later change: on win32 that name is only the start of the pipe's name. The host and its clients add a suffix worked out from the session token, so another user can't guess or claim the name, and every client first asks the host to prove it holds the token before it sends the token or a command.
 - discovery.ts: `discoverLiveSession(cwd, {root?, probe?})`, moved verbatim from cli/src/live-session.ts. The probe is `{type:'status'}` with a 500 ms timeout, as today.
 - host-control.ts:
   - `class HostControlClient`, created with `new HostControlClient(endpoint)` or `HostControlClient.forSession(roomId?, cwd?)`.

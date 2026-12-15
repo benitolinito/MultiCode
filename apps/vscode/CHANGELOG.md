@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **On Windows, another user on the same computer can no longer stand in for your room's host.** VS Code and the `multicode` commands control a running room through a named pipe, which was named after the room code alone. Another signed-in user who learned the code could claim that name while the room was paused, for example during a window reload, so the room couldn't resume, and could read the prompts and commands you sent it and answer them, so that `multicode end` said the room had ended when it hadn't. Each host now names its pipe from a secret only your user account can read, and VS Code and the CLI check that what answers is the room's host before they send it anything.
+- After updating, a room on Windows whose host was started by an earlier version can't be controlled from the new one. VS Code and the CLI say so instead of sending it anything: reload the VS Code window, or stop the host with <kbd>Ctrl</kbd>+<kbd>C</kbd> and host again, with the new version. If you set `multicode.executable` to your own CLI, update that too. On macOS and Linux a running room from the earlier version keeps working.
+- `multicode end` now says a room ended only when its host answers that it is ending the room. Any other answer, or none, ends the paused room on the relay as when no host is running, or says why it can't.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

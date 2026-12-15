@@ -49,9 +49,11 @@ export async function endRoom(options: { session?: string }): Promise<void> {
   } catch (error) {
     if (options.session) throw error;
   }
-  if (answer) {
-    // Only a host still taking a resumed room back on the relay says whether the relay ended it.
-    if (answer.ended === false) throw new Error("The host could not end the room on the relay, so its saved state is kept. Run multicode end to try again.");
+  // Only a host still taking a resumed room back on the relay says whether the relay ended it.
+  if (answer?.ended === false) throw new Error("The host could not end the room on the relay, so its saved state is kept. Run multicode end to try again.");
+  // The client has checked that the answer comes from the room's host; it still has to say the room is ending to count as ended.
+  // Anything else leaves the room to the paused-room path below, which ends it on the relay or says why it can't.
+  if (answer?.ending === true || answer?.ended === true) {
     console.log(out.success("Room ended"));
     return;
   }

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { lstatSync, unlinkSync } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -22,7 +22,11 @@ export function sanitizeSessionId(id: string): string {
   return sanitized;
 }
 
-/** The endpoint of a session directory: a named pipe on Windows (case-insensitive, so either case of the room code reaches the host), `daemon.sock` elsewhere. */
+/**
+ * The endpoint of a session directory: `daemon.sock` in it, or on Windows the start of the host's named pipe name, which the host and its
+ * clients finish with a suffix worked out from the session token (see `controlAddress`). Pipe names are case-insensitive, so either case of
+ * the room code reaches the host.
+ */
 export function endpointAt(roomId: string, directory: string, platform: NodeJS.Platform = process.platform): SessionEndpoint {
   const socketPath = platform === "win32" ? `\\\\.\\pipe\\multicode-${roomId}` : path.join(directory, "daemon.sock");
   return { roomId, directory, socketPath, tokenPath: path.join(directory, "token") };
@@ -33,6 +37,24 @@ export function sessionEndpoint(roomId: string, options: { root?: string | undef
   return endpointAt(id, path.join(options.root ?? sessionsRoot(), id), options.platform);
 }
 
+/**
+ * Where the host holding `token` listens. Only the user can put a socket in their session directory, but a Windows pipe name is global:
+ * any process can list the names in use and claim one that is free, such as a paused room's while it waits to be resumed. A suffix that
+ * only holders of the token can work out keeps another user from guessing or claiming the name, and since each host writes a new token,
+ * each host gets a name of its own.
+ */
+function controlAddress(socketPath: string, token: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${socketPath}-${createHmac("sha256", token).update("multicode control pipe").digest("hex").slice(0, 32)}` : socketPath;
+}
+
+/** A host's answer to a client's challenge, which shows the client that the host holds the session token before the client sends it. */
+function hostProof(token: string, challenge: string): string {
+  return createHmac("sha256", token).update(`multicode host proof:${challenge}`).digest("base64url");
+}
+
+/** What a host before challenges answers one with, as it does any request without the token. */
+const legacyRefusal = "Unauthorized local IPC request";
+
 export function roomSecret(): string {
   return randomBytes(32).toString("base64url");
 }
@@ -41,21 +63,23 @@ export class LocalIpcServer {
   private server: Server | undefined;
   /** The Unix socket file this server put at the session path, so close() removes only that file and never a successor's. */
   private owned: { path: string; dev: number; ino: number } | undefined;
-  /** `platform` and `takeoverWaitMs` exist for tests, which drive the Windows path on any OS. */
+  /** `platform` exists for tests, which drive the Windows path on any OS. */
   constructor(
     private readonly token: string,
     private readonly onMessage: (message: unknown) => Promise<unknown>,
-    private readonly options: { platform?: NodeJS.Platform; takeoverWaitMs?: number } = {},
+    private readonly options: { platform?: NodeJS.Platform } = {},
   ) {}
 
   /**
-   * Windows named pipes are not files, so they bind in place. A Unix socket binds under a private name in the same directory, is made
-   * 0600, then is renamed onto `socketPath`: the session path never exists with looser permissions, and a host that takes over the room
-   * (live or stale socket there) replaces the file atomically where a plain bind would fail with EADDRINUSE.
+   * Windows named pipes are not files, so they bind in place, under a name taken from the token (see `controlAddress`): a host that takes
+   * over a room has a new token, so it never waits for its predecessor's name, and a name another process holds fails at once with
+   * EADDRINUSE. A Unix socket binds under a private name in the same directory, is made 0600, then is renamed onto `socketPath`: the
+   * session path never exists with looser permissions, and a host that takes over the room (live or stale socket there) replaces the
+   * file atomically where a plain bind would fail with EADDRINUSE.
    */
   async listen(socketPath: string): Promise<void> {
     await mkdir(path.dirname(socketPath), { recursive: true });
-    if ((this.options.platform ?? process.platform) === "win32") return this.bindWhenFree(socketPath);
+    if ((this.options.platform ?? process.platform) === "win32") return this.bind(controlAddress(socketPath, this.token, "win32"));
     // No longer than `daemon.sock`, so a session path that fits a socket address also fits its temporary name.
     const temporary = path.join(path.dirname(socketPath), `.${randomBytes(5).toString("hex")}`);
     await this.bind(temporary);
@@ -87,23 +111,6 @@ export class LocalIpcServer {
     }
   }
 
-  /**
-   * A pipe name has one owner at a time and cannot be taken from a live one, but it vanishes with its owner, so nothing is ever stale.
-   * A host that takes over a room while the previous host still holds the pipe waits a little for it to stop (a host the relay tells
-   * another took over shuts down), rather than failing to start; a pipe that stays held still fails with EADDRINUSE.
-   */
-  private async bindWhenFree(address: string): Promise<void> {
-    const deadline = Date.now() + (this.options.takeoverWaitMs ?? 5_000);
-    for (;;) {
-      try {
-        return await this.bind(address);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || Date.now() >= deadline) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-  }
-
   private bind(address: string): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const server = this.server = createServer((socket) => this.accept(socket));
@@ -119,29 +126,77 @@ export class LocalIpcServer {
   private async receive(socket: Socket, line: string): Promise<void> {
     let response: string;
     try {
-      const request = JSON.parse(line) as { token?: string; id?: string; payload?: unknown };
-      if (request.token !== this.token) throw new Error("Unauthorized local IPC request");
-      response = JSON.stringify({ id: request.id, ok: true, result: await this.onMessage(request.payload) });
+      const request = JSON.parse(line) as { token?: string; id?: string; payload?: unknown; challenge?: unknown };
+      // Answering a challenge gives nothing away: the proof is bound to the client's challenge and is no use as the token.
+      if (typeof request.challenge === "string") response = JSON.stringify({ proof: hostProof(this.token, request.challenge) });
+      else {
+        if (request.token !== this.token) throw new Error(legacyRefusal);
+        response = JSON.stringify({ id: request.id, ok: true, result: await this.onMessage(request.payload) });
+      }
     } catch (error) { response = JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
     if (!socket.destroyed && socket.writable) socket.write(`${response}\n`);
   }
 }
 
-export async function requestLocalIpc<T = unknown>(socketPath: string, token: string, payload: unknown, timeoutMs = 5_000): Promise<T> {
+/**
+ * Send one command to the host at `socketPath`. The client first challenges whatever answers there to prove it holds the session token,
+ * and only then sends the token and the command, so a process that is not the room's host learns neither and cannot answer for it.
+ * A Unix socket can only have been put in the session directory by the user, so a host from before challenges, which refuses one as it
+ * does any request without the token, is still sent the command there. On Windows such a host listens on the bare pipe name, which any
+ * process could hold, so it is never sent anything; the user is told to restart it instead. `platform` exists for tests.
+ */
+export async function requestLocalIpc<T = unknown>(socketPath: string, token: string, payload: unknown, timeoutMs = 5_000, options: { platform?: NodeJS.Platform } = {}): Promise<T> {
+  const platform = options.platform ?? process.platform;
+  const challenge = randomBytes(32).toString("base64url");
   return new Promise<T>((resolve, reject) => {
-    const socket = createConnection(socketPath); let buffer = "";
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error("Session daemon request timed out")); }, timeoutMs);
+    const socket = createConnection(controlAddress(socketPath, token, platform)); let buffer = ""; let verified = false; let failed = false;
+    const fail = (error: unknown) => { failed = true; clearTimeout(timer); socket.destroy(); reject(error); };
+    const timer = setTimeout(() => fail(new Error("Session daemon request timed out")), timeoutMs);
     socket.setEncoding("utf8");
-    socket.once("connect", () => socket.write(`${JSON.stringify({ token, id: randomUUID(), payload })}\n`));
+    socket.once("connect", () => socket.write(`${JSON.stringify({ challenge })}\n`));
     socket.on("data", (data: string) => {
-      buffer += data; const newline = buffer.indexOf("\n"); if (newline < 0) return;
-      clearTimeout(timer); socket.end();
-      try { const response = JSON.parse(buffer.slice(0, newline)) as { ok?: boolean; result?: T; error?: string }; response.ok ? resolve(response.result as T) : reject(new Error(response.error ?? "Session daemon request failed")); }
-      catch (error) { reject(error); }
+      buffer += data;
+      for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+        let response: { ok?: boolean; result?: T; error?: string; proof?: unknown };
+        try { response = (JSON.parse(line) ?? {}) as typeof response; } catch (error) { fail(error); return; }
+        if (!verified) {
+          const legacy = platform !== "win32" && response.ok === false && response.error === legacyRefusal && response.proof === undefined;
+          if (!legacy && !provesToken(response.proof, token, challenge)) { fail(new Error("The process on this room's control socket could not prove it is the room's host")); return; }
+          verified = true;
+          socket.write(`${JSON.stringify({ token, id: randomUUID(), payload })}\n`);
+          continue;
+        }
+        clearTimeout(timer); socket.end();
+        response.ok ? resolve(response.result as T) : reject(new Error(response.error ?? "Session daemon request failed"));
+        return;
+      }
     });
-    socket.once("error", (error) => { clearTimeout(timer); reject(error); });
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      failed = true; clearTimeout(timer);
+      if (platform !== "win32" || error.code !== "ENOENT") { reject(error); return; }
+      // No pipe under this token's name. A host from before pipe names had a suffix would be on the bare name; connecting sends nothing.
+      void connects(socketPath).then((older) => reject(older ? new Error("The room's host runs an older version of MultiCode, which can't prove to this one that it is the room's host. Restart the room's host with this version, or stop it with Ctrl+C in its terminal.") : error));
+    });
     // After a reply (or an error) this is a no-op; before one, the host hung up and waiting for the timeout gains nothing.
-    socket.once("close", () => { clearTimeout(timer); reject(new Error("The room's host closed the connection")); });
+    socket.once("close", () => { clearTimeout(timer); if (!failed) reject(new Error("The room's host closed the connection")); });
+  });
+}
+
+function provesToken(proof: unknown, token: string, challenge: string): boolean {
+  if (typeof proof !== "string") return false;
+  const given = Buffer.from(proof), expected = Buffer.from(hostProof(token, challenge));
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/** Whether something accepts connections at `address`; nothing is sent to it. */
+function connects(address: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(address);
+    const finish = (answer: boolean) => { clearTimeout(timer); socket.destroy(); resolve(answer); };
+    const timer = setTimeout(() => finish(false), 1_000);
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
   });
 }
 

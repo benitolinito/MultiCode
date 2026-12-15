@@ -26,14 +26,15 @@ const participant = (id: string, name: string, capabilities: RoomParticipant["ca
 const status = (participants: RoomParticipant[]) => ({ roomId: "R", mode: "local", workspacePath: "/w", participants });
 
 describe("HostControlClient", () => {
-  it("sends typed commands with the session token, and surfaces a wrong token", async () => {
+  it("sends typed commands with the session token, and refuses a host that can't prove it holds the token", async () => {
     const at = await endpoint();
     const { commands } = await host(at, () => status([]));
     const client = new HostControlClient(at);
     await expect(client.request({ type: "status" })).resolves.toEqual(status([]));
     expect(commands).toEqual([{ type: "status" }]);
     await writeSessionToken(at.tokenPath, "not-the-token");
-    await expect(client.request({ type: "status" })).rejects.toThrow("Unauthorized local IPC request");
+    await expect(client.request({ type: "status" })).rejects.toThrow("The process on this room's control socket could not prove it is the room's host");
+    expect(commands).toEqual([{ type: "status" }]);
   });
 
   it("re-reads the token file, so a restarted host's new token is used", async () => {

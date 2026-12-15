@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,5 +60,21 @@ describe("discoverLiveSession", () => {
     await writeFile(path.join(directory, "token"), "token\n");
 
     await expect(discoverLiveSession(repository, { root })).rejects.toThrow("No live MultiCode session");
+  });
+
+  it("does not take a process that answers with the room's id, but can't prove it holds the token, for the live room", async () => {
+    const root = await sessionsRoot();
+    const repository = "/repo/project";
+    const directory = await session(root, "held", repository);
+    await writeFile(path.join(directory, "token"), "token\n");
+    const received: string[] = [];
+    const stranger = createServer((socket) => socket.on("data", (data) => { received.push(String(data)); socket.write(`${JSON.stringify({ ok: true, result: { roomId: "held" } })}\n`); }));
+    await new Promise<void>((resolve) => stranger.listen(endpointAt("held", directory).socketPath, resolve));
+    try {
+      await expect(discoverLiveSession(repository, { root })).rejects.toThrow("No live MultiCode session");
+      expect(received.join("")).not.toContain("token");
+    } finally {
+      await new Promise((resolve) => stranger.close(resolve));
+    }
   });
 });
