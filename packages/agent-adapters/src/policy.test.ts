@@ -630,16 +630,20 @@ describe("nestedExceptGlobs", () => {
     let random = 7;
     const next = () => (random = (random * 1103515245 + 12345) % 2147483648) / 2147483648;
     let checked = 0;
+    // Collected and checked once: an expect per folder (about 800,000 of them) is most of this test's run time.
+    const wrong: string[] = [];
     for (let round = 0; round < 200; round += 1) {
       const parents = Array.from({ length: 1 + Math.floor(next() * 4) }, () => valid[Math.floor(next() * valid.length)] as string);
       // A small budget, so the lists are split across globs too.
       const globs = nestedExceptGlobs(".git", parents, 120 + Math.floor(next() * 400));
       if (!globs) continue;
       checked += 1;
-      for (const folder of valid) expect(denied(globs, folder), `${JSON.stringify(parents)} ${folder}`).toBe(!parents.includes(folder));
+      for (const folder of valid) if (denied(globs, folder) === parents.includes(folder)) wrong.push(`${JSON.stringify(parents)} ${JSON.stringify(folder)}`);
     }
+    expect(wrong.slice(0, 20)).toEqual([]);
     expect(checked).toBeGreaterThan(100);
-  });
+    // About 4 s on an idle machine; a loaded runner can take several times that.
+  }, 60_000);
 
   it("writes classes Seatbelt reads: letters in both cases, neighbours as ranges, a hyphen only first and before single characters", () => {
     const classes = (globs: readonly string[]) => globs.flatMap((glob) => [...glob.matchAll(/\[!([^\]]+)\]/g)].map((match) => match[1] as string));
