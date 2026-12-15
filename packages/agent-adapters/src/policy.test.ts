@@ -736,6 +736,24 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(profile.filesystem.some(([target]) => target === path.join(workspace, ".env.d", ".git"))).toBe(false);
   });
 
+  it("finds folders git takes for a repository though they are not named .git", async () => {
+    const { workspace } = await fixture();
+    // What `git init --bare bare` makes; with core.worktree set, git and VS Code use it as a nested repository.
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(workspace, "bare", folder), { recursive: true });
+    await writeFile(path.join(workspace, "bare", "HEAD"), "ref: refs/heads/main\n");
+    // A linked worktree's git directory names the folder its objects and refs are in; `head` is HEAD on a case-insensitive volume.
+    await mkdir(path.join(workspace, "deep", "wt"), { recursive: true });
+    await writeFile(path.join(workspace, "deep", "wt", "head"), "ref: refs/heads/main\n");
+    await writeFile(path.join(workspace, "deep", "wt", "commondir"), "../../bare\n");
+    // Not one: a HEAD alone, and objects and refs without one.
+    await mkdir(path.join(workspace, "notes"), { recursive: true });
+    await writeFile(path.join(workspace, "notes", "HEAD"), "");
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(workspace, "data", folder), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    expect(scan.gitDirectories.map((folder) => path.relative(workspace, folder).split(path.sep).join("/")).sort()).toEqual(["bare", "deep/wt"]);
+    expect(scan.nestedProtected).toEqual([]);
+  });
+
   it("says when it stopped at a cap", async () => {
     const paths = await fixture();
     for (let index = 0; index < 5; index += 1) await writeFile(path.join(paths.workspace, `k${index}.key`), "");

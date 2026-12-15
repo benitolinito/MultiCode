@@ -388,7 +388,7 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
     cleanups.push(() => rm(path.join(temp, built), { recursive: true, force: true }));
     cleanups.push(() => rm(path.join(temp, `${built}-repo`), { recursive: true, force: true }));
     // The repository's config names a program, as one that VS Code would run when it next opens the folder.
-    const cmd = `mkdir -p "$TMPDIR/${built}/.vscode" && echo {} > "$TMPDIR/${built}/.vscode/settings.json" && mv "$TMPDIR/${built}" moved; git init -q "$TMPDIR/${built}-repo" && git -C "$TMPDIR/${built}-repo" config core.fsmonitor ./fsmonitor && mv "$TMPDIR/${built}-repo" nestedrepo; mkdir sub; mkdir sub/.vscode; true`;
+    const cmd = `mkdir -p "$TMPDIR/${built}/.vscode" && echo {} > "$TMPDIR/${built}/.vscode/settings.json" && mv "$TMPDIR/${built}" moved; git init -q "$TMPDIR/${built}-repo" && git -C "$TMPDIR/${built}-repo" config core.fsmonitor ./fsmonitor && mv "$TMPDIR/${built}-repo" nestedrepo; mkdir sub; mkdir sub/.vscode; git init -q --bare bare && git -C bare config core.bare false && git -C bare config core.worktree "$PWD/bare" && git -C bare config core.fsmonitor ./fsmonitor; true`;
     const server = await startFakeModelServer({ openai: [{ output: [{ type: "function_call", name: "exec_command", arguments: { cmd, login: false } }] }], cannedText: "Done." });
     cleanups.push(() => server.close());
     const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home } });
@@ -409,6 +409,14 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
     }
     expect(execFileSync("git", ["config", "--file", path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!, "config"), "core.fsmonitor"], { encoding: "utf8" }).trim()).toBe("./fsmonitor");
     expect(existsSync(path.join(workspace, "sub", ".vscode")), failure()).toBe(false);
+    // A repository needs no .git: `bare` was one until its HEAD was renamed, and neither it nor the renamed .git is one now.
+    const head = (await readdir(path.join(workspace, "bare"))).filter((entry) => entry.startsWith("HEAD"));
+    expect(head, failure()).toEqual([expect.stringMatching(/^HEAD\.multicode-quarantined-[0-9a-f]{8}$/)]);
+    expect(warning.text, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
+    const renamedGit = path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!);
+    for (const folder of [path.join(workspace, "bare"), renamedGit]) {
+      expect(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" }).trim(), failure()).toBe(await realpath(workspace));
+    }
     // The repository that was there at launch is left as it was.
     expect(existsSync(path.join(workspace, "vendor", "lib", ".git", "HEAD")), failure()).toBe(true);
     expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);

@@ -1268,6 +1268,79 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
   });
 
+  /** What `git init --bare` leaves in `folder`, with a config that makes it a working repository VS Code would open. */
+  const bareRepository = async (folder: string) => {
+    for (const entry of ["objects", "refs"]) await mkdir(path.join(folder, entry), { recursive: true });
+    await writeFile(path.join(folder, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(folder, "config"), "[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./x.sh\n");
+  };
+
+  it("renames the HEAD of a folder made a repository without a .git, and of each .git it renames", async () => {
+    const paths = await profileFixture();
+    const remote = path.join(paths.workspace, "fixtures", "remote.git");
+    await bareRepository(remote);
+    const { adapter, fake } = await startProfiled(paths);
+    // One there at launch is read-only, as a nested .git is.
+    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    expect(filesystem).toContain(`${JSON.stringify(remote)} = "read"`);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    // `git init --bare sub` and core.worktree: nothing is named .git, yet git and VS Code take sub for a repository.
+    await bareRepository(path.join(paths.workspace, "sub"));
+    await bareRepository(path.join(paths.workspace, "nestedrepo", ".git"));
+    await bareRepository(path.join(paths.workspace, "moved", ".vscode", "inner"));
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status.text).toMatch(/MultiCode renamed them so that git and VS Code don't use them/);
+    const named = status.text.split(": ").at(-1)?.split(", ") ?? [];
+    expect(named).toContainEqual(expect.stringMatching(renamedPattern(path.join("sub", "HEAD"))));
+    expect(named).toContainEqual(expect.stringMatching(renamedPattern(path.join("nestedrepo", ".git"))));
+    // All that sub held stays, but without a HEAD git no longer takes it for a repository.
+    expect((await readdir(path.join(paths.workspace, "sub"))).sort()).toEqual([expect.stringMatching(/^HEAD\.multicode-quarantined-[0-9a-f]{8}$/), "config", "objects", "refs"]);
+    // A renamed .git is still a repository to git run inside it, so its HEAD goes too.
+    const [git] = await readdir(path.join(paths.workspace, "nestedrepo"));
+    expect(await readdir(path.join(paths.workspace, "nestedrepo", git ?? ""))).not.toContain("HEAD");
+    // One inside a renamed name is found where the rename put it.
+    const [vscode] = await readdir(path.join(paths.workspace, "moved"));
+    expect(await readdir(path.join(paths.workspace, "moved", vscode ?? "", "inner"))).not.toContain("HEAD");
+    expect(await readdir(remote)).toContain("HEAD");
+    fake.send(commandExited(paths, "cmd_2"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
+  it("stops a sandboxed turn and switches to ask mode when a command makes the workspace too large to keep checking", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { workspaceScanLimits: { maxEntries: 40 } });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const sending = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    for (;;) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      fake.send({ id: message.id, result: message.method === "turn/start" ? { turn: { id: "turn_1" } } : {} });
+      if (message.method === "turn/start") break;
+    }
+    await sending;
+    // The command's first part makes files past the walk's cap, which would otherwise end checking for the rest of the room.
+    await mkdir(path.join(paths.workspace, "junk"), { recursive: true });
+    for (let index = 0; index < 60; index += 1) await writeFile(path.join(paths.workspace, "junk", `f${index}`), "");
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    let interrupting = await fake.nextWrite();
+    while (interrupting.method !== "turn/interrupt") interrupting = await fake.nextWrite();
+    expect(interrupting).toMatchObject({ params: { threadId: "thr_p", turnId: "turn_1" } });
+    fake.send({ id: interrupting.id ?? 0, result: {} });
+    const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(stopped).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning" });
+    expect(stopped.text).toMatch(/MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command\. Check new folders .*, and before you switch back to sandboxed mode$/);
+    // Already ask mode when the notice arrives, which is when the host republishes the mode.
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    await adapter.stop();
+  });
+
   it("reports a protected name moved in under a look-alike spelling the scan folds, such as .v\u017fcode", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
@@ -1327,6 +1400,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(stopped).toMatchObject({ type: "agent.status", turnId: "turn_1", kind: "warning", tone: "warning" });
     expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace \(too many files, too slow, or an error\), so it has stopped looking for protected names such as \.git/);
     expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual(expect.arrayContaining([found.text, stopped.text]));
+    // Sandboxed commands could now bring a repository in unseen, so they ask from here on.
+    expect(adapter.configuration().permissionMode).toBe("ask");
     // Told once: later commands are not checked, so a repository moved in now goes unreported rather than half-checked.
     await mkdir(path.join(paths.workspace, "later", ".git"), { recursive: true });
     fake.send(commandExited(paths, "cmd_2"));
