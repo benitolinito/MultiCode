@@ -374,7 +374,7 @@ describe("chat webview harness", () => {
       return counts;
     };
     expect(count(window)).toEqual({ message: 1, resize: 1 });
-    expect(count(document)).toEqual({ mousedown: 2, keydown: 2 });
+    expect(count(document)).toEqual({ mousedown: 3, keydown: 3 });
   });
 
   it("finds every element the webview looks up by id", async () => {
@@ -400,6 +400,28 @@ describe("start screen", () => {
     expect(m.actions.host).toHaveBeenCalledTimes(1);
   });
 
+  it("masks the invite, won't submit an empty value and clears it on Escape", async () => {
+    const m = await mount();
+    await click(buttonByText("Join a room"));
+    const field = $<HTMLInputElement>(".join-form input");
+    expect(field.type).toBe("password");
+    await type("   ", field);
+    expect(buttonByText("Join").disabled).toBe(true);
+    await type("Private", field);
+    await key(field, "Escape");
+    expect($<HTMLInputElement>(".join-form input").value).toBe("");
+    expect(document.activeElement).toBe(buttonByText("Join a room"));
+    expect(m.actions.join).not.toHaveBeenCalled();
+  });
+
+  it("offers an invite to a solo host until the first prompt", async () => {
+    const m = await mountRoom();
+    await click(buttonByText("Copy invite"));
+    expect(m.actions.copyInvite).toHaveBeenCalledTimes(1);
+    await m.room(promptStarted(queuedPrompt("one", "Start")));
+    expect($$(".room-guide")).toHaveLength(0);
+  });
+
   it("joins a room with a pasted invite", async () => {
     const m = await mount();
     const join = buttonByText("Join a room");
@@ -407,11 +429,27 @@ describe("start screen", () => {
     await click(join);
     expect($(".join-form").classList.contains("visible")).toBe(true);
     expect(buttonByText("Join a room").getAttribute("aria-expanded")).toBe("true");
+    expect($<HTMLInputElement>(".join-form input").placeholder).toBe("Paste the invite message or token");
     await type("  INVITE-123  ", $<HTMLInputElement>(".join-form input"));
     await key($(".join-form input"), "Enter");
     expect(m.actions.join).toHaveBeenCalledWith("INVITE-123");
     await click(buttonByText("Join"));
     expect(m.actions.join).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a pasted invite message's lines apart in the one-line field", async () => {
+    const m = await mount();
+    await click(buttonByText("Join a room"));
+    const input = $<HTMLInputElement>(".join-form input");
+    await type("", input);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Join my MultiCode room.\n\nRoom token (keep it private):\nK7MNP-4XQ2R.secret\n");
+    const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+    input.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(input.value).toBe("Join my MultiCode room. Room token (keep it private): K7MNP-4XQ2R.secret");
+    await key(input, "Enter");
+    expect(m.actions.join).toHaveBeenCalledWith("Join my MultiCode room. Room token (keep it private): K7MNP-4XQ2R.secret");
   });
 });
 
@@ -428,6 +466,26 @@ describe("connected room", () => {
     expect(byId("people").getAttribute("aria-label")).toBe("3 people in this room: Ada (host), Grace, Linus. Show people and roles");
     expect($$(".who", byId("people")).map(text)).toEqual(["A", "G", "L"]);
     expect(m.fakeView.badge).toEqual({ value: 3, tooltip: "3 collaborators" });
+  });
+
+  it("keeps Invite direct and scopes room actions to a dismissible popover", async () => {
+    const m = await mountRoom();
+    await click(byId("copy"));
+    expect(m.actions.copyInvite).toHaveBeenCalledTimes(1);
+    const toggle = byId("more");
+    await click(toggle);
+    expect(byId("roomActions").hidden).toBe(false);
+    expect(document.activeElement).toBe(byId("output"));
+    await key(document, "Escape");
+    expect(byId("roomActions").hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+    await click(toggle);
+    await click(byId("output"));
+    expect(m.actions.openOutput).toHaveBeenCalledOnce();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await click(toggle);
+    await click(byId("stop"));
+    expect(m.actions.stop).toHaveBeenCalledOnce();
   });
 
   it("lets the host change roles from the people panel", async () => {
@@ -463,6 +521,53 @@ describe("connected room", () => {
 });
 
 describe("composer", () => {
+  it("keeps the local draft while reconnecting, without sending it on welcome", async () => {
+    const m = await mountRoom({ self: prompterPerson });
+    const prompt = byId<HTMLTextAreaElement>("prompt");
+    await type("First draft");
+    m.view.reconnecting();
+    await settle();
+    expect(byId("reconnecting").hidden).toBe(false);
+    expect(prompt.disabled).toBe(false);
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(true);
+    await type("Revised draft");
+    await key(prompt, "Enter");
+    await m.room(welcome({ selfId: prompterPerson.id, participants: [hostPerson, prompterPerson] }));
+    expect(byId("reconnecting").hidden).toBe(true);
+    expect(prompt.value).toBe("Revised draft");
+    expect(m.actions.submit).not.toHaveBeenCalled();
+    await key(prompt, "Enter");
+    expect(m.actions.submit).toHaveBeenCalledTimes(1);
+    expect(prompt.value).toBe("");
+  });
+
+  it("keeps a rejected submission and forgets private drafts on leaving", async () => {
+    const m = await mountRoom({ actions: { submit: () => Promise.reject(new Error("Disconnected")) } });
+    const prompt = byId<HTMLTextAreaElement>("prompt");
+    await type("Private draft");
+    await key(prompt, "Enter");
+    expect(prompt.value).toBe("Private draft");
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(false);
+    m.view.stopped();
+    await settle();
+    expect(prompt.value).toBe("");
+  });
+
+  it("blocks a second submission while sending and keeps later edits", async () => {
+    let sent!: () => void;
+    const m = await mountRoom({ actions: { submit: () => new Promise<void>(resolve => { sent = resolve; }) } });
+    const prompt = byId<HTMLTextAreaElement>("prompt");
+    await type("First draft");
+    await key(prompt, "Enter");
+    await key(prompt, "Enter");
+    expect(m.actions.submit).toHaveBeenCalledTimes(1);
+    await type("Second draft");
+    sent();
+    await settle();
+    expect(prompt.value).toBe("Second draft");
+    expect(byId<HTMLButtonElement>("send").disabled).toBe(false);
+  });
+
   it("sends on Enter, keeps Shift+Enter for a new line, and ignores an empty prompt", async () => {
     const m = await mountRoom();
     const prompt = byId<HTMLTextAreaElement>("prompt");
@@ -556,6 +661,62 @@ describe("timeline", () => {
     expect(activities).toHaveLength(1);
     expect(text($("details.activity > summary .activity-label", activities[0]))).toBe("Read 1 file, ran 1 command");
     expect($$(".step .step-label", activities[0]).map(text)).toEqual(["Thought · Planning the fix", "Read loop.ts", "Ran npm test"]);
+  });
+
+  it("keeps one byline across a command, with separate approval and output details", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "I’ll check."), approvalRequested(7, { command: "npm test" }),
+      { type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "accept", actorName: "Ben" } },
+      commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "3 passed"),
+      agentMessage("t1", "b", "All tests passed."), turnCompleted("t1"));
+    expect($$(".assistant .byline")).toHaveLength(1);
+    expect(text($(".receipt .decision-state"))).toBe("Allowed by Ben");
+    const receipt = $<HTMLDetailsElement>("details.receipt");
+    expect(receipt.open).toBe(false);
+    await click($("summary", receipt));
+    expect(receipt.open).toBe(true);
+    expect(text($(".decision-logical", receipt))).toBe("npm test");
+    const activity = $<HTMLDetailsElement>("details.activity");
+    expect(text($(".activity-label", activity))).toBe("Ran npm test");
+    expect($$("details", activity)).toHaveLength(0);
+    await click($("summary", activity));
+    expect(activity.open).toBe(true);
+    expect(text($(".step-output", activity))).toContain("3 passed");
+    await m.room(turnStarted("t2"), agentMessage("t2", "c", "Another change."));
+    expect($$(".assistant .byline")).toHaveLength(2);
+  });
+
+  it("folds a finished activity that opened automatically while running", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), commandStarted("t1", "c1", "npm test"));
+    const activity = $<HTMLDetailsElement>("details.activity.running");
+    expect(activity.open).toBe(true);
+    activity.dispatchEvent(new Event("toggle"));
+    await m.room(commandExited("t1", "c1", 0, "ok"), turnCompleted("t1"));
+    expect($<HTMLDetailsElement>("details.activity").open).toBe(false);
+  });
+
+  it("shows the failure and output of a single failed command without another click", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 1, "1 failed"), turnCompleted("t1"));
+    const activity = $<HTMLDetailsElement>("details.activity.failed");
+    expect(activity.open).toBe(true);
+    expect(text($(".step-label", activity))).toContain("failed (exit 1)");
+    expect(text($(".step-output", activity))).toContain("1 failed");
+  });
+
+  it("clears an expanded command when a new room reuses its ID", async () => {
+    const m = await mountRoom();
+    const run = () => m.room(turnStarted("t1"), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "ok"), turnCompleted("t1"));
+    await run();
+    await click($("details.activity > summary"));
+    expect($<HTMLDetailsElement>("details.activity").open).toBe(true);
+    m.view.reset();
+    await settle();
+    m.view.start("host");
+    await m.room(welcome());
+    await run();
+    expect($<HTMLDetailsElement>("details.activity").open).toBe(false);
   });
 
   it("keeps an activity open or closed across re-renders", async () => {
@@ -773,6 +934,36 @@ describe("changes", () => {
 });
 
 describe("queue", () => {
+  it("names the author in the queue and marks a steer only after the room confirms it", async () => {
+    const queued = queuedPrompt("p2", "Use message IDs", prompterPerson);
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "Checking the text."), promptQueued(queued));
+    expect(text($(".queue-author"))).toBe("Grace");
+    await type("Another prompt");
+    expect(text(byId("send"))).toBe("Queue");
+    await click(buttonByText("Steer"));
+    expect($$(".steered")).toHaveLength(0);
+    await m.room({ type: "prompt.steered", prompt: queued }, agentMessage("t1", "b", "I’ll use IDs."));
+    expect($$(".assistant .byline")).toHaveLength(2);
+    expect(text($(".byline .steered", article("prompt:p2")))).toBe("Steered Claude");
+    expect($$(".queue-item")).toHaveLength(0);
+  });
+
+  it("preserves an edit if a queued update fails before delivery", async () => {
+    const queued = queuedPrompt("p2", "Add tests", prompterPerson);
+    const m = await mountRoom({ actions: { updateQueuedPrompt: () => Promise.reject(new Error("Reconnecting")) } });
+    await m.room(turnStarted("t1"), promptQueued(queued));
+    await click($('[aria-label="Edit queued prompt from Grace"]'));
+    await type("Keep both replies", $<HTMLTextAreaElement>(".queue-editor textarea"));
+    await click(buttonByText("Save"));
+    expect($<HTMLTextAreaElement>(".queue-editor textarea").value).toBe("Keep both replies");
+    expect(buttonByText("Save").disabled).toBe(false);
+    m.view.reconnecting();
+    await settle();
+    expect(buttonByText("Save").disabled).toBe(true);
+    expect($<HTMLTextAreaElement>(".queue-editor textarea").value).toBe("Keep both replies");
+  });
+
   it("steers, removes and edits a queued prompt", async () => {
     const queued = queuedPrompt("p2", "Add tests", prompterPerson, { model: "opus", effort: "high" });
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });

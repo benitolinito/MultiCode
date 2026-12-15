@@ -7,12 +7,14 @@
 import type { HostToWebview } from "../webview-protocol.js";
 import { installCommandMenuListeners } from "./command-menu.js";
 import { installComposerListeners, refreshModelControls, renderComposer, renderModelControls } from "./composer.js";
-import { installConversationListeners, renderConversation, resetConversationSeen, setJoinVisible } from "./conversation.js";
-import { chevron, elements, icon, node, renderSignature, warningColor } from "./dom.js";
+import { installConversationListeners, renderConversation, resetActivityToggles, resetConversationSeen, setJoinVisible } from "./conversation.js";
+import { chevron, elements, icon, node, renderSignature, setColorScope, warningColor } from "./dom.js";
 import { agentStatusLabel, clock, plural, policyLines } from "./format.js";
 import { insertMention, installMentionListeners, receiveFileResults } from "./mentions.js";
 import { installPeopleListeners, renderPeople, resetPeopleSeen, resetPeopleSignature } from "./people.js";
-import { renderQueue, resetQueueSeen } from "./queue.js";
+import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
+import { finishSubmit, resetPrompt } from "./prompt.js";
+import { finishQueueUpdate, renderQueue, resetQueueSeen, resetQueueSignature } from "./queue.js";
 import { agentName, replaceState, state } from "./state.js";
 import { installUsageListeners } from "./usage.js";
 import { post } from "./vscode-api.js";
@@ -23,7 +25,8 @@ let planSignature = '';
 let planChoice: boolean | undefined;
 const planFolded = () => planChoice ?? window.innerHeight < 760;
 function renderHeader() {
-  const labels = { idle: 'Not connected', starting: 'Connecting', connected: 'Connected', stopping: 'Stopping', error: 'Connection problem' };
+  const labels = { idle: 'Not connected', reconnecting: 'Reconnecting', starting: 'Connecting', connected: 'Connected', stopping: 'Stopping', error: 'Connection problem' };
+  elements.reconnecting.hidden = state.connection !== 'reconnecting';
   elements.dot.className = 'status ' + state.connection;
   elements.dot.setAttribute('aria-label', labels[state.connection] || state.connection);
   elements.dot.title = labels[state.connection] || state.connection;
@@ -36,7 +39,7 @@ function renderHeader() {
   const policy = state.connection !== 'idle' ? state.agentConfig?.policy : undefined;
   const warnings = policy?.warnings || [];
   if (warnings.length) {
-    const notice = node('span', '', ' · ' + (policy?.enforcement === 'partial' ? 'Sandbox partial' : 'Check policy'));
+    const notice = node('span', '', policy?.enforcement === 'partial' ? 'Sandbox partial' : 'Check policy');
     notice.prepend(icon('alert'));
     elements.agentName.append(notice);
   }
@@ -44,12 +47,13 @@ function renderHeader() {
   elements.agentName.title = policy ? [...warnings, ...policyLines(policy, agentName())].join('\n') : '';
   elements.back.hidden = !state.canReturnToStart;
   elements.copy.hidden = !(state.mode === 'host' && state.connection === 'connected');
-  elements.stop.hidden = !['starting', 'connected', 'stopping', 'error'].includes(state.connection);
+  elements.stop.hidden = !['starting', 'connected', 'reconnecting', 'stopping', 'error'].includes(state.connection);
   const stopLabel = state.mode === 'host' ? 'Stop room' : 'Leave room';
+  if (elements.stopLabel.textContent !== stopLabel) elements.stopLabel.textContent = stopLabel;
   elements.stop.title = stopLabel; elements.stop.setAttribute('aria-label', stopLabel);
 }
 function renderPlan() {
-  const plan = state.connection === 'connected' ? state.plan : undefined;
+  const plan = state.connection === 'connected' || state.connection === 'reconnecting' ? state.plan : undefined;
   const planCollapsed = planFolded();
   const signature = renderSignature([plan, planCollapsed]);
   if (signature === planSignature) return;
@@ -97,8 +101,9 @@ function announce() {
   if (messages.length) elements.announcer.textContent = messages.join('. ');
 }
 function render() {
+  // Assign the same colors to people, queued prompts and the conversation on the first frame.
+  if (setColorScope(state.roomId || state.roomLabel || state.connection)) { resetPeopleSignature(); resetQueueSignature(); }
   renderHeader(); renderModelControls(); renderPeople(); renderPlan(); renderQueue(); renderComposer(); renderConversation();
-  elements.progress.classList.toggle('active', state.connection === 'connected' && Boolean(state.activeTurnIds?.length));
   announce();
 }
 installPeopleListeners();
@@ -109,11 +114,32 @@ installUsageListeners();
 installComposerListeners();
 elements.back.addEventListener('click', () => { setJoinVisible(false); post('back'); });
 elements.copy.addEventListener('click', () => post('copyInvite'));
-elements.stop.addEventListener('click', () => post('stop'));
-elements.output.addEventListener('click', () => post('openOutput'));
+const closeRoomActions = () => hidePanel(elements.roomActions, elements.more);
+registerPopover('room', closeRoomActions);
+installPanelListeners(elements.roomActions, elements.more, () => {
+  closePopover('people', 'usage', 'commands', 'mentions');
+  showPanel(elements.roomActions, elements.more);
+  elements.output.focus();
+}, closeRoomActions, elements.more);
+function dismissRoomActions(event: FocusEvent) {
+  const next = event.relatedTarget;
+  if (next && next !== elements.more && !elements.roomActions.contains(next as Node)) closeRoomActions();
+}
+elements.more.addEventListener('focusout', dismissRoomActions);
+elements.roomActions.addEventListener('focusout', dismissRoomActions);
+for (const [button, action] of [[elements.stop, 'stop'], [elements.output, 'openOutput']] as const) {
+  button.addEventListener('click', () => {
+    closeRoomActions();
+    elements.more.focus();
+    post(action);
+  });
+}
 installConversationListeners();
 setInterval(() => {
-  for (const time of document.querySelectorAll<HTMLElement>('[data-since]')) time.textContent = clock(Date.now() - Number(time.dataset.since));
+  for (const time of document.querySelectorAll<HTMLElement>('[data-since]')) {
+    const elapsed = Date.now() - Number(time.dataset.since);
+    if (elapsed >= 1000) time.textContent = clock(elapsed);
+  }
   for (const label of document.querySelectorAll<HTMLElement>('[data-until]')) label.textContent = agentStatusLabel({ kind: label.dataset.statusKind ?? '', text: label.dataset.statusText ?? '', until: Number(label.dataset.until) });
 }, 1000);
 window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
@@ -123,7 +149,18 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     case 'insertMention': if (typeof message.file === 'string') insertMention(message.file); return;
     // The approval mode the picker shows was not applied; put it back to the room's mode.
     case 'actionFailed': if (message.action === 'agentMode') refreshModelControls(); return;
+    case 'sendResult':
+      if (message.action === 'submit') finishSubmit(message.requestId, message.sent);
+      else finishQueueUpdate(message.requestId, message.sent);
+      return;
     case 'state':
+      if (message.state.connection !== state.connection) closeRoomActions();
+      if (message.state.connection === 'idle' || message.state.connection === 'starting' ||
+          (state.roomId && message.state.roomId && state.roomId !== message.state.roomId)) {
+        resetPrompt();
+        resetActivityToggles();
+      }
+      if (message.state.connection !== 'idle') setJoinVisible(false);
       if (replaceState(message.state)) { resetConversationSeen(); resetQueueSeen(); resetPeopleSeen(); }
       render();
   }

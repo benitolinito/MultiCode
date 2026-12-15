@@ -4,7 +4,7 @@ import type { AgentProvider } from "@multicode/protocol";
 import { agentExecutable } from "../agent.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "../agent-login.js";
 import { Spinner } from "./live.js";
-import { maskRoomToken } from "./text.js";
+import { maskPastedInvite } from "./text.js";
 
 export type Screen = "launcher" | "join" | "checking" | "consent" | "session";
 
@@ -89,16 +89,17 @@ export function PlanConsent({ login, selected, cwd }: { login: AgentLogin; selec
   );
 }
 
-export function JoinPrompt({ token, cwd }: { token: string; cwd?: string | undefined }): React.JSX.Element {
+export function JoinPrompt({ token, error, cwd }: { token: string; error?: string | undefined; cwd?: string | undefined }): React.JSX.Element {
   return (
     <Box flexDirection="column">
       <Welcome cwd={cwd} />
       <Text bold> Join a room</Text>
-      <Text dimColor> Paste the room token your host shared. The secret stays on this machine.</Text>
+      <Text dimColor> Paste the invite message or room token. The secret stays on this machine.</Text>
       <Box borderStyle="round" borderColor="gray" paddingX={1} marginTop={1}>
         <Text color="cyan">› </Text>
-        {token ? <Text>{maskRoomToken(token)}</Text> : <Text dimColor>Paste room token…</Text>}
+        {token ? <Text>{maskPastedInvite(token)}</Text> : <Text dimColor>Paste the invite message or token…</Text>}
       </Box>
+      {error ? <Text color="red"> {error}</Text> : null}
       <Text dimColor> enter to join · esc to go back</Text>
     </Box>
   );

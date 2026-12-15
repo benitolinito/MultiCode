@@ -1,7 +1,7 @@
 {
   "name": "multicode",
   "displayName": "MultiCode — Multiplayer Codex & Claude Code",
-  "description": "AI pair programming in VS Code. Share one Codex or Claude Code session, steer the agent together, and review live diffs. End-to-end encrypted.",
+  "description": "Multiplayer Codex and Claude Code: your team shares one agent session, steers it together and reviews live diffs. End-to-end encrypted.",
   "version": "0.5.7",
   "private": true,
   "publisher": "benitolinito",
@@ -32,13 +32,14 @@
     "ai coding",
     "ai agent",
     "agentic coding",
-    "ai",
     "pair programming",
     "ai pair programming",
     "shared codex session",
     "multiplayer claude code",
     "mob programming",
     "remote pair programming",
+    "live share",
+    "live share alternative",
     "collaboration",
     "collaborative coding",
     "real-time collaboration",
@@ -46,7 +47,6 @@
     "multiplayer",
     "shared session",
     "agent collaboration",
-    "prompt sharing",
     "prompt queue",
     "code review",
     "workspace sharing",
@@ -84,14 +84,24 @@
   },
   "badges": [
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/v/benitolinito.multicode",
+      "url": "https://vsmarketplacebadges.dev/version-short/benitolinito.multicode.svg",
       "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode",
-      "description": "Visual Studio Marketplace version"
+      "description": "VS Code Marketplace version"
     },
     {
-      "url": "https://img.shields.io/visual-studio-marketplace/i/benitolinito.multicode",
-      "href": "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode",
-      "description": "Visual Studio Marketplace installs"
+      "url": "https://img.shields.io/open-vsx/v/benitolinito/multicode?label=Open%20VSX",
+      "href": "https://open-vsx.org/extension/benitolinito/multicode",
+      "description": "Open VSX version"
+    },
+    {
+      "url": "https://img.shields.io/badge/license-MIT-green",
+      "href": "https://github.com/benitolinito/MultiCode/blob/HEAD/LICENSE",
+      "description": "MIT license"
+    },
+    {
+      "url": "https://img.shields.io/github/stars/benitolinito/MultiCode?style=social",
+      "href": "https://github.com/benitolinito/MultiCode",
+      "description": "Star MultiCode on GitHub"
     }
   ],
   "dependencies": {
