@@ -54,6 +54,8 @@ role.addEventListener("change", () => {
 });
 
 const tabs = [...document.querySelectorAll('[role="tab"]')];
+const editorPreview = document.getElementById("editor-preview");
+const terminalPreview = document.getElementById("terminal-preview");
 function showGuide(selected) {
   for (const tab of tabs) {
     const active = tab === selected;
@@ -61,6 +63,8 @@ function showGuide(selected) {
     tab.tabIndex = active ? 0 : -1;
     document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
   }
+  editorPreview.hidden = selected.id === "cli-tab";
+  terminalPreview.hidden = !editorPreview.hidden;
 }
 
 document.querySelector(".tabs").hidden = false;
@@ -81,9 +85,33 @@ tabs.forEach((tab, index) => {
   });
 });
 
-document.querySelectorAll("[data-choose-cli]").forEach((link) => {
-  link.addEventListener("click", () => showGuide(document.getElementById("cli-tab")));
+document.querySelectorAll("[data-guide]").forEach((link) => {
+  link.addEventListener("click", () => showGuide(document.getElementById(link.dataset.guide + "-tab")));
 });
+
+const agents = document.getElementById("agents");
+document.querySelectorAll('a[href="#agents"]').forEach((link) => {
+  link.addEventListener("click", () => { agents.open = true; });
+});
+if (location.hash === "#agents") agents.open = true;
+
+const zoom = document.querySelector(".zoom");
+if (zoom.showModal) {
+  document.querySelectorAll(".capture").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const image = link.querySelector("img").cloneNode();
+      image.loading = "eager";
+      zoom.append(image);
+      zoom.showModal();
+    });
+  });
+  zoom.addEventListener("click", (event) => {
+    if (event.target === zoom) zoom.close();
+  });
+  zoom.addEventListener("close", () => zoom.querySelector("img").remove());
+}
 
 const copyStatus = document.getElementById("copy-status");
 document.querySelectorAll(".command button").forEach((button) => {

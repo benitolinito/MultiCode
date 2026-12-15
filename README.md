@@ -2,17 +2,17 @@
 
 **Share one Codex or Claude Code session with your team.** One person hosts the coding agent on their own machine. Everyone else joins the room to queue prompts, steer the agent, watch it work live, and review its changes. Free, open source (MIT), and end-to-end encrypted. Claude Code support is experimental.
 
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://benitolinito.github.io/MultiCode/)
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Open VSX](https://open-vsx.org/extension/benitolinito/multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://benitolinito.github.io/MultiCode/)
 
 Coding-agent sidebars are built for one person. MultiCode is for the time a team spends with an agent together: pairing, mob programming, reviewing an agent's work, or onboarding someone to a codebase. Everyone shares one prompt queue that shows who asked for what, one live view of the agent, and one set of changes. Teammates don't need a clone of the repository or an agent of their own; they work through the agent rather than editing the host's files themselves.
 
 ## Quick start
 
-1. **Host.** In VS Code, open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `multicode host` instead (see [CLI setup](#cli-setup)); it prints the room token.
+1. **Host.** In VS Code, Cursor or Windsurf, open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `multicode host` (see [CLI setup](#cli-setup)) to print the room token.
 2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the token, or run `multicode join <token>` in a terminal.
 
-Everyone needs Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental); see [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. In Cursor, Windsurf and other editors that use Open VSX, install the `.vsix` from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) until the Open VSX listing is live.
+Everyone needs Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
 
 Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by default, so there are no accounts or network settings, just the invite. You can also [run your own relay](#run-the-relay).
 
@@ -61,7 +61,9 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 ext install benitolinito.multicode
 ```
 
-**Cursor, Windsurf, and other VS Code-based editors** install extensions from Open VSX. The MultiCode listing there is coming: it will appear at <https://open-vsx.org/extension/benitolinito/multicode> once Open VSX finishes its checks. Until then, download `multicode-<version>.vsix` from the latest [GitHub release](https://github.com/benitolinito/MultiCode/releases/latest) and install it with **Extensions: Install from VSIX...** in the Command Palette.
+In **Cursor, Windsurf, and other editors that use Open VSX**, open **Extensions**, search for `benitolinito.multicode` and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode).
+
+If the extension doesn't appear, download `multicode-<version>.vsix` from the latest [GitHub release](https://github.com/benitolinito/MultiCode/releases/latest). Run **Extensions: Install from VSIX...** in the Command Palette and select the file.
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`. That listing has been removed from the Marketplace, and VS Code won't switch you over by itself. Install `benitolinito.multicode`; while the old one is still installed, the new one stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in MultiCode does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
@@ -503,7 +505,6 @@ compatibility rules in [RELEASING.md](RELEASING.md#3-compatibility-rules).
 
 ## Current limitations
 
-- MultiCode's Open VSX listing is still waiting on Open VSX's checks. Until it appears, install the VSIX from GitHub Releases in Cursor, Windsurf and other editors that use Open VSX.
 - Claude support is experimental and needs the Claude Code CLI installed separately. Platform-specific Claude binaries are not bundled in the VSIX.
 - Hosting on a Claude.ai plan needs Anthropic's approval for third-party tools; MultiCode asks before using one, and API keys, cloud providers, or a company gateway avoid the question.
 - Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.

@@ -87,7 +87,8 @@
     });
     const status = running ? "running" : failed ? "fail" : "pass";
     if (tests.dataset.status !== status) tests.dataset.status = status;
-    setText(summary, running ? "Running…" : failed ? failed + " failed" : count + " passed");
+    const result = failed ? failed + (failed === 1 ? " test failed" : " tests failed") : count + " tests passed";
+    setText(summary, running ? "Running…" : result);
   }
 
   function render(time) {
@@ -168,43 +169,48 @@
 
   function sync() {
     cancelAnimationFrame(frame);
+    const running = playing && onscreen && !document.hidden;
     progress.hidden = still;
-    setText(play.querySelector("span"), playing ? "Pause" : "Play");
-    play.setAttribute("aria-label", playing ? "Pause demo" : "Play demo");
-    play.querySelector("use").setAttribute("href", playing ? "#pause" : "#play");
-    render(elapsed);
-    if (playing && onscreen && !document.hidden) {
+    setText(play.querySelector("span"), running ? "Pause" : "Play");
+    play.setAttribute("aria-label", running ? "Pause demo" : "Play demo");
+    play.querySelector("use").setAttribute("href", running ? "#pause" : "#play");
+    // Keep the completed example readable until the code first comes into view.
+    render(!onscreen && elapsed === 0 ? duration : elapsed);
+    if (running) {
       previous = performance.now();
       frame = requestAnimationFrame(tick);
     }
   }
 
-  function start(time) {
+  function start(time, center = false) {
     elapsed = time;
     playing = true;
+    if (center || !onscreen) demo.scrollIntoView({ block: "center" });
     sync();
   }
 
   demo.querySelector(".playback").hidden = false;
   play.addEventListener("click", () => {
     if (elapsed === duration) elapsed = 0;
-    playing = !playing;
-    sync();
+    if (!playing || !onscreen) start(elapsed);
+    else {
+      playing = false;
+      sync();
+    }
   });
   restart.addEventListener("click", () => start(0));
   document.querySelectorAll(".collaborator").forEach(cursor => {
     cursor.disabled = false;
     cursor.addEventListener("click", () => {
-      start(cursor.classList.contains("luis") ? luisStart : 0);
-      demo.scrollIntoView({ block: "center" });
+      start(cursor.classList.contains("luis") ? luisStart : 0, true);
       play.focus({ preventScroll: true });
     });
   });
 
   new IntersectionObserver(([entry]) => {
-    onscreen = entry.intersectionRatio >= .25;
+    onscreen = entry.intersectionRatio >= .2;
     sync();
-  }, { threshold: .25 }).observe(demo);
+  }, { threshold: .2 }).observe(demo.querySelector("pre"));
   document.addEventListener("visibilitychange", sync);
   reduced.addEventListener("change", event => {
     still = event.matches;

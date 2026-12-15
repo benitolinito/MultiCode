@@ -178,20 +178,15 @@ Done:
   `vsce publish --oidc`, and no token is stored. 0.5.0 was the first release
   under the new ID and published this way:
   <https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode>.
-- **Open VSX.** The `benitolinito` namespace exists (it must equal the
-  publisher), and the `OVSX_PAT` secret is set, so releases publish there
-  automatically. 0.5.0 has been uploaded.
+- **Open VSX.** The [verified `benitolinito` namespace](https://github.com/EclipseFdn/open-vsx.org/issues/17169)
+  must match the extension publisher. The release job uses `OVSX_PAT` to
+  publish [MultiCode on Open VSX](https://open-vsx.org/extension/benitolinito/multicode).
 - **The old listing.** `benitolinito1.multicode-vscode` has been removed from
   the Marketplace. Its name stays reserved, which is fine: nothing is
   published under it again.
 
 Still open:
 
-- **Open VSX namespace verification**
-  ([EclipseFdn/open-vsx.org#17169](https://github.com/EclipseFdn/open-vsx.org/issues/17169)).
-- **The Open VSX listing.** The 0.5.0 upload is waiting on Open VSX's checks
-  before the listing appears at
-  <https://open-vsx.org/extension/benitolinito/multicode>.
 - **A Marketplace deprecation entry** for `benitolinito1.multicode-vscode`,
   pointing to `benitolinito.multicode`
   ([microsoft/vsmarketplace#2384](https://github.com/microsoft/vsmarketplace/issues/2384)),

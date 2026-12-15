@@ -18,7 +18,7 @@ Coding-agent sidebars are built for one person. MultiCode is for the time a team
 
 Everyone needs Node.js 22.5 or newer on their `PATH`; the host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
 
-In Cursor, Windsurf, and other editors that install extensions from Open VSX: the Open VSX listing is coming. Until then, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...**.
+In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolinito.multicode` in **Extensions** and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode). If it doesn't appear, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...** in the Command Palette.
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
