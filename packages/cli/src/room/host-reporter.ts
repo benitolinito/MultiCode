@@ -72,11 +72,11 @@ function reportReady(ready: {
     console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
     console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
   } else if ("listenHost" in transport) console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${transport.listenHost}:${transport.port}`)}`));
-  console.log(`  ${out.command(`${command} --name 'Their name'`)}`);
+  console.log(`  ${out.command(command)}`);
   // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
   if (process.stdout.isTTY) {
     console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
-    console.log(`  ${out.command(`${ready.joinCommand(ready.reviewerToken())} --name 'Their name'`)}`);
+    console.log(`  ${out.command(ready.joinCommand(ready.reviewerToken()))}`);
   } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);
   if (localOnly) {
     console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);

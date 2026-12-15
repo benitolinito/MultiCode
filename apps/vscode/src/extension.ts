@@ -7,12 +7,13 @@ import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, pickHostAgent, registerCommands, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, pickHostAgent, registerCommands, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning } from "./host-workspace.js";
 import { inviteShareText } from "./invite.js";
+import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
@@ -236,12 +237,14 @@ export class MultiCodeController implements vscode.Disposable {
   async join(providedToken?: string): Promise<void> {
     if (!this.ensureIdle()) return;
     await this.refreshAuthor();
-    const code = providedToken ?? await askRoomToken();
-    if (!code) return;
-    if (!validRoomToken(code)) { void vscode.window.showErrorMessage("Paste the complete MultiCode room token."); return; }
+    const pasted = providedToken ?? await askRoomToken();
+    if (!pasted?.trim()) return;
+    // Only the token or link goes to the CLI, which may be an older one that reads nothing else.
+    const found = roomInvite(pasted);
+    if ("error" in found) { void vscode.window.showErrorMessage(`Could not join: ${found.error}`); return; }
     const name = this.displayName();
     const relay = vscode.workspace.getConfiguration("multicode").get<string>("relayUrl")?.trim();
-    const invite = code.trim();
+    const invite = found.invite;
     this.startSession("join", ["join", invite, "--name", name, "--bootstrap-only", ...(relay ? ["--relay", relay] : [])], this.workspaceDirectory(false), { roomCode: invite });
     const parsed = parseInvite(invite, relay || publicRelayUrl);
     this.state.pending = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}${parsed.reviewerSecret ? `.${parsed.reviewerSecret}` : ""}`, name, role: "participant" };
@@ -455,7 +458,16 @@ export class MultiCodeController implements vscode.Disposable {
       this.clearRoom();
       this.chat.stopped(state.resumeFailure ? `The room couldn't be resumed: ${state.resumeFailure}.` : unexpected ? `Session ended unexpectedly (${signal ?? `code ${code ?? "unknown"}`})` : "Room closed");
     }
-    if (unexpected) void vscode.window.showErrorMessage("The MultiCode session ended unexpectedly. See the MultiCode output for details.");
+    if (unexpected) void this.reportUnexpectedExit();
+  }
+
+  /** A CLI run by a Node.js older than it supports exits at once; say that rather than "ended unexpectedly". */
+  private async reportUnexpectedExit(): Promise<void> {
+    if (this.cli.command().executable === "node") {
+      const version = await nodeVersion(this.cli.environment());
+      if (version && nodeTooOld(version)) { this.reportNodeNeeded(`Node.js ${version} is on your PATH.`); return; }
+    }
+    void vscode.window.showErrorMessage("The MultiCode session ended unexpectedly. See the MultiCode output for details.");
   }
 
   /** The agent CLI is older than MultiCode supports: say so once per provider and version, with a way to see more. */
@@ -564,11 +576,19 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** `outdated`: the bridge already shows the error with an update action, so no second toast. */
   private async handleFatalRoomError(message: string, outdated: boolean): Promise<void> {
+    const guest = this.state.mode === "join";
     this.process.pause("SIGINT");
     await this.forgetHandoff().catch((error: unknown) => this.output.appendLine(`Could not remove the expired room handoff: ${errorText(error)}`));
     this.clearRoom();
     this.chat.reset();
-    if (!outdated) void vscode.window.showErrorMessage(`MultiCode room ended: ${message}`);
+    if (outdated) return;
+    // The host ending the room is how a room normally finishes, not an error. The text is frozen in hosts and relays.
+    if (guest && /^The host ended the room\b/i.test(message)) {
+      const hostOwn = "Host your own room";
+      void vscode.window.showInformationMessage("The host ended the MultiCode room.", hostOwn).then((choice) => { if (choice === hostOwn) void this.host(); });
+      return;
+    }
+    void vscode.window.showErrorMessage(`MultiCode room ended: ${message}`);
   }
 
   /** Forget the current room and return the status bar to idle. Call forgetHandoff first: it needs the room's workspace. */
@@ -604,9 +624,29 @@ export class MultiCodeController implements vscode.Disposable {
 
   reportLaunchError(error: Error): void {
     this.output.appendLine(`\nUnable to launch MultiCode: ${error.message}`);
+    if (nodeMissing(error, this.cli.command().executable)) {
+      this.chat.fail(`MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`);
+      this.reportNodeNeeded("No node was found on your PATH.");
+      return;
+    }
     this.chat.fail(`Unable to launch MultiCode: ${error.message}`);
-    void vscode.window.showErrorMessage("Unable to launch the MultiCode CLI. Run npm run setup:cli or set multicode.executable in Settings.", "Open Settings").then((selection) => {
+    // `npm run setup:cli` only means something in a checkout of the MultiCode repository.
+    const setup = fromSourceCheckout(this.context.extensionPath, this.context.extensionMode === vscode.ExtensionMode.Development)
+      ? "Run npm run setup:cli or set multicode.executable in Settings."
+      : "See the MultiCode output for details, or set multicode.executable in Settings.";
+    void vscode.window.showErrorMessage(`Unable to launch the MultiCode CLI. ${setup}`, "Open Settings").then((selection) => {
       if (selection === "Open Settings") void vscode.commands.executeCommand("workbench.action.openSettings", "multicode.executable");
+    });
+  }
+
+  /** The CLI runs on the `node` on PATH: none, or one too old, is the user's to fix. */
+  private reportNodeNeeded(detail: string): void {
+    const message = `MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`;
+    this.output.appendLine(`${message} ${detail}`);
+    const download = "Download Node.js", checkSetup = "Check Setup";
+    void vscode.window.showErrorMessage(message, download, checkSetup).then((selection) => {
+      if (selection === download) void vscode.env.openExternal(vscode.Uri.parse(nodeDownloadUrl));
+      if (selection === checkSetup) void vscode.commands.executeCommand("multicode.doctor");
     });
   }
 

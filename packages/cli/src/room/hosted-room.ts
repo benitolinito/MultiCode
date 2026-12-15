@@ -7,7 +7,7 @@ import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnaps
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
-import { type HostRoomOptions, defaultRelayUrl, inviteUrl, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
+import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinCommandLine, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
@@ -457,8 +457,8 @@ export class HostedRoom implements HostEngine {
   private get token(): string { return `${this.code}.${this.secret}`; }
   private joinCommand(invite: string): string {
     const { relayUrl, publicUrl } = this;
-    if (!this.relay) return `multicode join '${inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token: invite })}'`;
-    return `multicode join ${invite}${relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`}`;
+    if (!this.relay) return joinCommandLine(inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token: invite }));
+    return joinCommandLine(invite, relayUrl);
   }
 
   private publishConfig(): void {

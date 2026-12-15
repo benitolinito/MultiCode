@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, verifiedRejoinKey, openContent, openFrame, extractInvite, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 import { decisionDigest, helloFloorRefusal, hostFeatures, hostOutdatedMessage, type ProtocolCapability } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -123,6 +123,87 @@ describe("invites and pipe framing", () => {
     const payload = new Uint8Array([1, 2, 3]);
     expect(decodePipeData(encodePipeData(pipeOp.broadcast, 4_000_000_000, payload))).toEqual({ op: pipeOp.broadcast, conn: 4_000_000_000, payload });
     expect(() => decodePipeData(new Uint8Array([9, 0, 0, 0, 1, 5]))).toThrow(/opcode/);
+  });
+});
+
+describe("extractInvite", () => {
+  const token = `${code}.${secret}`;
+  const direct = `ws://192.168.1.5:7337/v3/rooms/${code}#token=${token}`;
+  const message = [
+    "Join my MultiCode room: one shared Codex or Claude Code session you can prompt, steer and review with me, live.",
+    "",
+    "To join, open https://multicode.party/join/ and paste this whole message into MultiCode.",
+    "npx @benitolinito/multicode join",
+    "",
+    "Room token (keep it private):",
+    token,
+  ].join("\n");
+
+  it("finds the token in a whole invite message, with or without its line breaks", () => {
+    expect(extractInvite(message)).toBe(token);
+    expect(extractInvite(message.replace(/\n/g, " "))).toBe(token);
+    // A single-line text field drops the line breaks entirely.
+    expect(extractInvite(message.replace(/\n/g, ""))).toBe(token);
+    expect(extractInvite(message.replace(/\n/g, "\r\n"))).toBe(token);
+  });
+
+  it("rejoins a bare token that was wrapped across lines", () => {
+    expect(extractInvite(`${token.slice(0, 30)}\n${token.slice(30)}`)).toBe(token);
+    expect(extractInvite(`  ${token.slice(0, 20)}\r\n  ${token.slice(20)}  `)).toBe(token);
+  });
+
+  it("takes a bare token, a direct invite URL, or a join command line", () => {
+    expect(extractInvite(`  ${token}\n`)).toBe(token);
+    expect(extractInvite(direct)).toBe(direct);
+    expect(extractInvite(`multicode join ${token}`)).toBe(token);
+    expect(extractInvite(`npx @benitolinito/multicode join ${token} --name 'Grace'`)).toBe(token);
+    expect(extractInvite(`multicode join '${direct}' --name 'Their name'`)).toBe(direct);
+    expect(extractInvite(`multicode join ${token} --relay 'wss://relay.example'`)).toBe(token);
+    expect(extractInvite(`Join with ${token}.`)).toBe(token);
+    expect(extractInvite(`(${direct}).`)).toBe(direct);
+    expect(extractInvite(`k7mnp4xq2r.${secret}`)).toBe(`k7mnp4xq2r.${secret}`);
+    expect(parseInvite(extractInvite(message), publicRelayUrl)).toMatchObject({ code, secret });
+  });
+
+  it("keeps a reviewer invite's third segment", () => {
+    const reviewer = `${token}.${newReviewerInvite().segment}`;
+    expect(extractInvite(message.replace(token, reviewer))).toBe(reviewer);
+    expect(extractInvite(`multicode join ${reviewer}`)).toBe(reviewer);
+    expect(parseInvite(extractInvite(reviewer), publicRelayUrl).reviewerSecret).toBeDefined();
+  });
+
+  it("counts the same invite once, and prefers the URL, which says where the room is", () => {
+    expect(extractInvite(`multicode join ${token}\n\n${token}`)).toBe(token);
+    expect(extractInvite(`${token}\n${direct}`)).toBe(direct);
+    expect(extractInvite(`${direct} ${direct}`)).toBe(direct);
+  });
+
+  it("refuses two different invites", () => {
+    const other = `${code}.${randomBytes(32).toString("base64url")}`;
+    expect(() => extractInvite(`${token}\n${other}`)).toThrow(/more than one room token/);
+    expect(() => extractInvite(`${token} ${token}.${newReviewerInvite().segment}`)).toThrow(/more than one/);
+    expect(() => extractInvite(`ABCDE-FGHJK.${secret} ${token}`)).toThrow(/more than one/);
+  });
+
+  it("says when there is no invite, and leaves a lone damaged token for parseInvite to explain", () => {
+    expect(() => extractInvite("")).toThrow(/Paste the invite message or the room token/);
+    expect(() => extractInvite("   \n ")).toThrow(/Paste the invite message/);
+    expect(() => extractInvite("Join my MultiCode room: https://multicode.party/join/")).toThrow(/No room token found/);
+    // A truncated token inside a message is not an invite.
+    expect(() => extractInvite(message.replace(token, token.slice(0, 30)))).toThrow(/No room token found/);
+    // Letters a room code never uses.
+    expect(() => extractInvite(`Token: OOOOO-IIIII.${secret}`)).toThrow(/No room token found/);
+    expect(extractInvite(code)).toBe(code);
+    expect(() => parseInvite(extractInvite(code), publicRelayUrl)).toThrow(/secret/);
+    expect(extractInvite("invalid-token")).toBe("invalid-token");
+    expect(() => parseInvite(extractInvite("invalid-token"), publicRelayUrl)).toThrow(/Invalid room code/);
+    expect(() => parseInvite(extractInvite(`${token}.extra`), publicRelayUrl)).toThrow(/reviewer invite/);
+    expect(() => parseInvite(extractInvite("ws://192.168.1.5:7337/v3/rooms/K7MNP-4XQ2R"), publicRelayUrl)).toThrow(/missing its room token/);
+  });
+
+  it("never finds a token inside a longer run of token characters", () => {
+    expect(() => extractInvite(`x${token} y`)).toThrow(/No room token found/);
+    expect(() => extractInvite(`${token}.${"a".repeat(10)} y`)).toThrow(/No room token found/);
   });
 });
 

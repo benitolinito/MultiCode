@@ -179,7 +179,14 @@ function renderEmpty() {
   join.addEventListener('click', () => { joinVisible = !joinVisible; renderConversation(); if (joinVisible) requestAnimationFrame(() => elements.conversation.querySelector<HTMLInputElement>('.join-form input')?.focus()); });
   actions.append(host, join); empty.append(actions);
   const form = node('div', 'join-form' + (joinVisible ? ' visible' : ''));
-  const input = node('input'); input.placeholder = 'Paste invite code'; input.setAttribute('aria-label', 'Invite code'); input.spellcheck = false;
+  const input = node('input'); input.placeholder = 'Paste the invite message or token'; input.setAttribute('aria-label', 'Invite message or token'); input.spellcheck = false;
+  // A one-line field would drop a pasted message's line breaks and run its lines together; spaces keep the token apart.
+  input.addEventListener('paste', event => {
+    const text = event.clipboardData?.getData('text/plain');
+    if (!text || !/[\r\n]/.test(text)) return;
+    event.preventDefault();
+    input.setRangeText(text.replace(/\s+/g, ' ').trim(), input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
+  });
   const submit = node('button', '', 'Join'); submit.addEventListener('click', () => post('join', { token: input.value }));
   input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) submit.click(); });
   form.append(input, submit); empty.append(form);

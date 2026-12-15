@@ -10,6 +10,7 @@ import {
   type DirectHostedWorkspace,
 } from "@multicode/workspace";
 import { type AgentLaunchOptions } from "./agent.js";
+import { npmPackageName } from "./distribution.js";
 import { err, out } from "./output.js";
 import { decodeUiInput, emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
 
@@ -76,6 +77,18 @@ export function inviteUrl(options: { publicUrl?: string; listenHost: string; por
   const url = roomJoinUrl(base, options.code);
   url.hash = new URLSearchParams({ token: options.token }).toString();
   return url.toString();
+}
+
+/**
+ * The command a guest runs to join: through `npx`, so it needs nothing
+ * installed first, and with no `--name`, which defaults to their username.
+ * A direct invite URL is quoted for the shell; a relay other than the
+ * default is named.
+ */
+export function joinCommandLine(invite: string, relayUrl = defaultRelayUrl): string {
+  const join = `npx ${npmPackageName} join`;
+  if (/^wss?:\/\//i.test(invite)) return `${join} '${invite}'`;
+  return `${join} ${invite}${relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`}`;
 }
 
 export function remoteUrl(base: string, path: string): URL {

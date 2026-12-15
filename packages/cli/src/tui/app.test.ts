@@ -46,7 +46,7 @@ async function startHost() {
   instance.stdin.write("2");
   await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
-  child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
+  child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "npx @benitolinito/multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
   await waitFor(() => expect(instance.lastFrame()).toContain("connected"));
   return { child, instance, lines, alerts };
 }
@@ -65,7 +65,7 @@ describe("InteractiveCli", () => {
   it("hosts a room, shows the invite and agent status, and sends prompts as JSON lines", async () => {
     const { child, instance, lines } = await startHost();
     const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("multicode join TEST1-ROOM2.secret");
+    expect(frame).toContain("npx @benitolinito/multicode join TEST1-ROOM2.secret");
     expect(frame).toContain("https://multicode.party/join/");
     expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
     expect(frame).toContain("TEST1-ROOM2");
@@ -146,7 +146,7 @@ describe("InteractiveCli", () => {
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
     await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     instance.stdin.write("\r");
@@ -277,7 +277,7 @@ describe("InteractiveCli", () => {
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
     await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     instance.stdin.write("\r");
@@ -353,12 +353,40 @@ describe("InteractiveCli", () => {
     const spawnSession = vi.fn(() => child);
     const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Paste room token"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.super-secret-room-key");
     await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     expect(instance.lastFrame()).not.toContain("super-secret-room-key");
     instance.stdin.write("\r");
     await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", "ABCDE-FGHIJ.super-secret-room-key"]));
+    instance.cleanup();
+  });
+
+  it("takes a whole pasted invite message and joins with only its token", async () => {
+    const child = new FakeSessionProcess();
+    const spawnSession = vi.fn(() => child);
+    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const token = `K7MNP-4XQ2R.${"s".repeat(43)}`;
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
+    instance.stdin.write(`\u001B[200~Join my MultiCode room.\n\nnpx @benitolinito/multicode join\n\nRoom token (keep it private):\n${token}\u001B[201~`);
+    await waitFor(() => expect(instance.lastFrame()).toContain("K7MNP-4XQ2R."));
+    expect(instance.lastFrame()).not.toContain("s".repeat(43));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", token]));
+    instance.cleanup();
+  });
+
+  it("says when pasted text holds no room token, and stays on the join screen", async () => {
+    const spawnSession = vi.fn(() => new FakeSessionProcess());
+    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
+    instance.stdin.write("\u001B[200~Join my MultiCode room.\nRoom token (keep it private):\u001B[201~");
+    await waitFor(() => expect(instance.lastFrame()).toContain("JoinmyMultiCoderoom."));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("No room token found"));
+    expect(spawnSession).not.toHaveBeenCalled();
     instance.cleanup();
   });
 });
