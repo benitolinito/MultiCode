@@ -81,9 +81,9 @@ export class MultiCodeController implements vscode.Disposable {
       stop: () => this.stop(),
       openPullRequest: () => openPullRequest(this),
       setPromptLimit: () => setPromptLimit(this),
-      submit: (text, settings) => this.chatAction(this.actions.prompt(text, settings)),
+      submit: (text, settings) => this.chatAction(this.actions.prompt(text, settings), true),
       updateAgentSettings: (model, effort) => this.chatAction(this.actions.settings(model, effort)),
-      updateQueuedPrompt: (promptId, text, settings) => this.chatAction(this.actions.updateQueued(promptId, text, settings)),
+      updateQueuedPrompt: (promptId, text, settings) => this.chatAction(this.actions.updateQueued(promptId, text, settings), true),
       removeQueuedPrompt: (promptId) => this.chatAction(this.actions.removeQueued(promptId)),
       steerQueuedPrompt: (promptId) => this.chatAction(this.actions.steerQueued(promptId)),
       setAgentMode: (mode: AgentPermissionMode) => this.chatAction(this.actions.mode(mode)),
@@ -124,6 +124,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.status.show();
     context.subscriptions.push(this.collaboration.onDidChangeStatus((status) => {
       this.bridgeStatus = status;
+      if (status === "reconnecting") this.chat.reconnecting();
       this.state.hostConnection?.bridgeStatus(status);
       this.showConnection();
     }));
@@ -253,8 +254,8 @@ export class MultiCodeController implements vscode.Disposable {
     const relay = vscode.workspace.getConfiguration("multicode").get<string>("relayUrl")?.trim();
     const invite = found.invite;
     const credit = vscode.workspace.getConfiguration("multicode").get<boolean>("creditInPullRequests", true);
-    this.startSession("join", bootstrapJoinArguments(invite, name, { relay, credit }), this.workspaceDirectory(false), { roomCode: invite });
     const parsed = parseInvite(invite, relay || publicRelayUrl);
+    this.startSession("join", bootstrapJoinArguments(invite, name, { relay, credit }), this.workspaceDirectory(false), { roomCode: invite });
     this.state.pending = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}${parsed.reviewerSecret ? `.${parsed.reviewerSecret}` : ""}`, name, role: "participant" };
   }
 
@@ -400,8 +401,9 @@ export class MultiCodeController implements vscode.Disposable {
     this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined };
     this.collaboration.disconnect();
     this.output.clear();
-    this.output.appendLine(`$ multicode ${args.join(" ")}\n`);
-    this.chat.start(mode, launch.roomCode?.slice(0, 11));
+    // The join argument can contain the full room secret and reviewer credential.
+    this.output.appendLine(mode === "join" ? "$ multicode join [private invite]\n" : `$ multicode ${args.join(" ")}\n`);
+    this.chat.start(mode, this.roomLabel());
     this.openChat();
     this.setStatus(`$(sync~spin) MultiCode: ${mode === "host" ? "hosting" : "joining"}`, launch.tooltip ?? "Open MultiCode output", "multicode.sendPrompt");
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
@@ -415,7 +417,7 @@ export class MultiCodeController implements vscode.Disposable {
       state.workspace ??= this.workspaceDirectory(false);
       state.ready = true;
       this.connectWhenSafe();
-      this.status.text = `$(people) MultiCode: ${state.roomCode?.slice(0, 11) ?? "joined"}`;
+      this.status.text = `$(people) MultiCode: ${this.roomLabel() ?? "joined"}`;
     } else if (event.kind === "workspace") {
       Object.assign(state, { workspace: event.path, sessionId: event.sessionId, hostControl: new HostControl(event.sessionId), ready: true } satisfies Partial<RoomSessionState>);
       this.connectWhenSafe();
@@ -457,7 +459,7 @@ export class MultiCodeController implements vscode.Disposable {
     const unexpected = !stopping && code !== 0;
     state.pending = undefined;
     if (!stopping && state.mode === "join" && state.ready) {
-      const label = state.roomCode?.slice(0, 11) ?? "connected";
+      const label = this.roomLabel() ?? "connected";
       this.chat.ready(label);
       this.setStatus(`$(people) MultiCode: ${label}`, "Open the shared agent room");
     } else {
@@ -510,11 +512,19 @@ export class MultiCodeController implements vscode.Disposable {
     return choice;
   }
 
+  /** Display the public code only, including when the invite was a direct link. */
+  private roomLabel(): string | undefined {
+    const token = this.state.roomCode;
+    if (!token) return undefined;
+    try { return parseInvite(token, publicRelayUrl).code; }
+    catch { return undefined; }
+  }
+
   /** The status bar for a ready room: the bridge's status, or on loopback whether participants can reach the room. */
   private showConnection(): void {
     if (!this.state.ready) return;
     const label = this.state.hostConnection?.label(this.bridgeStatus) ?? this.bridgeStatus;
-    this.status.text = label === "connected" ? `$(people) MultiCode: ${this.state.roomCode?.slice(0, 11) ?? "connected"}` : `$(${label === "relay lost" ? "warning" : "sync~spin"}) MultiCode: ${label}`;
+    this.status.text = label === "connected" ? `$(people) MultiCode: ${this.roomLabel() ?? "connected"}` : `$(${label === "relay lost" ? "warning" : "sync~spin"}) MultiCode: ${label}`;
   }
 
   private async workspaceSynchronized(workspace: SynchronizedWorkspace): Promise<void> {

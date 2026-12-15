@@ -61,6 +61,7 @@ export function askRoomToken(): Thenable<string | undefined> {
   return vscode.window.showInputBox({
     title: "Join a MultiCode room",
     prompt: "Paste the invite message or the room token shared by the host",
+    password: true,
     placeHolder: "K7MNP-4XQ2R.<room-secret>",
     ignoreFocusOut: true,
     validateInput: (value) => {

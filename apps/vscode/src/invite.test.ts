@@ -40,6 +40,22 @@ describe("inviteShareText", () => {
   });
 });
 
+describe("pasting the invite into a join box", () => {
+  const token = "FXSGG-NC3GC." + "k".repeat(43);
+  const reviewer = token + "." + "r".repeat(43);
+  it.each([token, reviewer, "wss://example.org/v3/rooms/FXSGG-NC3GC#token=" + token])("finds %s in the whole message, with or without line breaks", (invite) => {
+    const text = inviteShareText(invite);
+    expect(extractInvite(text)).toBe(invite);
+    expect(extractInvite(text.replaceAll("\n", ""))).toBe(invite);
+    expect(extractInvite(text.replaceAll("\n", " "))).toBe(invite);
+  });
+
+  it("refuses two different invites and an incomplete one", () => {
+    expect(() => extractInvite(inviteShareText(token) + "\n" + inviteShareText("GHJKM-NPQRS." + "m".repeat(43)))).toThrow(/more than one/);
+    expect(() => parseInvite(extractInvite(inviteShareText("FXSGG-NC3GC")), publicRelayUrl)).toThrow();
+  });
+});
+
 describe("marketplaceExtensionUrl", () => {
   it("links to the extension ID the manifest publishes", () => {
     const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { publisher: string; name: string };

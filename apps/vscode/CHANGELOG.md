@@ -2,6 +2,15 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Follow a shared conversation with named speakers, visible queue controls and a record of who steered the running turn.
+- Copy an invitation directly from the header. Open **Room actions** (…) for logs and to leave or stop a room.
+- Expand a single command to see its output. Open its approval separately to check exactly what was allowed.
+- Paste the whole invite message, a join command, a link or just the token into the sidebar or **MultiCode: Join Room**. The field masks what you paste. The invite you send now says what MultiCode is and how to join.
+- Keep drafting through a temporary disconnect. Failed local sends and queue edits keep their text for manual retry. Leaving the room clears the draft.
+- Open a changed file to bring the patch into view. Code colors adapt to light, dark and high contrast themes.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.
