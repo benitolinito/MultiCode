@@ -267,7 +267,7 @@ describe("playClaude", () => {
     const events = await runScenario(claudeAdapter(player), scenarios.reply, { provider: "claude", cwd, player });
     player.assertConsumed();
     scenarios.reply.expect(events);
-    expect(player.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
+    expect(player.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
   });
 
   it("expands {{workspace}} so a recorded Edit inside it passes the real workspace guard", async () => {

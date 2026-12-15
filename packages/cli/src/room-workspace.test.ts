@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { access, chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { closeSync, constants, openSync } from "node:fs";
+import { access, chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,10 +9,10 @@ import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } fro
 import { EventEmitter } from "node:events";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
 
-const fsSpy = vi.hoisted(() => ({ readFile: [] as string[] }));
+const fsSpy = vi.hoisted(() => ({ opened: [] as string[] }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => { fsSpy.readFile.push(String(args[0])); return actual.readFile(...args); } };
+  return { ...actual, open: (...args: Parameters<typeof actual.open>) => { fsSpy.opened.push(String(args[0])); return actual.open(...args); } };
 });
 
 const run = promisify(execFile);
@@ -171,6 +172,22 @@ describe("workspace watchers", () => {
   });
 });
 
+/**
+ * Opens and closes a writer on `fifo` until no reader has waited for 100 ms, so reads blocked on it, and ones
+ * queued behind them, return. Synchronous opens, since a blocked read holds a thread of the pool async ones use.
+ */
+async function releaseFifo(fifo: string): Promise<void> {
+  for (let idle = 0; idle < 5;) {
+    try {
+      closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+      idle = 0;
+    } catch {
+      idle += 1;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 async function repository(files: Record<string, string> = { "a.txt": "one\n" }): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), "multicode-preview-egress-"));
   roots.push(root);
@@ -189,15 +206,49 @@ describe("readWorkspaceDiff", () => {
     await writeFile(path.join(root, ".env.local"), "SECRET=untracked\n");
     await writeFile(path.join(root, "server.key"), "KEY=staged\n");
     await run("git", ["add", "server.key"], { cwd: root });
-    fsSpy.readFile.length = 0;
+    fsSpy.opened.length = 0;
 
     const diff = await readWorkspaceDiff(root, "r1");
     expect((diff.files ?? []).map((file) => file.path).sort()).toEqual(["a.txt", "new.txt"]);
     expect(diff.text).toContain("+two");
     expect(diff.text).toMatch(/Status:\n M a\.txt\n\?\? new\.txt/);
     expect(diff.text).not.toMatch(/\.env\.local|server\.key|SECRET|KEY=/);
-    expect(fsSpy.readFile.some((file) => file.endsWith(".env.local") || file.endsWith("server.key"))).toBe(false);
-    expect(fsSpy.readFile.some((file) => file.endsWith("new.txt"))).toBe(true);
+    expect(fsSpy.opened.some((file) => file.endsWith(".env.local") || file.endsWith("server.key"))).toBe(false);
+    expect(fsSpy.opened.some((file) => file.endsWith("new.txt"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("summarizes only regular untracked files, without following links or waiting on a FIFO", async () => {
+    const root = await repository();
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-preview-outside-"));
+    roots.push(outside);
+    await writeFile(path.join(outside, "secret.txt"), "one\ntwo\nthree\n");
+    await run("mkfifo", [path.join(outside, "pipe")]);
+    await run("mkfifo", [path.join(root, "notes")]);
+    // git lists links to FIFOs and devices as untracked files, though not a bare FIFO: more links than the host has
+    // file-system threads, so a blocked open would stall everything else too.
+    for (const index of [1, 2, 3, 4, 5]) await symlink(path.join(outside, "pipe"), path.join(root, `l${index}.txt`));
+    await symlink("notes", path.join(root, "inside.txt"));
+    await symlink("/dev/null", path.join(root, "null.txt"));
+    await symlink(path.join(outside, "secret.txt"), path.join(root, "out.txt"));
+    // Line endings of each kind, with a \r\n split across the 64 KiB reads.
+    await writeFile(path.join(root, "big.txt"), `${"x".repeat(64 * 1024 - 1)}\r\nb\rc\n\nd`);
+    await writeFile(path.join(root, "empty.txt"), "");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const diff = await Promise.race([
+        readWorkspaceDiff(root, "r1"),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 2_000); }),
+      ]);
+      expect(diff, "still waiting on a FIFO").toBeDefined();
+      const files = Object.fromEntries((diff?.files ?? []).map((file) => [file.path, file]));
+      for (const link of ["l1.txt", "l5.txt", "inside.txt", "null.txt", "out.txt"]) expect(files[link], link).toEqual({ path: link, additions: 0, deletions: 0, binary: true });
+      expect(files["big.txt"]).toEqual({ path: "big.txt", additions: 5, deletions: 0 });
+      expect(files["empty.txt"]).toEqual({ path: "empty.txt", additions: 0, deletions: 0 });
+    } finally {
+      clearTimeout(timer);
+      // Without the fix, reads are still blocked here.
+      await Promise.all([path.join(outside, "pipe"), path.join(root, "notes")].map(releaseFifo));
+    }
   });
 
   it("shows a consented, tracked .env and skips the diff when every change is withheld", async () => {

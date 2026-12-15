@@ -667,6 +667,68 @@ describe("CodexAppServerAdapter process seam", () => {
     ]);
   });
 
+  it("waits for Codex to exit on stop, and kills one that ignores SIGTERM", async () => {
+    const fake = scriptedCodex();
+    const signals: NodeJS.Signals[] = [];
+    let exited = false;
+    const stubborn: ScriptedCodex = {
+      ...fake,
+      spawn: (command, args, options) => {
+        const child = fake.spawn(command, args, options);
+        child.onExit(() => { exited = true; });
+        return { ...child, kill: (signal = "SIGTERM") => { signals.push(signal); if (signal === "SIGKILL") child.kill(signal); } };
+      },
+    };
+    const adapter = await startScripted(stubborn);
+    const events = drain(adapter);
+    await adapter.stop();
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(exited).toBe(true);
+    expect(await events).toEqual([
+      { type: "agent.started", threadId: "thr_1" },
+      { type: "agent.exited", exitCode: null, signal: "SIGKILL" },
+    ]);
+  });
+
+  it("stops at once when Codex could not be started", async () => {
+    const adapter = new CodexAppServerAdapter({ executable: path.join(tmpdir(), "multicode-missing-codex", "codex"), onDiagnostic: () => undefined });
+    await expect(adapter.start({ cwd: tmpdir() })).rejects.toThrow();
+    const started = Date.now();
+    await adapter.stop();
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it.skipIf(process.platform === "win32")("stops what Codex started in its process group along with it", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-fake-codex-"));
+    const marker = path.join(directory, "late.txt");
+    const helperPid = path.join(directory, "helper.pid");
+    // A stand-in app-server that leaves a helper running which ignores SIGTERM and writes into the workspace later.
+    const executable = await writeFakeCodex(directory, `const { spawn } = require("node:child_process");
+const helper = spawn("/bin/sh", ["-c", "trap '' TERM; sleep 3; echo late > " + ${JSON.stringify(JSON.stringify(marker))}], { stdio: "ignore" });
+require("node:fs").writeFileSync(${JSON.stringify(helperPid)}, String(helper.pid));
+const lines = require("node:readline").createInterface({ input: process.stdin });
+const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+lines.on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "thread/start") return reply(id, { thread: { id: "thr_1" }, model: "gpt-x" });
+  if (method === "config/read") return reply(id, { config: { mcp_servers: {} } });
+  reply(id, {});
+});
+`);
+    const adapter = new CodexAppServerAdapter({ executable, environment: { ...process.env, CODEX_HOME: directory }, onDiagnostic: () => undefined });
+    await adapter.start({ cwd: directory });
+    const pid = Number(await readFile(helperPid, "utf8"));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect(alive()).toBe(true);
+    await adapter.stop();
+    // Killed, then reaped by init, within moments of Codex exiting.
+    for (let waited = 0; alive() && waited < 1_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(alive()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    await expect(readFile(marker, "utf8")).rejects.toThrow();
+  });
+
   it("reads the cached model catalog from the adapter's CODEX_HOME when model/list is empty", async () => {
     const codexHome = await mkdtemp(path.join(tmpdir(), "multicode-codex-home-"));
     await writeFile(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "cached-model", display_name: "Cached", default_reasoning_level: "low", supported_reasoning_levels: [{ effort: "low" }] }] }));

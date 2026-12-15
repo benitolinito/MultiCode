@@ -221,8 +221,10 @@ export async function expandFileMentions(cwd: string, text: string, policy?: Age
         console.error(err.info("@", `Not attaching @${file}: ${resolved.refused}.`));
         continue;
       }
-      // The resolved path, opened without following a link swapped in since.
-      const handle = await open(resolved.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      // The resolved path, opened without following a link swapped in since, and without waiting for a writer:
+      // a FIFO the agent made would otherwise hold the prompt, and one of the host's file-system threads, until
+      // something writes to it. The check below then turns down anything but a regular file.
+      const handle = await open(resolved.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       let contents: Buffer;
       try {
         const info = await handle.stat();

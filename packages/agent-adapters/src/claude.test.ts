@@ -437,6 +437,18 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("keeps the host's claude.ai connectors out of the room, with or without project settings", async () => {
+    for (const loadProjectSettings of [false, true]) {
+      const fake = fakeQueryFactory();
+      // A Claude.ai sign-in (no API key) is where Claude Code would connect them.
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH }, loadProjectSettings });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-connectors-")) });
+      // A flag setting, which a project's own disableClaudeAiConnectors: false cannot override.
+      expect(fake.options().settings, String(loadProjectSettings)).toMatchObject({ disableClaudeAiConnectors: true });
+      await adapter.stop();
+    }
+  });
+
   it("refuses new prompts once the Claude process has exited on its own", async () => {
     const query = new FakeQuery();
     const adapter = new ClaudeAgentAdapter({ queryFactory: () => query });
@@ -2037,7 +2049,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
     const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
-    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
     // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
     expect(matcher?.timeout).toBe(24 * 60 * 60);
     expect(matcher?.onFailure).toBeUndefined();
@@ -2060,7 +2072,7 @@ describe("Claude skill and slash-command shell", () => {
       const query = new FakeQuery();
       setup(query);
       const { fake, diagnostics, finish } = await skillShell("off", query);
-      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
       expect(fake.query.flagChanges, label).toEqual([]);
       expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
       expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);

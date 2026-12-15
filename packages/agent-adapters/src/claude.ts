@@ -1234,8 +1234,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       },
       // Off until Claude Code shows it will run the hook above (enableSkillShell), so no version or failure can run
       // these commands unchecked. Auto-memory stays off (see CLAUDE_CODE_DISABLE_AUTO_MEMORY above). Flag settings
-      // outrank project settings, so a project cannot turn either back on.
-      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false },
+      // outrank project settings, so a project cannot turn either back on. The host's claude.ai connectors stay out
+      // too: settingSources below does not cover them, and on a Claude.ai plan Claude Code would otherwise connect
+      // them, signed in as the host, and read their resources without asking the room.
+      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],

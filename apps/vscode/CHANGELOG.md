@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **A room no longer stalls on a special file an agent leaves in the workspace.** A sandboxed Codex command can create a named pipe, or a link to one or to a device such as `/dev/zero`, without asking the room. When MultiCode summarised the workspace's new files, or attached a file mentioned with `@`, reading one of these could wait forever or fill memory, so the turn never finished, the prompt queue stopped and the host had to be killed. MultiCode now reads only regular files there and never follows a link: a new file that is a link shows as binary in the changes list, and an `@` mention of a pipe or link is left as plain text.
+- **Stopping or pausing a Codex room now waits for Codex to exit**, and kills it if it doesn't within a few seconds. On macOS and Linux, anything Codex started that is still in its process group is stopped with it. Before, MultiCode sent Codex one stop signal and moved on. A command that detaches itself, for example with `setsid`, can still keep running in Codex's sandbox after the room ends and write to the checkout; the README says how to check for one.
+- **Claude rooms no longer load the connectors on your Claude.ai account**, such as Google Drive or Notion. On a Claude.ai plan, Claude Code could connect them in a room, signed in as you, and reading their files might not have asked the room first. A repository's `.claude/settings.json` can't turn them back on.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

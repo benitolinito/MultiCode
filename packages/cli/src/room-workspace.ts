@@ -1,22 +1,51 @@
 import { createHash, randomUUID } from "node:crypto";
-import { watch } from "node:fs";
+import { constants, watch } from "node:fs";
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
 import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
 import { committedAttributesArgs, egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 
+/** Untracked files are read this many bytes at a time, so a large one is never held in memory whole. */
+const untrackedChunkBytes = 64 * 1024;
+
 async function untrackedFileSummary(cwd: string, file: string): Promise<WorkspaceDiffFile> {
+  const binary = { path: file, additions: 0, deletions: 0, binary: true };
   try {
-    const contents = await readFile(safeRoomFile(cwd, file).target);
-    if (contents.includes(0)) return { path: file, additions: 0, deletions: 0, binary: true };
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(contents);
-    const additions = text ? text.split(/\r\n|\n|\r/).length - (/\r\n$|[\n\r]$/.test(text) ? 1 : 0) : 0;
-    return { path: file, additions, deletions: 0 };
+    // The agent can leave a FIFO, a device or a link to one among the untracked files. Opened without following
+    // links or waiting for a writer, and read only as a regular file up to the size it had when opened, none of them
+    // can hold one of the host's few file-system threads, fill its memory, or report on a file outside the workspace.
+    const handle = await open(safeRoomFile(cwd, file).target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) return binary;
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      const chunk = Buffer.alloc(Math.min(untrackedChunkBytes, info.size));
+      let breaks = 0;
+      let last: number | undefined;
+      for (let position = 0; position < info.size;) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
+        if (!bytesRead) break;
+        const bytes = chunk.subarray(0, bytesRead);
+        if (bytes.includes(0)) return binary;
+        decoder.decode(bytes, { stream: true });
+        // A line ends at \r\n, \n or \r, so a \n right after a \r (in this chunk or the last) ends no new line.
+        for (const byte of bytes) {
+          if (byte === 0x0d || (byte === 0x0a && last !== 0x0d)) breaks += 1;
+          last = byte;
+        }
+        position += bytesRead;
+      }
+      decoder.decode();
+      const additions = last === undefined ? 0 : breaks + (last === 0x0a || last === 0x0d ? 0 : 1);
+      return { path: file, additions, deletions: 0 };
+    } finally {
+      await handle.close();
+    }
   } catch {
-    return { path: file, additions: 0, deletions: 0, binary: true };
+    return binary;
   }
 }
 
