@@ -199,6 +199,8 @@ export class RoomHost {
   private readonly transcript: RoomTranscript;
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
+  /** The older-client warning each reviewer last got, by participant ID, so a reconnect on the same client doesn't repeat it. */
+  private readonly warnedReviewers = new Map<string, string>();
   private reviewer: ReviewerVerifier | undefined;
   /**
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
@@ -413,9 +415,8 @@ export class RoomHost {
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
-    if (!hadReviewer && hasReviewer && !target.connection.features.has(clientFeature.decisionDigest)) {
-      this.options.onWarning?.(`${target.participant.name} runs an older MultiCode and can't approve or answer until they update.`);
-    }
+    if (!hadReviewer && hasReviewer) this.warnOlderReviewer(target.participant, target.connection.features);
+    if (!hasReviewer) this.warnedReviewers.delete(participantId);
     for (const remembered of this.returning.values()) {
       if (remembered.id !== participantId) continue;
       remembered.capabilities = [...target.participant.capabilities];
@@ -424,6 +425,23 @@ export class RoomHost {
       if (hasReviewer) delete remembered.reviewerRevoked;
     }
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
+  }
+
+  /**
+   * Tells the host when a reviewer runs a MultiCode that can't decide, or that shows some requests incompletely. The
+   * host still takes that client's decisions: refusing them would leave its prompt stuck. `repeat: false` skips a
+   * warning this participant already got; losing the reviewer role forgets it, so a later grant warns again.
+   */
+  private warnOlderReviewer(participant: RoomParticipant, features: ReadonlySet<string>, repeat = true): void {
+    const warning = !features.has(clientFeature.decisionDigest) ? `${participant.name} runs an older MultiCode and can't approve or answer until they update.`
+      : !features.has(clientFeature.approvalViewV2) ? `${participant.name} runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.`
+      : undefined;
+    const already = this.warnedReviewers.get(participant.id) === warning;
+    this.warnedReviewers.delete(participant.id);
+    if (!warning) return;
+    if (repeat || !already) this.options.onWarning?.(warning);
+    this.warnedReviewers.set(participant.id, warning);
+    if (this.warnedReviewers.size > maxReturningParticipants) this.warnedReviewers.delete(this.warnedReviewers.keys().next().value as string);
   }
 
   /**
@@ -438,12 +456,14 @@ export class RoomHost {
     for (const [conn, connection] of this.connections) {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
+      this.warnedReviewers.delete(connection.participant.id);
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
       if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
       remembered.reviewerByInvite = false;
+      this.warnedReviewers.delete(remembered.id);
       remembered.capabilities = remembered.capabilities.filter((capability) => capability !== "reviewer");
     }
     this.options.onChange?.();
@@ -582,6 +602,9 @@ export class RoomHost {
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
     this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
+    // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
+    if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
+    else this.warnedReviewers.delete(participant.id);
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",

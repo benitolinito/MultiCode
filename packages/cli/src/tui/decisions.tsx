@@ -1,11 +1,11 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
-import { fileLine, type AgentQuestion, type ApprovalFileView, type ApprovalView } from "@multicode/protocol";
+import { fileLine, hiddenCharactersWarning, outsideSandboxWarning, type AgentQuestion, type ApprovalFileView, type ApprovalView } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import type { PendingQuestion } from "@multicode/protocol/room-reducer";
 import { outputPreview } from "./text.js";
 
-/** Lines of a pending command shown before the rest is summarized. */
+/** Lines of a pending command, or of a tool's arguments, shown before the rest is summarized. */
 const maxCommandLines = 20;
 
 /** Lines of each file's content shown before the rest is counted. */
@@ -26,36 +26,43 @@ function fileBody(file: ApprovalFileView): string {
 interface FileDisplay { heading: string; lines: string[]; hidden: number; diff: boolean }
 
 /**
- * The command as it is shown in a box `width` columns wide, wrapped and cut at 20 lines, each file's first 12 lines, and what
- * isn't shown: lines past the cuts, and bytes the host left out. `partial` means the user can't see all of the request, so
- * allowing it takes two steps.
+ * The command and a tool's arguments as they are shown in a box `width` columns wide, each wrapped and cut at 20 lines, each
+ * file's first 12 lines, and what isn't shown: lines past the cuts, and bytes the host left out. `partial` means the user
+ * can't see all of the request (`unseen`), or what they see holds hidden characters (shown escaped), so allowing it takes
+ * two steps.
  */
-export function approvalDisplay(approval: ApprovalView, width: number): { lines: string[]; files: FileDisplay[]; hiddenLines: number; partial: boolean; hidden?: string } {
+export function approvalDisplay(approval: ApprovalView, width: number): { lines: string[]; arguments: string[]; files: FileDisplay[]; hiddenLines: number; partial: boolean; unseen: boolean; hidden?: string } {
   const columns = Math.max(10, width - approvalCommandInset);
-  const all = (approval.command ?? "").split("\n").flatMap((line) => {
+  const wrapped = (text: string | undefined) => !text ? [] : text.split("\n").flatMap((line) => {
     const characters = Array.from(line);
     if (!characters.length) return [""];
     const chunks: string[] = [];
     for (let index = 0; index < characters.length; index += columns) chunks.push(characters.slice(index, index + columns).join(""));
     return chunks;
   });
-  const lines = approval.command ? all.slice(0, maxCommandLines) : [];
+  const all = wrapped(approval.command), allArguments = wrapped(approval.arguments);
+  const lines = all.slice(0, maxCommandLines), shownArguments = allArguments.slice(0, maxCommandLines);
   const files = (approval.files ?? []).map((file) => ({ heading: fileLine(file), ...outputPreview(fileBody(file), false, maxFileLines), diff: file.change === "edit" || file.change === "patch" }));
-  const hiddenLines = (approval.command ? all.length - lines.length : 0) + files.reduce((total, file) => total + file.hidden, 0);
+  const hiddenLines = all.length - lines.length + allArguments.length - shownArguments.length + files.reduce((total, file) => total + file.hidden, 0);
   const parts = [
     ...(hiddenLines ? [`${hiddenLines} more ${hiddenLines === 1 ? "line" : "lines"}`] : []),
     ...(approval.truncated ? [approval.omittedBytes ? `≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB` : "part of the request"] : []),
   ];
-  return { lines, files, hiddenLines, partial: Boolean(approval.truncated) || hiddenLines > 0, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
+  const unseen = Boolean(approval.truncated) || hiddenLines > 0;
+  return { lines, arguments: shownArguments, files, hiddenLines, partial: unseen || Boolean(approval.hiddenCharacters), unseen, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
-/** `session`: "Allow for this session", offered by the host (approvalView's sessionOption); last, so n and esc still deny. */
-export function approvalOptions(approval: ApprovalView, partial = false): Array<{ label: string; decision: "accept" | "decline" | "cancel"; session?: true }> {
-  // The agent's own labels when its request names them; a partial accept always says what it skips.
+/**
+ * `session`: "Allow for this session", offered by the host (approvalView's sessionOption); last, so n and esc still deny.
+ * `unseen`: the request is partial because part of it isn't shown, not only because it holds hidden characters.
+ */
+export function approvalOptions(approval: ApprovalView, partial = false, unseen = partial): Array<{ label: string; decision: "accept" | "decline" | "cancel"; session?: true }> {
+  // The agent's own labels when its request names them; a partial accept always says why it takes a second press.
   const label = (decision: "accept" | "decline" | "cancel", fallback: string) => approval.options?.find((option) => option.decision === decision)?.label ?? fallback;
-  const session = approval.sessionOption ? [{ label: partial ? "Allow for this session without seeing all" : approval.sessionOption.label, decision: "accept" as const, session: true as const }] : [];
+  const despite = unseen ? " without seeing all" : " despite hidden characters";
+  const session = approval.sessionOption ? [{ label: partial ? `Allow for this session${despite}` : approval.sessionOption.label, decision: "accept" as const, session: true as const }] : [];
   return [
-    { label: partial ? (approval.isPlan ? "Approve the plan without seeing all" : "Allow without seeing all") : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
+    { label: partial ? `${approval.isPlan ? "Approve the plan" : "Allow"}${despite}` : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
     { label: label("decline", approval.isPlan ? "Keep planning" : "Deny"), decision: "decline" },
     { label: label("cancel", "Deny and stop the turn"), decision: "cancel" },
     ...session,
@@ -65,10 +72,18 @@ export function approvalOptions(approval: ApprovalView, partial = false): Array<
 export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number }): React.JSX.Element {
   const plan = approval.plan ? outputPreview(approval.plan, false, 12) : undefined;
   const shown = approvalDisplay(approval, width);
+  const options = approvalOptions(approval, shown.partial, shown.unseen);
+  // A second press is asked for when allowing something not plainly seen, or for the whole session.
+  const confirmation = `${!shown.partial ? "" : shown.unseen ? "You haven't seen all of this request. " : "This request has hidden characters. "}Press enter again to allow ${options[selected]?.session ? "this command for the whole session" : "it"}${shown.partial ? " anyway" : ""} · esc to deny`;
   return (
     <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
       <Text bold color="yellow">{approval.heading}</Text>
       {shown.lines.map((line, index) => <Text key={index} color="cyan">  {line}</Text>)}
+      {approval.outsideSandbox ? <Text bold color="red">  ⚠ {outsideSandboxWarning}</Text> : null}
+      {approval.runNotes?.map((note, index) => <Text key={`run-${index}`} color="yellow">  {note}</Text>)}
+      {shown.arguments.length ? <Text dimColor>  Arguments:</Text> : null}
+      {shown.arguments.map((line, index) => <Text key={`argument-${index}`} color="cyan">  {line}</Text>)}
+      {approval.hiddenCharacters ? <Text color="yellow">  {hiddenCharactersWarning}</Text> : null}
       {approval.truncated ? <Text color="yellow">  Part of this request{approval.omittedBytes ? ` (≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB)` : ""} was too large to show. You haven't seen all of it.</Text> : null}
       {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}
       {approval.summary ? <Text>  {approval.summary}</Text> : null}
@@ -85,12 +100,12 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"))}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
       <Box flexDirection="column" marginTop={1}>
         {actionable
-          ? approvalOptions(approval, shown.partial).map((option, index) => (
+          ? options.map((option, index) => (
             <Text key={option.session ? "session" : option.decision} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? "You haven't seen all of this request. Press enter again to allow it anyway · esc to deny" : `↑↓ or 1–${approval.sessionOption ? 4 : 3} to choose · enter to confirm · esc to deny`}</Text> : null}
+      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? confirmation : `↑↓ or 1–${approval.sessionOption ? 4 : 3} to choose · enter to confirm · esc to deny`}</Text> : null}
     </Box>
   );
 }

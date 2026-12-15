@@ -43,16 +43,40 @@ describe("runsRepositoryCode", () => {
     // Global options that take a value, and wrappers whose arguments hide the command.
     "git -C sub commit -m x", "git --git-dir .git push", "git bisect run ls", "go -C sub test ./...", "sudo -u bob npm test", "timeout -s KILL 5 make", "nice -n 5 ./run",
     "npx vite build", "vite build", "docker compose up", "eslint .",
+    // Shell grammar that still runs the program after it, and quotes or escapes inside a word.
+    "! npm test", "if npm test; then :; fi", "2>&1 npm test", ">out.log npm test", "np''m test", '"n"pm test', "n\\pm test", '"npm" test',
+    "env npm test", "command npm test", "exec npm test", "sh -c 'npm test'", "ls; npm test", "ls & npm test", "{ npm test; }", "ls # x", "ls\u00a0-la",
+    // Runners no list names: only the allowlist is grantable.
+    "flutter test", "gulp build", "tclsh build.tcl", "dart test", "grunt", "go version",
+    // Allowlisted programs with options that run something, or arguments the shell expands.
+    "rg --pre ./x foo", "rg '--pre=./x' foo", "rg --pre-glob '*.md' foo", "rg --hostname-bin ./x foo", "git log *", "cat *.ts", "cat ~/.ssh/id_rsa", "echo $HOME",
+    "git --no-pager -c core.pager=x log", "git --config-env=core.pager=X log", "git -C sub status", "git status -c x", "git stash", "git", "echo hi > out.txt", "ls 'a'b",
+    // Git options that write files or run diff drivers, redirections other than the quiet two or not at the end, and the
+    // `~` and `^` zsh's extended globbing reads as patterns.
+    "git diff --output=/tmp/x", "git log -1 --format=%B --output out.txt", "git diff --ext-diff", "git show --textconv HEAD:a", "git log --output='x'",
+    "ls 2>out.txt", "ls 1>&2", "ls 2>&1 -la", "2>/dev/null ls", "ls 2>/dev/null&", "ls 2>&1>out", "rg foo --p^x", "git log --format='%h'x", "cd src && ls",
+    "cat a~b", "ls x^y", "cat ^a",
+    // Git runs the diff drivers, textconv filters and gpg.program of whatever repository it discovers, which may be one
+    // the agent planted as plain files (HEAD, config, objects/, refs/) outside the protected `.git`.
+    "git status", "git diff --no-index a.txt b.txt", "git log --oneline -5", "git show HEAD:package.json", "git --no-pager log -3", "git rev-parse HEAD",
+    "git ls-files", "git blame a.ts", "ls && git diff", "git status 2>&1 | head -5",
   ])("refuses %s", (command) => expect(runsRepositoryCode(command)).toBe(true));
 
-  it.each(["ls -la", "git status", "git log --oneline -5", "git diff HEAD~1", "cat README.md", "grep -rn foo src", "rg TODO", "wc -l src/a.ts", "cat tools/gen.py", "go version", "echo hi > out.txt", "mkdir -p dist"])(
+  it.each(["ls -la", "cat README.md", "grep -rn foo src", "rg TODO", "wc -l src/a.ts", "cat tools/gen.py", "mkdir -p dist", `grep -rn "foo bar" src`,
+    "rg 'a b' src", "ls | wc -l", "head -n 5 a.txt && tail b.txt", "pwd; echo done", "ls -la 2>&1", "ls missing 2>/dev/null && pwd", "rg -n foo src 2>&1 | head -5",
+    "grep --include='*.ts' -rn foo src", `grep --include="*.md" -rln TODO .`, "cat src/a.ts:12", "echo user@host a+b=c,d 50%"])(
     "allows %s", (command) => expect(runsRepositoryCode(command)).toBe(false));
 });
 
 describe("sessionGrantSubject", () => {
   it("covers a plain Claude Bash or Codex command, by its exact text and directory", () => {
     expect(sessionGrantSubject(codex(1, "ls -la"))).toEqual({ command: "ls -la", cwd: "/w" });
-    expect(sessionGrantSubject(claudeBash(1, "git status"))).toEqual({ command: "git status" });
+    expect(sessionGrantSubject(claudeBash(1, "pwd"))).toEqual({ command: "pwd" });
+  });
+
+  it("is never offered for git, which runs the config of a repository planted outside `.git` in its directory", () => {
+    expect(sessionGrantSubject(codex(1, "git diff --no-index a.txt b.txt", "/work/pkg"))).toBeUndefined();
+    expect(sessionGrantSubject(claudeBash(1, "git status"))).toBeUndefined();
   });
 
   it("is never offered for anything that widens access, is flagged, isn't a command, or runs repository code", () => {
@@ -62,6 +86,8 @@ describe("sessionGrantSubject", () => {
       { ...codex(1, "curl x", "/w", { networkApprovalContext: { host: "x" } }), request: { kind: "network", title: "Reach x?", command: "curl x" } },
       codex(1, "cat .env", "/w", { policy: { rule: "sensitive-read", sessionGrantable: false } }),
       codex(1, "npm test"),
+      claudeBash(1, "! npm test"),
+      claudeBash(1, "flutter test"),
       (({ request: _request, ...event }) => event)(codex(1, "ls")),
       { type: "approval.requested", requestId: 1, approvalKind: "item/fileChange/requestApproval", details: {}, request: { kind: "file-change", title: "Change files?", files: [] } },
       { type: "approval.requested", requestId: 1, approvalKind: "item/permissions/requestApproval", details: {}, request: { kind: "permissions", title: "More access?", permissions: ["Write: /"] } },
@@ -69,6 +95,20 @@ describe("sessionGrantSubject", () => {
       { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Write", details: { toolName: "Write" }, request: { kind: "file-change", title: "Write", files: [] } },
     ];
     for (const event of never) expect(sessionGrantSubject(event), JSON.stringify(event)).toBeUndefined();
+  });
+
+  it("is never offered for a command or directory with hidden characters, whose shown text names more than one request", async () => {
+    expect(sessionGrantSubject(codex(1, "ls", "/w/\u200b"))).toBeUndefined();
+    expect(sessionGrantSubject(codex(1, "cat \u202ex"))).toBeUndefined();
+    // A grant for the text as spelled out never answers the request holding the real character.
+    const { grants, ask, calls } = harness();
+    ask(codex(1, "ls", "/w/<U+200B>"));
+    await grants.resolve(1, "accept", "Ana", "session");
+    expect(ask(codex(2, "ls", "/w/\u200b"))).toMatchObject({ requestId: 2 });
+    ask(codex(3, "cat '<U+202E>x'"));
+    await grants.resolve(3, "accept", "Ana", "session");
+    expect(ask(codex(4, "cat '\u202ex'"))).toMatchObject({ requestId: 4 });
+    expect(calls.map((call) => call.requestId)).toEqual([1, 3]);
   });
 });
 
@@ -108,14 +148,14 @@ describe("SessionGrants", () => {
       request: { kind: "command", title: "Allow /status to run a shell command?", toolName, command, reason: "This shell command is written into the skill or slash command /status. It runs as /status loads, not as a tool call." },
     });
     const { grants, ask, calls } = harness();
-    expect(sessionGrantSubject(skillShell(1, "git status"))).toEqual({ command: "git status" });
+    expect(sessionGrantSubject(skillShell(1, "ls -la"))).toEqual({ command: "ls -la" });
     expect(sessionGrantSubject(skillShell(1, "npm test"))).toBeUndefined();
     // PowerShell calls are never grantable, from a tool call or a skill.
     expect(sessionGrantSubject(skillShell(1, "Get-ChildItem", "PowerShell"))).toBeUndefined();
-    ask(claudeBash(1, "git status"));
+    ask(claudeBash(1, "ls -la"));
     await grants.resolve("1", "accept", "Ana", "session");
     // Runs without asking, as the Bash call would now.
-    expect(ask(skillShell(2, "git status"))).toBeUndefined();
+    expect(ask(skillShell(2, "ls -la"))).toBeUndefined();
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ requestId: "2", decision: "accept", options: { actorName: "Ana" } });
   });

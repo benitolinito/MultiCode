@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import type { RoomHost } from "./room/room-host.js";
@@ -106,7 +106,7 @@ export function usageLines(report: UsageReport): string[] {
 }
 
 export function pullRequestPreviewText(preview: HostCommandResult<"pr-preview">): string {
-  return stripVTControlCharacters(`Preview for ${preview.base} (nothing pushed)\n\n${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`);
+  return stripVTControlCharacters(`Preview for ${preview.base} (nothing pushed)\n\n${pullRequestPreviewDetail(preview)}`);
 }
 
 export function pullRequestLines(result: PullRequestResult): string[] {

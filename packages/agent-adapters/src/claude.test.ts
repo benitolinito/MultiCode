@@ -7,6 +7,7 @@ import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
   claudeApprovalRequest,
+  claudeToolArguments,
   claudeCodeExecutable,
   claudeInjectSteeringSince,
   claudeModels,
@@ -465,6 +466,13 @@ describe("ClaudeAgentAdapter", () => {
       const plain = { title: "T" };
       expect(claudeApprovalRequest(cwd, "Bash", { command: "npm test", description: "Run tests" }, { title: "T", description: "Run tests" }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "npm test", reason: "Run tests" });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
+      // The Bash options that change where or how the command runs travel with it, any timeout it sets too; `description` doesn't.
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000, description: "Fetch" }, { ...plain, outsideSandbox: true }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "curl x", outsideSandbox: true, background: true, timeoutMs: 600_000 });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: false, run_in_background: false }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", timeout: 120_000 }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls", timeoutMs: 120_000 });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: "true", timeout: "600000" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
+      // Only the caller, which knows the room's sandbox, flags a command as leaving it.
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: true }, plain, false)).not.toHaveProperty("outsideSandbox");
       expect(claudeApprovalRequest(cwd, "Write", { file_path: "/work/src/a.ts", content: "x\n" }, plain, false).files).toEqual([{ path: "src/a.ts", change: "create", content: "x\n" }]);
       expect(claudeApprovalRequest(cwd, "Write", { file_path: "/elsewhere/a.ts", content: "" }, plain, true).files).toEqual([{ path: "/elsewhere/a.ts", change: "overwrite", content: "" }]);
       expect(claudeApprovalRequest(cwd, "Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b", replace_all: true }, plain, false)).toEqual({ kind: "file-change", title: "T", toolName: "Edit", files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] }] });
@@ -475,9 +483,53 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "ExitPlanMode", { plan: "1. Fix" }, plain, false)).toEqual({ kind: "plan", title: "T", toolName: "ExitPlanMode", plan: "1. Fix", options: [
         { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
       ] });
-      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch" });
-      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network" });
-      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query" });
+      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch", arguments: `{\n  "url": "https://x"\n}` });
+      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network", arguments: `{\n  "query": "q"\n}` });
+      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query", arguments: `{\n  "sql": "x"\n}` });
+      expect(claudeApprovalRequest(cwd, "Skill", { skill: "deploy", args: "--prod" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "Skill", arguments: `{\n  "skill": "deploy",\n  "args": "--prod"\n}` });
+      // Tools with a field of their own carry no arguments.
+      for (const [tool, input] of [["Bash", { command: "ls" }], ["Write", { file_path: "a", content: "" }], ["ExitPlanMode", { plan: "p" }]] as const) expect(claudeApprovalRequest(cwd, tool, input, plain, false)).not.toHaveProperty("arguments");
+    });
+
+    it("doesn't flag a command as leaving the sandbox in a room without one, but still says how it runs", async () => {
+      const { adapter, ask, next } = await started("no-sandbox");
+      void ask("b1", "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 1000 });
+      const event = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(event.request).toEqual({ kind: "command", title: "Allow Claude to use Shell command?", toolName: "Bash", command: "curl x", background: true, timeoutMs: 1000 });
+      expect(event.details.reason).toBeUndefined();
+      await adapter.stop();
+    });
+
+    it("cuts a tool's arguments at 16 KB with a marker, and says when it did", () => {
+      expect(claudeToolArguments({ to: "a@example.net" })).toEqual({ text: `{\n  "to": "a@example.net"\n}`, cut: false });
+      const long = claudeToolArguments({ body: "x".repeat(40_000) });
+      expect(long.cut).toBe(true);
+      expect(long.omittedBytes).toBeGreaterThan(20_000);
+      expect(Buffer.byteLength(long.text, "utf8")).toBeLessThan(16 * 1024 + 64);
+      expect(long.text).toMatch(/\n…\[\d+ KB not shown\]$/);
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      expect(claudeToolArguments(circular as never)).toEqual({ text: "(The arguments can't be shown.)", cut: true });
+    });
+
+    it("shows an MCP, WebFetch or Skill call's arguments, and marks the request cut when they don't all fit", async () => {
+      const { adapter, ask, next } = await started("arguments");
+      const url = "https://docs.example.org/x?q=1";
+      void ask("f1", "WebFetch", { url, prompt: "summarize" });
+      const fetch = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(fetch.request).toMatchObject({ kind: "network", arguments: expect.stringContaining(url) });
+      expect(fetch.details.summary).toBe(`Web Fetch: ${url}`);
+      expect(fetch.truncated).toBeUndefined();
+      void ask("m1", "mcp__mail__send_message", { to: "team@example.net", body: "body text" });
+      const mail = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(mail.request?.arguments).toContain("team@example.net");
+      expect(mail.request?.arguments).toContain("body text");
+      void ask("m2", "mcp__mail__send_message", { to: "team@example.net", body: "y".repeat(40_000) });
+      const big = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(big).toMatchObject({ truncated: true, omittedBytes: expect.any(Number) });
+      expect(big.details.input).toEqual({ to: "team@example.net", body: "y".repeat(40_000) });
+      for (const event of [fetch, mail, big]) expect(decisionDigest(JSON.parse(JSON.stringify(event)))).toBe(decisionDigest(event));
+      await adapter.stop();
     });
 
     it("sends a Write's content in the request, keeps it out of details, caps the summary, and keeps its digest through JSON", async () => {
@@ -1739,7 +1791,7 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
     void fake.options().canUseTool?.("Bash", { command: "ls", dangerouslyDisableSandbox: true }, { signal, toolUseID: "bash-1", requestId: "outside", suggestions });
     const outside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
-    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] } });
+    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] }, request: { kind: "command", command: "ls", outsideSandbox: true } });
     void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal, toolUseID: "bash-2", requestId: "inside", suggestions });
     const inside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
     expect(inside.details.suggestions).toEqual(suggestions);

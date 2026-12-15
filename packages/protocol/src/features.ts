@@ -53,10 +53,14 @@ export function isProtocolCapability(value: string): value is ProtocolCapability
   return (legacyProtocolCapabilities as readonly string[]).includes(value);
 }
 
-/** Features a client advertises in `hello.client.features`. */
-export const clientFeature = { decisionDigest: "decision-digest-v1" } as const;
+/**
+ * Features a client advertises in `hello.client.features`. `approvalViewV2`: the client's approvalView shows a request's
+ * `arguments`, how a command runs (`outsideSandbox`, `background`, `timeoutMs`), and spells hidden characters out
+ * (`hiddenCharacters`); the host warns when a client without it becomes a reviewer.
+ */
+export const clientFeature = { decisionDigest: "decision-digest-v1", approvalViewV2: "approval-view-v2" } as const;
 /** Features every RoomClient supports. Per-app features stay with each app. */
-export const baselineClientFeatures: readonly string[] = [clientFeature.decisionDigest];
+export const baselineClientFeatures: readonly string[] = [clientFeature.decisionDigest, clientFeature.approvalViewV2];
 
 /** Features a host advertises in `welcome.host.features`. Later changes add each string with its consumer. */
 export const currentHostFeatures: readonly string[] = [];

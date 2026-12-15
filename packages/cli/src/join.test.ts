@@ -43,7 +43,7 @@ describe("joinRoom", () => {
     await joinRoom(directInvite(host.url), { name: "Grace", bootstrapOnly: true, credit: false });
     expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
     // The hello meets the host's floor and says which MultiCode this is.
-    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1"] } });
+    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] } });
   });
 
   it("fails with the room's reason when the invite's secret is wrong", async () => {

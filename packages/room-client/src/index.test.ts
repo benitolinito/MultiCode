@@ -63,7 +63,7 @@ describe("RoomClient", () => {
     const { room, messages } = client(host.url, secret, { clientVersion: "0.5.0" });
     room.start();
     await vi.waitFor(() => expect(messages).toHaveLength(1));
-    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: "0.5.0", features: ["decision-digest-v1"] } });
+    expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: "0.5.0", features: ["decision-digest-v1", "approval-view-v2"] } });
     expect(helloFloorRefusal(host.hellos[0] as SessionHello)).toBeUndefined();
     expect([...hostFeatures(messages[0] as Extract<RoomServerMessage, { type: "room.welcome" }>)]).toEqual(["some-host-feature"]);
   });

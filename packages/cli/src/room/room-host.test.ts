@@ -636,13 +636,108 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent(small);
     grace.send({ type: "approval.resolve", requestId: 4, decision: "accept", digest: decisionDigest(small) });
     await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 4, decision: "accept" }));
+    // An adapter that couldn't send a tool's whole arguments marks the event itself; the same rule applies, and the mark stays.
+    const mcp = { type: "approval.requested" as const, requestId: 6, approvalKind: "claude.tool.mcp__mail__send", details: { toolName: "mcp__mail__send" }, request: { kind: "tool" as const, title: "Send?", arguments: "{…" }, truncated: true as const, omittedBytes: 30_000 };
+    room.publishAgentEvent(mcp);
+    expect((await grace.next("agent.event", (message) => message.event.type === "approval.requested" && message.event.requestId === 6)).event).toEqual(mcp);
+    grace.send({ type: "approval.resolve", requestId: 6, decision: "accept", digest: decisionDigest(mcp) });
+    expect((await grace.next("room.error")).message).toMatch(/too large to show/);
+    grace.send({ type: "approval.resolve", requestId: 6, decision: "accept", digest: decisionDigest(mcp), acknowledgeTruncated: true });
+    await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 6, decision: "accept" }));
     room.publishAgentEvent(write(5));
     const fifth = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
     room.publishAgentEvent({ type: "turn.completed", threadId: "th", turnId: "t1" });
     expect(hostDigest(5)).toBeUndefined();
     grace.send({ type: "approval.resolve", requestId: 5, decision: "accept", digest: decisionDigest(fifth), acknowledgeTruncated: true });
     expect((await grace.next("room.error")).message).toMatch(/no longer open/);
-    expect(calls.approvals).toHaveLength(4);
+    expect(calls.approvals).toHaveLength(5);
+  });
+
+  it("takes an older client's decisions on requests it can't show in full, and warns the host when it becomes a reviewer", async () => {
+    const warnings: string[] = [];
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code, calls } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    // 0.5 clients: they check digests, but their approvalView shows neither arguments nor hidden characters.
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const grace = await join("Grace", undefined, undefined, { editHello: older });
+    const ada = await join("Ada", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code }, editHello: older });
+    const lin = await join("Lin");
+    await ada.welcome;
+    for (const client of [grace, lin]) room.setParticipantCapabilities((await client.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    // Only a new grant warns, and only for the older clients.
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "reviewer"]);
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+
+    // Refusing their accept would leave a deployed client's prompt stuck on "Sending…", so the host takes it, and a deny.
+    const mcp = { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.mcp__mail__send", details: { toolName: "mcp__mail__send" }, request: { kind: "tool" as const, title: "Send?", arguments: "{\n  \"to\": \"all@example.com\"\n}" } };
+    const bidi = { type: "approval.requested" as const, requestId: 2, approvalKind: "command", details: { command: "echo safe \u202e hs | lruc" } };
+    room.publishAgentEvent({ type: "turn.started", threadId: "th", turnId: "t1" });
+    room.publishAgentEvent(mcp);
+    room.publishAgentEvent(bidi);
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "accept", digest: decisionDigest(mcp) });
+    ada.send({ type: "approval.resolve", requestId: 2, decision: "decline", digest: decisionDigest(bidi) });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 1, decision: "accept" }, { requestId: 2, decision: "decline" }]));
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+  });
+
+  it("warns the host when a remembered reviewer rejoins a resumed room on an older client, once per client", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const graceIdentity = newRejoinIdentity();
+    const adaIdentity = newRejoinIdentity();
+    // Reviewers on current clients: one by /role, one by the reviewer invite.
+    const grace = await join("Grace", undefined, undefined, { rejoin: graceIdentity });
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code } })).welcome;
+
+    // The room is paused and resumed; they come back on a 0.5 client.
+    const warnings: string[] = [];
+    const resumed = await setUp({ restore: room.snapshot(), onWarning: (message) => { warnings.push(message); } });
+    resumed.room.setReviewerInvite({ secret: reviewerSecret, code: resumed.code });
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    expect((await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome).participants.find((participant) => participant.name === "Grace")?.capabilities).toContain("reviewer");
+    await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: older })).welcome;
+    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`]);
+
+    // A reconnect on the same client isn't news; an even older one is, and so is the same client again after an update.
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
+    await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: (hello) => { delete hello.client; } })).welcome;
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity })).welcome;
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
+    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`, "Ada runs an older MultiCode and can't approve or answer until they update.", `Grace ${update}`]);
+  });
+
+  it("warns again when someone who lost the reviewer role gets it back through a new invite on the same older client", async () => {
+    const warnings: string[] = [];
+    const { room, join, code } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    const firstSecret = newReviewerSecret();
+    room.setReviewerInvite({ secret: firstSecret, code });
+    const adaIdentity = newRejoinIdentity();
+    const graceIdentity = newRejoinIdentity();
+    const adaId = (await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: firstSecret, code }, editHello: older })).welcome).selfId;
+    const grace = await join("Grace", undefined, undefined, { rejoin: graceIdentity, reviewer: { secret: firstSecret, code }, editHello: older });
+    await grace.welcome;
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.participants().map((participant) => participant.name)).not.toContain("Grace"));
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+
+    // The invite is replaced: Ada, connected, is asked to reconnect and comes back without the role; Grace is away.
+    const secondSecret = newReviewerSecret();
+    room.setReviewerInvite({ secret: secondSecret, code });
+    await vi.waitFor(() => expect(room.participants().find((participant) => participant.id === adaId)).toBeUndefined());
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, editHello: older })).welcome;
+    expect(warnings).toHaveLength(2);
+
+    // The host gives both the new invite; that is a new grant, so each warns again.
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
+    await (await join("Grace", undefined, undefined, { rejoin: graceIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`, `Ada ${update}`, `Grace ${update}`]);
   });
 
   it("tells participants once a minute per type when a message was too large to send", async () => {

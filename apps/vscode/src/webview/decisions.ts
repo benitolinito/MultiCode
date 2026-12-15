@@ -32,20 +32,30 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   const command = approval.command || '', isPlan = approval.isPlan === true;
   const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
-  if (command) body.append(node('pre', 'decision-command', command));
+  if (command) body.append(commandBlock(command));
   else if (approval.summary && approval.summary !== approval.title) body.append(node('div', 'decision-meta', approval.summary));
+  // How the command runs, when that differs from the default (approvalView's outsideSandbox and runNotes); skipping the sandbox first, as a warning.
+  if (approval.outsideSandbox === true && pending) body.append(node('div', 'decision-danger', "Runs outside the sandbox (dangerouslyDisableSandbox): if allowed, it can read and change anything the host's account can."));
+  if (pending) for (const note of approval.runNotes ?? []) body.append(node('div', 'decision-reason', note));
   if (isPlan && item.planHtml && (pending || expanded)) body.append(markdownNode('markdown', item.planHtml));
-  if (approval.cwd && pending) { const cwd = node('div', 'decision-meta', approval.cwd); cwd.title = approval.cwd; body.append(cwd); }
+  if (approval.cwd && pending) { const cwd = node('div', 'decision-meta decision-logical', approval.cwd); cwd.title = approval.cwd; body.append(cwd); }
   if (approval.reason && pending) body.append(node('div', 'decision-reason', approval.reason));
+  // A tool's input as JSON text, for tools no other field describes; scrolls rather than being cut. Drawn in natural
+  // reading order, unlike a command: its values are often prose (a message, a prompt), and each sits on its own line of
+  // the indented JSON, a bidi paragraph of its own, so right-to-left letters can't swap one value with another.
+  if (approval.arguments && pending) body.append(commandBlock(approval.arguments, 'decision-arguments'));
   if (!command && !approval.summary && !approval.title && !approval.reason && pending) body.append(node('div', 'decision-reason', item.text));
+  // approvalView spelled out characters that would draw as nothing or reorder the text; allowing takes two clicks, as for a cut request.
+  if (approval.hiddenCharacters === true && pending) body.append(node('div', 'decision-truncated', 'This request contains invisible or direction-changing characters: shown as <U+…>, except in file contents and plans.'));
   // The host cut part of the request to send it (approvalView reads the flag and size from the event). Above the files.
-  const truncated = approval.truncated === true;
-  if (truncated && pending) {
+  if (approval.truncated === true && pending) {
     const omitted = approval.omittedBytes;
     const size = typeof omitted === 'number' && omitted > 0 ? ' (≈' + Math.max(1, Math.round(omitted / 1024)) + ' KB)' : '';
     body.append(node('div', 'decision-truncated', 'Part of this request' + size + " was too large to show. You haven't seen all of it."));
   }
   if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml));
+  // Cut, or holding hidden characters: the user hasn't plainly seen what they'd allow, so allowing takes two clicks.
+  const twoStep = approval.truncated === true || approval.hiddenCharacters === true;
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
@@ -58,11 +68,14 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const actions = node('div', 'decision-actions');
     const cancel = decide('ghost', label('cancel', 'Stop turn'), 'cancel');
     cancel.title = 'Deny and end this turn';
-    actions.append(truncated ? allowUnseen(requestId) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept'));
-    // The host offers this exact command for the rest of the session; the description says what that covers.
+    // Why allowing takes two clicks: part of the request is missing, or it only holds hidden characters (shown escaped).
+    const despite = approval.truncated === true ? ' without seeing all…' : ' despite hidden characters…';
+    actions.append(twoStep ? confirmTwice(requestId, '', 'Allow' + despite, 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept'));
+    // The host offers this exact command for the rest of the session; the description says what that covers. A grant
+    // goes on allowing it without asking anyone, so it always takes two clicks.
     const session = approval.sessionOption;
     if (session) {
-      const button = truncated ? allowUnseen(requestId, 'session') : decide('secondary', 'Allow for session', 'accept', 'session');
+      const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (twoStep ? despite : '…'), 'Click again to allow for the session', twoStep, 'session');
       button.title = (session.description ? session.description + '. ' : '') + 'It trusts whatever the command does each time it runs.';
       actions.append(button);
     }
@@ -70,6 +83,17 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
+}
+
+/**
+ * A command, drawn character by character in the order the shell reads it (`decision-logical`): right-to-left letters
+ * would otherwise reorder the words between them, so `mv א ב` would read as `mv ב א`. A tool's arguments
+ * (`decision-arguments`) keep natural bidi, left to right overall.
+ */
+function commandBlock(text: string, extraClass?: 'decision-arguments') {
+  const pre = node('pre', 'decision-command ' + (extraClass ?? 'decision-logical'), text);
+  pre.dir = 'ltr';
+  return pre;
 }
 
 /** Lines of a new or overwritten file shown before "Show all". */
@@ -92,7 +116,7 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined) {
   for (const file of files) {
     const entry = node('div', 'decision-file');
     const verb = fileVerbs[file.change === 'patch' ? file.operation : file.change] || 'Change';
-    const heading = node('div', 'decision-meta decision-file-path', verb + ': ' + file.path + (file.change === 'patch' && file.movePath ? ' → ' + file.movePath : ''));
+    const heading = node('div', 'decision-meta decision-file-path decision-logical', verb + ': ' + file.path + (file.change === 'patch' && file.movePath ? ' → ' + file.movePath : ''));
     heading.title = file.path;
     entry.append(heading);
     if (file.change === 'create' || file.change === 'overwrite') {
@@ -123,20 +147,22 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined) {
   return list;
 }
 
-/** Allowing a cut request takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. */
-function allowUnseen(requestId: string | number, scope?: 'session') {
-  const label = scope ? 'Allow for session without seeing all…' : 'Allow without seeing all…';
-  const button = node('button', scope ? 'secondary' : '', label);
+/**
+ * An accept that takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. For a
+ * cut request or one with hidden characters (`acknowledge`, which the host needs for a cut one), and for a session grant.
+ */
+function confirmTwice(requestId: string | number, className: string, label: string, armed: string, acknowledge: boolean, scope?: 'session') {
+  const button = node('button', className, label);
   let timer: ReturnType<typeof setTimeout> | undefined;
   button.addEventListener('click', () => {
     if (timer === undefined) {
-      button.textContent = 'Click again to allow';
+      button.textContent = armed;
       button.classList.add('confirming');
       timer = setTimeout(() => { timer = undefined; button.textContent = label; button.classList.remove('confirming'); }, 5_000);
       return;
     }
     clearTimeout(timer);
-    post('approval', { requestId, decision: 'accept', acknowledgeTruncated: true, ...(scope ? { scope } : {}) });
+    post('approval', { requestId, decision: 'accept', ...(acknowledge ? { acknowledgeTruncated: true } : {}), ...(scope ? { scope } : {}) });
   });
   return button;
 }

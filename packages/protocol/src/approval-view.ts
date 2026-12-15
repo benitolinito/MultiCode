@@ -11,7 +11,16 @@ export interface ApprovalView {
   omittedBytes?: number; // roughly how much of a truncated request was left out
   heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
-  files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; // from the typed `request` only
+  files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; arguments?: string; // from the typed `request` only
+  /** The title, command, working directory, reason, file paths, permissions, summary or arguments held invisible or
+   * direction-changing characters, each shown as `<U+202E>`, or a file's text or the plan holds a bidi control or
+   * invisible characters ordinary text doesn't use (shown as written). Allowing the request takes the same two steps as
+   * a cut one. */
+  hiddenCharacters?: true;
+  /** A command asks to run outside the sandbox: every client shows `outsideSandboxWarning`, set apart as a warning. */
+  outsideSandbox?: true;
+  /** How a command runs otherwise, when that differs from the default, one line each: in the background, or its timeout. */
+  runNotes?: string[];
   sessionOption?: ApprovalOption; // the host offers "Allow for this session" (kept out of `options`, whose labels are per decision)
   actorName?: string; // who decided, once settled (clients set it from approvalOutcome)
   session?: true; // allowed for the session, once settled (likewise)
@@ -29,14 +38,74 @@ const shellWord = (part: unknown): string => {
 /** A command Codex sent as an argument array (the legacy form), as one line a person can read. */
 export const shellCommand = (parts: unknown[]): string => parts.map(shellWord).join(" ");
 
+/**
+ * Characters a browser or terminal draws as nothing, or that reorder the text around them (bidi overrides and isolates,
+ * zero-width marks, line and paragraph separators), so what is shown could differ from what runs.
+ */
+const hiddenCharacters = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+/** Bidi overrides and isolates: in a file's text or a plan, which are shown as written, they still flag the request. */
+const reorderingCharacters = /[\u202a-\u202e\u2066-\u2069]/u;
+const pictograph = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u, keycapBase = /^[0-9#*]$/u;
+/** A letter or mark of a script that joins with ZWNJ/ZWJ (Arabic, Indic...); not Latin, Greek or Cyrillic, which spoof best. */
+const joiningLetter = (character: string): boolean => /^[\p{L}\p{M}]$/u.test(character) && !/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}]$/u.test(character);
+/** The whole character before `offset`, a surrogate pair included. */
+const characterBefore = (value: string, offset: number): string => {
+  const low = value.charCodeAt(offset - 1);
+  return low >= 0xdc00 && low <= 0xdfff && offset >= 2 ? value.slice(offset - 2, offset) : value.slice(Math.max(0, offset - 1), offset);
+};
+/**
+ * In prose (a title, reason, summary or a tool's arguments), the hidden characters ordinary text needs: ZWNJ and ZWJ
+ * between letters of a joining script (Persian, Hindi), ZWJ inside an emoji sequence, and VS15/VS16 after an emoji.
+ */
+function proseCharacter(character: string, offset: number, value: string): boolean {
+  const before = characterBefore(value, offset), after = String.fromCodePoint(value.codePointAt(offset + character.length) ?? 0);
+  if (character === "\u200c" || character === "\u200d") {
+    if (joiningLetter(before) && joiningLetter(after)) return true;
+    return character === "\u200d" && pictograph.test(before) && /^\p{Extended_Pictographic}$/u.test(after);
+  }
+  return (character === "\ufe0e" || character === "\ufe0f") && (pictograph.test(before) || keycapBase.test(before));
+}
+/**
+ * `value` with each hidden character spelled out as `<U+202E>`; `found` is called when there was one. `prose` keeps the
+ * joiners and emoji selectors ordinary text needs; a command, directory, path or permission shows every one.
+ */
+function revealed(value: unknown, found: () => void, prose = false): unknown {
+  if (typeof value !== "string") return value;
+  return value.replace(hiddenCharacters, (character, offset: number) => {
+    if (prose && proseCharacter(character, offset, value)) return character;
+    found();
+    return `<U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`;
+  });
+}
+/** Invisible characters real text uses one at a time: soft hyphen, Arabic letter mark, ZWSP, ZWNJ, ZWJ, LRM, RLM, word joiner, BOM. */
+const ordinaryInvisible = /^[\u00ad\u061c\u200b-\u200f\u2060\ufeff]$/u;
+/**
+ * Text shown as written (a file's content, an edit, a diff, a plan): flags the request when it holds a bidi control, or
+ * invisible characters that could carry a hidden payload (variation selectors outside an emoji, tag characters, Hangul
+ * fillers, or a run of zero-width marks). One mark at a time, and what `proseCharacter` keeps, is ordinary text.
+ */
+function written(value: string | undefined, found: () => void): string | undefined {
+  if (value === undefined) return value;
+  if (reorderingCharacters.test(value)) { found(); return value; }
+  let end = -1; // where the last invisible character that prose doesn't need ended
+  for (const match of value.matchAll(hiddenCharacters)) {
+    const character = match[0], offset = match.index;
+    if (proseCharacter(character, offset, value)) continue;
+    if (!ordinaryInvisible.test(character) || offset === end) { found(); return value; }
+    end = offset + character.length;
+  }
+  return value;
+}
+
 /** One file of a typed request, checked field by field; a known change with a malformed body shows its path only. */
-function fileView(value: unknown): ApprovalFileView[] {
-  const file = record(value), path = text(file?.path), change = raw(file?.change);
-  if (!file || !path) return [];
-  const content = raw(file.content), source = raw(file.source), diff = raw(file.diff), cellId = text(file.cellId), movePath = text(file.movePath);
+function fileView(value: unknown, found: () => void): ApprovalFileView[] {
+  const file = record(value);
+  if (!file || !text(file.path)) return [];
+  const path = text(revealed(file.path, found)) as string, change = raw(file.change);
+  const content = written(raw(file.content), found), source = written(raw(file.source), found), diff = written(raw(file.diff), found), cellId = text(revealed(file.cellId, found)), movePath = text(revealed(file.movePath, found));
   if ((change === "create" || change === "overwrite") && content !== undefined) return [{ path, change, content }];
   if (change === "edit") {
-    const edits = list(file.edits).flatMap((item) => { const edit = record(item), oldText = raw(edit?.oldText), newText = raw(edit?.newText); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(edit?.replaceAll === true ? { replaceAll: true } : {}) }]; });
+    const edits = list(file.edits).flatMap((item) => { const edit = record(item), oldText = written(raw(edit?.oldText), found), newText = written(raw(edit?.newText), found); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(edit?.replaceAll === true ? { replaceAll: true } : {}) }]; });
     if (edits.length) return [{ path, change, edits }];
   }
   if (change === "notebook-cell" && (file.editMode === "replace" || file.editMode === "insert" || file.editMode === "delete")) return [{ path, change, editMode: file.editMode, ...(cellId ? { cellId } : {}), ...(source !== undefined ? { source } : {}) }];
@@ -60,16 +129,23 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   // A typed request of a kind this version knows wins; anything else falls back to the free-form details.
   const request = record((event as { request?: unknown }).request);
   const typed = request && approvalKinds.includes(request.kind as string) ? request : undefined;
-  const toolName = text(typed?.toolName) ?? text(details.toolName), title = text(typed?.title) ?? text(details.title), cwd = text(typed?.cwd) ?? text(details.cwd);
-  const command = typed ? text(typed.command)
-    : text(Array.isArray(details.command) ? shellCommand(details.command) : details.command) ?? (toolName === "Bash" ? text(input?.command) : undefined);
+  // Every line describing what a reviewer allows shows its hidden characters. A plan and file contents are shown as
+  // written, but a bidi control or a hidden payload in them still flags the request.
+  let hidden = false;
+  const found = () => { hidden = true; }, shown = (value: unknown) => text(revealed(value, found)), prose = (value: unknown) => text(revealed(value, found, true));
+  const toolName = text(typed?.toolName) ?? text(details.toolName), title = prose(typed?.title) ?? prose(details.title), cwd = shown(typed?.cwd) ?? shown(details.cwd);
+  const command = typed ? shown(typed.command)
+    : shown(Array.isArray(details.command) ? shellCommand(details.command) : details.command) ?? (toolName === "Bash" ? shown(input?.command) : undefined);
+  // How a command runs (Claude's Bash options); a host that predates `request` sent them in the input only.
+  const runs = !command ? undefined : typed ?? (toolName === "Bash" && input ? { outsideSandbox: input.dangerouslyDisableSandbox, background: input.run_in_background, timeoutMs: input.timeout } : undefined);
+  const outsideSandbox = runs?.outsideSandbox === true, runNotes = commandRunNotes(runs?.background === true, runs?.timeoutMs);
   const isPlan = typed ? typed.kind === "plan" : toolName === "ExitPlanMode";
-  const plan = isPlan ? text(typed ? typed.plan : input?.plan) : undefined;
+  const plan = isPlan ? written(text(typed ? typed.plan : input?.plan), found) : undefined;
   const heading = isPlan ? "Approve this plan?" : command ? "Run this command?" : title ?? `${agentName} wants to continue`;
-  const permissions = typed ? list(typed.permissions).flatMap((line) => text(line) ?? []) : [];
-  const summary = command ? undefined : text(details.summary) ?? (permissions.length ? permissions.join("; ") : undefined);
-  const reason = text(typed?.reason) ?? text(details.reason) ?? text(details.description);
-  const files = typed ? list(typed.files).flatMap(fileView) : [], allOptions = typed ? list(typed.options).flatMap(optionView) : [];
+  const permissions = typed ? list(typed.permissions).flatMap((line) => shown(line) ?? []) : [];
+  const summary = command ? undefined : prose(details.summary) ?? (permissions.length ? permissions.join("; ") : undefined);
+  const reason = prose(typed?.reason) ?? prose(details.reason) ?? prose(details.description);
+  const files = typed ? list(typed.files).flatMap((file) => fileView(file, found)) : [], args = typed ? prose(typed.arguments) : undefined, allOptions = typed ? list(typed.options).flatMap(optionView) : [];
   const sessionOption = allOptions.find((option) => option.id === sessionGrantOptionId && option.decision === "accept"), options = allOptions.filter((option) => option.id !== sessionGrantOptionId);
   const approvalKind = typeof event.approvalKind === "string" ? event.approvalKind : "";
   const kind: ApprovalKind = typed ? typed.kind as ApprovalKind : isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
@@ -83,8 +159,23 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
     ...(title ? { title } : {}), ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(reason ? { reason } : {}),
     ...(summary && summary !== heading ? { summary } : {}), ...(toolName ? { toolName } : {}), ...(plan ? { plan } : {}),
     ...(typed && (files.length || Array.isArray(typed.files)) ? { files } : {}), ...(permissions.length ? { permissions } : {}), ...(options.length ? { options } : {}),
-    ...(sessionOption ? { sessionOption } : {}),
+    ...(sessionOption ? { sessionOption } : {}), ...(args ? { arguments: args } : {}), ...(hidden ? { hiddenCharacters: true as const } : {}),
+    ...(outsideSandbox ? { outsideSandbox: true as const } : {}), ...(runNotes.length ? { runNotes } : {}),
   };
+}
+
+/** "10 min", "45 s" or "1500 ms". */
+const duration = (milliseconds: number): string => milliseconds % 60_000 === 0 ? `${milliseconds / 60_000} min` : milliseconds % 1000 === 0 ? `${milliseconds / 1000} s` : `${Math.round(milliseconds)} ms`;
+/**
+ * A command's background and timeout options as lines a reviewer reads; `timeoutMs` is unvalidated. A background
+ * command is stopped at its timeout; Claude Code may move a foreground one still running then to the background.
+ */
+function commandRunNotes(background: boolean, timeoutMs: unknown): string[] {
+  const timeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? duration(timeoutMs) : undefined;
+  return [
+    ...(background ? ["Runs in the background (run_in_background): it keeps running while the agent carries on."] : []),
+    ...(timeout === undefined ? [] : background ? [`Time limit: ${timeout} (timeout)`] : [`After ${timeout} (timeout), Claude Code may move it to the background, where it keeps running.`]),
+  ];
 }
 
 /**
@@ -103,10 +194,34 @@ export function sessionGrantText(outcome: { actorName?: string; subject?: string
   return outcome.subject ? `${who} allowed \`${outcome.subject}\`` : outcome.actorName ? `Allowed for the session by ${outcome.actorName}` : "Allowed for the session";
 }
 
-/** The request as multi-line text: the title, then the command (or summary), working directory, reason and files. */
+/** What a reviewer is told about a request whose text held hidden characters (`hiddenCharacters`). */
+export const hiddenCharactersWarning = "This request contains invisible or direction-changing characters: shown as <U+…>, except in file contents and plans.";
+
+/** What the host is told when a pull request preview's text held hidden characters. */
+export const pullRequestHiddenCharactersWarning = "This pull request contains invisible or direction-changing characters: shown here as <U+…>, but published as written.";
+
+/**
+ * A pull request preview's title, body and commit message, as the host checks them before pushing. Participants wrote
+ * much of that text (prompts, names), so hidden characters are spelled out as in an approval's prose, under a warning.
+ */
+export function pullRequestPreviewDetail(preview: { title: string; body: string; commitMessage: string }): string {
+  let hidden = false;
+  const detail = revealed(`${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`, () => { hidden = true; }, true) as string;
+  return hidden ? `${pullRequestHiddenCharactersWarning}\n\n${detail}` : detail;
+}
+
+/** What a reviewer is told about a command that asks to run outside the sandbox (`outsideSandbox`). */
+export const outsideSandboxWarning = "Runs outside the sandbox (dangerouslyDisableSandbox): if allowed, it can read and change anything the host's account can.";
+
+/**
+ * The request as multi-line text: the title, then the command (or summary), any outside-the-sandbox warning and how the
+ * command runs, working directory, reason, files, arguments, and any hidden-character warning.
+ */
 export function approvalText(view: ApprovalView): string {
   const files = (view.files ?? []).map(fileLine);
-  const lines = [view.title, view.command ? `Command: ${view.command}` : view.summary, view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason, ...files];
+  const lines = [view.title, view.command ? `Command: ${view.command}` : view.summary, view.outsideSandbox ? `Warning: ${outsideSandboxWarning}` : undefined, ...(view.runNotes ?? []),
+    view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason, ...files,
+    view.arguments ? `Arguments: ${view.arguments}` : undefined, view.hiddenCharacters ? hiddenCharactersWarning : undefined];
   return (lines.some(Boolean) ? lines : [view.approvalKind]).filter(Boolean).join("\n");
 }
 
