@@ -52,7 +52,7 @@ describe("HostControl", () => {
       if (command.type === "status") return { roomId: id, mode: "remote", workspacePath: "/w", participants: [participant("p_7f3a", "bob", ["prompter"])] };
       return { updated: true };
     });
-    await expect(new HostControl(id).setRole(["p_7f3a"], "reviewer", true)).resolves.toEqual([]);
+    await expect(new HostControl(id).setRole(["p_7f3a"], "reviewer", true)).resolves.toEqual({ failures: [], warnings: [] });
     expect(commands).toEqual([{ type: "role", participant: "p_7f3a", capability: "reviewer", grant: true }, { type: "status" }, expected]);
   });
 
@@ -69,8 +69,14 @@ describe("HostControl", () => {
       if (command.participant === "ghost") throw new Error("Participant not found");
       return { participant: participant(command.participant, command.participant, ["prompter"]) };
     });
-    await expect(new HostControl(id).setRole(["p_1", "ghost", "p_2"], "prompter", false)).resolves.toEqual(["ghost: Participant not found"]);
+    await expect(new HostControl(id).setRole(["p_1", "ghost", "p_2"], "prompter", false)).resolves.toEqual({ failures: ["ghost: Participant not found"], warnings: [] });
     expect(commands.map((command) => command.type === "role" && command.participant)).toEqual(["p_1", "ghost", "p_2"]);
+  });
+
+  it("passes on the host's warning about a revoke the person can undo", async () => {
+    const warning = "Grace joined with the reviewer invite and can become a reviewer again by rejoining with it.";
+    const { id } = await room((command) => command.type === "role" ? { participant: participant(command.participant, "Grace", ["viewer"]), warning } : { updated: true });
+    await expect(new HostControl(id).setRole(["p_1"], "reviewer", false)).resolves.toEqual({ failures: [], warnings: [warning] });
   });
 
   it("says the room is starting until the host's invite, and not answering after", async () => {

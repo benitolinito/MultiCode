@@ -2,6 +2,14 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Taking the reviewer role from someone now tells you when it won't stick.** If they joined with the reviewer invite, they become a reviewer again by rejoining with it. MultiCode now warns you when you revoke their role, in VS Code, in the host's terminal and from `multicode revoke`. To take the role away for good, replace the invite with `/reviewer-invite new` or `multicode reviewer-invite --new`.
+- The prompt queue now has limits. Each participant can have up to 10 prompts waiting, and the room up to 50 (1 MiB of text in all). Past that, a new prompt is refused with a message saying why, until one runs or is removed. Prompts you send from the MultiCode chat count like anyone else's, even when you host, except while the chat is reconnecting, when they go through the host directly; prompts typed in the host's terminal or sent with `multicode prompt` are never refused. Reconnecting no longer resets how fast someone may send prompts, and a resumed room drops saved prompts over these limits.
+- The relay now turns away connections from web browsers, so a web page can no longer use up your network's five open rooms. MultiCode's own clients never connect from a browser, so this changes nothing for them.
+- A room now counts toward the open-room limit of the network its host last connected from, not the one it was created on. A host that moves a room to another network frees a slot on the first. The room can't be moved to a network that already has five open rooms; the host is told why and keeps trying to resume it in case a slot frees up, also after a restart. Ending a paused room needs no slot, so `multicode end` works from a full network, also while a restarted host is still trying to resume the room. If the relay still can't end it (it can't be reached, say), MultiCode now says so and keeps the paused room so you can try again with `multicode end`; before, `multicode end` said the room had ended.
+- A host resuming a room just as it ended is now told the room has closed. Before, the relay left that connection waiting with no answer.
+
 ## 0.5.5
 
 - **Join a teammate’s room.** Invitations now include [setup instructions](https://benitolinito.github.io/MultiCode/join/) for VS Code, Cursor, Windsurf and the terminal. The private token stays separate from the link.

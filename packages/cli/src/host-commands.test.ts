@@ -18,7 +18,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
   const engine: HostEngine = {
     room: {
       submitHostPrompt: record("submitHostPrompt", "prompt-1"),
-      setParticipantCapabilities: record("setParticipantCapabilities", undefined),
+      setParticipantCapabilities: record("setParticipantCapabilities", {}),
       participants: record("participants", people),
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
@@ -31,7 +31,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     revokeGrants: record("revokeGrants", 2),
     resolveInput: record("resolveInput", Promise.resolve()),
     reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
-    end: record("end", undefined),
+    end: record("end", Promise.resolve({ ending: true as const })),
     previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
   };
@@ -149,6 +149,18 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
   });
 
+  it("passes on the room's warning about a role change, and prints it on the host's terminal", async () => {
+    const warning = "Grace joined with the reviewer invite and can become a reviewer again by rejoining with it.";
+    const { engine } = fakeEngine([participant("p1", "Grace", ["viewer", "prompter", "reviewer"])]);
+    engine.room.setParticipantCapabilities = () => ({ warning });
+    const command = { type: "role", participant: "Grace", capability: "reviewer", grant: false } as const;
+    const result = await executeHostCommand(engine, command);
+    expect(result).toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]), warning });
+    await expect(executeHostCommand(engine, { type: "capabilities", participantId: "p1", capabilities: ["viewer"] })).resolves.toEqual({ updated: true, warning });
+    expect(renderForTerminal(command, result).join("")).toContain(warning);
+    expect(renderForTerminal(command, { participant: result.participant })).toEqual([]);
+  });
+
   it("prints the lines the host's terminal always printed", () => {
     const people = [participant("p1", "Grace", ["viewer", "prompter"])];
     expect(renderForTerminal({ type: "status" }, { participants: people }, "participants")).toEqual(["p1  Grace  [viewer, prompter]"]);
@@ -197,6 +209,6 @@ describe("the host's IPC socket", () => {
     const client = await serve(engine);
     await expect(client.request({ type: "nope" } as unknown as HostCommand)).rejects.toThrow(unsupportedHostCommand);
     await expect(client.request({ type: "approval.resolve", requestId: 7, decision: "maybe" } as unknown as HostCommand)).rejects.toThrow(/^Invalid approval.resolve command: decision/);
-    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual(participant("p1", "Grace", ["viewer", "prompter"]));
+    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]) });
   });
 });

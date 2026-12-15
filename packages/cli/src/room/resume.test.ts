@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import { RoomStateStore, type LoadedRoom, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
 import { endPausedRoom, launchOptions, loadAfterPausingHost, planResume, resumeConflict, restoringPausedRoom, waitForExit } from "./resume.js";
@@ -146,6 +146,12 @@ describe("restoringPausedRoom", () => {
     await expect(readFile(file)).rejects.toThrow();
   });
 
+  it("keeps the saved state, and says so, when the relay can't end the room either", async () => {
+    const { store, file, room } = await pausedLocalRoom(undefined, { kind: "relay", url: "ws://127.0.0.1:9", resumeToken: "r".repeat(43) });
+    await expect(restoringPausedRoom(store, room, () => { throw new Error("bad transcript"); })).rejects.toThrow(/Could not restore paused room K7MNP-4XQ2R \(bad transcript\)\. Could not end paused room K7MNP-4XQ2R on the relay \(.+\); run multicode end to try again\./);
+    await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
+  });
+
   it("passes the result through, and runs a new room's step unguarded", async () => {
     const { store, file, room } = await pausedLocalRoom();
     await expect(restoringPausedRoom(store, room, async () => 7)).resolves.toBe(7);
@@ -226,16 +232,48 @@ describe("planResume", () => {
     await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
   });
 
-  it("ends a relay room whose host is gone on the relay, and forgets it", async () => {
+  /** A relay that answers the first request with `answer`, and what the host sent it. */
+  async function relayAnswering(answer: (socket: WebSocket) => void) {
     const relay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    const connected = new Promise<string>((resolve) => relay.on("connection", (socket, request) => { resolve(request.url ?? ""); socket.terminate(); }));
+    const request = new Promise<{ url: string; hello: unknown }>((resolve) => relay.on("connection", (socket, upgrade) => socket.once("message", (data) => {
+      resolve({ url: upgrade.url ?? "", hello: JSON.parse(data.toString()) });
+      answer(socket);
+    })));
+    await new Promise<void>((resolve) => relay.once("listening", () => resolve()));
+    return { relay, request, url: `ws://127.0.0.1:${(relay.address() as AddressInfo).port}` };
+  }
+
+  it("ends a relay room whose host is gone on the relay, and forgets it", async () => {
+    const { relay, request, url } = await relayAnswering((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "The host ended the room", fatal: true, code: 4005 }));
+      socket.close(4005, "The host ended the room");
+    });
     try {
-      await new Promise<void>((resolve) => relay.once("listening", () => resolve()));
-      const url = `ws://127.0.0.1:${(relay.address() as AddressInfo).port}`;
       const { store, file, room } = await pausedLocalRoom(999_999_999, { kind: "relay", url, resumeToken: "r".repeat(43) });
-      await expect(planResume(store, { ...flags, resume: true, local: true }, () => undefined, room.workspace)).resolves.toEqual({ kind: "new", notResumed: "the paused room uses the relay, not --local" });
-      await expect(connected).resolves.toContain("K7MNP");
+      const warned: string[] = [];
+      await expect(planResume(store, { ...flags, resume: true, local: true }, (line) => warned.push(line), room.workspace)).resolves.toEqual({ kind: "new", notResumed: "the paused room uses the relay, not --local" });
+      // It asks the relay to end the room, which needs no slot on this network, rather than to take it over.
+      await expect(request).resolves.toMatchObject({ url: expect.stringContaining("K7MNP"), hello: { t: "resume", code: "K7MNP-4XQ2R", end: true } });
+      expect(warned).toEqual(["Ended paused room K7MNP-4XQ2R: the paused room uses the relay, not --local."]);
       await expect(readFile(file)).rejects.toThrow();
+    } finally {
+      relay.close();
+    }
+  });
+
+  it("says so, and keeps the saved state, when the relay does not end the room", async () => {
+    const { relay, url } = await relayAnswering((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: 4013 }));
+      socket.close(4013, "This network already has 5 open rooms");
+    });
+    try {
+      const { store, file, room } = await pausedLocalRoom(999_999_999, { kind: "relay", url, resumeToken: "r".repeat(43) });
+      await expect(endPausedRoom(store, room, () => false)).rejects.toThrow("Could not end paused room K7MNP-4XQ2R on the relay (This network already has 5 open rooms)");
+      await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
+      const warned: string[] = [];
+      await expect(planResume(store, { ...flags, resume: true, local: true }, (line) => warned.push(line), room.workspace)).resolves.toMatchObject({ kind: "new" });
+      expect(warned).toEqual(["Could not end paused room K7MNP-4XQ2R on the relay (This network already has 5 open rooms); the relay closes it when its resume window ends."]);
+      await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
     } finally {
       relay.close();
     }

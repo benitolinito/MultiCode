@@ -65,8 +65,14 @@ describe("HostControlClient", () => {
   it("sends role to a host that supports it", async () => {
     const at = await endpoint();
     const { commands } = await host(at, () => ({ participant: participant("p1", "ada", ["viewer", "prompter"]) }));
-    await expect(new HostControlClient(at).setRole("ada", "prompter", true)).resolves.toEqual(participant("p1", "ada", ["viewer", "prompter"]));
+    await expect(new HostControlClient(at).setRole("ada", "prompter", true)).resolves.toEqual({ participant: participant("p1", "ada", ["viewer", "prompter"]) });
     expect(commands).toEqual([{ type: "role", participant: "ada", capability: "prompter", grant: true }]);
+  });
+
+  it("passes on the host's warning about a role change", async () => {
+    const at = await endpoint();
+    await host(at, () => ({ participant: participant("p1", "ada", ["viewer"]), warning: "ada can rejoin with the reviewer invite" }));
+    await expect(new HostControlClient(at).setRole("ada", "reviewer", false)).resolves.toEqual({ participant: participant("p1", "ada", ["viewer"]), warning: "ada can rejoin with the reviewer invite" });
   });
 
   it("falls back to status and capabilities on a host without role", async () => {
@@ -78,13 +84,13 @@ describe("HostControlClient", () => {
       return { updated: true };
     });
     const client = new HostControlClient(at);
-    await expect(client.setRole("ada", "prompter", true)).resolves.toEqual(participant("bob", "ada", ["viewer", "prompter"]));
+    await expect(client.setRole("ada", "prompter", true)).resolves.toEqual({ participant: participant("bob", "ada", ["viewer", "prompter"]) });
     expect(commands.at(-1)).toEqual({ type: "capabilities", participantId: "bob", capabilities: ["viewer", "prompter"] });
     // An exact id wins over another participant's name.
     await client.setRole("bob", "prompter", false);
     expect(commands.at(-1)).toEqual({ type: "capabilities", participantId: "bob", capabilities: ["viewer"] });
     await expect(client.setRole("cy", "reviewer", true)).rejects.toThrow("Several participants are named cy; use the id from /participants");
-    await expect(client.setRole("p3", "reviewer", true)).resolves.toMatchObject({ id: "p3", capabilities: ["viewer", "reviewer"] });
+    await expect(client.setRole("p3", "reviewer", true)).resolves.toMatchObject({ participant: { id: "p3", capabilities: ["viewer", "reviewer"] } });
     await expect(client.setRole("nobody", "viewer", true)).rejects.toThrow("Participant not found");
   });
 

@@ -51,7 +51,7 @@ On resume, the host:
 
 Local (`--local`) rooms: same state; the host listens on the same port again and clients, which keep retrying, reconnect.
 
-Starting `multicode host` **without** `--resume` while a paused room exists: the old room is closed properly (resume + close 1000, so participants hear "The host ended the room" at once and the relay's per-IP room slot frees), its state deleted, and a new room starts as today. The error for a dirty tree mentions `--resume` when a paused room exists.
+Starting `multicode host` **without** `--resume` while a paused room exists: the old room is closed properly (a resume with `end: true`, which the relay ends without taking a slot on the host's network; a relay that predates it resumes the room and the host closes it with 1000. Either way participants hear "The host ended the room" at once and the relay's per-IP room slot frees), its state deleted, and a new room starts as today. If the relay can't end it, its state is kept so `multicode end` can try again. The error for a dirty tree mentions `--resume` when a paused room exists.
 
 ### VS Code
 
