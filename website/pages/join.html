@@ -1,6 +1,7 @@
 <h1>Join a MultiCode room</h1>
-<p>Have an invite? You need the full room token, Node.js 22.5 or newer, and the same MultiCode version as your host. You can join without a repo clone or an agent account.</p>
-<p>Keep the token private. Paste it only into MultiCode on your machine. Anyone with it can join and see the conversation.</p>
+<p>MultiCode lets a team share one Codex or Claude Code session and steer it together. It’s free and open source. To join, paste your invite into MultiCode.</p>
+<p>You don’t need a repo clone or an agent account. You need Node.js 22.5 or newer and MultiCode 0.5.0 or newer. Your version doesn’t have to match your host’s. <a href="https://github.com/benitolinito/MultiCode">Source on GitHub · MIT</a></p>
+<p>Keep the invite private. Paste it only into MultiCode on your machine, never into a website. Anyone with it can join and see the conversation.</p>
 
 <h2>Join from your editor</h2>
 <p>Install the extension for your editor. Look for <code>benitolinito.multicode</code>.</p>
@@ -11,16 +12,15 @@
 <ol>
   <li>Open the Command Palette with <kbd>⌘ ⇧ P</kbd> on Mac or <kbd>Ctrl Shift P</kbd> on Windows and Linux.</li>
   <li>Run <strong>MultiCode: Join Room</strong>.</li>
-  <li>Paste the full token, including the dot and everything after it. The short room code alone won’t work.</li>
+  <li>Paste the whole invite message. If MultiCode asks for the complete room token, your version is older: update it, or paste just the token, including the dot and everything after it. The short room code alone won’t work.</li>
 </ol>
 
 <h2>Or join from a terminal</h2>
-<p>Replace <code>&lt;token&gt;</code> with the full token. If your host sent a custom join command, use that command instead.</p>
-<pre><code>npm i -g @benitolinito/multicode
-multicode join &lt;token&gt;</code></pre>
-<p>Terminal history can save the token. Use the extension if you prefer to keep it out of your shell history.</p>
+<p>Replace <code>&lt;token&gt;</code> with the room token from your invite. If your host sent a custom join command, use that command instead.</p>
+<pre><code>npx @benitolinito/multicode join &lt;token&gt;</code></pre>
+<p>Terminal history can save the token. To keep it out, leave off <code>&lt;token&gt;</code>: recent versions then ask for the invite at a hidden prompt. If yours says the token is missing, pass it as above or use the extension. To install the CLI for good, run <code>npm i -g @benitolinito/multicode</code>.</p>
 
 <h2>Once you’re in</h2>
 <p>Read the latest messages and diff. If you have prompt access, try asking what changed and which tests cover it. Prompts use the host’s agent account.</p>
-<p>Can’t connect? Check that the host’s room is still running, compare versions and ask for a fresh invite privately. Run <strong>MultiCode: Check Setup</strong> or <code>multicode doctor</code> to check your installation.</p>
+<p>Can’t connect? Check that the host’s room is still running, that you both have MultiCode 0.5.0 or newer, and ask for a fresh invite privately. Run <strong>MultiCode: Check Setup</strong> or <code>multicode doctor</code> to check your installation.</p>
 <p>Want to host the next session? <a href="../#workflow">Start your own room</a>.</p>
