@@ -3,7 +3,8 @@ import { initials } from "./format.js";
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 export const elements = {
-  progress: byId('progress'), announcer: byId('announcer'), dot: byId('dot'), back: byId<HTMLButtonElement>('back'),
+  reconnecting: byId('reconnecting'), announcer: byId('announcer'), dot: byId('dot'), back: byId<HTMLButtonElement>('back'),
+  more: byId<HTMLButtonElement>('more'), roomActions: byId('roomActions'), stopLabel: byId('stopLabel'),
   room: byId('room'), agentName: byId('agentName'), people: byId<HTMLButtonElement>('people'), peoplePanel: byId('peoplePanel'),
   queue: byId('queue'), plan: byId('plan'), pending: byId<HTMLButtonElement>('pending'), conversation: byId('conversation'),
   composer: byId('composer'), prompt: byId<HTMLTextAreaElement>('prompt'),
@@ -26,6 +27,7 @@ let colorScope = '';
 export function node<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] { const value = document.createElement(tag); if (className) value.className = className; if (text !== undefined) value.textContent = text; return value; }
 export const markdownNode = (className: string, html?: string) => { const value = node('div', className); value.innerHTML = html || ''; return value; };
 const iconPaths: Record<string, string> = {
+  brackets: '<path d="M6.5 2.5 1.5 8l5 5.5 3-3M9.5 2.5l5 5.5-5 5.5"/>',
   read: '<path d="M2 3.5c1.9-.1 3.4.4 5 1.5v8.5c-1.6-1.1-3.1-1.6-5-1.5zM14 3.5c-1.9-.1-3.4.4-5 1.5v8.5c1.6-1.1 3.1-1.6 5-1.5z"/>',
   search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/>',
   terminal: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="m4.5 6.5 2 1.75-2 1.75M8.5 10h3"/>',
@@ -249,7 +251,23 @@ export const togglePreviewInPlace = (preview: HTMLElement, row: HTMLElement, max
     }, { once: true });
     animation.addEventListener('cancel', () => preview.style.removeProperty('overflow'), { once: true });
   }
-  restore(); requestAnimationFrame(restore);
+  // A file expanded near the bottom of the sidebar should reveal its diff.
+  // Keep the filename in view even when the patch needs its own scrollbar.
+  const reveal = () => {
+    if (!opening || preview.hidden || !preview.classList.contains('diff-preview')) return;
+    const box = elements.conversation;
+    const viewport = box.getBoundingClientRect();
+    const clipped = preview.getBoundingClientRect().bottom - viewport.bottom + 20;
+    const available = row.getBoundingClientRect().top - viewport.top - 4;
+    box.scrollTop += Math.max(0, Math.min(clipped, available));
+  };
+  restore();
+  requestAnimationFrame(() => {
+    restore();
+    const animation = preview.getAnimations()[0];
+    if (animation) animation.addEventListener('finish', reveal, { once: true });
+    else reveal();
+  });
   return opening;
 };
 export const smoothScrollToBottom = (box: HTMLElement) => {

@@ -95,9 +95,10 @@ describe("clock and shortDuration", () => {
     expect(clock(Number.NaN)).toBe("0s");
   });
 
-  it("shows tenths below ten seconds and the clock from there", () => {
-    expect(shortDuration(0)).toBe("0.0s");
-    expect(shortDuration(-1)).toBe("0.0s");
+  it("groups subsecond results and shows tenths up to ten seconds", () => {
+    expect(shortDuration(0)).toBe("<1s");
+    expect(shortDuration(999)).toBe("<1s");
+    expect(shortDuration(1_200)).toBe("1.2s");
     expect(shortDuration(9_949)).toBe("9.9s");
     expect(shortDuration(10_000)).toBe("10s");
     expect(shortDuration(Number.POSITIVE_INFINITY)).toBe("");

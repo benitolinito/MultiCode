@@ -10,6 +10,13 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
+**Got an invite?** You don't need a clone of the repository or an agent account.
+Run `npx @benitolinito/multicode join` and paste the invite when asked. Or
+install the
+[VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode),
+run **MultiCode: Join Room** and paste the whole invite message (older versions
+take only the room token). You need Node.js 22.5 or newer.
+
 ## Quick start
 
 ```bash
@@ -30,6 +37,16 @@ agent (see [Install](#install)). New joiners can prompt. Only the host, and the
 people the host makes reviewers, can approve the agent's commands and edits.
 The agent runs on the host's account, so everyone's prompts count against the
 host's API usage or plan.
+
+## How is this different from Live Share?
+
+Live Share shares your editor: guests open your files, edit alongside you, and
+can use terminals and debug sessions the host shares. MultiCode shares the coding
+agent's session: one prompt queue that everyone can add to and steer, roles the
+host sets for who can prompt and approve, and live diffs everyone can review.
+Microsoft says the Live Share extension for VS Code "remains in maintenance
+mode, with no new features planned"
+([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
 
 ## Preview a pull request
 
@@ -86,6 +103,9 @@ participant at it.
 - To work on MultiCode, or to run an unreleased commit, install the CLI from a
   clone instead: see
   [CLI setup](https://github.com/benitolinito/MultiCode#from-source).
+
+If MultiCode helps your team, a
+[GitHub star](https://github.com/benitolinito/MultiCode) helps others find it.
 
 MIT License.
 
