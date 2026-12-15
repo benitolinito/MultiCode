@@ -407,11 +407,27 @@ describe("start screen", () => {
     await click(join);
     expect($(".join-form").classList.contains("visible")).toBe(true);
     expect(buttonByText("Join a room").getAttribute("aria-expanded")).toBe("true");
+    expect($<HTMLInputElement>(".join-form input").placeholder).toBe("Paste the invite message or token");
     await type("  INVITE-123  ", $<HTMLInputElement>(".join-form input"));
     await key($(".join-form input"), "Enter");
     expect(m.actions.join).toHaveBeenCalledWith("INVITE-123");
     await click(buttonByText("Join"));
     expect(m.actions.join).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a pasted invite message's lines apart in the one-line field", async () => {
+    const m = await mount();
+    await click(buttonByText("Join a room"));
+    const input = $<HTMLInputElement>(".join-form input");
+    await type("", input);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Join my MultiCode room.\n\nRoom token (keep it private):\nK7MNP-4XQ2R.secret\n");
+    const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+    input.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(input.value).toBe("Join my MultiCode room. Room token (keep it private): K7MNP-4XQ2R.secret");
+    await key(input, "Enter");
+    expect(m.actions.join).toHaveBeenCalledWith("Join my MultiCode room. Room token (keep it private): K7MNP-4XQ2R.secret");
   });
 });
 

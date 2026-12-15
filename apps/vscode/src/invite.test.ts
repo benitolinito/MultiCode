@@ -1,19 +1,42 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { inviteShareText, marketplaceExtensionUrl } from "./invite.js";
+import { extractInvite, newReviewerInvite, parseInvite, publicRelayUrl } from "@multicode/protocol";
+import { inviteShareText, joinPageUrl, marketplaceExtensionUrl } from "./invite.js";
 
 describe("inviteShareText", () => {
-  it("includes install instructions and the complete invitation token", () => {
-    const token = "FXSGG-NC3GC.UDiVsUJ2RSD3AN8iAeAnIbIdLv_Z61NjLq0ST3FbVt4";
-    const invitation = inviteShareText(token);
+  const token = "FXSGG-NC3GC.UDiVsUJ2RSD3AN8iAeAnIbIdLv_Z61NjLq0ST3FbVt4";
 
-    expect(invitation).toContain(marketplaceExtensionUrl);
-    expect(invitation).toContain("MultiCode: Join Room");
-    expect(invitation.split("\n").at(-1)).toBe(token);
-    expect(invitation.match(/https?:\/\/\S+/g)).toEqual([marketplaceExtensionUrl, "https://multicode.party/join/"]);
+  it("says what MultiCode is, then how to join, then the token on its own line", () => {
+    const invitation = inviteShareText(token);
+    const lines = invitation.split("\n");
+
+    expect(lines[0]).toContain("one shared Codex or Claude Code session");
+    expect(lines[0]).toContain("end-to-end encrypted");
+    expect(lines.findIndex((line) => line.includes(joinPageUrl))).toBeLessThan(lines.indexOf("npx @benitolinito/multicode join"));
+    expect(invitation).toContain("paste this whole message into MultiCode");
+    expect(lines.at(-1)).toBe(token);
+    expect(lines.at(-2)).toMatch(/:$/);
+  });
+
+  it("never puts the token in a link, and includes it once", () => {
+    const invitation = inviteShareText(` ${token}\n`);
+    expect(invitation.match(/https?:\/\/\S+/g)).toEqual([joinPageUrl, marketplaceExtensionUrl]);
     expect(invitation.split(token)).toHaveLength(2);
     expect(invitation).not.toContain("FXSGG-NC3GC\n");
+  });
+
+  it("can be pasted whole into a join box, even one that drops line breaks", () => {
+    const invitation = inviteShareText(token);
+    expect(extractInvite(invitation)).toBe(token);
+    expect(extractInvite(invitation.replace(/\n/g, ""))).toBe(token);
+    expect(parseInvite(extractInvite(invitation), publicRelayUrl)).toMatchObject({ code: "FXSGG-NC3GC" });
+  });
+
+  it("carries a reviewer invite whole", () => {
+    const reviewer = `FXSGG-NC3GC.${randomBytes(32).toString("base64url")}.${newReviewerInvite().segment}`;
+    expect(extractInvite(inviteShareText(reviewer))).toBe(reviewer);
   });
 });
 
