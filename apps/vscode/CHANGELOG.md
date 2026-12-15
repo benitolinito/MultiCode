@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.
 - Commands Codex runs in a room no longer see your shell's environment variables, such as `GITHUB_TOKEN` or `DATABASE_URL`. They get only basic ones such as `PATH`, `HOME` and `USER`, plus your locale, terminal type, SSH agent and CA-certificate settings, where your toolchains keep their files (such as `JAVA_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `GOPATH`, `GOMODCACHE`, `VIRTUAL_ENV`, `NVM_DIR` and the `XDG_*` folders), and on Windows the system variables programs need. Proxy settings are left out, because a proxy URL can hold a password. To give room commands another variable, such as `HTTPS_PROXY` or `MAVEN_OPTS`, add it to `set` under `[shell_environment_policy]` in `~/.codex/config.toml`.
