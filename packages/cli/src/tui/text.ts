@@ -1,5 +1,5 @@
 import stripAnsi from "strip-ansi";
-import type { RoomAlert } from "@multicode/protocol";
+import { extractInvite, type RoomAlert } from "@multicode/protocol";
 import { sanitizeTerminalText } from "../terminal-text.js";
 
 export const personColors = ["cyan", "magenta", "yellow", "green", "blue", "redBright"] as const;
@@ -33,6 +33,13 @@ export function previousCursor(text: string, cursor: number): number {
 export function nextCursor(text: string, cursor: number): number {
   if (cursor >= text.length) return text.length;
   return isHighSurrogate(text.charCodeAt(cursor)) && isLowSurrogate(text.charCodeAt(cursor + 1)) ? cursor + 2 : cursor + 1;
+}
+
+/** What the join screen shows of pasted text: the invite in it, masked, or else the text without whitespace, masked. */
+export function maskPastedInvite(value: string): string {
+  let invite: string;
+  try { invite = extractInvite(value); } catch { invite = value.replace(/\s+/g, ""); }
+  return maskRoomToken(invite);
 }
 
 export function maskRoomToken(value: string): string {

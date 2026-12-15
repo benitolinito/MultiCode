@@ -12,8 +12,8 @@ export const resetPeopleSeen = () => seenParticipants.clear();
 export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
-  const cap = window.innerWidth <= 340 ? 2 : 4;
-  const signature = renderSignature([state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName]);
+  const cap = window.innerWidth <= 370 ? 2 : 4;
+  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -21,6 +21,7 @@ export function renderPeople() {
   // The discs are a summary; the button opens the People panel with each person's role.
   for (const person of visible) {
     const disc = whoDisc(person.name, person.host ? 'is-host' : '');
+    disc.title = [person.name, roleSummary(person), person.self ? 'You' : '', !person.host && !person.synced ? 'Syncing' : ''].filter(Boolean).join(' · ');
     enterOnce(disc, seenParticipants, person.name);
     elements.people.append(disc);
   }
@@ -94,7 +95,7 @@ function policySection(): HTMLElement[] {
 }
 export function openPeople() {
   if (!state.participants.length) return;
-  closePopover('usage', 'commands', 'mentions');
+  closePopover('room', 'usage', 'commands', 'mentions');
   renderPeoplePanel();
   showPanel(elements.peoplePanel, elements.people);
   elements.peoplePanel.querySelector<HTMLElement>('input')?.focus();

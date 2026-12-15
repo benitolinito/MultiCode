@@ -2,6 +2,8 @@
 
 **Share one Codex or Claude Code session with your team.** Pair in VS Code, Cursor, Windsurf or the terminal. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
+[![VS Code Marketplace](https://vsmarketplacebadges.dev/version-short/benitolinito.multicode.svg)](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) [![Open VSX](https://img.shields.io/open-vsx/v/benitolinito/multicode?label=Open%20VSX)](https://open-vsx.org/extension/benitolinito/multicode) [![npm](https://img.shields.io/npm/v/@benitolinito/multicode)](https://www.npmjs.com/package/@benitolinito/multicode) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/benitolinito/MultiCode?style=social)](https://github.com/benitolinito/MultiCode)
+
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Open VSX](https://open-vsx.org/extension/benitolinito/multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://multicode.party/) · [Join a room](https://multicode.party/join/)
 
 [![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/#product)
@@ -12,13 +14,19 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 ## Quick start
 
-1. **Host.** In VS Code, Cursor or Windsurf, open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `multicode host` (see [CLI setup](#cli-setup)) to print the room token.
+**Got an invite?** You don't need a clone of the repository or an agent account. Install the extension, run **MultiCode: Join Room** and paste the invite (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join <token>`. You need Node.js 22.5 or newer. The [join page](https://multicode.party/join/) has the details.
+
+1. **Install and host.** Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) (or press Ctrl+P, or Cmd+P on Mac, and run `ext install benitolinito.multicode`) or, in Cursor and Windsurf, from [Open VSX](https://open-vsx.org/extension/benitolinito/multicode). Open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `npm i -g @benitolinito/multicode`, then `multicode host` to print the room token (see [CLI setup](#cli-setup)).
 2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
-3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the token, or run `multicode join <token>` in a terminal.
+3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the invite (older versions take only the room token), or run `npx @benitolinito/multicode join <token>` in a terminal.
 
 Everyone needs Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
 
 Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by default, so there are no accounts or network settings, just the invite. You can also [run your own relay](#run-the-relay).
+
+## How is this different from Live Share?
+
+Live Share shares your editor: guests open your files, edit alongside you, and can use terminals and debug sessions the host shares. MultiCode shares the coding agent's session: one prompt queue that everyone can add to and steer, roles the host sets for who can prompt and approve, and live diffs everyone can review. Microsoft says the Live Share extension for VS Code "remains in maintenance mode, with no new features planned" ([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
 
 ## How it works
 
@@ -55,7 +63,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 
     An older agent gets a warning, not a refusal. MultiCode has been tested through Claude Code 2.1.341 and Codex 0.157.0. `multicode doctor` (or **MultiCode: Check Setup**) shows what you have.
 - Joining: no clone of the host's repository and no agent installation.
-- Everyone in a room should run the same MultiCode version. MultiCode 0.4.17 and older cannot join rooms hosted with 0.5.0.
+- Everyone in a room needs MultiCode 0.5.0 or newer. Versions don't have to match: releases since 0.5.0 work with each other. MultiCode 0.4.17 and older cannot join rooms hosted with 0.5.0 or newer.
 
 ## VS Code extension
 
@@ -347,7 +355,7 @@ multicode leave <room-id>
 
 A room lasts as long as its host process. To keep one up while people come and go, run the host on a machine that stays on: a dev server, a VM, a [GitHub Codespace](https://github.com/features/codespaces) or a dev container. MultiCode doesn't run any compute for you; the agent runs wherever the host does, against that machine's checkout.
 
-1. Install Node.js 22.5+, Git, the MultiCode CLI (from source, see [CLI setup](#cli-setup)) and the agent CLI on that machine, and sign the agent in there (`codex login`, or `ANTHROPIC_API_KEY` / `claude auth login` for Claude).
+1. Install Node.js 22.5+, Git, the MultiCode CLI (`npm i -g @benitolinito/multicode`, see [CLI setup](#cli-setup)) and the agent CLI on that machine, and sign the agent in there (`codex login`, or `ANTHROPIC_API_KEY` / `claude auth login` for Claude).
 2. Start the host somewhere that survives your SSH session. Closing a terminal sends `SIGHUP`, which pauses the room until you run `multicode host --resume` again, so use `tmux` (or `screen`) or a service:
 
    ```bash
@@ -396,7 +404,7 @@ Wrangler prints the relay's address, such as `https://multicode-relay.<your-subd
 
 Run it locally with `npm run relay:dev`, then point a host at it with `--relay ws://127.0.0.1:8787`.
 
-Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_PARTICIPANTS_PER_ROOM`, `HOST_RESUME_WINDOW_MS`). Logs are in the Cloudflare dashboard under the Worker's **Observability** tab, or live with `npx wrangler tail`.
+Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_PARTICIPANTS_PER_ROOM`, `HOST_RESUME_WINDOW_MS`). The Worker writes no logs of its own, and `wrangler.jsonc` turns off invocation logs (`"invocation_logs": false`), which would store each request's URL and headers, including room codes and client addresses. `npx wrangler tail` streams live requests while it runs.
 
 > [!NOTE]
 > Deploying a new version drops every open connection. Hosts resume their rooms within 10 minutes (`HOST_RESUME_WINDOW_MS`), and participants reconnect automatically and catch up on what they missed.
@@ -412,7 +420,7 @@ MULTICODE_RELAY_HOST=127.0.0.1 MULTICODE_RELAY_PORT=7337 npm run relay:serve
 curl http://127.0.0.1:7337/health
 ```
 
-With the CLI linked, `multicode relay serve` does the same from anywhere; `multicode relay serve --help` lists its flags.
+With the CLI installed (from npm or linked from a clone), `multicode relay serve` does the same from anywhere; `multicode relay serve --help` lists its flags.
 
 Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy so clients cannot fake it to get around the per-IP limit:
 
@@ -524,6 +532,8 @@ Bug reports and pull requests are welcome at
 Before you open a pull request, run `npm run typecheck`, `npm run lint`, and
 `npm test`. Changes to the wire protocol or saved room state must follow the
 compatibility rules in [RELEASING.md](RELEASING.md#3-compatibility-rules).
+
+If MultiCode helps your team, a [GitHub star](https://github.com/benitolinito/MultiCode) helps others find it.
 
 ## Current limitations
 

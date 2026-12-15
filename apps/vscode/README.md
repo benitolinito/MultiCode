@@ -1,6 +1,6 @@
 # MultiCode
 
-**AI pair programming in VS Code with Codex or Claude Code.** Invite a teammate into the session running on your machine. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
+**Multiplayer Codex and Claude Code in VS Code.** Invite your team into the agent session running on your machine. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
 [Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://multicode.party/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://multicode.party/join/)
 
@@ -10,17 +10,21 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
+**Got an invite?** You don't need a clone of the repository or an agent account. Install this extension, run **MultiCode: Join Room** from the Command Palette and paste the whole invite message (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked. You need Node.js 22.5 or newer.
+
 ## Get started
 
 1. **Host.** Open a Git repository with no uncommitted changes, run **MultiCode: Host Room** from the Command Palette, and choose Codex or Claude (experimental). The invite is copied to your clipboard.
-2. **Invite.** Send the invite to your teammates. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
-3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the token. From a terminal, `npx @benitolinito/multicode join <token>` works too.
+2. **Invite.** Send the invite to your teammates. Select **Invite** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
+3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the invite (older versions take only the room token). From a terminal, `npx @benitolinito/multicode join` works too.
 
 Everyone needs Node.js 22.5 or newer on their `PATH`; the host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
 
 In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolinito.multicode` in **Extensions** and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode). If it doesn't appear, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...** in the Command Palette.
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
+
+Open **Room actions** (…) in the sidebar to view logs, leave a room or stop a room you host.
 
 ## What your team gets
 
@@ -29,6 +33,10 @@ In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolini
 - **Live agent activity.** Everyone sees streaming reasoning, responses, commands, tool activity, questions, approvals, the agent's task list, and who is in the room.
 - **Changes everyone can review.** Everyone sees the diffs. VS Code participants also get an encrypted, read-only preview of the host's workspace in a separate managed folder; their existing folders are never overwritten.
 - **Roles the host controls.** The host gives each person viewer, prompter, or reviewer rights. Everyone sees approval requests; only the host and reviewers can answer them.
+
+## How is this different from Live Share?
+
+Live Share shares your editor: guests open your files, edit alongside you, and can use terminals and debug sessions the host shares. MultiCode shares the coding agent's session: one prompt queue that everyone can add to and steer, roles the host sets for who can prompt and approve, and live diffs everyone can review. Microsoft says the Live Share extension for VS Code "remains in maintenance mode, with no new features planned" ([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
 
 ## How it works
 
@@ -60,12 +68,13 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - VS Code 1.96 or newer
 - Node.js 22.5 or newer on your `PATH` (MultiCode runs its bundled CLI with it)
 - The complete MultiCode invitation token
+- MultiCode 0.5.0 or newer; it doesn't have to match the host's version
 - No repository clone or agent installation required
 
 ## Commands
 
 - **MultiCode: Host Room** — choose Codex or Claude (experimental) and create an encrypted room.
-- **MultiCode: Join Room** — join with a complete invitation token.
+- **MultiCode: Join Room** — paste the invite message, a join link or the room token.
 - **MultiCode: Open Chat** — open the shared-agent sidebar.
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.
 - **MultiCode: Stop or Leave Room** — end the current session.
@@ -96,6 +105,8 @@ Treat the complete invitation token like a password: anyone who has it may attem
 ## Support
 
 See [SUPPORT.md](SUPPORT.md) for troubleshooting and responsible vulnerability reporting. Release history is available in [CHANGELOG.md](CHANGELOG.md).
+
+If MultiCode helps your team, a [GitHub star](https://github.com/benitolinito/MultiCode) helps others find it.
 
 ## License
 

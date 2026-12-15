@@ -4,7 +4,7 @@ import { elements, icon, node, renderSignature } from "./dom.js";
 import { effortLabel, modeOptions, modeTitle } from "./format.js";
 import { mentionKeydown, updateMentions } from "./mentions.js";
 import { closePopover } from "./popovers.js";
-import { clearPrompt, currentSendMode, updateSendButton } from "./prompt.js";
+import { beginSubmit, currentSendMode, updateSendButton } from "./prompt.js";
 import { agentName, canInterrupt, state } from "./state.js";
 import { renderUsage } from "./usage.js";
 import { loadComposer, post, saveComposer } from "./vscode-api.js";
@@ -71,17 +71,18 @@ export function refreshModelControls() { modelControlsSignature = ''; renderMode
 export function renderComposer() {
   const enabled = state.connection === 'connected';
   const busy = Boolean(state.activeTurnIds?.length);
-  const watching = enabled && state.mode !== 'host' && state.canManageQueue === false;
+  const offline = state.connection === 'reconnecting';
+  const watching = (enabled || offline) && state.mode !== 'host' && state.canManageQueue === false;
   // With no room there is nothing to type into: the start screen's buttons are the way in.
   elements.composer.hidden = state.connection === 'idle';
-  elements.prompt.disabled = !enabled || watching;
+  elements.prompt.disabled = (!enabled && !offline) || watching;
   elements.mention.disabled = !enabled || watching;
   if (!enabled || watching) closePopover('mentions');
-  elements.composer.classList.toggle('disabled', !enabled);
+  elements.composer.classList.toggle('disabled', !enabled && !offline);
   elements.composer.classList.toggle('watching', watching);
   elements.prompt.title = watching ? 'The host decides who can prompt. You can still follow along, see usage, and open the changes.' : '';
   elements.prompt.placeholder = !enabled
-    ? 'Connecting…'
+    ? (offline ? 'Draft a prompt while reconnecting…' : 'Connecting…')
     : watching
       ? 'You’re watching this room'
       : busy ? 'Queue a prompt for ' + agentName() + '…' : 'Ask ' + agentName() + ' or describe a change…';
@@ -92,10 +93,11 @@ export function renderComposer() {
 }
 function submitPrompt() {
   const text = elements.prompt.value.trim();
-  if (!text || state.connection !== 'connected') return;
-  post('submit', { text, model: selectedModel || undefined, effort: selectedEffort || undefined });
+  if (!text || state.connection !== 'connected' || elements.prompt.disabled) return;
+  const requestId = beginSubmit();
+  if (requestId === undefined) return;
+  post('submit', { requestId, text, model: selectedModel || undefined, effort: selectedEffort || undefined });
   closePopover('mentions', 'commands');
-  clearPrompt();
 }
 const publishAgentSettings = () => {
   rememberComposer();
@@ -106,6 +108,7 @@ export function installComposerListeners() {
     elements.prompt.style.height = 'auto';
     elements.prompt.style.height = Math.min(elements.prompt.scrollHeight, 200) + 'px';
     updateSendButton();
+    if (state.connection !== 'connected') return;
     updateMentions();
     updateTypedCommand();
   });
