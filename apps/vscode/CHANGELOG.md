@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- The tools that upload MultiCode to the Visual Studio Marketplace, Open VSX and npm now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension or CLI. A new version now reaches a release only after it has been out for a week and its update has passed the same checks as any other change.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

@@ -88,6 +88,19 @@ already has the version is a no-op, and the re-run finishes the partial
 release. Do not bump the version to retry. The npm step does the same by
 checking `npm view @benitolinito/multicode@x.y.z` first.
 
+**Publishing tools.** The release job publishes with the `vsce` and `ovsx`
+pinned in `.github/release-tools/package.json`, installed with
+`npm ci --ignore-scripts` from that directory's `package-lock.json`, so every
+package they load is a locked version with an integrity hash rather than
+whatever npm resolves on the day. The build job installs them the same way, so
+a pull request that breaks that lockfile fails before it can reach a release.
+Dependabot updates them in their own monthly pull request with the same 7-day
+cooldown as the root lockfile. This `vsce` can be a different version from the
+one in the root `package-lock.json` that packages the VSIX; publishing only
+uploads the packaged file. To change a version by hand, edit
+`.github/release-tools/package.json` and run
+`npm install --package-lock-only --ignore-scripts` in that directory.
+
 ### npm
 
 The CLI is published to npm as
