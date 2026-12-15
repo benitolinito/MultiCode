@@ -1,21 +1,24 @@
 // Approvals and questions in the conversation, and the pill that jumps to one waiting off-screen.
 import type { ApprovalDecision, ApprovalFileView, ApprovalView } from "@multicode/protocol";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
-import { elements, icon, markdownNode, node } from "./dom.js";
+import { chevron, elements, icon, markdownNode, node } from "./dom.js";
 import { plural } from "./format.js";
 import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
+function allowedLabel(item: WebviewTimelineItem) {
+  const actor = item.approval?.actorName;
+  return 'Allowed' + (item.approval?.session ? ' for the session' : '') + (actor ? ' by ' + actor : '');
+}
 function decisionShell(item: WebviewTimelineItem, iconName: string, title: string, pending: boolean) {
   // The focus ring means "this is waiting on you"; someone who can only watch sees the same decision without it.
   const wrap = node('div', 'decision' + (pending ? ' pending' + (state.canApprove ? '' : ' observing') : ' settled'));
   const body = node('div', 'decision-body');
   const head = node('div', 'decision-head');
   head.append(icon(iconName), node('div', 'decision-title', title));
-  const stateLabels: Record<string, string> = { approved: 'Allowed', declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
+  const stateLabels: Record<string, string> = { declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
   // "Allowed by Ana": who decided, when the host says (approvalOutcome via ChatModel); withdrawn requests name nobody.
   const actor = item.status !== 'expired' && item.status !== 'resolving' ? item.approval?.actorName : undefined;
-  const session = item.status === 'approved' && item.approval?.session ? ' for the session' : '';
-  if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, (stateLabels[item.status] || item.status) + session + (actor ? ' by ' + actor : '')));
+  if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, item.status === 'approved' ? allowedLabel(item) : (stateLabels[item.status] || item.status) + (actor ? ' by ' + actor : '')));
   body.append(head);
   // Nobody decided: the turn ended, the agent exited, or the agent withdrew it. ChatModel sets the reason (see its `expire`).
   const expiredReason = item.status === 'expired' ? item.expiredReason : undefined;
@@ -30,6 +33,15 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   const approval: Partial<ApprovalView> = item.approval || {};
   const pending = item.status === 'pending';
   const command = approval.command || '', isPlan = approval.isPlan === true;
+  // Permission and execution are independent. Keep a receipt even if the
+  // approved command never ran or returned an error.
+  if (command && !isPlan && item.status === 'approved') {
+    const receipt = node('details', 'receipt');
+    const summary = node('summary');
+    summary.append(icon('shield'), node('span', 'decision-state approved', allowedLabel(item)), chevron());
+    receipt.append(summary, commandBlock(command));
+    return receipt;
+  }
   const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
   if (command) body.append(commandBlock(command));
@@ -233,7 +245,8 @@ export function updatePendingPill() {
   const pending = [...box.querySelectorAll('[data-decision="pending"]')];
   const viewport = box.getBoundingClientRect();
   const offscreen = pending.filter(element => {
-    const rect = element.getBoundingClientRect();
+    // The request may be on screen while the choice buttons are below the fold.
+    const rect = (element.querySelector('.decision-actions') || element).getBoundingClientRect();
     return rect.bottom < viewport.top + 24 || rect.top > viewport.bottom - 24;
   });
   const pill = elements.pending;

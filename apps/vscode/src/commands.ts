@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import * as vscode from "vscode";
-import { describeUsage, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
+import { describeUsage, promptCount, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
-import { inviteShareText } from "./invite.js";
+import { inviteShareText, roomInvite } from "./invite.js";
 import { plainNotice } from "./notice.js";
 import type { ActionResult } from "./room-actions.js";
 
@@ -43,13 +43,14 @@ function report<T>(result: ActionResult<T>): T | undefined {
 }
 
 export function validRoomToken(value: string): boolean {
-  try { parseInvite(value, publicRelayUrl); return true; } catch { return false; }
+  return roomInvite(value) !== undefined;
 }
 
 export function askRoomToken(): Thenable<string | undefined> {
   return vscode.window.showInputBox({
     title: "Join a MultiCode room",
-    prompt: "Paste the room token shared by the host",
+    prompt: "Paste the invitation or the full room token",
+    password: true,
     placeHolder: "K7MNP-4XQ2R.<room-secret>",
     ignoreFocusOut: true,
     validateInput: (value) => validRoomToken(value) ? undefined : "Paste the complete MultiCode room token",

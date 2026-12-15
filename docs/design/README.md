@@ -4,6 +4,7 @@ Why MultiCode works the way it does. These documents were written before or whil
 
 ## Features
 
+- [Browser guest study](BROWSER-GUEST.md) covers a read-only guest experience, the offline prototype and the constraints on live access.
 - [HOST-ENGINE.md](HOST-ENGINE.md): how a host process talks to the VS Code extension, the terminal UI and the CLI, and how older hosts, CLIs, relays and saved rooms keep working.
 - [HOST-RESTART-AND-REVIEWER-INVITES.md](HOST-RESTART-AND-REVIEWER-INVITES.md): rooms that survive a host restart (pause and resume), and reviewer invites, including their threat model.
 - [LIVE-SESSIONS-PLAN.md](LIVE-SESSIONS-PLAN.md): the live-session design (shared prompt queue, live activity).

@@ -2,11 +2,9 @@
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { renderChanges, renderPlainDiff } from "./changes.js";
 import { renderApproval, renderInput, updatePendingPill } from "./decisions.js";
-import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, setColorScope, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
+import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
-import { resetPeopleSignature } from "./people.js";
-import { resetQueueSignature } from "./queue.js";
-import { agentStatus, state, type AgentStatusView } from "./state.js";
+import { agentName, agentStatus, state, type AgentStatusView } from "./state.js";
 import { post } from "./vscode-api.js";
 
 let joinVisible = false;
@@ -18,25 +16,38 @@ const collapsedSteps = new Set<string>();
 const seenActivitySteps = new Set<string>();
 const seenTimelineItems = new Set<string>();
 export const resetConversationSeen = () => { seenTimelineItems.clear(); seenActivitySteps.clear(); };
+export function resetActivityToggles() {
+  expandedActivities.clear();
+  collapsedActivities.clear();
+  expandedSteps.clear();
+  collapsedSteps.clear();
+}
 export const setJoinVisible = (visible: boolean) => { joinVisible = visible; };
 // Opening or folding a step or an activity by hand sticks across re-renders; the step scrollers follow after.
 function rememberToggles(details: HTMLDetailsElement, summary: HTMLElement, expanded: Set<string>, collapsed: Set<string>, key: string) {
   const remember = (open: boolean) => rememberOpen(expanded, collapsed, key, open);
   summary.addEventListener('click', event => { remember(toggleDetailsInPlace(event, details, summary)); requestAnimationFrame(syncActivityScrollers); });
-  details.addEventListener('toggle', () => remember(details.open));
+  // Setting open on a running activity also queues a toggle event. Only a
+  // deliberate change should keep that activity expanded after the turn.
+  let previous = details.open;
+  details.addEventListener('toggle', () => {
+    if (previous !== details.open) remember(details.open);
+    previous = details.open;
+  });
 }
 const liveTime = (className: string, since: number) => {
-  const time = node('span', className + ' num', clock(Date.now() - since));
+  const elapsed = Date.now() - since;
+  const time = node('span', className + ' num', elapsed >= 1000 ? clock(elapsed) : '');
   time.dataset.since = String(since);
   return time;
 };
-function renderStep(item: WebviewTimelineItem) {
+function renderStep(item: WebviewTimelineItem, standalone = false) {
   const stepFailed = isFailure(item);
   const stepRunning = item.status === 'running';
   const entering = !seenActivitySteps.has(item.id);
   seenActivitySteps.add(item.id);
-  const step = node('details', 'step' + (stepFailed ? ' failed' : '') + (stepRunning ? ' running' : '') + (entering ? ' entering' : ''));
-  if ((stepFailed && !collapsedSteps.has(item.id)) || expandedSteps.has(item.id)) step.setAttribute('open', '');
+  const step = node('details', 'step' + (standalone ? ' activity' : '') + (stepFailed ? ' failed' : '') + (stepRunning ? ' running' : '') + (entering ? ' entering' : ''));
+  if (((stepFailed || (standalone && stepRunning)) && !collapsedSteps.has(item.id)) || expandedSteps.has(item.id)) step.setAttribute('open', '');
   const presentation = stepPresentation(item, stepRunning);
   let label = presentation.label;
   if (stepFailed) label += item.status === 'interrupted' ? ' · interrupted' : ' · failed' + (item.status?.startsWith('exit') ? ' (' + item.status + ')' : '');
@@ -47,7 +58,8 @@ function renderStep(item: WebviewTimelineItem) {
     const since = Date.parse(item.timestamp);
     time = Number.isFinite(since) ? liveTime('step-time', since) : node('span', 'step-time');
   } else time = node('span', 'step-time num', item.durationMs !== undefined ? shortDuration(item.durationMs) : '');
-  summary.append(glyph(stepRunning ? 'spinner' : (stepFailed ? 'alert' : presentation.glyph)), node('span', 'step-label', label), time, chevron());
+  const mark = stepRunning ? 'spinner' : stepFailed ? 'alert' : standalone ? 'check' : presentation.glyph;
+  summary.append(glyph(mark), node('span', standalone ? 'step-label activity-label' : 'step-label', label), time, chevron());
   rememberToggles(step, summary, expandedSteps, collapsedSteps, item.id);
   if (item.kind === 'reasoning') step.append(summary, markdownNode('step-markdown markdown', item.markdownHtml || '<p>No reasoning summary.</p>'));
   else {
@@ -72,6 +84,7 @@ function renderActivity(items: WebviewTimelineItem[], running: boolean, activity
   const fragment: HTMLElement[] = [];
   // Thinking on its own reads like Claude Code's extension: a dotted "Thought for 2s" line that opens to the thought.
   if (steps.length && steps.every(item => item.kind === 'reasoning')) for (const item of steps) fragment.push(renderThought(item));
+  else if (steps.length === 1) fragment.push(renderStep(steps[0]!, true));
   else if (steps.length) {
     const details = node('details', 'activity' + (running ? ' running' : '') + (failed ? ' failed' : ''));
     if ((running && !collapsedActivities.has(activityId)) || (!running && expandedActivities.has(activityId))) details.setAttribute('open', '');
@@ -83,7 +96,7 @@ function renderActivity(items: WebviewTimelineItem[], running: boolean, activity
     } else {
       label = activitySummary(items, diff);
       if (failed) label += ' · ' + plural(items.filter(isFailure).length, 'step', 'steps') + ' failed';
-      timeNode = node('span', 'activity-time num', Number.isFinite(startedAt) && Number.isFinite(finishedAt) ? clock(finishedAt - startedAt) : '');
+      timeNode = node('span', 'activity-time num', Number.isFinite(startedAt) && Number.isFinite(finishedAt) ? (finishedAt - startedAt < 1000 ? '<1s' : clock(finishedAt - startedAt)) : '');
     }
     const summary = node('summary');
     summary.append(glyph(running ? 'spinner' : (failed ? 'alert' : 'check')));
@@ -128,27 +141,42 @@ function renderThought(item: WebviewTimelineItem) {
   details.append(summary, markdownNode('thought-body markdown', item.markdownHtml));
   return details;
 }
-function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined) {
+function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined, continued: boolean) {
+  const authorId = item.authorId;
+  const author = authorId && item.kind === 'user' ? state.participants.find(person => person.ids.includes(authorId)) : undefined;
+  const role = author?.host ? 'Host' : author?.self ? 'You' : '';
   const wrap = node('article', 'item ' + item.kind + (item.kind === 'system' && item.status === 'warning' ? ' warning' : ''));
   wrap.dataset.timelineKey = item.id;
-  signElement(wrap, [item, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]);
+  signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove,
+    item.kind === 'diff' ? [state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : null]);
   enterOnce(wrap, seenTimelineItems, item.id);
   if (item.kind === 'input') { wrap.append(renderInput(item)); return wrap; }
   if (item.kind === 'approval') { wrap.append(renderApproval(item, expandedSteps.has(item.id))); return wrap; }
-  if (item.kind === 'user') {
-    const name = item.title || 'You';
+  if (item.kind === 'user' || item.kind === 'assistant') {
+    const human = item.kind === 'user';
+    const name = item.title || (human ? 'You' : agentName());
+    const body = markdownNode(human ? 'bubble markdown' : 'markdown', item.markdownHtml);
+    if (!human) body.title = messageTime(item.timestamp).full;
+    if (continued) {
+      wrap.classList.add('continued');
+      wrap.append(node('span', 'sr-only', name), body);
+      return wrap;
+    }
     const byline = node('div', 'byline');
-    const formatted = messageTime(item.timestamp);
-    const time = node('time', '', formatted.short);
-    time.dateTime = item.timestamp; time.title = formatted.full;
-    byline.append(whoDisc(name), node('strong', '', name), time);
-    wrap.append(byline, markdownNode('bubble markdown', item.markdownHtml));
-    return wrap;
-  }
-  if (item.kind === 'assistant') {
-    const body = markdownNode('markdown', item.markdownHtml);
-    body.title = messageTime(item.timestamp).full;
-    wrap.append(body);
+    const avatar = human ? whoDisc(name) : glyph('terminal');
+    byline.append(avatar, node('strong', '', name));
+    if (human && item.status === 'steered') {
+      const steer = node('span', 'steered', 'Steered ' + agentName());
+      steer.prepend(icon('steer'));
+      byline.append(steer);
+    } else if (role) byline.append(node('span', 'role', role));
+    if (human) {
+      const formatted = messageTime(item.timestamp);
+      const time = node('time', '', formatted.short);
+      time.dateTime = item.timestamp; time.title = formatted.full;
+      byline.append(time);
+    }
+    wrap.append(byline, body);
     return wrap;
   }
   if (item.kind === 'diff') {
@@ -171,34 +199,70 @@ function renderEmpty() {
   const logo = node('img');
   logo.src = document.body.dataset.logo ?? '';
   logo.alt = '';
-  empty.append(logo, node('h2', '', 'Share a coding agent with your team'), node('p', '', 'Host a Codex or Claude room from this workspace, or join a teammate’s room with their invite.'));
+  empty.append(logo, node('h2', '', 'Share a coding agent with your team'));
+  const hostHint = node('p', '', 'Run Codex or Claude in this workspace.');
+  const joinHint = node('p', '', 'Join without an agent or a local clone.');
   const actions = node('div', 'actions');
   const host = node('button', '', 'Host a room'); host.addEventListener('click', () => post('host'));
   const join = node('button', 'secondary', 'Join a room');
   join.setAttribute('aria-expanded', String(joinVisible));
   join.addEventListener('click', () => { joinVisible = !joinVisible; renderConversation(); if (joinVisible) requestAnimationFrame(() => elements.conversation.querySelector<HTMLInputElement>('.join-form input')?.focus()); });
-  actions.append(host, join); empty.append(actions);
+  host.prepend(icon('brackets'));
+  join.prepend(icon('link'));
+  actions.append(host, hostHint, join, joinHint);
+  empty.append(actions);
   const form = node('div', 'join-form' + (joinVisible ? ' visible' : ''));
-  const input = node('input'); input.placeholder = 'Paste invite code'; input.setAttribute('aria-label', 'Invite code'); input.spellcheck = false;
-  const submit = node('button', '', 'Join'); submit.addEventListener('click', () => post('join', { token: input.value }));
+  const input = node('input');
+  input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false;
+  input.placeholder = 'Paste invitation or token'; input.setAttribute('aria-label', 'Invitation or room token');
+  input.addEventListener('input', () => { submit.disabled = !input.value.trim(); });
+  const submit = node('button', '', 'Join');
+  submit.disabled = true;
+  submit.addEventListener('click', () => post('join', { token: input.value }));
   input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) submit.click(); });
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    joinVisible = false;
+    renderConversation();
+    elements.conversation.querySelector<HTMLButtonElement>('.actions .secondary')?.focus();
+  });
   form.append(input, submit); empty.append(form);
   return empty;
+}
+// Only show the next step until a real conversation begins.
+function roomGuide() {
+  const host = state.mode === 'host';
+  const alone = state.participants.length <= 1;
+  const guide = node('section', 'room-guide');
+  guide.dataset.timelineKey = 'guide';
+  signElement(guide, [host, alone, state.canManageQueue, agentName()]);
+  const title = host && alone ? 'Invite a teammate' : 'Your shared session';
+  const hint = host && alone ? 'Share the private invite to let a teammate follow along and prompt ' + agentName() + '.'
+    : state.canManageQueue ? 'Send the first prompt. Everyone here can follow ' + agentName() + ' as it works.'
+    : 'You can follow the conversation and inspect files as they change.';
+  guide.append(icon('people'), node('h2', '', title), node('p', '', hint));
+  if (host && alone) {
+    const copy = node('button', 'secondary', 'Copy invite');
+    copy.prepend(icon('link'));
+    copy.addEventListener('click', () => post('copyInvite'));
+    guide.append(copy);
+  }
+  return guide;
 }
 // The working line: "Working", or the agent's status (a retry, a usage limit) with a live countdown.
 function renderWorking(since: number, label: string, status: AgentStatusView | undefined) {
   const wrap = node('article', 'item activity');
   wrap.dataset.timelineKey = 'working';
   signElement(wrap, ['working', since, label, status]);
-  const details = node('details', 'activity running' + (status?.tone === 'warning' ? ' warning' : ''));
-  const summary = node('summary');
-  summary.tabIndex = -1;
+  const working = node('div', 'working activity running' + (status?.tone === 'warning' ? ' warning' : ''));
+  const dots = node('span', 'working-dots');
+  dots.setAttribute('aria-hidden', 'true');
+  dots.append(node('span'), node('span'), node('span'));
   const text = node('span', 'activity-label', status ? agentStatusLabel(status) : label);
   if (status?.until !== undefined) Object.assign(text.dataset, { until: String(status.until), statusKind: status.kind, statusText: status.text });
-  summary.append(glyph('spinner'), text, Number.isFinite(since) ? liveTime('activity-time', since) : node('span'));
-  summary.addEventListener('click', event => event.preventDefault());
-  details.append(summary);
-  wrap.append(details);
+  working.append(dots, text);
+  if (Number.isFinite(since)) working.append(liveTime('activity-time', since));
+  wrap.append(working);
   return wrap;
 }
 // A conversation segment: one timeline item, or a run of consecutive agent work.
@@ -206,7 +270,6 @@ type Segment = { item: WebviewTimelineItem; activity?: undefined } | { item?: un
 export function renderConversation() {
   const box = elements.conversation;
   rememberActivityScrollState(box);
-  if (setColorScope(state.roomId || state.roomLabel || state.connection)) { resetPeopleSignature(); resetQueueSignature(); }
   const renderVersion = ++conversationRenderVersion;
   const previousScrollTop = box.scrollTop;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -224,16 +287,29 @@ export function renderConversation() {
     // split by an approval still yields unique keys.
     const groups: Segment[] = [];
     for (const item of timeline) {
+      // The header already identifies the room. Keep the receipt in the model for the closed-room history.
+      if (item.kind === 'system' && item.status === 'connected' && state.mode) continue;
       const run = groups[groups.length - 1]?.activity;
       if (isActivity(item) && run && (!run[0].turnId || !item.turnId || item.turnId === run[0].turnId)) run.push(item);
       else groups.push(isActivity(item) ? { activity: [item] } : { item });
     }
     const active = new Set(state.activeTurnIds || []);
     const lastGroupIndex = groups.length - 1;
+    // A tool or permission receipt can split one reply. Repeat the byline
+    // after a new speaker or turn, including a teammate steering mid-turn.
+    let lastReply: WebviewTimelineItem | undefined;
     groups.forEach((group, index) => {
-      if (group.item) { desiredChildren.push(renderItem(group.item, latestChanges)); return; }
+      if (group.item) {
+        const item = group.item;
+        const continued = item.kind === 'assistant' && !!item.turnId && item.turnId === lastReply?.turnId && item.title === lastReply.title;
+        desiredChildren.push(renderItem(item, latestChanges, continued));
+        if (item.kind === 'assistant') lastReply = item;
+        else if (item.kind !== 'approval') lastReply = undefined;
+        return;
+      }
       const activity = group.activity;
       const turnId = activity.find(item => item.turnId)?.turnId;
+      if (turnId && turnId !== lastReply?.turnId) lastReply = undefined;
       const running = activity.some(item => item.status === 'running') || Boolean(turnId && active.has(turnId) && index === lastGroupIndex);
       const activityId = 'activity:' + activity[0].id;
       const wrap = node('article', 'item activity' + (activity.every(item => item.kind === 'reasoning') ? ' thought-item' : ''));
@@ -243,18 +319,25 @@ export function renderConversation() {
       wrap.append(...renderActivity(activity, running, activityId, latestChanges));
       desiredChildren.push(wrap);
     });
+    if (state.connection === 'connected' && !active.size && !state.queue.length &&
+        timeline.every(item => item.kind === 'system' && (!item.status || item.status === 'connected'))) desiredChildren.push(roomGuide());
     const lastChild = desiredChildren[desiredChildren.length - 1];
     const pendingDecision = timeline.some(item => (item.kind === 'approval' || item.kind === 'input') && item.status === 'pending');
     const lastIsRunningActivity = lastChild?.querySelector?.(':scope > details.activity.running, :scope > .thought.running');
     const status = agentStatus();
-    if (active.size && !pendingDecision && (!lastIsRunningActivity || status)) {
+    if (state.connection === 'connected' && active.size && !pendingDecision && (!lastIsRunningActivity || status)) {
       const turnTimes = timeline.filter(item => item.turnId && active.has(item.turnId)).map(item => Date.parse(item.startedAt || item.timestamp)).filter(Number.isFinite);
       const lastTimeline = timeline[timeline.length - 1];
       const streaming = lastTimeline?.kind === 'assistant' && lastTimeline.status !== 'completed';
-      desiredChildren.push(renderWorking(turnTimes.length ? Math.min(...turnTimes) : NaN, streaming ? 'Writing' : 'Working', status));
+      desiredChildren.push(renderWorking(turnTimes.length ? Math.min(...turnTimes) : NaN, streaming ? 'Writing' : (state.activePrompt?.name ? 'Working on ' + state.activePrompt.name + '’s prompt' : 'Working'), status));
     }
   }
   const structureChanged = reconcileConversationChildren(box, desiredChildren);
+  // Don't rebuild pending question forms on a transport change. Retain answers
+  // and let the user finish reviewing the request while sending is unavailable.
+  for (const bar of box.querySelectorAll<HTMLElement>('[data-decision="pending"] .decision-actions')) {
+    bar.inert = state.connection === 'reconnecting';
+  }
   syncActivityScrollers();
   const restoreScroll = () => {
     if (renderVersion !== conversationRenderVersion || nearBottom) return;
@@ -286,10 +369,14 @@ export function installConversationListeners() {
   elements.pending.addEventListener('click', () => {
     const target = elements.conversation.querySelector<HTMLElement>('[data-decision="pending"]');
     if (!target) return;
-    target.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    const actions = target.querySelector<HTMLElement>('.decision-actions');
+    const destination = actions && target.offsetHeight > elements.conversation.clientHeight ? actions : target;
+    destination.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash');
-    target.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });
+    destination.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });
   });
+  // A wrapped composer or a newly expanded queue also changes the visible area.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updatePendingPill).observe(elements.conversation);
   elements.conversation.addEventListener('scroll', () => updatePendingPill(), { passive: true });
   // The extension decides what a chat link may open. Stop the click here, in the capture phase,
   // so VS Code's own webview link handler (which ignores preventDefault) never opens it as well.
