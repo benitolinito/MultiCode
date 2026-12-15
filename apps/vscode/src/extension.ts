@@ -22,7 +22,7 @@ import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent } from "@multicode/protocol";
-import { programPath, skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
+import { programPath } from "@multicode/protocol/windows-command";
 import { inspectManagedRoomWorktree, inspectRepository } from "@multicode/workspace";
 
 type Connection = { relay: string; token: string; name: string; role: "viewer" | "participant" };
@@ -629,9 +629,6 @@ export class MultiCodeController implements vscode.Disposable {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  // Before anything is spawned: on Windows, a program named without a path is otherwise looked for first in the
-  // folder it runs in, which may be an untrusted repository or a mirror the room's host writes.
-  skipCurrentDirectoryForPrograms();
   // With the benitolinito1 copy still installed, its commands and views would clash with ours; it keeps running until it is uninstalled.
   if (oldPublisherInstalled(context)) {
     void offerOldPublisherUninstall().catch((error: unknown) => vscode.window.showErrorMessage(`MultiCode could not finish removing the old version; uninstall it from the Extensions view and reload the window. ${errorText(error)}`));

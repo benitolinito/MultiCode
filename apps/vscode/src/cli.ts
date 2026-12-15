@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
-import { type ProgramLookup, programPath } from "@multicode/protocol/windows-command";
+import { type ProgramLookup, programPath, skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 
 /** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
 export interface CliCommand {
@@ -152,6 +152,10 @@ export class MultiCodeCli {
       const pathKey = Object.keys(env).find((key) => key.toLocaleLowerCase() === "path") ?? "PATH";
       env[pathKey] = [codexDirectory, env[pathKey]].filter(Boolean).join(path.delimiter);
     }
+    // On Windows, so that an older CLI set as multicode.executable, which does not set this itself, never runs a
+    // program from the workspace it starts in. Only in the CLI's environment: process.env here is the extension host
+    // every extension shares, and their language servers and scripts may rely on finding programs in their folder.
+    skipCurrentDirectoryForPrograms(this.programLookup.platform, env);
     return env;
   }
 

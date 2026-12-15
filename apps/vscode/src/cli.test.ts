@@ -133,6 +133,19 @@ describe("command", () => {
     expect(new MultiCodeCli(extension, output, [], { platform: "darwin", exists: () => false }).command()).toEqual({ executable: "node", prefixArgs: [bundledCli] });
     expect(new MultiCodeCli(extension, output, [], { platform: "linux", exists: () => false }).command()).toEqual({ executable: "node", prefixArgs: [bundledCli] });
   });
+
+  it("tells Windows to skip the working directory in the CLI's environment only, not for the extensions sharing the host", () => {
+    // The shell running the tests may have set it already.
+    const inherited = process.env.NoDefaultCurrentDirectoryInExePath;
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    try {
+      expect(new MultiCodeCli(extension, output, [], windows()).environment().NoDefaultCurrentDirectoryInExePath).toBe("1");
+      expect(process.env.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+      expect(new MultiCodeCli(extension, output, [], { platform: "darwin" }).environment().NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+    } finally {
+      if (inherited !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = inherited;
+    }
+  });
 });
 
 describe("noticeWorkspaceExecutables", () => {
