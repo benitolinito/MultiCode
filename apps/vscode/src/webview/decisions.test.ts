@@ -126,4 +126,12 @@ describe("renderApproval's permission requests", () => {
     // Still listed once settled, so the record shows what was allowed.
     expect(renderApproval({ ...item({ kind: "permissions", command: undefined, permissions, summary: permissions.join("; ") }), status: "approved" }, false).querySelectorAll("ul.decision-permissions li")).toHaveLength(4);
   });
+
+  it("lists the extra access a command asks for under the command", () => {
+    state.canApprove = true;
+    const card = renderApproval(item({ command: "sh run.sh", permissions: ["Write: /w/.git/hooks"] }), false);
+    expect(card.querySelector(".decision-command")?.textContent).toBe("sh run.sh");
+    expect([...card.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
+    expect(renderApproval(item({}), false).querySelector("ul.decision-permissions")).toBeNull();
+  });
 });

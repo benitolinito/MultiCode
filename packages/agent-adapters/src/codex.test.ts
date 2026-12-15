@@ -1502,6 +1502,31 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  it("resolves a command's project-root permissions against the thread's folder, not the command's, and lists them", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const other = path.join(path.dirname(paths.workspace), "other"), hooks = path.join(paths.workspace, ".git", "hooks");
+    const write = (target: Record<string, unknown>) => ({ network: null, fileSystem: { read: null, write: null, entries: [{ path: target, access: "write" }] } });
+    const command = (id: number, cwd: string, additionalPermissions: Record<string, unknown>) => fake.send({ id, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: `cmd_${id}`, startedAtMs: 0, environmentId: null, command: "sh run.sh", cwd, additionalPermissions } });
+    // The model picks the command's folder; Codex still opens the project's .git/hooks, so that is what is screened and shown.
+    command(90, other, write({ type: "special", value: { kind: "project_roots", subpath: ".git/hooks" } }));
+    expect((await events.next()).value).toMatchObject({
+      type: "approval.requested", requestId: 90,
+      request: { kind: "command", command: "sh run.sh", cwd: other, permissions: [`Write: ${hooks}`] },
+      details: { additionalPermissions: write({ type: "path", path: hooks }), policy: { decision: "ask", rule: "protected-write" } },
+    });
+    // From a subfolder, ".." leaves the project for MultiCode's data, which no one may grant.
+    command(91, path.join(paths.workspace, "sub"), write({ type: "special", value: { kind: "project_roots", subpath: path.join("..", path.relative(path.dirname(paths.workspace), paths.dataDirectory), "x") } }));
+    // Codex names the same target in its legacy list and an entry; the room reads it once.
+    command(92, paths.workspace, { network: null, fileSystem: { read: null, write: [path.join(paths.workspace, "out")], entries: [{ path: { type: "path", path: path.join(paths.workspace, "out") }, access: "write" }] } });
+    expect((await events.next()).value).toMatchObject({ type: "agent.error", message: expect.stringContaining("MultiCode's data directory") });
+    expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId: 92, request: { permissions: [`Write: ${path.join(paths.workspace, "out")}`] } });
+    expect(fake.written().find((message) => message.id === 91)?.result).toEqual({ decision: "decline" });
+    await adapter.stop();
+  });
+
   it("declines an escalated command that reads MultiCode's data", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
@@ -2042,7 +2067,7 @@ describe("Codex tool items", () => {
   });
 
   it("resolves a permissions request to the absolute paths it opens up, or says why it can't", () => {
-    const context: CodexPathContext = { cwd: path.resolve("/w"), home: path.resolve("/h"), tmpdir: path.resolve("/t"), roots: [path.parse(path.resolve("/")).root], platform: "linux" };
+    const context: CodexPathContext = { cwd: path.resolve("/w"), projectRoot: path.resolve("/w"), home: path.resolve("/h"), tmpdir: path.resolve("/t"), roots: [path.parse(path.resolve("/")).root], platform: "linux" };
     const entry = (target: Record<string, unknown>, access = "write") => ({ path: target, access });
     const special = (value: Record<string, unknown>, access = "write") => entry({ type: "special", value }, access);
     const at = (file: string, access = "write") => entry({ type: "path", path: file }, access);
@@ -2093,8 +2118,11 @@ describe("Codex tool items", () => {
       [{ fileSystem: { read: null, write: null, mounts: ["/"] } }, 'a "mounts" file-system permission'],
       [{ network: null, fileSystem: null, macos: { preferences: "readwrite" } }, 'a "macos" permission'],
     ] as const) expect(resolvedPermissions(permissions as Record<string, unknown>, context), why).toBe(why);
+    // A command can run elsewhere: a relative path is its own folder's, the project root still the thread's.
+    expect(resolvedPermissions(fileSystem([special({ kind: "project_roots", subpath: ".git/hooks" }), at("out")]), { ...context, cwd: path.resolve("/elsewhere") }))
+      .toEqual({ network: null, fileSystem: { read: null, write: null, entries: [at(path.resolve("/w/.git/hooks")), at(path.resolve("/elsewhere/out"))] } });
     // Nothing to resolve them against.
-    expect(resolvedPermissions(fileSystem([special({ kind: "project_roots", subpath: null })]), { ...context, cwd: undefined })).toBe("the project folder");
+    expect(resolvedPermissions(fileSystem([special({ kind: "project_roots", subpath: null })]), { ...context, projectRoot: undefined })).toBe("the project folder");
     expect(resolvedPermissions(fileSystem([special({ kind: "tmpdir" })]), { ...context, tmpdir: undefined })).toBe("the temporary folder, with $TMPDIR not set");
     expect(resolvedPermissions(fileSystem([special({ kind: "slash_tmp" })]), { ...context, platform: "win32" })).toBe("/tmp");
   });
@@ -2203,6 +2231,19 @@ describe("Codex plan approval", () => {
     const next = adapter.sendPrompt({ promptId: "p2", text: "Next" });
     await serveTurnStart(fake, "turn_3");
     await expect(next).resolves.toEqual({ turnId: "turn_3" });
+    await adapter.stop();
+  });
+
+  it("tells the room turn, not Codex's continuation, that a request it couldn't resolve was declined", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "accept");
+    await serveTurnStart(fake, "turn_2");
+    await resolving;
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send({ id: 70, method: "item/permissions/requestApproval", params: { threadId: thread, turnId: "turn_2", itemId: "p1", environmentId: null, startedAtMs: 0, cwd: "/w", reason: null, permissions: { fileSystem: { entries: [{ path: { type: "special", value: { kind: "minimal" } }, access: "read" }] } } } });
+    await vi.waitFor(() => expect(fake.written().find((message) => message.id === 70)?.result).toEqual({ permissions: {} }));
+    await fake.flush();
+    expect(of(seen, "agent.status").filter((event) => event.text.includes("can't resolve"))).toEqual([expect.objectContaining({ turnId: "turn_1" })]);
     await adapter.stop();
   });
 

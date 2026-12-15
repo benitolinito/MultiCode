@@ -166,4 +166,12 @@ describe("ApprovalPrompt with a permissions request", () => {
     expect(frame).not.toContain("; ");
     instance.unmount();
   });
+
+  it("lists a command's extra access under the command", () => {
+    const approval = approvalView({ type: "approval.requested", requestId: 2, approvalKind: "item/commandExecution/requestApproval", details: {}, request: { kind: "command", title: "Allow Codex to run a command?", command: "sh run.sh", cwd: "/o", permissions: ["Write: /w/.git/hooks"] } });
+    const instance = render(React.createElement(ApprovalPrompt, { approval, selected: 0, actionable: true, sending: false, confirming: false, width: 80 }));
+    const rows = (instance.lastFrame() ?? "").split("\n").map((row) => row.replace(/[│╭╮╰╯─]/g, "").trim());
+    expect(rows.indexOf("Write: /w/.git/hooks")).toBeGreaterThan(rows.findIndex((row) => row.includes("sh run.sh")));
+    instance.unmount();
+  });
 });

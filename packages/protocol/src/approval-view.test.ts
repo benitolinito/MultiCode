@@ -78,6 +78,8 @@ describe("approvalView with a typed request", () => {
     expect(approvalView(typed({ kind: "permissions", title: "More?", permissions: ["Network access", "Write: /tmp", 3] }))).toMatchObject({ kind: "permissions", permissions: ["Network access", "Write: /tmp"], summary: "Network access; Write: /tmp" });
     // As text, each permission is a line of its own, never folded into the joined summary.
     expect(approvalText(approvalView(typed({ kind: "permissions", title: "More?", cwd: "/w", permissions: ["Network access", "Write: /w/.git/hooks"] })))).toBe("More?\nNetwork access\nWrite: /w/.git/hooks\nWorking directory: /w");
+    // A command's extra access is listed under it.
+    expect(approvalText(approvalView(typed({ kind: "command", title: "Run?", command: "sh run.sh", cwd: "/o", permissions: ["Write: /w/.git/hooks"] })))).toBe("Run?\nCommand: sh run.sh\nWrite: /w/.git/hooks\nWorking directory: /o");
     // A typed request without a command is not a command, whatever details say.
     expect(approvalView(typed({ kind: "file-change", title: "Files", files: [] }, { command: "ls" }))).toMatchObject({ kind: "file-change", files: [] });
   });

@@ -431,7 +431,8 @@ function permissionLines(permissions: JsonObject | undefined): string[] {
     const target = string(where?.path) ?? string(where?.pattern) ?? JSON.stringify(where?.value ?? where ?? null);
     lines.push(`${accessLabels[access ?? ""] ?? access ?? "Access"}: ${target}`);
   }
-  return lines;
+  // Codex can name one target in both the legacy list and an entry; the room needs to read it once.
+  return [...new Set(lines)];
 }
 
 /**
@@ -444,7 +445,9 @@ export function codexApprovalRequest(method: string, params: JsonObject, fileCha
     const network = object(params.networkApprovalContext);
     const command = Array.isArray(params.command) ? shellCommand(params.command) : string(params.command);
     const title = params.kind === "writeStdin" ? "Send input to a running command" : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
-    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}) };
+    // Access the command asks for beyond the sandbox, which allowing it grants for that run.
+    const permissions = permissionLines(object(params.additionalPermissions));
+    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}), ...(permissions.length ? { permissions } : {}) };
   }
   if (method === "item/fileChange/requestApproval" satisfies ServerRequest["method"]) {
     const changes = fileChanges.get(string(params.itemId) ?? "");
@@ -1031,10 +1034,11 @@ function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" 
 
 /**
  * What the paths in a Codex permission request are resolved against: the request's working directory (for relative
- * paths and the project root), the home `~` names, the $TMPDIR Codex runs with, and the file-system roots (`/` on POSIX;
- * on Windows a drive root each for the drives that matter).
+ * paths), the project root (the thread's working directory, which a command's own working directory need not be), the
+ * home `~` names, the $TMPDIR Codex runs with, and the file-system roots (`/` on POSIX; on Windows a drive root each for
+ * the drives that matter).
  */
-export interface CodexPathContext { cwd: string | undefined; home: string; tmpdir: string | undefined; roots: readonly string[]; platform: NodeJS.Platform }
+export interface CodexPathContext { cwd: string | undefined; projectRoot: string | undefined; home: string; tmpdir: string | undefined; roots: readonly string[]; platform: NodeJS.Platform }
 
 /** A path from a request as an absolute path: `~` and $HOME are the home, and a relative path lies under the cwd. */
 function absolutePath(file: string, context: CodexPathContext): string | undefined {
@@ -1065,8 +1069,8 @@ function resolvedEntry(raw: unknown, context: CodexPathContext): JsonObject[] | 
     return absolute ? [{ path: { type: "glob_pattern", pattern: absolute }, access }] : "a relative pattern";
   }
   const special = type === "special" ? object(target?.value) : undefined, kind = string(special?.kind);
-  // The project root is the thread's working directory, which is the request's.
-  if (kind === "project_roots") return at([context.cwd && path.resolve(context.cwd, string(special?.subpath) ?? ".")], "the project folder");
+  // Codex resolves the project root against the thread's working directory, not the command's (which the model picks).
+  if (kind === "project_roots") return at([context.projectRoot && path.resolve(context.projectRoot, string(special?.subpath) ?? ".")], "the project folder");
   if (kind === "root") return at([...context.roots], "the whole file system");
   if (kind === "tmpdir") return at([context.tmpdir && path.isAbsolute(context.tmpdir) ? path.resolve(context.tmpdir) : undefined], "the temporary folder, with $TMPDIR not set");
   if (kind === "slash_tmp") return at([context.platform === "win32" ? undefined : "/tmp"], "/tmp");
@@ -2203,7 +2207,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // Never reaches the room: an accept would grant something no one could be shown.
         try { this.write({ id: message.id, result: approvalResponse({ kind: message.method, params: object(message.params) ?? {} }, "decline") }); } catch { return; }
         const turnId = string(object(message.params)?.turnId);
-        this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", `Codex asked for more access (${resolved}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.`, { turnId, tone: "warning" }));
+        this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", `Codex asked for more access (${resolved}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.`, { turnId, tone: "warning" })));
         return;
       }
       message = resolved;
@@ -2373,6 +2377,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const anchors = policy ? [cwd ?? policy.workspace, policy.workspace, policy.home, ...policy.hostControlPaths(), ...policy.credentialPaths()] : cwd ? [cwd] : [];
     return {
       cwd,
+      projectRoot: this.cwd ?? policy?.workspace ?? cwd,
       home: policy?.home ?? this.options.policy?.home ?? homedir(),
       tmpdir: (this.options.environment ?? process.env).TMPDIR,
       roots: [...new Set(anchors.map((entry) => path.parse(path.resolve(entry)).root))],
@@ -2383,7 +2388,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /**
    * A permission request with its file-system targets resolved to absolute paths (resolvedPermissions), so what the room
    * is shown, what the policy screens and what an accept grants are the same; or why it can't be resolved. A command's
-   * extra permissions are checked the same way, though Codex grants them as it sent them.
+   * extra permissions are resolved the same way for the room and the screen; Codex grants them as it sent them, which
+   * the same resolution describes.
    */
   private resolvedRequest(message: JsonRpcMessage): JsonRpcMessage | string {
     const params = object(message.params), method = message.method;
@@ -2392,8 +2398,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return typeof permissions === "string" ? permissions : { ...message, params: { ...params, permissions } };
     }
     const extra = method === "item/commandExecution/requestApproval" satisfies ServerRequest["method"] ? object(params?.additionalPermissions) : undefined;
-    const resolved = extra ? resolvedPermissions(extra, this.pathContext(params)) : undefined;
-    return typeof resolved === "string" ? resolved : message;
+    const additionalPermissions = extra ? resolvedPermissions(extra, this.pathContext(params)) : undefined;
+    if (typeof additionalPermissions === "string") return additionalPermissions;
+    return additionalPermissions ? { ...message, params: { ...params, additionalPermissions } } : message;
   }
 
   /**
