@@ -546,6 +546,11 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
       // The Bash options that change where or how the command runs travel with it, any timeout it sets too; `description` doesn't.
       expect(claudeApprovalRequest(cwd, "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000, description: "Fetch" }, { ...plain, outsideSandbox: true }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "curl x", outsideSandbox: true, background: true, timeoutMs: 600_000 });
+      // A Monitor always runs in the background, until its timeout_ms (Claude Code's default, 5 minutes, when unset); PowerShell has no such fields here.
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, plain, false)).toMatchObject({ kind: "command", command: "tail -f log", background: true, timeoutMs: 60_000 });
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log" }, plain, false)).toMatchObject({ background: true, timeoutMs: 300_000 });
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, { ...plain, outsideSandbox: true }, false)).not.toHaveProperty("outsideSandbox");
+      expect(claudeApprovalRequest(cwd, "PowerShell", { command: "Get-ChildItem" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "PowerShell", command: "Get-ChildItem" });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: false, run_in_background: false }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", timeout: 120_000 }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls", timeoutMs: 120_000 });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: "true", timeout: "600000" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });

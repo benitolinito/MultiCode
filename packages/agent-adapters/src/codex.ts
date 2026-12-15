@@ -19,7 +19,7 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
+import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths, tomlString, type WorkspaceScanLimits } from "./policy.js";
 import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -1351,7 +1351,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         check.again = false;
         const scan = await scanWorkspaceSensitivePaths(workspace, this.options.workspaceScanLimits).catch(() => undefined);
         const arrived = [...scan?.nestedProtected ?? [], ...scan?.nestedInSensitive ?? []].map((file) => path.relative(workspace, file))
-          .filter((file) => watch.names.has(path.basename(file).toLowerCase()) && !watch.known.has(file));
+          .filter((file) => watch.names.has(normalizePolicySegment(path.basename(file))) && !watch.known.has(file));
         for (const file of arrived) watch.known.add(file);
         const complete = scan !== undefined && !scan.truncated;
         if (!complete) this.nestedWatch = undefined;

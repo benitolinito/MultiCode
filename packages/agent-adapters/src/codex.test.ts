@@ -1232,6 +1232,21 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
   });
 
+  it("reports a protected name moved in under a look-alike spelling the scan folds, such as .v\u017fcode", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    // U+017F (long s) folds to s: APFS opens `.v\u017fcode` as `.vscode`.
+    await mkdir(path.join(paths.workspace, "moved", ".v\u017fcode"), { recursive: true });
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status).toMatchObject({ type: "agent.status", kind: "warning" });
+    expect(status.text).toContain(path.join("moved", ".v\u017fcode"));
+    await adapter.stop();
+  });
+
   const commandExited = (paths: ProfileFixture, id: string) => ({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "mv", cwd: paths.workspace, status: "completed", exitCode: 0 } } });
 
   it("says when the workspace grew too large to keep checking for moved-in protected names, and stops checking", async () => {

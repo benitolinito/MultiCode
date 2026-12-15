@@ -864,7 +864,7 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   const id = codexRoomProfileId;
   const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";
   const filesystem = [...entries];
-  const existingNested = new Set((input.nestedProtected ?? []).map((file) => path.basename(file).toLowerCase()));
+  const existingNested = new Set((input.nestedProtected ?? []).map((file) => normalizePolicySegment(path.basename(file))));
   const nestedGuarded = nestedGlobbedNames.filter((name) => !existingNested.has(name));
   const nestedUnguarded = nestedGlobbedNames.filter((name) => existingNested.has(name));
   const globs = [...codexSensitiveGlobs, ...nestedGuarded.map(nestedProtectedGlob)];
@@ -954,7 +954,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
         if (child.isDirectory()) { shallow.add(absolute); sensitiveDirectories.add(absolute); queue.push(absolute); }
         continue;
       }
-      if (!child.isDirectory() || normalizePolicySegment(name) === ".git") continue;
+      if (!child.isDirectory() || name.toLowerCase() === ".git") continue;
       if (unscannedDirectories.has(name.toLowerCase())) shallow.add(absolute);
       queue.push(absolute);
     }

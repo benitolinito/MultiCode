@@ -132,7 +132,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
-  if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning((result as HostCommandResults["role"]).warning as string)];
+  if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning(sanitizeTerminalText((result as HostCommandResults["role"]).warning as string))];
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
   // The room announces a new limit, which prints it here too.
   return [];

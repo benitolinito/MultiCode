@@ -431,6 +431,9 @@ const monitorWhy = "MultiCode asks the room before every Monitor, including one 
  */
 const shellTools = new Set(["Bash", "PowerShell", "Monitor"]);
 
+/** How long a Monitor runs when its call sets no timeout_ms (Claude Code's MonitorInput: 300000 ms). */
+const claudeMonitorDefaultTimeoutMs = 300_000;
+
 /** The shell command a shell tool call runs; undefined for other tools and for a Monitor that watches a WebSocket. */
 function shellCommand(toolName: string, input: JsonObject): string | undefined {
   if (!shellTools.has(toolName)) return undefined;
@@ -578,8 +581,11 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   if (command !== undefined) {
     // For Bash, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
     // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
-    const timeout = toolName === "Bash" && typeof input.timeout === "number" && Number.isFinite(input.timeout) ? { timeoutMs: input.timeout } : {};
-    const run = toolName === "Bash" ? { ...(options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(input.run_in_background === true ? { background: true as const } : {}), ...timeout } : {};
+    // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset).
+    const limit = toolName === "Bash" ? input.timeout : toolName === "Monitor" ? input.timeout_ms ?? claudeMonitorDefaultTimeoutMs : undefined;
+    const timeout = typeof limit === "number" && Number.isFinite(limit) ? { timeoutMs: limit } : {};
+    const background = toolName === "Monitor" || (toolName === "Bash" && input.run_in_background === true);
+    const run = { ...(toolName === "Bash" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };
     return { kind: "command", ...base, ...(command ? { command } : {}), ...run };
   }
   if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);

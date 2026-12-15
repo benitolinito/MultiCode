@@ -258,7 +258,7 @@ export class MultiCodeController implements vscode.Disposable {
   /** For the chat view: a failed request rejects, so the view reports it on the action (any failure with `rejectAll`); the rest are warnings. */
   async chatAction(pending: ActionResult | Promise<ActionResult>, rejectAll = false): Promise<void> {
     const result = await pending;
-    if (result.ok) { if (result.warning) void vscode.window.showWarningMessage(result.warning); return; }
+    if (result.ok) { if (result.warning) void vscode.window.showWarningMessage(plainNotice(result.warning)); return; }
     if (rejectAll || result.reason === "error") throw new Error(result.message);
     void vscode.window.showWarningMessage(plainNotice(result.message));
   }
