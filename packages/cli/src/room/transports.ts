@@ -419,8 +419,10 @@ export class DirectTransport implements RoomTransport {
     return { port: this.boundPort };
   }
 
+  /** ws calls this inside its HTTP server's upgrade listener, so it must never throw: anything it cannot read is refused. */
   private admits(request: IncomingMessage): boolean {
-    const pathname = new URL(request.url ?? "/", "http://host.invalid").pathname;
+    let pathname: string;
+    try { pathname = new URL(request.url ?? "/", "http://host.invalid").pathname; } catch { return false; }
     const { pathSecret } = this.options;
     if (pathSecret === undefined) return roomCodeFromPath(pathname) === this.code;
     const match = /^\/host-ui\/([^/]+)(\/v3\/rooms\/[^/]+)$/.exec(pathname);

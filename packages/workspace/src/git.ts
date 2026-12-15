@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -96,20 +96,66 @@ async function assertConfigUnchanged(cwd: string): Promise<void> {
   }
 }
 
-interface GitOptions { env?: NodeJS.ProcessEnv; maxBuffer?: number }
+interface GitOptions {
+  env?: NodeJS.ProcessEnv;
+  maxBuffer?: number;
+  /** Stop git, and outside Windows the programs it started too (see `killProcessTree`), once it has run this long, and reject. */
+  timeoutMs?: number;
+}
+
+/**
+ * SIGKILL `child` and, outside Windows, every process below it as `ps` lists
+ * them at that moment, such as the index-pack a fetch starts: those would
+ * otherwise run on after git stops. Where `ps` cannot list them (and on
+ * Windows), only `child` itself is stopped. A program git started then runs
+ * to its end, and since it holds git's stderr open, the timed-out call
+ * rejects only once it exits.
+ */
+async function killProcessTree(child: ChildProcess): Promise<void> {
+  const { pid } = child;
+  const tree = pid === undefined ? [] : [pid];
+  if (pid !== undefined && process.platform !== "win32") {
+    const listing = await execFileAsync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).then(({ stdout }) => stdout, () => "");
+    const children = new Map<number, number[]>();
+    for (const line of listing.split("\n")) {
+      const [processId, parentId] = line.trim().split(/\s+/).map(Number);
+      if (!processId || !parentId) continue;
+      children.set(parentId, [...(children.get(parentId) ?? []), processId]);
+    }
+    for (let index = 0; index < tree.length; index += 1) tree.push(...(children.get(tree[index] as number) ?? []));
+  }
+  child.kill("SIGKILL");
+  for (const processId of tree.slice(1)) {
+    try { process.kill(processId, "SIGKILL"); } catch { /* already gone */ }
+  }
+}
 
 async function runGit(cwd: string, args: string[], options: GitOptions & { guarded: boolean; retry: boolean }): Promise<string> {
   if (options.guarded) await assertConfigUnchanged(cwd);
+  const { timeoutMs } = options;
   for (let attempt = 0; ; attempt += 1) {
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const { stdout } = await execFileAsync("git", [...hardenedGitArgs, ...args], {
+      const run = execFileAsync("git", [...hardenedGitArgs, ...args], {
         cwd,
         ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         encoding: "utf8",
         maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
       });
-      return stdout;
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          void killProcessTree(run.child);
+        }, timeoutMs);
+      }
+      try {
+        return (await run).stdout;
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (error) {
+      if (timedOut) throw new Error(`Command timed out: git ${args.join(" ")} (did not finish within ${timeoutMs} ms)`);
       if (!options.retry || attempt >= 7 || !isGitLockContention(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(25 * (2 ** attempt), 1_000)));
     }
@@ -128,6 +174,37 @@ export function gitRaw(cwd: string, args: string[], options: GitOptions = {}): P
 /** For the config guard's own reads only: skips the guard, which would otherwise check itself. */
 export function gitRawUnguarded(cwd: string, args: string[]): Promise<string> {
   return runGit(cwd, args, { guarded: false, retry: true });
+}
+
+/**
+ * Run git and hand its stdout to `onData` chunk by chunk as it arrives, so
+ * output of any length is read without being held. When `onData` throws, git
+ * is stopped and the call rejects with that error at once. Otherwise it
+ * resolves when git exits with 0.
+ */
+export async function gitStream(cwd: string, args: string[], onData: (chunk: Buffer) => void): Promise<void> {
+  await assertConfigUnchanged(cwd);
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("git", [...hardenedGitArgs, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let settled = false;
+    let stderr = "";
+    const settle = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (error === undefined) resolve(); else reject(error);
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      try { onData(chunk); } catch (error) { settle(error); }
+    });
+    child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 64 * 1024) stderr += chunk.toString("utf8"); });
+    child.on("error", (error) => settle(error));
+    child.on("close", (code, signal) => {
+      if (code === 0) settle();
+      else settle(new Error(`Command failed: git ${args.join(" ")} (${signal ?? `exit code ${code}`})${stderr.trim() ? `\n${stderr.trim()}` : ""}`));
+    });
+  });
 }
 
 function isGitLockContention(error: unknown): boolean {

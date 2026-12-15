@@ -2,6 +2,13 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **A host can no longer make your Git LFS contact a server of its choosing.** When a participant's mirror was updated, a checkpoint's `.gitattributes` and `.lfsconfig` could make Git LFS, or another filter in your git config, run: it contacted an address the host chose and could send it credentials from your git credential helper. Mirrors now hold each file's bytes exactly as the host's checkpoint stored them: no filters, and no line-ending, `ident` or encoding conversions. Files keep the host's line endings even where your git config converts them (`core.autocrlf`, on by default in Git for Windows), so on Windows a mirror's files may now have LF line endings.
+- Shared workspace mirrors refuse checkpoints too large to check out. A checkpoint is at most 32 MiB when it is sent, but it can name the same files and directories many times over, so a small checkpoint could fill a participant's disk or memory once checked out. A participant now refuses a checkpoint that would check out more than 250,000 files and directories, 1 GiB, or 64 MiB of file and directory paths, or whose contents unpack to more than 1 GiB, before anything in the mirror changes; the mirror keeps the last checkpoint it applied. These limits are well above what a repository within the 32 MiB limit usually checks out.
+- The chat panel stays responsive in long rooms and with large messages. Only messages that changed are rendered again on each room update, instead of the whole conversation, and code blocks and diffs with very long lines or an unclosed string or comment no longer stall VS Code.
+- A self-hosted Node relay no longer stops when a connection request has a path it can't read; it refuses that connection and keeps serving its rooms. A `--local` room, and the host's connection to its own VS Code window, no longer end when such a request reaches them.
+
 ## 0.5.5
 
 - **Join a teammate’s room.** Invitations now include [setup instructions](https://benitolinito.github.io/MultiCode/join/) for VS Code, Cursor, Windsurf and the terminal. The private token stays separate from the link.

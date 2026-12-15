@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureWorkspaceTree, createWorkspaceCheckpoint, GitConfigChangedError, git as gitInRoom, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, RepositoryConfigGuard } from "./index.js";
-import { hardenedGitArgsFor, noHooksPath } from "./git.js";
+import { gitRaw, hardenedGitArgsFor, noHooksPath } from "./git.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
@@ -54,6 +54,22 @@ describe("git hardening", () => {
     await writeFile(path.join(root, "a.txt"), "two\n");
     expect(await createWorkspaceCheckpoint({ cwd: root, roomId: "hardened", sequence: 1, baseCommit })).not.toBeNull();
     expect(await exists(marker)).toBe(false);
+  });
+});
+
+describe("git timeout", () => {
+  it.skipIf(process.platform === "win32")("stops git and the programs it started once the timeout passes", async () => {
+    const { root } = await repository();
+    const pidFile = path.join(path.dirname(root), "child.pid");
+    // An alias runs in a shell that git starts, as fetch starts index-pack: the shell records its pid and becomes `sleep`,
+    // which lets go of git's output, so only stopping it shows whether it was stopped.
+    const started = Date.now();
+    await expect(gitRaw(root, ["-c", `alias.pause=!echo $$ > '${pidFile}'; exec sleep 30 > /dev/null 2>&1`, "pause"], { timeoutMs: 500 })).rejects.toThrow(/timed out: git .* within 500 ms/);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let waited = 0; alive() && waited < 5_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(alive()).toBe(false);
   });
 });
 

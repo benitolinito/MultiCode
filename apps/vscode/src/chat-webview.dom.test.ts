@@ -573,6 +573,23 @@ describe("timeline", () => {
     expect(activity().open).toBe(false);
   });
 
+  it("keeps an item's HTML while later states mark it unchanged, and asks for everything again when it lacks some", async () => {
+    const m = await mountRoom();
+    await m.room(...turn(), commandOutput("t1", "c2", "\nmore output"), agentMessage("t1", "m2", "*Done*"));
+    expect(text($(".bubble strong", article("prompt:p1")))).toBe("the");
+    expect(text($(".markdown strong", article("message:m1")))).toBe("Found");
+
+    // The extension takes the webview to hold HTML it never received (a state it missed): the webview asks for everything.
+    (m.view as unknown as { posted: Map<string, string> }).posted.set("markdown:prompt:p2", "**Second** prompt");
+    const readies = () => m.posted.filter((message) => message.type === "ready").length;
+    const before = readies();
+    await m.room(promptStarted(queuedPrompt("p2", "**Second** prompt")));
+    expect(readies()).toBe(before + 1);
+    await settle();
+    expect(text($(".bubble strong", article("prompt:p2")))).toBe("Second");
+    expect(text($(".bubble strong", article("prompt:p1")))).toBe("the");
+  });
+
   it("forgets which items it has animated in when the conversation empties", async () => {
     const m = await mountRoom();
     const prompt = queuedPrompt("p1", "Hello");
