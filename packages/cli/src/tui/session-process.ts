@@ -27,13 +27,14 @@ export interface SessionProcess {
   once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
-export type SpawnSession = (args: string[]) => SessionProcess;
+/** `env` is added to the room process's environment: how a join gets its invite (`joinInviteEnv`) without putting it in the command line. */
+export type SpawnSession = (args: string[], env?: Record<string, string>) => SessionProcess;
 
 export function defaultSpawn(options: InteractiveCliOptions): SpawnSession {
-  return (args) => {
+  return (args, env = {}) => {
     const child = spawn(process.execPath, [options.entryPath, ...args], {
       cwd: options.cwd ?? process.cwd(),
-      env: { ...childEnvironment(process.env), NO_COLOR: "1", MULTICODE_TUI_CHILD: "1", [uiEventsFdEnv]: "3" },
+      env: { ...childEnvironment(process.env), ...env, NO_COLOR: "1", MULTICODE_TUI_CHILD: "1", [uiEventsFdEnv]: "3" },
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     return Object.assign(child, { events: child.stdio[3] as Readable | null }) as unknown as SessionProcess;
@@ -64,8 +65,8 @@ interface RoomSession {
   setSession: Dispatch<SetStateAction<SessionState>>;
   /** Writes one line of input (a prompt or slash command) to the room process. */
   send(text: string): void;
-  /** Resets the session to `initial` and spawns the room process with `args`. */
-  start(args: string[], initial: SessionState): void;
+  /** Resets the session to `initial` and spawns the room process with `args` (and `env` added to its environment). */
+  start(args: string[], initial: SessionState, env?: Record<string, string>): void;
   /** Asks the room process to leave the room, or exits when none is running. */
   leave(): void;
 }
@@ -90,9 +91,9 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
 
   const send = (text: string): void => { child.current?.stdin.write(encodeUiInput(text)); };
 
-  const start = (args: string[], initial: SessionState): void => {
+  const start = (args: string[], initial: SessionState, env?: Record<string, string>): void => {
     setSession(initial);
-    const running = spawnSession(args);
+    const running = env ? spawnSession(args, env) : spawnSession(args);
     child.current = running;
     const logs = (lines: string[]): void => setSession((current) => lines.reduce((state, line) => applyLogLine(state, sanitizeTerminalOutput(line)), current));
     running.stdout.on("data", lineReader(logs));

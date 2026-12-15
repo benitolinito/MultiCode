@@ -297,6 +297,50 @@ describe("portable workspace mirrors", () => {
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("three\n");
   });
 
+  it("lets only the room key that wrote a mirror change it, read it or adopt into it", async () => {
+    // Two hosts claim the same room ID: the real room's, and another whose host knows its code.
+    const roomId = "abcde12345";
+    const keyA = Buffer.alloc(32, 1);
+    const keyB = Buffer.alloc(32, 2);
+    const version = async (label: string, sequence: number) => {
+      const { host, baseCommit } = await initHostRepository(`multicode-owner-${label}-`);
+      await mkdir(path.join(host, ".vscode"), { recursive: true });
+      await writeFile(path.join(host, "file.txt"), `FROM HOST ${label}\n`);
+      await writeFile(path.join(host, ".vscode", "settings.json"), `{"dummy":"from-${label}"}\n`);
+      const internal = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit });
+      if (!internal) throw new Error("Expected a checkpoint");
+      return mirrorCheckpoint({ cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit });
+    };
+    const a = await version("A", 5);
+    const b = await version("B", Number.MAX_SAFE_INTEGER);
+
+    // B first, at the highest sequence: A's key is refused rather than kept out by the sequence.
+    const pinned = await mkdtemp(path.join(tmpdir(), "multicode-owner-pinned-"));
+    const state = await applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: b, checkpointKey: keyB });
+    await expect(applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: a, checkpointKey: keyA })).rejects.toThrow(/another room with the same code/);
+    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyA })).toBeNull();
+    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyB })).toMatchObject({ commit: b.commit });
+    await expect(adoptUnchangedPortableCheckpoint({ dataDirectory: pinned, roomId, sequence: 6, commit: b.commit, checkpointKey: keyA })).rejects.toThrow(/another room with the same code/);
+
+    // A first: B cannot replace A's files in the clean mirror.
+    const taken = await mkdtemp(path.join(tmpdir(), "multicode-owner-taken-"));
+    await applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: a, checkpointKey: keyA });
+    await expect(applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: b, checkpointKey: keyB })).rejects.toThrow(/another room with the same code/);
+    expect(await readFile(path.join(taken, "mirrors", roomId, "workspace", "file.txt"), "utf8")).toBe("FROM HOST A\n");
+    expect(await readFile(path.join(taken, "mirrors", roomId, "workspace", ".vscode", "settings.json"), "utf8")).toBe(`{"dummy":"from-A"}\n`);
+    expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("FROM HOST B\n");
+
+    // A mirror an older release made names no key; the first key to write to it takes it.
+    const legacy = await mkdtemp(path.join(tmpdir(), "multicode-owner-legacy-"));
+    await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: a });
+    const marker = JSON.parse(await readFile(path.join(legacy, "mirrors", roomId, ".multicode-mirror.json"), "utf8")) as Record<string, unknown>;
+    expect(marker).not.toHaveProperty("keyFingerprint");
+    expect(await readMirrorState({ dataDirectory: legacy, roomId, checkpointKey: keyA })).toMatchObject({ commit: a.commit });
+    expect((await adoptUnchangedPortableCheckpoint({ dataDirectory: legacy, roomId, sequence: 5, commit: a.commit, checkpointKey: keyA })).sequence).toBe(5);
+    await expect(applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: b, checkpointKey: keyB })).rejects.toThrow(/another room with the same code/);
+    for (const directory of [pinned, taken, legacy]) await rm(directory, { recursive: true, force: true });
+  }, 30_000);
+
   it("rejects a checkpoint encrypted for another sequence", () => {
     const key = Buffer.alloc(32, 9);
     const encrypted = encryptWorkspaceCheckpointBundle(key, 3, Buffer.from("bundle"));

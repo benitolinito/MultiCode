@@ -49,6 +49,20 @@ describe("joinRoom", () => {
     expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] } });
   });
 
+  it("takes the invite from MULTICODE_JOIN_INVITE when none is given, and removes it from the environment", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close, () => { delete process.env.MULTICODE_JOIN_INVITE; });
+
+    process.env.MULTICODE_JOIN_INVITE = directInvite(host.url);
+    await joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false });
+    expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
+    // Nothing this process starts inherits it.
+    expect(process.env.MULTICODE_JOIN_INVITE).toBeUndefined();
+
+    await expect(joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false })).rejects.toThrow("Give the complete room token: multicode join <full-token>");
+  });
+
   it("never reads or sends the git identity on a bootstrap connection, which hands off before it could prompt", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const host = await startTestHost(secret);

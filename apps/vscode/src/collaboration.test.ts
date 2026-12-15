@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostSession, productVersion, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { createMirrorBundle, createMirrorCommit, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
-import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
+import { startTestHost, testRoomCode as code, testWelcome } from "../../../packages/room-client/src/test-host.js";
 
 const { showErrorMessage, showWarningMessage, executeCommand, trust } = vi.hoisted(() => ({
   showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
@@ -286,8 +286,9 @@ async function hostCheckpoint(sequence = 1, parts = 3) {
   return { descriptor, chunks };
 }
 
-async function mirroringBridge() {
-  const host = await startHost();
+/** `welcome`: what the host greets the bridge with, when not the test host's usual welcome. */
+async function mirroringBridge(welcome?: RoomServerMessage) {
+  const host = welcome ? await startTestHost(secret, welcome) : await startHost();
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-bridge-data-"));
   const messages: RoomServerMessage[] = [];
   const synchronized: SynchronizedWorkspace[] = [];
@@ -327,18 +328,33 @@ describe("CollaborationBridge workspace checkpoints", () => {
     await waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
     await waitFor(() => expect(synchronized).toHaveLength(1));
     expect(requests()).toHaveLength(1);
-    expect(synchronized[0]).toMatchObject({ roomId: "room-1", sequence: 1, commit: descriptor.commit });
+    expect(synchronized[0]).toMatchObject({ roomId: "k7mnp4xq2r", sequence: 1, commit: descriptor.commit });
     expect(await readFile(path.join(synchronized[0]?.root as string, "file.txt"), "utf8")).toBe("host version 1\n");
     expect(diagnostics).toEqual(expect.arrayContaining(["workspace.checkpoint_requested", "workspace.checkpoint_applied"]));
     expect(toasts()).toEqual([]);
     expect(host.received.map((message) => (message as { type: string }).type)).toEqual(["workspace.checkpoint.request", "workspace.ack"]);
   });
 
+  it("names the mirror after the invite's room code, whatever room ID the host's welcome claims", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    // A host that knows another room's code claims that room's ID, to have its files opened as that room's workspace.
+    const { synchronized, diagnostics, acks, announce, requests, transfer, dataDirectory } = await mirroringBridge({ ...testWelcome, roomId: "ABCDE12345" });
+    announce(descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(descriptor, chunks);
+    await waitFor(() => expect(acks()).toHaveLength(1));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
+    expect(synchronized[0]).toMatchObject({ roomId: "k7mnp4xq2r" });
+    expect(synchronized[0]?.root.endsWith(path.join("mirrors", "k7mnp4xq2r", "workspace"))).toBe(true);
+    await expect(readFile(path.join(dataDirectory, "mirrors", "abcde12345", ".multicode-mirror.json"), "utf8")).rejects.toThrow();
+    expect(diagnostics).toContain("room.welcome_room_mismatch");
+  });
+
   it("requests the checkpoint named in the welcome", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const { host, messages, requests, acks, transfer } = await mirroringBridge();
     // A second welcome (the same connection re-admitted) carries the latest checkpoint.
-    host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
+    host.sendToLatest({ type: "room.welcome", roomId: "K7MNP4XQ2R", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
     await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
     transfer(descriptor, chunks);

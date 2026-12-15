@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **The shared workspace you join can no longer be swapped for another room's files.** VS Code used to file the mirror under the room ID the host sent, so a host who knew another room's code (anyone ever invited to it) could fill that room's mirror with their own files, and keep them there, before you next joined the real room. VS Code would then open those files as the real room's workspace. The mirror is now named after the room code in your invite and remembers which room key wrote it, and MultiCode refuses to change it with another key. It also no longer tells the host it is in sync when the mirror kept a later version than the one the host sent. A mirror made by an earlier MultiCode is taken over by the first room you join with that code.
+- **Joining a room no longer puts the room token on a command line or in the MultiCode output.** VS Code and the terminal UI used to start `multicode join` with the full token, including any reviewer secret, in its command line, where other users of the same computer can read it while you are in the room, and VS Code also wrote that command line to the MultiCode output, which ends up in log files. They now pass the token in an environment variable, and the output shows the command without it. `multicode join <token>` typed in a terminal works as before. If `multicode.executable` names an older MultiCode CLI, joining from VS Code fails and the output says to update it.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

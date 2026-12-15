@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { canRun, displayNameRule, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, displayNameRule, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -42,8 +42,25 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
   }
 }
 
-/** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
-export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
+/**
+ * The invite a program that starts `multicode join` passed in `joinInviteEnv`,
+ * taken out of `env` so nothing this process starts inherits it.
+ */
+export function takeEnvironmentInvite(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const invite = env[joinInviteEnv];
+  delete env[joinInviteEnv];
+  return invite?.trim() || undefined;
+}
+
+/**
+ * Join a room from the terminal: follow the shared agent session and add prompts to its queue.
+ * Without `inviteArgument`, the invite comes from `joinInviteEnv`, which keeps it off the command line.
+ */
+export async function joinRoom(inviteArgument: string | undefined, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
+  // Taken out of the environment either way; a token typed on the command line wins.
+  const fromEnvironment = takeEnvironmentInvite();
+  const inviteOrCode = inviteArgument ?? fromEnvironment;
+  if (!inviteOrCode) throw new Error("Give the complete room token: multicode join <full-token>");
   // The host would refuse the hello; say why before connecting.
   if (!validDisplayName(options.name.trim())) throw new Error(`Invalid --name: ${displayNameRule}.`);
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);

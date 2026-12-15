@@ -667,7 +667,7 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
-  it("masks a pasted join token and passes the complete token to the session", async () => {
+  it("masks a pasted join token and passes the complete token to the session in its environment, not its command line", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
     const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
@@ -677,7 +677,8 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     expect(instance.lastFrame()).not.toContain("super-secret-room-key");
     instance.stdin.write("\r");
-    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", "ABCDE-FGHIJ.super-secret-room-key"]));
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join"], { MULTICODE_JOIN_INVITE: "ABCDE-FGHIJ.super-secret-room-key" }));
+    expect(JSON.stringify((spawnSession.mock.calls as unknown[][])[0]?.[0])).not.toContain("super-secret-room-key");
     instance.cleanup();
   });
 });

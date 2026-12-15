@@ -66,9 +66,9 @@ async function hostCheckpoint(sequence = 1, parts = 3) {
   return { descriptor, chunks };
 }
 
-/** Seal `bundle` as checkpoint `sequence` and describe it, split into `parts` chunks. */
-function sealed(bundle: Buffer, checkpoint: { sequence: number; baseCommit: string; commit: string; ref: string; prerequisite?: string }, parts = 1) {
-  const encrypted = encryptWorkspaceCheckpointBundle(key, checkpoint.sequence, bundle);
+/** Seal `bundle` as checkpoint `sequence` under `sealKey` and describe it, split into `parts` chunks. */
+function sealed(bundle: Buffer, checkpoint: { sequence: number; baseCommit: string; commit: string; ref: string; prerequisite?: string }, parts = 1, sealKey = key) {
+  const encrypted = encryptWorkspaceCheckpointBundle(sealKey, checkpoint.sequence, bundle);
   const size = Math.ceil(encrypted.byteLength / parts);
   const chunks = Array.from({ length: parts }, (_, index) => encrypted.subarray(index * size, (index + 1) * size).toString("base64"));
   const descriptor: WorkspaceCheckpointDescriptor = {
@@ -82,10 +82,10 @@ function sealed(bundle: Buffer, checkpoint: { sequence: number; baseCommit: stri
 }
 
 /**
- * A host repository whose successive versions are mirrored with deterministic commits, in full or thin against `have`.
- * A version is the host's file.txt with `content`, or the tree `content` writes in the repository.
+ * A host repository whose successive versions are mirrored with deterministic commits, in full or thin against `have`,
+ * sealed under `sealKey`. A version is the host's file.txt with `content`, or the tree `content` writes in the repository.
  */
-async function hostMirror() {
+async function hostMirror(sealKey = key) {
   const repository = await temporaryDirectory("multicode-receiver-thin-host-");
   await execFileAsync("git", ["init", "-q", repository]);
   await git(repository, "config", "user.email", "multicode@example.invalid");
@@ -107,8 +107,8 @@ async function hostMirror() {
     }
     const { commit } = await createMirrorCommit({ root: repository, baseCommit, sourceTree });
     await git(repository, "update-ref", ref, commit);
-    const full = sealed(await createMirrorBundle({ root: repository, ref, commit }), { sequence, baseCommit, commit, ref });
-    const thin = have ? sealed(await createMirrorBundle({ root: repository, ref, commit, have }), { sequence, baseCommit, commit, ref, prerequisite: have }) : undefined;
+    const full = sealed(await createMirrorBundle({ root: repository, ref, commit }), { sequence, baseCommit, commit, ref }, 1, sealKey);
+    const thin = have ? sealed(await createMirrorBundle({ root: repository, ref, commit, have }), { sequence, baseCommit, commit, ref, prerequisite: have }, 1, sealKey) : undefined;
     return { commit, full, thin };
   };
 }
@@ -534,5 +534,58 @@ describe("MirrorReceiver, thin bundles", () => {
     const plain = await receiver({ features: { windowed: true }, dataDirectory });
     await plain.mirror.announced({ ...first.full.descriptor, sequence: 7 });
     expect(plain.sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 7, windowed: true }]);
+  });
+});
+
+describe("MirrorReceiver, another room under the same room ID", () => {
+  const features = { windowed: true, have: true, skipUnchanged: true };
+  const otherKey = Buffer.alloc(32, 4);
+
+  it("neither acknowledges nor opens the mirror when another room's key wrote it, in either order", async () => {
+    const real = await hostMirror();
+    const other = await hostMirror(otherKey);
+    const a = await real(5, "FROM HOST A\n");
+    const b = await other(Number.MAX_SAFE_INTEGER, "FROM HOST B\n");
+
+    // The other room first, at the highest sequence, then the real room.
+    const first = await receiver({ features, checkpointKey: () => otherKey });
+    await first.mirror.announced(b.full.descriptor);
+    await first.deliver(b.full.descriptor, b.full.chunks);
+    expect(first.applied).toHaveLength(1);
+    const second = await receiver({ features, dataDirectory: first.dataDirectory });
+    await second.mirror.announced(a.full.descriptor);
+    // The other room's commit is not named as `have` to this room's host.
+    expect(second.sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 5, windowed: true }]);
+    await expect(second.deliver(a.full.descriptor, a.full.chunks)).rejects.toThrow(/another room with the same code/);
+    expect(second.sent.filter((message) => message.type === "workspace.ack")).toEqual([]);
+    expect(second.applied).toEqual([]);
+
+    // The real room first: the other room's checkpoint leaves its files alone.
+    const real2 = await receiver({ features });
+    await real2.mirror.announced(a.full.descriptor);
+    await real2.deliver(a.full.descriptor, a.full.chunks);
+    const root = real2.applied[0]?.root as string;
+    const intruder = await receiver({ features, checkpointKey: () => otherKey, dataDirectory: real2.dataDirectory });
+    await intruder.mirror.announced(b.full.descriptor);
+    await expect(intruder.deliver(b.full.descriptor, b.full.chunks)).rejects.toThrow(/another room with the same code/);
+    expect(intruder.sent.filter((message) => message.type === "workspace.ack")).toEqual([]);
+    expect(intruder.applied).toEqual([]);
+    expect(await readFile(path.join(root, "file.txt"), "utf8")).toBe("FROM HOST A\n");
+  });
+
+  it("acknowledges only the version the mirror holds, never a checkpoint it kept out for holding a later one", async () => {
+    const version = await hostMirror();
+    const later = await version(9, "later\n");
+    const earlier = await version(4, "earlier\n");
+    const ahead = await receiver({ features: { windowed: true } });
+    await ahead.mirror.announced(later.full.descriptor);
+    await ahead.deliver(later.full.descriptor, later.full.chunks);
+
+    const behind = await receiver({ features: { windowed: true }, dataDirectory: ahead.dataDirectory });
+    await behind.mirror.announced(earlier.full.descriptor);
+    await expect(behind.deliver(earlier.full.descriptor, earlier.full.chunks)).rejects.toThrow(/holds a later version/);
+    expect(behind.sent.filter((message) => message.type === "workspace.ack")).toEqual([]);
+    expect(behind.applied).toEqual([]);
+    expect(behind.diagnostics.map(({ event }) => event)).toContain("workspace.checkpoint_superseded");
   });
 });

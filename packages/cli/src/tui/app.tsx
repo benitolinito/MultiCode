@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import type { AgentProvider, RoomAlert } from "@multicode/protocol";
+import { joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { renderTerminalMarkdown } from "../markdown.js";
@@ -142,8 +142,11 @@ export function InteractiveCli({
   const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin): void => {
     let args: string[];
     let title: string;
+    let env: Record<string, string> | undefined;
     if (choice === "join") {
-      args = ["join", roomToken ?? token, ...(options.name ? ["--name", options.name] : [])];
+      // The invite goes in the environment: a command line can be read by other users of the machine for as long as the session runs.
+      args = ["join", ...(options.name ? ["--name", options.name] : [])];
+      env = { [joinInviteEnv]: roomToken ?? token };
       title = "Joining a room";
     } else {
       const provider = choice === "host-claude" ? "claude" : "codex";
@@ -153,7 +156,7 @@ export function InteractiveCli({
     setPendingHost(undefined);
     setDraft(emptyDraft);
     setScreen("session");
-    room.start(args, { ...initialSession({ title, ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) });
+    room.start(args, { ...initialSession({ title, ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) }, env);
   };
 
   const leave = (): void => {

@@ -16,7 +16,7 @@ import { inviteShareText } from "./invite.js";
 import { plainNotice } from "./notice.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
-import { RoomProcess, type RoomProcessExit, bootstrapJoinArguments, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, bootstrapJoin, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -250,7 +250,8 @@ export class MultiCodeController implements vscode.Disposable {
     const relay = vscode.workspace.getConfiguration("multicode").get<string>("relayUrl")?.trim();
     const invite = code.trim();
     const credit = vscode.workspace.getConfiguration("multicode").get<boolean>("creditInPullRequests", true);
-    this.startSession("join", bootstrapJoinArguments(invite, name, { relay, credit }), this.workspaceDirectory(false), { roomCode: invite });
+    const { args, env } = bootstrapJoin(invite, name, { relay, credit });
+    this.startSession("join", args, this.workspaceDirectory(false), { roomCode: invite, env });
     const parsed = parseInvite(invite, relay || publicRelayUrl);
     this.state.pending = { relay: parsed.baseUrl, token: `${parsed.code}.${parsed.secret}${parsed.reviewerSecret ? `.${parsed.reviewerSecret}` : ""}`, name, role: "participant" };
   }
@@ -392,7 +393,8 @@ export class MultiCodeController implements vscode.Disposable {
     for (const disposable of [this.chat, this.collaboration, this.output, this.status]) disposable.dispose();
   }
 
-  private startSession(mode: "host" | "join", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; tooltip?: string | undefined; roomCode?: string } = {}): void {
+  /** `args` are written to the output channel, so they never hold a secret; `launch.env` carries those. */
+  private startSession(mode: "host" | "join", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; tooltip?: string | undefined; roomCode?: string; env?: NodeJS.ProcessEnv } = {}): void {
     this.state.hostConnection?.dispose();
     this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined };
     this.collaboration.disconnect();
@@ -402,7 +404,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.openChat();
     this.setStatus(`$(sync~spin) MultiCode: ${mode === "host" ? "hosting" : "joining"}`, launch.tooltip ?? "Open MultiCode output", "multicode.sendPrompt");
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
-    this.process.start(mode, args, cwd, { credentials: launch.credentials });
+    this.process.start(mode, args, cwd, { credentials: launch.credentials, ...(launch.env ? { env: launch.env } : {}) });
   }
 
   private onStatus(event: SessionStatusEvent): void {

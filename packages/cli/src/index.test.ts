@@ -19,6 +19,14 @@ describe("public join command", () => {
       });
   });
 
+  it("takes the token from MULTICODE_JOIN_INVITE when the command line has none, as the extension and terminal UI pass it", async () => {
+    await expect(execFileAsync(process.execPath, [cli, "join", "--bootstrap-only"], { env: { ...process.env, MULTICODE_JOIN_INVITE: "invalid-token" } }))
+      .rejects.toMatchObject({ stderr: expect.stringContaining("Invalid room code") });
+    const { MULTICODE_JOIN_INVITE: _unset, ...env } = process.env;
+    await expect(execFileAsync(process.execPath, [cli, "join", "--bootstrap-only"], { env }))
+      .rejects.toMatchObject({ stderr: expect.stringContaining("Give the complete room token") });
+  });
+
   it("documents both extension options", async () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "join", "--help"]);
     expect(stdout).toContain("--bootstrap-only");

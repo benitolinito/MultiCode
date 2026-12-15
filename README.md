@@ -445,11 +445,13 @@ multicode join K7MNP-4XQ2R.<room-secret> --relay wss://another-relay.example.com
 End users only need `multicode host` and `multicode join <full-token>`;
 `multicode --help` lists the rest.
 
+A program that starts `multicode join` for someone, as the VS Code extension and the terminal UI do, can leave the token out of the command line and set `MULTICODE_JOIN_INVITE` to it instead. Other users of the same computer can read a running process's command line, but not its environment.
+
 ## Git safety model
 
 The host keeps using the original checkout. MultiCode never moves its branch or resets its index, and a per-repository lease prevents two hosted rooms from owning the checkout at once. The selected agent runs in that checkout, so agent changes appear immediately as ordinary host working-tree changes without a merge-back step.
 
-VS Code participants receive encrypted, self-contained workspace checkpoints in a separate MultiCode-managed repository. Its working tree mirrors the host while its synthetic base stays checked out, so the participant sees the shared modified, added, and deleted files in Source Control. A checkpoint is applied only when the mirror still matches its last synchronized projection, and it never resets or edits the participant's existing checkout. Room creation is rejected while the host repository is in the middle of a merge, rebase, cherry-pick, or revert.
+VS Code participants receive encrypted, self-contained workspace checkpoints in a separate MultiCode-managed repository. Its working tree mirrors the host while its synthetic base stays checked out, so the participant sees the shared modified, added, and deleted files in Source Control. A checkpoint is applied only when the mirror still matches its last synchronized projection, and it never resets or edits the participant's existing checkout. Each mirror is named after the room code in the participant's invite, not the room ID the host sends, and remembers which room key wrote it: a host that claims another room's code cannot change that room's mirror, and the participant acknowledges only a checkpoint the mirror actually holds. Room creation is rejected while the host repository is in the middle of a merge, rebase, cherry-pick, or revert.
 
 ## Development
 

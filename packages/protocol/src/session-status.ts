@@ -15,6 +15,14 @@ export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
  */
 export const hostUiEnv = "MULTICODE_HOST_UI";
 
+/**
+ * The invite for `multicode join` when a program starts it (the VS Code
+ * extension, the terminal UI), so the room secret stays out of the command
+ * line, which other users of the machine may read. The CLI takes it out of its
+ * environment at once. People typing `multicode join <invite>` don't need it.
+ */
+export const joinInviteEnv = "MULTICODE_JOIN_INVITE";
+
 /** Directories agents must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited); the CLI reads it into its agent policy. */
 export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 

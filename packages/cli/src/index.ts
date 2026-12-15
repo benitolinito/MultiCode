@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, parseApprovalRequestId, productVersion } from "@multicode/protocol";
+import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
@@ -74,7 +74,7 @@ hostOptions(program
 program
   .command("join")
   .description(`Join a shared room through ${defaultRelayUrl}`)
-  .argument("<full-token>", "complete room token printed by the host")
+  .argument("[full-token]", `complete room token printed by the host (a program starting join can set ${joinInviteEnv} instead)`)
   .option("--name <name>", "participant display name", defaultName)
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "follow the agent without prompt permissions")

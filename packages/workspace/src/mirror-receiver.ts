@@ -138,6 +138,7 @@ export class MirrorReceiver {
         workspace = await applyPortableWorkspaceCheckpoint({
           dataDirectory: this.options.dataDirectory,
           roomId,
+          checkpointKey: key,
           checkpoint: {
             sequence,
             baseCommit: transfer.descriptor.baseCommit,
@@ -154,6 +155,13 @@ export class MirrorReceiver {
         if (typeof prerequisite !== "string" || error instanceof MirrorCheckoutTooLargeError) throw error;
         this.failed(error instanceof Error ? error : new Error(String(error)), transfer);
         return;
+      }
+      // Apply keeps a mirror that already holds a later sequence. Its version is not this checkpoint, so acknowledging
+      // the checkpoint would tell the host the mirror has it, and opening the mirror would show another version as
+      // this room's.
+      if (workspace.commit !== transfer.descriptor.commit) {
+        this.diagnostic("workspace.checkpoint_superseded", { sequence, mirrorSequence: workspace.sequence });
+        throw new Error("Shared workspace mirror holds a later version than the host's workspace checkpoint; it was left unchanged");
       }
       this.appliedCommit = transfer.descriptor.commit;
       this.options.send({ type: "workspace.ack", sequence, commit: transfer.descriptor.commit });
@@ -198,15 +206,17 @@ export class MirrorReceiver {
     if (checkpoint.sequence <= Math.max(this.requestedSequence, this.preparingSequence)) return;
     const { have: declareHave, skipUnchanged } = this.options.features ?? {};
     const roomId = this.options.roomId();
-    if (full || !(declareHave || skipUnchanged) || !roomId) { this.send(checkpoint); return; }
+    const checkpointKey = this.options.checkpointKey();
+    if (full || !(declareHave || skipUnchanged) || !roomId || !checkpointKey) { this.send(checkpoint); return; }
     this.preparingSequence = checkpoint.sequence;
-    const state = await readMirrorState({ dataDirectory: this.options.dataDirectory, roomId });
+    // With the room's key, a mirror another room wrote is not named as `have` nor adopted.
+    const state = await readMirrorState({ dataDirectory: this.options.dataDirectory, roomId, checkpointKey });
     if (skipUnchanged && state?.commit === checkpoint.commit && this.preparingSequence === checkpoint.sequence) {
       const { sequence, commit } = checkpoint;
       let adopted = false;
       this.applying = true;
       try {
-        const workspace = await adoptUnchangedPortableCheckpoint({ dataDirectory: this.options.dataDirectory, roomId, sequence, commit })
+        const workspace = await adoptUnchangedPortableCheckpoint({ dataDirectory: this.options.dataDirectory, roomId, sequence, commit, checkpointKey })
           .catch((error: unknown) => { this.diagnostic("workspace.checkpoint_adopt_failed", { sequence, message: error instanceof Error ? error.message : String(error) }); });
         if (workspace) {
           adopted = true;
