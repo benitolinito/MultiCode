@@ -1335,8 +1335,54 @@ describe("CodexAppServerAdapter permission profile", () => {
     fake.send({ id: interrupting.id ?? 0, result: {} });
     const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
     expect(stopped).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning" });
-    expect(stopped.text).toMatch(/MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command\. Check new folders .*, and before you switch back to sandboxed mode$/);
+    expect(stopped.text).toMatch(/MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file\. Check new folders .*, and before you change the mode back$/);
     // Already ask mode when the notice arrives, which is when the host republishes the mode.
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    await adapter.stop();
+  });
+
+  it("stops an auto-edit turn and switches to ask mode when the workspace grows too large to keep checking, since its patches could build a repository unseen", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit", workspaceScanLimits: { maxEntries: 40 } });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const sending = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    for (;;) {
+      const message = await fake.nextWrite();
+      if (message.id === undefined || !message.method) continue;
+      fake.send({ id: message.id, result: message.method === "turn/start" ? { turn: { id: "turn_1" } } : {} });
+      if (message.method === "turn/start") break;
+    }
+    await sending;
+    // Auto-edit accepts in-workspace patches without the room, so a patch can make files past the walk's cap and then
+    // write a HEAD, objects and refs, which have no protected name.
+    await mkdir(path.join(paths.workspace, "junk"), { recursive: true });
+    for (let index = 0; index < 60; index += 1) await writeFile(path.join(paths.workspace, "junk", `f${index}`), "");
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    let interrupting = await fake.nextWrite();
+    while (interrupting.method !== "turn/interrupt") interrupting = await fake.nextWrite();
+    expect(interrupting).toMatchObject({ params: { threadId: "thr_p", turnId: "turn_1" } });
+    fake.send({ id: interrupting.id ?? 0, result: {} });
+    const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(stopped).toMatchObject({ type: "agent.status", kind: "warning", tone: "warning" });
+    expect(stopped.text).toMatch(/MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file\./);
+    expect(adapter.configuration().permissionMode).toBe("ask");
+    await adapter.stop();
+  });
+
+  it("leaves an ask room's mode and turn alone when the workspace grows too large to keep checking", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask", workspaceScanLimits: { maxEntries: 40 } });
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await mkdir(path.join(paths.workspace, "junk"), { recursive: true });
+    for (let index = 0; index < 60; index += 1) await writeFile(path.join(paths.workspace, "junk", `f${index}`), "");
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace/);
+    expect(stopped.text).not.toContain("switched the room to ask mode");
     expect(adapter.configuration().permissionMode).toBe("ask");
     await adapter.stop();
   });

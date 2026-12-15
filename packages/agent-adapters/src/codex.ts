@@ -1037,7 +1037,7 @@ async function quarantineArrival(workspace: string, file: string): Promise<strin
 }
 
 const nestedUncheckableWarning = (heldBack: boolean) =>
-  `${scanUnfinished}, so it has stopped looking for protected names such as .git, and for repositories, that Codex's commands move into subfolders${heldBack ? ". So that a command can't use this to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command" : ""}. Check new folders before you open them or run git there${heldBack ? ", and before you switch back to sandboxed mode" : ""}`;
+  `${scanUnfinished}, so it has stopped looking for protected names such as .git, and for repositories, that Codex's commands move into subfolders${heldBack ? ". So that this can't be used to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file" : ""}. Check new folders before you open them or run git there${heldBack ? ", and before you change the mode back" : ""}`;
 
 /**
  * Codex's questions as the room asks them: at most 10, each with a short
@@ -1412,7 +1412,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * waits for at most the running walk and one more, and the commands Codex reports meanwhile add none. A walk
    * that stops early (too many files, too slow) or fails can't show what is missing, so the room and the host
    * are told once that checking has stopped, with whatever that walk did find, nothing is checked after it, and
-   * a sandboxed room stops its turn and switches to ask mode.
+   * a sandboxed or auto-edit room stops its turn and switches to ask mode.
    */
   private checkNestedArrivals(turnId: string | undefined, last = false): Promise<void> {
     const watch = this.nestedWatch;
@@ -1459,10 +1459,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
         const complete = scan !== undefined && !scan.truncated;
         if (!complete) this.nestedWatch = undefined;
-        // Unchecked, sandboxed commands could bring a repository in unseen for the rest of the room, and a command can
-        // stop the walk on purpose (by making 50,000 files first): so the room fails closed, to asking before each
-        // command, and the turn that may be doing it stops. Other modes ask already; once Codex is stopped nothing runs.
-        const heldBack = !complete && !this.stopping && this.permissionMode === "sandboxed";
+        // Unchecked, sandboxed commands and auto-edit's patches (which may write a HEAD, objects and refs anywhere) could
+        // bring a repository in unseen for the rest of the room, and a command or patch can stop the walk on purpose (by
+        // making 50,000 files first): so the room fails closed, to asking before each command and file change, and the
+        // turn that may be doing it stops. Ask asks already, plan allows nothing; once Codex is stopped nothing runs.
+        const heldBack = !complete && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
         if (heldBack) {
           // Set before the notice below, an agent.status, which is when the host republishes the agent's mode.
           this.permissionMode = "ask";
