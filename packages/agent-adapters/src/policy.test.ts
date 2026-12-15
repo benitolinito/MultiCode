@@ -709,6 +709,20 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(mac.globs).not.toContain("*/**/.git");
   });
 
+  it("leaves new copies of a plain existing nested name to the rename on Linux and Windows, as the README and CHANGELOG say", async () => {
+    const { workspace, home } = await fixture();
+    await mkdir(path.join(workspace, "vendor", "lib", ".git"), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    for (const platform of ["linux", "win32"] as const) {
+      const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform }), nestedProtected: scan.nestedProtected });
+      expect(profile.nestedUnguarded, platform).toEqual([".git"]);
+      expect(profile.globs, platform).not.toContain("*/**/.git");
+    }
+    const mac = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform: "darwin" }), nestedProtected: scan.nestedProtected });
+    expect(mac.nestedUnguarded).toEqual([]);
+    expect(mac.nestedGuarded).toContain(".git");
+  });
+
   it("counts an existing nested name spelled with look-alike letters as that name", async () => {
     const { workspace, home } = await fixture();
     // U+017F (long s) folds to s, as the scan reports it: the existing copy is a .vscode, so the profile leaves it readable.
