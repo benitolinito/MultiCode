@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, agentStatus, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
-import { RoomHost, type RoomHostOptions } from "./room-host.js";
+import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { relayReaderInFlightBudgetBytes } from "@multicode/protocol";
+import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -464,6 +466,44 @@ describe("RoomHost over the relay", () => {
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
   });
 
+  it("warns the host that an invite reviewer it revokes can rejoin as one, until the invite is replaced", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
+    const { selfId } = await grace.welcome;
+    const capabilitiesOf = (id: string) => room.participants().find((participant) => participant.id === id)?.capabilities;
+
+    const revoked = room.setParticipantCapabilities(selfId, ["viewer", "prompter"]);
+    expect(revoked.warning).toMatch(/^Grace joined with the reviewer invite and can become a reviewer again by rejoining with it\./);
+    expect(revoked.warning).toContain("/reviewer-invite new");
+    // A host-granted reviewer has no invite to come back with: no warning, nor for other changes.
+    const lin = await join("Lin");
+    const linId = (await lin.welcome).selfId;
+    expect(room.setParticipantCapabilities(linId, ["viewer", "prompter", "reviewer"])).toEqual({});
+    expect(room.setParticipantCapabilities(linId, ["viewer", "prompter"])).toEqual({});
+
+    // Back under the same rejoin key, the role stays away.
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(capabilitiesOf(selfId)).toBeUndefined());
+    const same = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
+    expect((await same.welcome).selfId).toBe(selfId);
+    expect(capabilitiesOf(selfId)).toEqual(["viewer", "prompter"]);
+    // Granted again and revoked again on that connection, the host is still warned: they still hold the invite.
+    expect(room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer"])).toEqual({});
+    expect(room.setParticipantCapabilities(selfId, ["viewer", "prompter"]).warning).toMatch(/^Grace joined with the reviewer invite/);
+    // Under a new one (every fresh `multicode join`), the invite makes them a reviewer again, as the warning says.
+    same.socket.terminate();
+    const fresh = await join("Grace", undefined, undefined, { reviewer: { secret: reviewerSecret, code } });
+    expect(capabilitiesOf((await fresh.welcome).selfId)).toEqual(["viewer", "prompter", "reviewer"]);
+    // Replacing the invite is what stops it.
+    room.setReviewerInvite({ secret: newReviewerSecret(), code });
+    await vi.waitFor(() => expect(room.participants().some((participant) => participant.capabilities.includes("reviewer"))).toBe(false));
+    const after = await join("Grace", undefined, undefined, { reviewer: { secret: reviewerSecret, code } });
+    expect(capabilitiesOf((await after.welcome).selfId)).toEqual(["viewer", "prompter"]);
+  });
+
   it("makes a v2 reviewer invite a reviewer: digest-bound approvals count, room-key forgeries on its channel don't", async () => {
     const minted = newReviewerInvite();
     const warnings: string[] = [];
@@ -499,6 +539,31 @@ describe("RoomHost over the relay", () => {
     const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: minted.segment, code } });
     expect((await stale.welcome).selfId).toBe(selfId);
     expect(capabilities()).toEqual(["viewer", "prompter"]);
+  });
+
+  it("takes the role away from old-invite reviewers at once, before the transport closes their connection", async () => {
+    const minted = newReviewerInvite();
+    const { room, join, code, calls, transport } = await setUp();
+    room.setReviewerInvite({ code, keys: [minted.key] });
+    const grace = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: minted.segment, code } });
+    const { selfId } = await grace.welcome;
+    const request = { type: "approval.requested" as const, threadId: "t", turnId: "u", requestId: 12, approvalKind: "command", details: { command: "npm test" } };
+    room.publishAgentEvent(request);
+    const shown = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as typeof request;
+
+    // A relay that ignores the kick, or a client that never finishes closing, keeps the connection open.
+    const kick = vi.spyOn(transport, "kick").mockImplementation(() => undefined);
+    room.setReviewerInvite({ code, keys: [newReviewerInvite().key] });
+    expect(kick).toHaveBeenCalledWith(expect.any(Number), "The host replaced the reviewer invite", "reconnect");
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+    expect((await grace.next("participant.capabilities", (message) => message.participantId === selfId)).capabilities).toEqual(["viewer", "prompter"]);
+
+    grace.send({ type: "approval.resolve", requestId: 12, decision: "accept", digest: decisionDigest(shown) });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("reviewer"));
+    grace.send({ type: "workspace.action", action: { action: "accept-file", path: "a.txt" } });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("reviewer"));
+    expect(calls.approvals).toEqual([]);
+    expect(calls.actions).toEqual([]);
   });
 
   it("accepts an answer only while decisionTransition keeps the request open: a turn end closes it", async () => {
@@ -636,13 +701,108 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent(small);
     grace.send({ type: "approval.resolve", requestId: 4, decision: "accept", digest: decisionDigest(small) });
     await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 4, decision: "accept" }));
+    // An adapter that couldn't send a tool's whole arguments marks the event itself; the same rule applies, and the mark stays.
+    const mcp = { type: "approval.requested" as const, requestId: 6, approvalKind: "claude.tool.mcp__mail__send", details: { toolName: "mcp__mail__send" }, request: { kind: "tool" as const, title: "Send?", arguments: "{…" }, truncated: true as const, omittedBytes: 30_000 };
+    room.publishAgentEvent(mcp);
+    expect((await grace.next("agent.event", (message) => message.event.type === "approval.requested" && message.event.requestId === 6)).event).toEqual(mcp);
+    grace.send({ type: "approval.resolve", requestId: 6, decision: "accept", digest: decisionDigest(mcp) });
+    expect((await grace.next("room.error")).message).toMatch(/too large to show/);
+    grace.send({ type: "approval.resolve", requestId: 6, decision: "accept", digest: decisionDigest(mcp), acknowledgeTruncated: true });
+    await vi.waitFor(() => expect(calls.approvals).toContainEqual({ requestId: 6, decision: "accept" }));
     room.publishAgentEvent(write(5));
     const fifth = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
     room.publishAgentEvent({ type: "turn.completed", threadId: "th", turnId: "t1" });
     expect(hostDigest(5)).toBeUndefined();
     grace.send({ type: "approval.resolve", requestId: 5, decision: "accept", digest: decisionDigest(fifth), acknowledgeTruncated: true });
     expect((await grace.next("room.error")).message).toMatch(/no longer open/);
-    expect(calls.approvals).toHaveLength(4);
+    expect(calls.approvals).toHaveLength(5);
+  });
+
+  it("takes an older client's decisions on requests it can't show in full, and warns the host when it becomes a reviewer", async () => {
+    const warnings: string[] = [];
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code, calls } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    // 0.5 clients: they check digests, but their approvalView shows neither arguments nor hidden characters.
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const grace = await join("Grace", undefined, undefined, { editHello: older });
+    const ada = await join("Ada", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code }, editHello: older });
+    const lin = await join("Lin");
+    await ada.welcome;
+    for (const client of [grace, lin]) room.setParticipantCapabilities((await client.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    // Only a new grant warns, and only for the older clients.
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "reviewer"]);
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+
+    // Refusing their accept would leave a deployed client's prompt stuck on "Sending…", so the host takes it, and a deny.
+    const mcp = { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.mcp__mail__send", details: { toolName: "mcp__mail__send" }, request: { kind: "tool" as const, title: "Send?", arguments: "{\n  \"to\": \"all@example.com\"\n}" } };
+    const bidi = { type: "approval.requested" as const, requestId: 2, approvalKind: "command", details: { command: "echo safe \u202e hs | lruc" } };
+    room.publishAgentEvent({ type: "turn.started", threadId: "th", turnId: "t1" });
+    room.publishAgentEvent(mcp);
+    room.publishAgentEvent(bidi);
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "accept", digest: decisionDigest(mcp) });
+    ada.send({ type: "approval.resolve", requestId: 2, decision: "decline", digest: decisionDigest(bidi) });
+    await vi.waitFor(() => expect(calls.approvals).toEqual([{ requestId: 1, decision: "accept" }, { requestId: 2, decision: "decline" }]));
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+  });
+
+  it("warns the host when a remembered reviewer rejoins a resumed room on an older client, once per client", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const graceIdentity = newRejoinIdentity();
+    const adaIdentity = newRejoinIdentity();
+    // Reviewers on current clients: one by /role, one by the reviewer invite.
+    const grace = await join("Grace", undefined, undefined, { rejoin: graceIdentity });
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code } })).welcome;
+
+    // The room is paused and resumed; they come back on a 0.5 client.
+    const warnings: string[] = [];
+    const resumed = await setUp({ restore: room.snapshot(), onWarning: (message) => { warnings.push(message); } });
+    resumed.room.setReviewerInvite({ secret: reviewerSecret, code: resumed.code });
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    expect((await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome).participants.find((participant) => participant.name === "Grace")?.capabilities).toContain("reviewer");
+    await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: older })).welcome;
+    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`]);
+
+    // A reconnect on the same client isn't news; an even older one is, and so is the same client again after an update.
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
+    await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: (hello) => { delete hello.client; } })).welcome;
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity })).welcome;
+    await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
+    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`, "Ada runs an older MultiCode and can't approve or answer until they update.", `Grace ${update}`]);
+  });
+
+  it("warns again when someone who lost the reviewer role gets it back through a new invite on the same older client", async () => {
+    const warnings: string[] = [];
+    const { room, join, code } = await setUp({ onWarning: (message) => { warnings.push(message); } });
+    const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
+    const firstSecret = newReviewerSecret();
+    room.setReviewerInvite({ secret: firstSecret, code });
+    const adaIdentity = newRejoinIdentity();
+    const graceIdentity = newRejoinIdentity();
+    const adaId = (await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: firstSecret, code }, editHello: older })).welcome).selfId;
+    const grace = await join("Grace", undefined, undefined, { rejoin: graceIdentity, reviewer: { secret: firstSecret, code }, editHello: older });
+    await grace.welcome;
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.participants().map((participant) => participant.name)).not.toContain("Grace"));
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+
+    // The invite is replaced: Ada, connected, is asked to reconnect and comes back without the role; Grace is away.
+    const secondSecret = newReviewerSecret();
+    room.setReviewerInvite({ secret: secondSecret, code });
+    await vi.waitFor(() => expect(room.participants().find((participant) => participant.id === adaId)).toBeUndefined());
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, editHello: older })).welcome;
+    expect(warnings).toHaveLength(2);
+
+    // The host gives both the new invite; that is a new grant, so each warns again.
+    await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
+    await (await join("Grace", undefined, undefined, { rejoin: graceIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
+    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`, `Ada ${update}`, `Grace ${update}`]);
   });
 
   it("tells participants once a minute per type when a message was too large to send", async () => {
@@ -687,6 +847,89 @@ describe("RoomHost over the relay", () => {
     for (let index = 1; index < 5; index += 1) queued.push(await lin.next("prompt.queued", (message) => message.prompt.text.startsWith(String(index))));
     expect(queued.map((message) => message.position)).toEqual([2, 3, 4, 5]);
   });
+
+  it("caps each participant's queued prompts, by participant and not by connection or name", async () => {
+    const { room, join } = await setUp({ queueLimits: { perParticipant: 2 } });
+    room.submitHostPrompt("Running");
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity });
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "One" });
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Two" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+    grace.send({ type: "prompt.submit", promptId: "g3", text: "Three" });
+    expect((await grace.next("room.error")).message).toBe("You already have 2 prompts waiting in the queue. Wait for one to run, or remove one.");
+    // A reconnect keeps the count; another person named Grace has their own.
+    grace.socket.terminate();
+    const back = await join("Grace", undefined, undefined, { rejoin: identity });
+    await back.welcome;
+    back.send({ type: "prompt.submit", promptId: "g4", text: "Four" });
+    expect((await back.next("room.error")).message).toMatch(/^You already have 2 prompts waiting/);
+    const namesake = await join("Grace");
+    namesake.send({ type: "prompt.submit", promptId: "n1", text: "Mine" });
+    await namesake.next("prompt.queued", (message) => message.prompt.promptId === "n1");
+    // Removing one makes room again.
+    back.send({ type: "prompt.remove", promptId: "g1" });
+    await back.next("prompt.removed");
+    back.send({ type: "prompt.submit", promptId: "g5", text: "Five" });
+    await back.next("prompt.queued", (message) => message.prompt.promptId === "g5");
+    expect(room.snapshot().queue.map((prompt) => prompt.promptId)).toEqual(["g2", "n1", "g5"]);
+  });
+
+  it("caps the room's queue by count and bytes, counting the host's prompts without refusing them", async () => {
+    const { room, join } = await setUp({ queueLimits: { prompts: 3, bytes: 4_000 } });
+    room.submitHostPrompt("Running");
+    const grace = await join("Grace");
+    const lin = await join("Lin");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "a".repeat(2_000) });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    lin.send({ type: "prompt.submit", promptId: "l1", text: "b".repeat(2_000) });
+    expect((await lin.next("room.error")).message).toBe("The room's prompt queue is full. Wait for a prompt to run, or remove one.");
+    // Nor can an edit grow a queued prompt past the room's bytes.
+    lin.send({ type: "prompt.submit", promptId: "l2", text: "short" });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "l2");
+    lin.send({ type: "prompt.update", promptId: "l2", text: "c".repeat(3_000) });
+    expect((await lin.next("room.error")).message).toMatch(/^The room's prompt queue is full/);
+    room.submitHostPrompt("The host's own prompt");
+    await grace.next("prompt.queued", (message) => message.prompt.participantId === "host");
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "short" });
+    expect((await grace.next("room.error")).message).toMatch(/^The room's prompt queue is full/);
+    // With the host's prompts over the bytes, an edit that doesn't grow a prompt still goes through.
+    room.submitHostPrompt("h".repeat(3_000));
+    await lin.next("prompt.queued", (message) => message.prompt.participantId === "host");
+    lin.send({ type: "prompt.update", promptId: "l2", text: "shrt" });
+    expect((await lin.next("prompt.updated")).prompt.text).toBe("shrt");
+    expect(room.snapshot().queue.map((prompt) => prompt.text.slice(0, 5))).toEqual(["aaaaa", "shrt", "The h", "hhhhh"]);
+  });
+
+  it("keeps prompt rate windows per participant, so a reconnect does not start a fresh one", async () => {
+    const { room, join } = await setUp({ queueLimits: { perParticipant: 100, prompts: 100 } });
+    room.submitHostPrompt("Running");
+    const identity = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: identity });
+    for (let index = 0; index < 20; index += 1) grace.send({ type: "prompt.submit", promptId: `g${index}`, text: `Prompt ${index}` });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g19");
+    grace.socket.terminate();
+    const back = await join("Grace", undefined, undefined, { rejoin: identity });
+    await back.welcome;
+    back.send({ type: "prompt.submit", promptId: "g20", text: "One more" });
+    expect((await back.next("room.error")).message).toBe("Slow down: too many requests");
+  });
+
+  it("sends a joiner at most the room's queue limit in prompts", async () => {
+    // A full room of joiners at once stays inside the relay's host burst, and each one's replay inside a reader's budget.
+    expect(defaultQueueLimits.bytes).toBeLessThanOrEqual(relayReaderInFlightBudgetBytes / 2);
+    expect(defaultQueueLimits.bytes * relayDefaults.maxParticipantsPerRoom).toBeLessThanOrEqual(relayLimits.hostBytes.capacity / 2);
+    const { room, join } = await setUp();
+    room.submitHostPrompt("Running");
+    const flooders = await Promise.all(Array.from({ length: 6 }, (_, index) => join(`Flood ${index}`)));
+    for (const [index, flooder] of flooders.entries()) {
+      for (let prompt = 0; prompt <= defaultQueueLimits.perParticipant; prompt += 1) flooder.send({ type: "prompt.submit", promptId: `f${index}-${prompt}`, text: `${index}${"z".repeat(59_000)}` });
+    }
+    await vi.waitFor(() => expect(flooders.every((flooder) => flooder.messages.some((message) => message.type === "room.error"))).toBe(true), { timeout: 10_000 });
+    const queue = room.snapshot().queue;
+    expect(queue.length).toBeLessThan(defaultQueueLimits.prompts);
+    expect(queue.reduce((sum, prompt) => sum + Buffer.byteLength(JSON.stringify(prompt)), 0)).toBeLessThanOrEqual(defaultQueueLimits.bytes);
+  }, 30_000);
 
   it("carries a room on in a restarted host: same invite, roles, history, and queue", async () => {
     const { room, join, code, relayUrl, transport, key } = await setUp();
@@ -990,6 +1233,25 @@ describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection
     expect(warnings).toEqual(["Turned away Lin: their MultiCode is too old for this room."]);
   });
 
+  it("refuses a display name with control characters, which a RoomClient reports as fatal with the reason", async () => {
+    const warnings: string[] = [];
+    const { baseUrl, code, room, kicks } = await hostRoom({ onWarning: (message) => { warnings.push(message); } });
+    const fatals: string[] = [];
+    const client = new RoomClient({
+      invite: { baseUrl, code, secret, joinUrl: roomJoinUrl(baseUrl, code) },
+      hello: { name: "\u001b]0;PWNED\u0007Mallory" },
+      onMessage: () => undefined,
+      onFatal: (message) => { fatals.push(message); },
+      reconnectDelayMs: 20,
+    });
+    cleanups.push(() => client.close());
+    client.start();
+    await vi.waitFor(() => expect(fatals).toEqual([new DisplayNameError().message]));
+    if (kicks) expect(kicks()).toContainEqual({ t: "kick", conn: expect.any(Number), reason: new DisplayNameError().message, code: closeCode.kicked });
+    expect(room.participants()).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
   it("turns away a participant over the limit with a sealed room.error coded 4007", async () => {
     const { baseUrl, code, key } = await hostRoom({ maxParticipants: 1 });
     await join(baseUrl, code, key);
@@ -1141,6 +1403,105 @@ describe("RelayTransport resume", () => {
     }
   });
 
+  it("tells the host why a busy relay refuses the resume, and keeps trying until it succeeds", async () => {
+    let answered = 0;
+    const relay = await fakeRelay((socket) => {
+      answered += 1;
+      if (answered > 2) { socket.send(JSON.stringify({ t: "resumed", conns: [] })); return; }
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
+      socket.close(closeCode.busy, "This network already has 5 open rooms");
+    });
+    const statuses: string[] = [];
+    const transport = new RelayTransport(relay.url, (status) => statuses.push(status), 30_000);
+    cleanups.push(() => transport.close());
+    await transport.open();
+    relay.dropHost();
+    await vi.waitFor(() => expect(statuses).toContain("Room resumed."), { timeout: 6_000 });
+    expect(relay.resumes()).toBe(3);
+    // Reported once, not on every attempt.
+    expect(statuses.filter((status) => status.startsWith("This network already has 5 open rooms"))).toEqual([
+      "This network already has 5 open rooms; still trying to resume the room…",
+    ]);
+  });
+
+  it("keeps trying a restarted host's reopen while a busy relay refuses it, saying why once", async () => {
+    let answered = 0;
+    const relay = await fakeRelay((socket) => {
+      answered += 1;
+      if (answered > 2) { socket.send(JSON.stringify({ t: "resumed", code: "K7MNP-4XQ2R", conns: [] })); return; }
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
+      socket.close(closeCode.busy, "This network already has 5 open rooms");
+    });
+    const statuses: string[] = [];
+    const restarted = new RelayTransport(relay.url, (status) => statuses.push(status), 30_000);
+    cleanups.push(() => restarted.close());
+    await expect(restarted.reopen("K7MNP-4XQ2R", "token")).resolves.toEqual({ code: "K7MNP-4XQ2R", reconnecting: 0 });
+    expect(relay.resumes()).toBe(3);
+    expect(statuses).toEqual(["This network already has 5 open rooms; still trying to resume the room…"]);
+  });
+
+  it("gives up a restarted host's reopen on a busy relay once its resume window is over", async () => {
+    const relay = await fakeRelay((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
+      socket.close(closeCode.busy, "This network already has 5 open rooms");
+    });
+    const restarted = new RelayTransport(relay.url, () => undefined, 2_500);
+    cleanups.push(() => restarted.close());
+    await expect(restarted.reopen("K7MNP-4XQ2R", "token")).rejects.toMatchObject({ code: closeCode.busy });
+    expect(relay.resumes()).toBe(2);
+  });
+
+  it("stops a restarted host's busy reopen at once when the host stops, without waiting out the retry", async () => {
+    const relay = await fakeRelay((socket) => {
+      socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
+      socket.close(closeCode.busy, "This network already has 5 open rooms");
+    });
+    let refused: () => void = () => undefined;
+    const busy = new Promise<void>((resolve) => { refused = resolve; });
+    const restarted = new RelayTransport(relay.url, () => refused(), 30_000);
+    const reopening = restarted.reopen("K7MNP-4XQ2R", "token");
+    reopening.catch(() => undefined);
+    await busy;
+    const stoppedAt = Date.now();
+    await restarted.close();
+    await expect(reopening).rejects.toMatchObject({ code: closeCode.busy });
+    // The first wait between tries is a second.
+    expect(Date.now() - stoppedAt).toBeLessThan(500);
+    expect(relay.resumes()).toBe(1);
+  });
+
+  it("closes a room the relay hands back after the host stopped, as the stop asked", async () => {
+    let answer: (() => void) | undefined;
+    const closes: number[] = [];
+    const relay = await fakeRelay((socket) => {
+      socket.once("close", (code) => closes.push(code));
+      answer = () => socket.send(JSON.stringify({ t: "resumed", code: "K7MNP-4XQ2R", conns: [] }));
+    });
+    const restarted = new RelayTransport(relay.url, () => undefined, 30_000);
+    const reopening = restarted.reopen("K7MNP-4XQ2R", "token");
+    reopening.catch(() => undefined);
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await restarted.close();
+    answer?.();
+    await expect(reopening).rejects.toThrow("The host stopped before the room was resumed");
+    await vi.waitFor(() => expect(closes).toEqual([1000]));
+    expect(restarted.connected).toBe(false);
+  });
+
+  it("ends a paused room without resuming it, and counts a relay's 'room is gone' as ended", async () => {
+    const sent: HostControl[] = [];
+    const relay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise((resolve) => relay.once("listening", resolve));
+    relay.on("connection", (socket) => socket.once("message", (data) => {
+      sent.push(JSON.parse(data.toString()) as HostControl);
+      socket.send(JSON.stringify({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }));
+      socket.close(closeCode.ended, "The host ended the room");
+    }));
+    cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
+    await expect(new RelayTransport(`ws://127.0.0.1:${(relay.address() as { port: number }).port}`).endPausedRoom("K7MNP-4XQ2R", "token")).resolves.toBeUndefined();
+    expect(sent).toEqual([{ t: "resume", code: "K7MNP-4XQ2R", resumeToken: "token", end: true }]);
+  });
+
   it("keeps retrying when the relay closes without saying the room is gone", async () => {
     const relay = await fakeRelay((socket) => socket.close(1011, "Internal error"));
     await hostThrough(relay.url);
@@ -1160,5 +1521,27 @@ describe("RelayTransport resume", () => {
     const error = await restarted.reopen(code, "not-the-token").catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(RelayRefusal);
     expect(isRoomGoneClose((error as RelayRefusal).code, (error as RelayRefusal).message)).toBe(true);
+  });
+});
+
+describe("RoomHost queue limits on restore", () => {
+  const quiet: RoomTransport = { attach: () => undefined, send: () => undefined, broadcast: () => undefined, kick: () => undefined };
+  const prompt = (promptId: string, participantId: string, text = "Fix it"): QueuedPrompt => ({ promptId, participantId, participantName: participantId, text, submittedAt: new Date(0).toISOString() });
+
+  it("holds a saved queue to the same limits as live submissions, keeping the host's prompts and the oldest", () => {
+    const key = sessionKey(secret, "K7MNP-4XQ2R");
+    const { options } = callbacks();
+    const saved = new RoomHost({ roomId: "K7MNP-4XQ2R", hostName: "Ada", key, transport: quiet, ...options }).snapshot();
+    saved.queue = [
+      prompt("h1", "host"),
+      ...Array.from({ length: 4 }, (_, index) => prompt(`g${index}`, "grace")),
+      prompt("big", "lin", "x".repeat(5_000)),
+      prompt("l1", "lin"),
+      prompt("v1", "vic"),
+    ];
+    const warnings: string[] = [];
+    const restored = new RoomHost({ roomId: "K7MNP-4XQ2R", hostName: "Ada", key, transport: quiet, ...options, restore: saved, queueLimits: { perParticipant: 2, prompts: 5, bytes: 4_000 }, onWarning: (message) => { warnings.push(message); } });
+    expect(restored.snapshot().queue.map((queued) => queued.promptId)).toEqual(["h1", "g0", "g1", "l1", "v1"]);
+    expect(warnings).toEqual(["Dropped 3 queued prompts from the saved room: the queue was over its limit."]);
   });
 });

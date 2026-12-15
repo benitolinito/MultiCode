@@ -52,7 +52,7 @@ import type { ClaudeTimeline, CodexTimeline } from "./testing/timeline.js";
 const quiet = () => undefined;
 
 // Synthetic timelines throughout, built from the vendored schemas and the SDK's types; none is a recording.
-// Codex: the adapter's own requests use ids 1 to 3 for the handshake, then 4 onwards.
+// Codex: the adapter's own requests use ids 1 to 4 for the handshake, then 5 onwards.
 const threadId = "thr_contract";
 const turn1 = { threadId, turnId: "turn_1" };
 const turn2 = { threadId, turnId: "turn_2" };
@@ -93,18 +93,18 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
   timelines: {
     reply: codexTimeline("reply", [
       ...codexHandshake({ threadId }),
-      ...codexReply(turn1, 4, contractPrompts.reply, "msg_1", ["po", "ng"]),
+      ...codexReply(turn1, 5, contractPrompts.reply, "msg_1", ["po", "ng"]),
       codexKilled,
     ]),
     twoReplies: codexTimeline("two-replies", [
       ...codexHandshake({ threadId }),
-      ...codexReply(turn1, 4, contractPrompts.reply, "msg_1", ["po", "ng"]),
-      ...codexReply(turn2, 5, contractPrompts.second, "msg_2", ["pi", "ng"]),
+      ...codexReply(turn1, 5, contractPrompts.reply, "msg_1", ["po", "ng"]),
+      ...codexReply(turn2, 6, contractPrompts.second, "msg_2", ["pi", "ng"]),
       codexKilled,
     ]),
     approval: (decision) => codexTimeline(`approval-${decision}`, [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.approval }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.approval }),
       commandApprovalRequest(0, { ...turn1, itemId: "cmd_1", command: outsideCommand, reason: "Writes outside the workspace" }),
       commandApprovalAnswer(0, { decision }),
       itemCompleted({ ...turn1, item: agentMessage("msg_1", decision === "accept" ? "done" : "declined") }),
@@ -113,9 +113,9 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     ]),
     approvalThenInterrupt: codexTimeline("approval-then-interrupt", [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.approval }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.approval }),
       commandApprovalRequest(0, { ...turn1, itemId: "cmd_1", command: outsideCommand }),
-      ...turnInterrupt(5, turn1),
+      ...turnInterrupt(6, turn1),
       // Codex withdraws the request it will no longer wait for.
       serverRequestResolved({ threadId, requestId: 0 }),
       turnCompleted({ ...turn1, status: "interrupted" }),
@@ -123,17 +123,17 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     ]),
     interrupt: codexTimeline("interrupt", [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.count }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.count }),
       agentDelta({ ...turn1, itemId: "msg_1", delta: "1\n2\n" }),
-      ...turnInterrupt(5, turn1),
+      ...turnInterrupt(6, turn1),
       turnCompleted({ ...turn1, status: "interrupted" }),
       codexKilled,
     ]),
     steer: codexTimeline("steer", [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.count }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.count }),
       agentDelta({ ...turn1, itemId: "msg_1", delta: "1\n" }),
-      ...turnSteer(5, { ...turn1, text: contractPrompts.steer }),
+      ...turnSteer(6, { ...turn1, text: contractPrompts.steer }),
       itemCompleted({ ...turn1, item: agentMessage("msg_1", "1\n") }),
       agentDelta({ ...turn1, itemId: "msg_2", delta: "steered" }),
       itemCompleted({ ...turn1, item: agentMessage("msg_2", "steered") }),
@@ -142,13 +142,13 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     ]),
     exitMidTurn: codexTimeline("exit-mid-turn", [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.reply }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.reply }),
       agentDelta({ ...turn1, itemId: "msg_1", delta: "po" }),
       codexExited(1),
     ]),
     compact: codexTimeline("compact", [
       ...codexHandshake({ threadId }),
-      ...compactStart(4, { threadId }),
+      ...compactStart(5, { threadId }),
       // Codex compacts in a turn it opens itself.
       turnStarted(threadId, "turn_c"),
       itemStarted({ threadId, turnId: "turn_c", item: contextCompaction("compact_1") }),
@@ -158,7 +158,7 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     ]),
     question: codexTimeline("question", [
       ...codexHandshake({ threadId }),
-      ...turnStart(4, { ...turn1, text: contractPrompts.question }),
+      ...turnStart(5, { ...turn1, text: contractPrompts.question }),
       codexOut({
         id: 0,
         method: "item/tool/requestUserInput",
@@ -184,12 +184,12 @@ const codexHarness: AdapterContractHarness<CodexTimeline> = {
     plan: (decision) => codexTimeline(`plan-${decision}`, [
       ...codexHandshake({ threadId, permissionMode: "plan" }),
       // Asked once, the first time plan mode needs the collaboration mode.
-      ...collaborationModeList(4),
-      ...codexPlanTurn(turn1, 5),
+      ...collaborationModeList(5),
+      ...codexPlanTurn(turn1, 6),
       // Codex is never asked about the plan: the adapter holds the room turn. Only accept starts another
       // Codex turn, whose events carry the room turn's id; decline and cancel end the room turn at once.
       ...(decision === "accept"
-        ? codexReply(turn2, 6, "Implement the plan.", "msg_2", ["Added ", "--verbose"])
+        ? codexReply(turn2, 7, "Implement the plan.", "msg_2", ["Added ", "--verbose"])
         : []),
       codexKilled,
     ]),

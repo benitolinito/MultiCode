@@ -32,6 +32,15 @@ export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDoma
   return ["--claude-sandbox", ...domains.flatMap((domain) => ["--claude-sandbox-allow-domain", domain.trim()])];
 }
 
+/**
+ * `multicode join` for the bootstrap that checks the room and hands the connection to this window.
+ * With multicode.creditInPullRequests off it passes --no-credit, so a CLI named by
+ * multicode.executable never sends the git name and email either.
+ */
+export function bootstrapJoinArguments(invite: string, name: string, options: { relay?: string | undefined; credit: boolean }): string[] {
+  return ["join", invite, "--name", name, "--bootstrap-only", ...(options.relay ? ["--relay", options.relay] : []), ...(options.credit ? [] : ["--no-credit"])];
+}
+
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
 /** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */

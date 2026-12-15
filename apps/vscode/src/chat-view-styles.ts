@@ -273,6 +273,9 @@ export const chatViewStyles = `
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }
     .decision-command { margin: 0; padding: 7px 9px; max-height: 180px; overflow: auto; color: var(--vscode-textPreformat-foreground); background: var(--vscode-textCodeBlock-background, var(--bg)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
+    /* A command, cwd and file paths in logical order, so right-to-left letters can't swap the words or path segments between
+       them. The cost: Hebrew, Arabic or Persian words in them (a commit message, a folder name) draw letter-reversed. */
+    .decision-logical { direction: ltr; unicode-bidi: bidi-override; }
     .decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
     .decision .markdown { max-height: 320px; overflow: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
@@ -282,6 +285,7 @@ export const chatViewStyles = `
     .decision-diff { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--vscode-editor-background); }
     .decision-show-all { justify-self: start; }
     .decision-truncated { color: var(--vscode-editorWarning-foreground, var(--muted)); line-height: 1.45; overflow-wrap: anywhere; }
+    .decision-danger { padding: 6px 9px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--vscode-errorForeground) 9%, var(--bg))); border: 1px solid var(--vscode-inputValidation-errorBorder, color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent)); border-radius: 5px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
     .decision-actions button.confirming { background: var(--vscode-inputValidation-warningBackground, var(--vscode-button-background)); outline: 1px solid var(--vscode-editorWarning-foreground, var(--focus)); }
     .decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 11px; }
     .decision-actions .spacer { flex: 1; }

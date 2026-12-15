@@ -126,6 +126,9 @@ function claudeEffort(value: string): EffortLevel {
  */
 const humanOrigin = { kind: "human" } as const satisfies SDKMessageOrigin;
 
+/** The room command that compacts the conversation (see roomCommands in @multicode/protocol). */
+const compactCommand = "/compact";
+
 /**
  * Host-selected approval policy. `ask` requires a room decision for every
  * mutation and command, `auto-edit` lets Claude edit files inside the
@@ -220,6 +223,24 @@ const unsafeModeRefusal = (reported: string, restoring?: ClaudePermissionMode) =
  * (disableSkillShellExecution), since nothing would check those commands.
  */
 export const claudeSkillShellHookSince = "2.1.337";
+
+/**
+ * The oldest Claude Code that honours client_composed (see pushUserMessage). An older one, or one that does not
+ * report its version, would read files named with `@` and run slash commands from a room prompt, so MultiCode
+ * refuses the prompts it would act on (see promptCommandRefusal).
+ */
+export const claudeClientComposedSince = "2.1.248";
+
+/**
+ * Why a room prompt is refused when Claude Code may not honour client_composed: one that starts with `/` (other than
+ * the room's /compact) or names something with `@` after a space, as Claude Code's own `@path` mentions do.
+ * Undefined when Claude Code would pass the text on as written.
+ */
+function promptCommandRefusal(text: string, version: string | undefined): string | undefined {
+  if (!text.trimStart().startsWith("/") && !/(?:^|\s)@\S/.test(text)) return undefined;
+  const which = version === undefined ? "This Claude Code does not say which version it is, so it" : `Claude Code ${version.slice(0, 40)}`;
+  return `${which} may read files named with @ or run a slash command from this prompt, outside the room's file policy. Update Claude Code to ${claudeClientComposedSince} or newer, or send the prompt without them.`;
+}
 
 /**
  * How long Claude Code waits for the PreSkillShellCommand hook, in seconds
@@ -394,6 +415,31 @@ const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies no
 /** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
 const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
 
+/**
+ * Why the room is asked about a Bash call the agent policy does not flag. Claude Code would run
+ * the ones it counts as read-only without asking, and those can still print secrets
+ * (`git remote -v`, `grep -r TOKEN .`, `git show HEAD:.env`).
+ */
+const shellCommandWhy = "MultiCode asks the room before every shell command, including read-only ones.";
+
+/** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
+const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
+
+/**
+ * Claude Code's tools that run a shell command: Bash, PowerShell (its shell on Windows) and Monitor, which runs a
+ * command and streams its output to Claude (or, without one, watches a WebSocket). Each asks the room, in every mode.
+ */
+const shellTools = new Set(["Bash", "PowerShell", "Monitor"]);
+
+/** How long a Monitor runs when its call sets no timeout_ms, and the most it runs (Claude Code's MonitorInput). */
+const claudeMonitorDefaultTimeoutMs = 300_000, claudeMonitorMaxTimeoutMs = 1_800_000;
+
+/** The shell command a shell tool call runs; undefined for other tools and for a Monitor that watches a WebSocket. */
+function shellCommand(toolName: string, input: JsonObject): string | undefined {
+  if (!shellTools.has(toolName)) return undefined;
+  return text(input.command) ?? (toolName === "Monitor" ? undefined : "");
+}
+
 /** Claude's answer when a sandboxed command asks for a host the room does not allow. */
 const sandboxNetworkRefusal = (domains: readonly string[]) => `This room's sandbox ${domains.length ? `lets commands reach only ${domains.join(", ")}` : "gives commands no network"}. To reach another host, run the command outside the sandbox (dangerouslyDisableSandbox), which asks the room.`;
 
@@ -485,7 +531,9 @@ function toolDisplayName(name: string): string {
 
 function toolSummary(name: string, input: JsonObject): string {
   if (name === "Bash") return text(input.command) ?? "Run a shell command";
-  for (const key of ["file_path", "path", "pattern", "query", "description"]) {
+  const command = shellCommand(name, input);
+  if (command) return `${toolDisplayName(name)}: ${command}`;
+  for (const key of ["file_path", "path", "url", "pattern", "query", "description"]) {
     const value = text(input[key]);
     if (value) return `${toolDisplayName(name)}: ${value}`;
   }
@@ -497,12 +545,30 @@ const fileTools = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_source"];
 /** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
 const maxDetailsSummaryBytes = 1024;
+/** A tool's arguments in its typed request are at most this many UTF-8 bytes (the full input stays in `details`). */
+const maxApprovalArgumentsBytes = 16 * 1024;
+
+/**
+ * A tool's input as the reviewer reads it: indented JSON, cut to `maxApprovalArgumentsBytes` with a visible marker.
+ * `cut`: not all of it is there (`omittedBytes` says how much is missing), or it can't be written as JSON at all.
+ */
+export function claudeToolArguments(input: JsonObject): { text: string; cut: boolean; omittedBytes?: number } {
+  let json: string | undefined;
+  try { json = JSON.stringify(input, null, 2); } catch { json = undefined; }
+  if (json === undefined) return { text: "(The arguments can't be shown.)", cut: true };
+  const bytes = Buffer.byteLength(json, "utf8");
+  if (bytes <= maxApprovalArgumentsBytes) return { text: json, cut: false };
+  const kept = truncateUtf8(json, maxApprovalArgumentsBytes);
+  const omittedBytes = bytes - Buffer.byteLength(kept, "utf8");
+  return { text: `${kept}\n…[${Math.max(1, Math.round(omittedBytes / 1024))} KB not shown]`, cut: true, omittedBytes };
+}
 
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
- * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
+ * target is already there, so it reads as an overwrite. `outsideSandbox`: a Bash call that would leave a sandbox the
+ * room has (without one, every command runs with the same rights, so none is flagged). Pure: the caller checks both.
  */
-export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined }, exists: boolean): ApprovalRequest {
+export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined; outsideSandbox?: boolean }, exists: boolean): ApprovalRequest {
   const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
@@ -511,8 +577,17 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const shown = file ? roomPath(cwd, file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
-  const command = text(input.command);
-  if (toolName === "Bash") return { kind: "command", ...base, ...(command ? { command } : {}) };
+  const command = shellCommand(toolName, input);
+  if (command !== undefined) {
+    // For Bash, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
+    // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
+    // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset).
+    const limit = toolName === "Bash" ? input.timeout : toolName === "Monitor" ? Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs) : undefined;
+    const timeout = typeof limit === "number" && Number.isFinite(limit) ? { timeoutMs: limit } : {};
+    const background = toolName === "Monitor" || (toolName === "Bash" && input.run_in_background === true);
+    const run = { ...(toolName === "Bash" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };
+    return { kind: "command", ...base, ...(command ? { command } : {}), ...run };
+  }
   if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
   if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);
   if (toolName === "MultiEdit" && shown) return files([{ path: shown, change: "edit", edits: (Array.isArray(input.edits) ? input.edits : []).flatMap(edit) }]);
@@ -525,7 +600,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
     const plan = text(input.plan);
     return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: planApprovalOptions() };
   }
-  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base };
+  // No field above describes this tool's input (an MCP tool, WebFetch, Skill, ...), so the reviewer reads the input itself.
+  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base, arguments: claudeToolArguments(input).text };
 }
 
 /** What `details` carries beside the typed request: the input without a file tool's content, and a capped summary. */
@@ -839,7 +915,7 @@ export function claudeModels(models: ModelInfo[]): AgentModel[] {
 }
 
 function candidatePaths(toolName: string, input: JsonObject): string[] {
-  if (toolName === "Bash") return [];
+  if (shellTools.has(toolName)) return [];
   return ["file_path", "path", "notebook_path", "directory", "source_path", "destination_path"]
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
@@ -861,7 +937,10 @@ function grepGlobs(glob: string | undefined): string[] {
  * count as writes, the conservative reading for tools MultiCode does not know.
  */
 export function claudeToolAccesses(toolName: string, input: JsonObject): ClaudeToolAccess[] {
-  if (toolName === "Bash") return [{ operation: "command", command: text(input.command) ?? "" }];
+  if (shellTools.has(toolName)) {
+    const command = shellCommand(toolName, input);
+    return command === undefined ? [] : [{ operation: "command", command }];
+  }
   if (toolName === "Grep") {
     const base = text(input.path) ?? ".";
     // A filter that names one file (no wildcards) is read like that file.
@@ -1008,6 +1087,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly injected = new Map<string, InjectState>();
   /** Set when Claude Code did not acknowledge a steer; later steers interrupt and resend. */
   private injectDisabled = false;
+  /** The version Claude Code's initialize answer reported, and whether it honours client_composed; see promptCommandRefusal. */
+  private composedPrompts: { version: string | undefined; honoured: boolean } = { version: undefined, honoured: false };
   /** A run's completion, held while a steer is still to run as the turn's continuation. */
   private heldCompletion: { event: TurnCompleted; timer: ReturnType<typeof setTimeout> } | undefined;
   /** True while the run of a steer cancelled by an interrupt is being interrupted again; none of it reaches the room. */
@@ -1069,7 +1150,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.query) throw new Error("Claude adapter has already started");
     this.cwd = await realpath(options.cwd);
-    const policy = this.policy = await AgentPolicy.create({ ...this.options.policy, workspace: this.cwd });
+    // Claude Code runs with this environment, so a credential store it moves (such as $CARGO_HOME/credentials.toml) is denied too.
+    const policy = this.policy = await AgentPolicy.create({ environment: this.options.environment ?? process.env, ...this.options.policy, workspace: this.cwd });
     if (this.options.policy?.claudeSandbox) {
       const unavailable = await claudeSandboxUnavailableReason(policy.platform, this.options.environment ?? process.env);
       this.sandbox = "on";
@@ -1080,8 +1162,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // canUseTool only runs when Claude would otherwise prompt. A PreToolUse
     // hook runs for every call, so the agent policy holds in every mode
     // (auto-edit included) and for anything a settings rule pre-approves:
-    // refusals are refused, and protected writes, sensitive reads and risky
-    // commands go to the room through canUseTool. Claude Code's own
+    // refusals are refused, and protected writes, sensitive reads and every
+    // shell command go to the room through canUseTool. Claude Code's own
     // protected-directory check depends on its version, so this one is primary.
     const workspaceGuard: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== "PreToolUse") return {};
@@ -1093,9 +1175,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (verdict?.decision === "deny") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal(hookInput.tool_name, verdict) } };
       }
-      // A command Claude wants to run outside the sandbox always goes to the room, even one Claude counts as read-only.
-      if (verdict?.decision === "ask" || this.outsideSandbox(hookInput.tool_name, input)) {
-        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first." : outsideSandboxWhy } };
+      // Every shell command goes to the room, Monitor's and PowerShell's too, even one Claude Code counts as
+      // read-only: MultiCode's command check is lexical, so it cannot tell which of those read secrets. Session
+      // grants still answer it in the room.
+      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name)) {
+        const why = verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first."
+          : this.outsideSandbox(hookInput.tool_name, input) ? outsideSandboxWhy
+          : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
       }
       const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
       return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
@@ -1123,6 +1210,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ...(this.options.environment ? { ...this.options.environment } : { ...process.env }),
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
       CLAUDE_AGENT_SDK_CLIENT_APP: "multicode",
+      // The host's auto-memory (its MEMORY.md for this project) is the host's own notes, not the room's: Claude Code
+      // would add it to the room's context. settings.autoMemoryEnabled below turns it off too; each alone does on
+      // 2.1.337 and 2.1.347.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      // The SDK sets sdk-ts only when the variable is unset, so a host started from another Claude Code's shell would
+      // pass that one's entrypoint on, and Claude Code changes some behaviour by entrypoint.
+      CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
     };
     const effort = options.effort && options.effort !== "none" ? claudeEffort(options.effort) : undefined;
     const sdkOptions: Options = {
@@ -1139,8 +1233,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         PreSkillShellCommand: [{ hooks: [skillShellGuard], timeout: skillShellHookTimeoutSeconds }],
       },
       // Off until Claude Code shows it will run the hook above (enableSkillShell), so no version or failure can run
-      // these commands unchecked. Flag settings outrank project settings, so a project cannot turn it back on.
-      settings: { disableSkillShellExecution: true },
+      // these commands unchecked. Auto-memory stays off (see CLAUDE_CODE_DISABLE_AUTO_MEMORY above). Flag settings
+      // outrank project settings, so a project cannot turn either back on.
+      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],
@@ -1204,6 +1299,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (!this.query) throw new Error("Claude exited during startup");
     // Before start returns, so no prompt can load a skill while this is decided.
     await this.enableSkillShell(this.query, initialization, deadline);
+    this.checkComposedPrompts(initialization);
     if (!this.query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
@@ -1466,6 +1562,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
+    if (prompt.text.trim() !== compactCommand) this.refuseCommandPrompt(prompt.text);
     if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model); this.config.model = prompt.model; }
     if (prompt.effort && prompt.effort !== this.config.effort) {
       await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) });
@@ -1477,7 +1574,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
     this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
-    this.pushUserMessage(prompt.text, prompt.promptId);
+    if (prompt.text.trim() === compactCommand) this.pushCompact(prompt.promptId);
+    else this.pushUserMessage(prompt.text, prompt.promptId);
     return { turnId };
   }
 
@@ -1491,6 +1589,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    */
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
+    this.refuseCommandPrompt(prompt.text);
     const turnId = this.activeTurnId;
     if (this.canInject()) {
       this.injectSteer(prompt);
@@ -1535,7 +1634,17 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     timer.unref?.();
   }
 
-  /** Pushes text a room member typed. See humanOrigin for why it is stamped human. */
+  /**
+   * Pushes text a room member typed, as written: client_composed has Claude
+   * Code skip `@path` expansion and slash-command dispatch, which would read
+   * any file the host can (`@~/.ssh/...`, `@../...`) into the conversation or
+   * change the session (`/model`) without a tool call the room could see.
+   * MultiCode attaches `@path` mentions itself, under the room's file policy,
+   * before the text gets here. Claude Code also skips its turn-start context
+   * for such a message (nested CLAUDE.md files and other reminders); Claude
+   * gets it after the turn's first tool call instead. See humanOrigin for why
+   * it is stamped human.
+   */
   private pushUserMessage(text: string, uuid: string = randomUUID(), priority?: "next"): void {
     this.inputQueue.push({
       type: "user",
@@ -1544,7 +1653,38 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       origin: humanOrigin,
       session_id: this.threadId ?? "",
       uuid: uuid as `${string}-${string}-${string}-${string}-${string}`,
+      client_composed: true,
       ...(priority ? { priority } : {}),
+    } satisfies SDKUserMessage);
+  }
+
+  /**
+   * Records whether Claude Code's initialize answer names a version that honours client_composed, and tells the host
+   * when it does not: room prompts that start with `/` or mention something with `@` are then refused.
+   */
+  private checkComposedPrompts(answer: InitializeAnswer | undefined | "late"): void {
+    const version = answer === "late" ? undefined : text(answer?.claude_code_version);
+    const honoured = version !== undefined && compareVersions(version, claudeClientComposedSince) >= 0;
+    this.composedPrompts = { version, honoured };
+    if (!honoured) this.diagnose({ level: "notice", text: `${version === undefined ? "Claude Code did not say which version it is" : `Claude Code ${version.slice(0, 40)} is older than ${claudeClientComposedSince}`}, so it may read files named with @ and run slash commands from room prompts. MultiCode refuses room prompts that start with / (other than /compact) or contain @ mentions until Claude Code is updated.` });
+  }
+
+  /** Throws when Claude Code might act on this prompt's text itself; see promptCommandRefusal. */
+  private refuseCommandPrompt(text: string): void {
+    if (this.composedPrompts.honoured) return;
+    const refusal = promptCommandRefusal(text, this.composedPrompts.version);
+    if (refusal) throw new Error(refusal);
+  }
+
+  /** The room's /compact: the one command Claude Code may run from a room, sent as MultiCode's own text rather than the member's. */
+  private pushCompact(uuid: string): void {
+    this.inputQueue.push({
+      type: "user",
+      message: { role: "user", content: compactCommand },
+      parent_tool_use_id: null,
+      origin: humanOrigin,
+      session_id: this.threadId ?? "",
+      uuid: uuid as `${string}-${string}-${string}-${string}-${string}`,
     } satisfies SDKUserMessage);
   }
 
@@ -1952,9 +2092,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * the agent policy refuses it; otherwise the room decides, through the same
    * approvals as canUseTool. Claude Code only asks the hook about a command its
    * own permission check allowed (often through the skill's allowed-tools), so
-   * the room is asked even for commands a Bash call might run without asking,
-   * such as read-only ones: MultiCode cannot repeat Claude Code's read-only
-   * check, and its published policy says shell commands ask the room.
+   * the room is asked even for read-only commands, as it is for every Bash
+   * call: the published policy says shell commands ask the room.
    */
   private async checkSkillShell(hookInput: PreSkillShellCommandHookInput, signal: AbortSignal): Promise<SyncHookJSONOutput> {
     if (this.modeRestore) await this.modeSettled();
@@ -2036,13 +2175,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const outside = this.outsideSandbox(toolName, input);
     const suggestions = policy || outside ? undefined : options.suggestions;
     const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
+    const request = claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason, outsideSandbox: outside }, exists);
+    // Arguments the request couldn't carry whole mark the event cut, as the host marks one it cuts, so the room's
+    // acknowledge-to-allow rule applies.
+    const args = request.arguments === undefined ? undefined : claudeToolArguments(input);
+    const cut = args?.cut ? { truncated: true as const, ...(args.omittedBytes ? { omittedBytes: args.omittedBytes } : {}) } : {};
     // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
     return this.roomApproval(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}) }, options.signal, { type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
       toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
       reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
       // Additive: clients that predate it show the generic approval.
       ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
-    }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
+    }, request, ...cut });
   }
 
   private requestStructuredInput(input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseHostCommand, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
+import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
@@ -18,7 +18,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
   const engine: HostEngine = {
     room: {
       submitHostPrompt: record("submitHostPrompt", "prompt-1"),
-      setParticipantCapabilities: record("setParticipantCapabilities", undefined),
+      setParticipantCapabilities: record("setParticipantCapabilities", {}),
       participants: record("participants", people),
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
@@ -31,7 +31,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     revokeGrants: record("revokeGrants", 2),
     resolveInput: record("resolveInput", Promise.resolve()),
     reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
-    end: record("end", undefined),
+    end: record("end", Promise.resolve({ ending: true as const })),
     previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
   };
@@ -149,6 +149,18 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
   });
 
+  it("passes on the room's warning about a role change, and prints it on the host's terminal", async () => {
+    const warning = "Grace joined with the reviewer invite and can become a reviewer again by rejoining with it.";
+    const { engine } = fakeEngine([participant("p1", "Grace", ["viewer", "prompter", "reviewer"])]);
+    engine.room.setParticipantCapabilities = () => ({ warning });
+    const command = { type: "role", participant: "Grace", capability: "reviewer", grant: false } as const;
+    const result = await executeHostCommand(engine, command);
+    expect(result).toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]), warning });
+    await expect(executeHostCommand(engine, { type: "capabilities", participantId: "p1", capabilities: ["viewer"] })).resolves.toEqual({ updated: true, warning });
+    expect(renderForTerminal(command, result).join("")).toContain(warning);
+    expect(renderForTerminal(command, { participant: result.participant })).toEqual([]);
+  });
+
   it("prints the lines the host's terminal always printed", () => {
     const people = [participant("p1", "Grace", ["viewer", "prompter"])];
     expect(renderForTerminal({ type: "status" }, { participants: people }, "participants")).toEqual(["p1  Grace  [viewer, prompter]"]);
@@ -159,6 +171,12 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "reviewer-invite", rotate: false }, { token: "t", command: "multicode join t" })[0]).toContain("multicode join t");
     expect(renderForTerminal({ type: "pr" }, { branch: "b", base: "main", files: 1, additions: 2, deletions: 0, url: "https://x/pr/1" })[0]).toContain("Opened a draft pull request (1 file, +2 −0): https://x/pr/1");
     expect(renderForTerminal({ type: "limit", limit: "3" }, usage)).toEqual([]);
+  });
+
+  it("spells out hidden characters in a pull request preview, under a warning", () => {
+    const preview = { title: "Fix \u202eparser", body: "Prompts", commitMessage: "Fix\n\nCo-authored-by: Gr\u200bace <g@example.com>", base: "main", previewId: "p" };
+    expect(renderForTerminal({ type: "pr-preview" }, preview)).toEqual([`Preview for main (nothing pushed)\n\n${pullRequestHiddenCharactersWarning}\n\nFix <U+202E>parser\n\nPrompts\n\nCommit message\n\nFix\n\nCo-authored-by: Gr<U+200B>ace <g@example.com>`]);
+    expect(renderForTerminal({ type: "pr-preview" }, { ...preview, title: "Fix parser", commitMessage: "Fix" })).toEqual(["Preview for main (nothing pushed)\n\nFix parser\n\nPrompts\n\nCommit message\n\nFix"]);
   });
 });
 
@@ -197,6 +215,6 @@ describe("the host's IPC socket", () => {
     const client = await serve(engine);
     await expect(client.request({ type: "nope" } as unknown as HostCommand)).rejects.toThrow(unsupportedHostCommand);
     await expect(client.request({ type: "approval.resolve", requestId: 7, decision: "maybe" } as unknown as HostCommand)).rejects.toThrow(/^Invalid approval.resolve command: decision/);
-    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual(participant("p1", "Grace", ["viewer", "prompter"]));
+    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]) });
   });
 });

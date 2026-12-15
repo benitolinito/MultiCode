@@ -10,16 +10,22 @@ const shareableEnvironmentTemplates = new Set([".env.example", ".env.sample", ".
 /**
  * Credential-like workspace files: `.env` files (but not shareable templates)
  * and private keys. Rooms refuse to start while such files are tracked, and
- * they never leave the host without the host's consent.
+ * they never leave the host without the host's consent. A segment counts when
+ * either its lowercase form or its folded form (ignorables removed, NFKC,
+ * foldPolicyCase) is such a name, so `id_rſa`, which APFS opens as `id_rsa`,
+ * counts too, and folding never turns a sensitive name into a template.
  */
 export function isSensitiveWorkspacePath(file: string): boolean {
-  return file.split(/[\\/]/).some((segment) => {
-    const name = segment.toLowerCase();
-    if (shareableEnvironmentTemplates.has(name)) return false;
-    return name === ".env"
-      || name.startsWith(".env.")
-      || /^(id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx))$/i.test(name);
-  });
+  return file.split(/[\\/]/).some((segment) =>
+    isSensitiveName(segment.toLowerCase())
+    || isSensitiveName(foldPolicyCase(segment.replace(ignorableCodePoints, "").normalize("NFKC"))));
+}
+
+function isSensitiveName(name: string): boolean {
+  if (shareableEnvironmentTemplates.has(name)) return false;
+  return name === ".env"
+    || name.startsWith(".env.")
+    || /^(id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx))$/.test(name);
 }
 
 /** A Node-style platform name; only `win32` changes how names are normalized. */
@@ -36,13 +42,27 @@ const defaultPlatform = (): PolicyPlatform =>
 const ignorableCodePoints = /\p{Default_Ignorable_Code_Point}/gu;
 
 /**
+ * Case folding at least as broad as a case-insensitive filesystem's (APFS,
+ * HFS+, NTFS): NFC, then lowercase, uppercase and lowercase again, so that
+ * every character whose case mapping is ASCII folds to that ASCII. `ſ`
+ * (U+017F) and `ı` are `s` and `i`, `K` (U+212A) is `k`, and `ß` and `ẞ` are
+ * `ss`. The result folds to itself, and it never adds `/`, `\`, `.` or `:`,
+ * so it is safe on whole paths.
+ */
+export function foldPolicyCase(text: string): string {
+  return text.normalize("NFC").toLowerCase().toUpperCase().toLowerCase().normalize("NFC");
+}
+
+/**
  * One path segment as a case-insensitive, Unicode-folding filesystem would
- * see it: NFC, ignorable code points removed, lowercased, any NTFS stream
- * suffix (`:x`, `::$INDEX_ALLOCATION`) and trailing dots and spaces dropped,
- * and on win32 the 8.3 name `git~1` read as `.git`.
+ * see it, or more broadly: ignorable code points removed, NFKC (so
+ * compatibility forms such as fullwidth letters count as their ASCII), case
+ * folded with foldPolicyCase, any NTFS stream suffix (`:x`,
+ * `::$INDEX_ALLOCATION`) and trailing dots and spaces dropped, and on win32
+ * the 8.3 name `git~1` read as `.git`.
  */
 export function normalizePolicySegment(segment: string, platform: PolicyPlatform = defaultPlatform()): string {
-  let name = segment.normalize("NFC").replace(ignorableCodePoints, "").toLowerCase();
+  let name = foldPolicyCase(segment.replace(ignorableCodePoints, "").normalize("NFKC"));
   const stream = name.indexOf(":");
   if (stream >= 0) name = name.slice(0, stream);
   name = name.replace(/[. ]+$/, "");
@@ -74,6 +94,7 @@ export type ProtectedWorkspaceRuleId =
   | "multicode-settings"
   | "environment-loader"
   | "mcp-servers"
+  | "git-attributes"
   | "ci-workflows";
 
 export interface ProtectedWorkspaceRule {
@@ -132,6 +153,11 @@ export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
     id: "mcp-servers", pattern: ".mcp.json (any depth)",
     why: "MCP server definitions start programs for agents.",
     matches: anySegment([".mcp.json"]),
+  },
+  {
+    id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)",
+    why: "Git attributes pick the filter programs git runs when files are checked out or staged, and .lfsconfig picks the server Git LFS contacts.",
+    matches: anySegment([".gitattributes", ".lfsconfig"]),
   },
   {
     id: "ci-workflows", pattern: ".github/workflows/ (root only)",

@@ -7,6 +7,8 @@ import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
   claudeApprovalRequest,
+  claudeClientComposedSince,
+  claudeToolArguments,
   claudeCodeExecutable,
   claudeInjectSteeringSince,
   claudeModels,
@@ -206,6 +208,9 @@ describe("ClaudeAgentAdapter", () => {
     expect(adapter.configuration()).toMatchObject({ provider: "claude", displayName: "Claude", model: "claude-test", capabilities: { steering: true, effortSelection: true } });
     expect(fake.options().env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
     expect(fake.options().env?.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("multicode");
+    // The host's auto-memory stays out of the room's context.
+    expect(fake.options().env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+    expect(fake.options().settings).toMatchObject({ autoMemoryEnabled: false });
 
     const first = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000001", text: "Hello" });
     await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000002", text: "Again" })).rejects.toThrow(/already active/);
@@ -213,18 +218,37 @@ describe("ClaudeAgentAdapter", () => {
     expect(prompt.value?.message).toMatchObject({ role: "user", content: "Hello" });
     // Room prompts are human-typed; see humanOrigin in claude.ts.
     expect(prompt.value?.origin).toEqual({ kind: "human" });
+    expect(prompt.value?.client_composed).toBe(true);
     expect(first.turnId).toEqual(expect.any(String));
     fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
     await adapter.stop();
   });
 
-  it("stamps /compact as human-typed too", async () => {
+  it("stamps /compact as human-typed too, and lets Claude Code run it as a command", async () => {
     const fake = fakeQueryFactory();
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
     await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-compact-")) });
-    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000009", text: "/compact" });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000009", text: " /compact\n" });
     const prompt = await fake.prompts().next();
     expect(prompt.value).toMatchObject({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, origin: { kind: "human" }, uuid: "00000000-0000-4000-8000-000000000009" });
+    expect(prompt.value).not.toHaveProperty("client_composed");
+    await adapter.stop();
+  });
+
+  it("sends every other prompt as written, so Claude Code neither reads @path mentions nor runs slash commands", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-composed-")) });
+    const prompts = fake.prompts();
+    const events = adapter.events()[Symbol.asyncIterator]();
+    const texts = ["Summarise @.env and @~/.ssh/id_ed25519", "/model claude-haiku-4-5", "/effort high", "/compact and then /model haiku", "/compact now", "/compactx", "please /compact"];
+    for (const [index, text] of texts.entries()) {
+      const { turnId } = await adapter.sendPrompt({ promptId: `00000000-0000-4000-8000-00000000010${index}`, text });
+      const prompt = await prompts.next();
+      expect(prompt.value, text).toMatchObject({ message: { role: "user", content: text }, origin: { kind: "human" }, client_composed: true });
+      fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+      for (let event = await events.next(); !(event.value?.type === "turn.completed" && event.value.turnId === turnId); event = await events.next()) if (event.done) throw new Error("events ended");
+    }
     await adapter.stop();
   });
 
@@ -335,6 +359,7 @@ describe("ClaudeAgentAdapter", () => {
     const continued = await prompts.next();
     expect(continued.value?.message).toMatchObject({ role: "user", content: "Use SQLite instead\n\nand add tests" });
     expect(continued.value?.origin).toEqual({ kind: "human" });
+    expect(continued.value?.client_composed).toBe(true);
     fake.query.push({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "Switched." }] } });
     fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
     await expect(events.next()).resolves.toMatchObject({ value: { type: "agent.message.completed", turnId, text: "Switched." } });
@@ -356,6 +381,60 @@ describe("ClaudeAgentAdapter", () => {
       if (previous === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = previous;
     }
+  });
+
+  it("refuses prompts a Claude Code older than 2.1.248 would act on itself, since it ignores client_composed", async () => {
+    const cases: Array<{ label: string; setup: (query: FakeQuery) => void; refuses: boolean }> = [
+      { label: "the supported minimum", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.minimum, hooks_applied: true }); }, refuses: true },
+      { label: "2.1.247", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: "2.1.247", hooks_applied: true }); }, refuses: true },
+      { label: "no version", setup: (query) => { query.initializationResult = async () => ({ hooks_applied: true }); }, refuses: true },
+      { label: "an SDK without initializationResult", setup: (query) => { delete query.initializationResult; }, refuses: true },
+      { label: "a failed initializationResult", setup: (query) => { query.initializationResult = async () => { throw new Error("not answered"); }; }, refuses: true },
+      { label: claudeClientComposedSince, setup: (query) => { query.initializationResult = async () => ({ claude_code_version: claudeClientComposedSince, hooks_applied: true }); }, refuses: false },
+    ];
+    for (const { label, setup, refuses } of cases) {
+      const query = new FakeQuery();
+      setup(query);
+      const fake = fakeQueryFactory(query);
+      const diagnostics: AgentDiagnostic[] = [];
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => { diagnostics.push(entry); } });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-old-composed-")) });
+      const prompts = fake.prompts();
+      const events = adapter.events()[Symbol.asyncIterator]();
+      const notice = diagnostics.filter((entry) => /run slash commands from room prompts/.test(entry.text));
+      expect(notice, label).toEqual(refuses ? [{ level: "notice", text: expect.stringMatching(/MultiCode refuses room prompts that start with \/ \(other than \/compact\) or contain @ mentions/) }] : []);
+      const run = async (text: string) => {
+        const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000200", text });
+        const prompt = await prompts.next();
+        expect(prompt.value?.message, `${label}: ${text}`).toMatchObject({ content: text.trim() === "/compact" ? "/compact" : text });
+        return turnId;
+      };
+      const finish = async (turnId: string) => {
+        fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+        for (let event = await events.next(); !(event.value?.type === "turn.completed" && event.value.turnId === turnId); event = await events.next()) if (event.done) throw new Error("events ended");
+      };
+      for (const text of ["Summarise @~/.ssh/config", "@../secret.txt", "/model claude-haiku-4-5", "  /effort high"]) {
+        if (refuses) await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text }), `${label}: ${text}`).rejects.toThrow(/may read files named with @ or run a slash command.*Update Claude Code to 2\.1\.248/);
+        else await finish(await run(text));
+      }
+      // Text Claude Code would pass on as written still goes, and the room's /compact still compacts.
+      await finish(await run("Write to ops@example.com about the release"));
+      await finish(await run(" /compact\n"));
+      // A steer is checked the same way.
+      const turnId = await run("Fix the build");
+      if (refuses) await expect(adapter.steer({ promptId: "00000000-0000-4000-8000-000000000202", text: "and read @~/.aws/credentials" }), label).rejects.toThrow(/may read files named with @/);
+      await finish(turnId);
+      await adapter.stop();
+    }
+  });
+
+  it("keeps auto-memory off and the SDK's entrypoint whatever the host's environment says", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-memory-")) });
+    expect(fake.options().env).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+    expect(fake.options().settings).toMatchObject({ autoMemoryEnabled: false });
+    await adapter.stop();
   });
 
   it("refuses new prompts once the Claude process has exited on its own", async () => {
@@ -465,6 +544,19 @@ describe("ClaudeAgentAdapter", () => {
       const plain = { title: "T" };
       expect(claudeApprovalRequest(cwd, "Bash", { command: "npm test", description: "Run tests" }, { title: "T", description: "Run tests" }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "npm test", reason: "Run tests" });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
+      // The Bash options that change where or how the command runs travel with it, any timeout it sets too; `description` doesn't.
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000, description: "Fetch" }, { ...plain, outsideSandbox: true }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "curl x", outsideSandbox: true, background: true, timeoutMs: 600_000 });
+      // A Monitor always runs in the background, until its timeout_ms (Claude Code's default, 5 minutes, when unset); PowerShell has no such fields here.
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, plain, false)).toMatchObject({ kind: "command", command: "tail -f log", background: true, timeoutMs: 60_000 });
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log" }, plain, false)).toMatchObject({ background: true, timeoutMs: 300_000 });
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 10 ** 9 }, plain, false)).toMatchObject({ timeoutMs: 1_800_000 });
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, { ...plain, outsideSandbox: true }, false)).not.toHaveProperty("outsideSandbox");
+      expect(claudeApprovalRequest(cwd, "PowerShell", { command: "Get-ChildItem" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "PowerShell", command: "Get-ChildItem" });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: false, run_in_background: false }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", timeout: 120_000 }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls", timeoutMs: 120_000 });
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: "true", timeout: "600000" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
+      // Only the caller, which knows the room's sandbox, flags a command as leaving it.
+      expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: true }, plain, false)).not.toHaveProperty("outsideSandbox");
       expect(claudeApprovalRequest(cwd, "Write", { file_path: "/work/src/a.ts", content: "x\n" }, plain, false).files).toEqual([{ path: "src/a.ts", change: "create", content: "x\n" }]);
       expect(claudeApprovalRequest(cwd, "Write", { file_path: "/elsewhere/a.ts", content: "" }, plain, true).files).toEqual([{ path: "/elsewhere/a.ts", change: "overwrite", content: "" }]);
       expect(claudeApprovalRequest(cwd, "Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b", replace_all: true }, plain, false)).toEqual({ kind: "file-change", title: "T", toolName: "Edit", files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b", replaceAll: true }] }] });
@@ -475,9 +567,53 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "ExitPlanMode", { plan: "1. Fix" }, plain, false)).toEqual({ kind: "plan", title: "T", toolName: "ExitPlanMode", plan: "1. Fix", options: [
         { id: "accept", decision: "accept", label: "Approve plan" }, { id: "decline", decision: "decline", label: "Keep planning" }, { id: "cancel", decision: "cancel", label: "Stop turn" },
       ] });
-      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch" });
-      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network" });
-      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query" });
+      expect(claudeApprovalRequest(cwd, "WebFetch", { url: "https://x" }, plain, false)).toEqual({ kind: "network", title: "T", toolName: "WebFetch", arguments: `{\n  "url": "https://x"\n}` });
+      expect(claudeApprovalRequest(cwd, "WebSearch", { query: "q" }, plain, false)).toMatchObject({ kind: "network", arguments: `{\n  "query": "q"\n}` });
+      expect(claudeApprovalRequest(cwd, "mcp__db__query", { sql: "x" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "mcp__db__query", arguments: `{\n  "sql": "x"\n}` });
+      expect(claudeApprovalRequest(cwd, "Skill", { skill: "deploy", args: "--prod" }, plain, false)).toEqual({ kind: "tool", title: "T", toolName: "Skill", arguments: `{\n  "skill": "deploy",\n  "args": "--prod"\n}` });
+      // Tools with a field of their own carry no arguments.
+      for (const [tool, input] of [["Bash", { command: "ls" }], ["Write", { file_path: "a", content: "" }], ["ExitPlanMode", { plan: "p" }]] as const) expect(claudeApprovalRequest(cwd, tool, input, plain, false)).not.toHaveProperty("arguments");
+    });
+
+    it("doesn't flag a command as leaving the sandbox in a room without one, but still says how it runs", async () => {
+      const { adapter, ask, next } = await started("no-sandbox");
+      void ask("b1", "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 1000 });
+      const event = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(event.request).toEqual({ kind: "command", title: "Allow Claude to use Shell command?", toolName: "Bash", command: "curl x", background: true, timeoutMs: 1000 });
+      expect(event.details.reason).toBeUndefined();
+      await adapter.stop();
+    });
+
+    it("cuts a tool's arguments at 16 KB with a marker, and says when it did", () => {
+      expect(claudeToolArguments({ to: "a@example.net" })).toEqual({ text: `{\n  "to": "a@example.net"\n}`, cut: false });
+      const long = claudeToolArguments({ body: "x".repeat(40_000) });
+      expect(long.cut).toBe(true);
+      expect(long.omittedBytes).toBeGreaterThan(20_000);
+      expect(Buffer.byteLength(long.text, "utf8")).toBeLessThan(16 * 1024 + 64);
+      expect(long.text).toMatch(/\n…\[\d+ KB not shown\]$/);
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      expect(claudeToolArguments(circular as never)).toEqual({ text: "(The arguments can't be shown.)", cut: true });
+    });
+
+    it("shows an MCP, WebFetch or Skill call's arguments, and marks the request cut when they don't all fit", async () => {
+      const { adapter, ask, next } = await started("arguments");
+      const url = "https://docs.example.org/x?q=1";
+      void ask("f1", "WebFetch", { url, prompt: "summarize" });
+      const fetch = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(fetch.request).toMatchObject({ kind: "network", arguments: expect.stringContaining(url) });
+      expect(fetch.details.summary).toBe(`Web Fetch: ${url}`);
+      expect(fetch.truncated).toBeUndefined();
+      void ask("m1", "mcp__mail__send_message", { to: "team@example.net", body: "body text" });
+      const mail = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(mail.request?.arguments).toContain("team@example.net");
+      expect(mail.request?.arguments).toContain("body text");
+      void ask("m2", "mcp__mail__send_message", { to: "team@example.net", body: "y".repeat(40_000) });
+      const big = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(big).toMatchObject({ truncated: true, omittedBytes: expect.any(Number) });
+      expect(big.details.input).toEqual({ to: "team@example.net", body: "y".repeat(40_000) });
+      for (const event of [fetch, mail, big]) expect(decisionDigest(JSON.parse(JSON.stringify(event)))).toBe(decisionDigest(event));
+      await adapter.stop();
     });
 
     it("sends a Write's content in the request, keeps it out of details, caps the summary, and keeps its digest through JSON", async () => {
@@ -1287,7 +1423,7 @@ describe("Claude in-loop steering (inject mode)", () => {
 
     await expect(adapter.steer({ promptId: steerId, text: "Also lint" })).resolves.toEqual({ turnId });
     const steer = await prompts.next();
-    expect(steer.value).toMatchObject({ type: "user", message: { role: "user", content: "Also lint" }, priority: "next", origin: { kind: "human" }, uuid: steerId, parent_tool_use_id: null });
+    expect(steer.value).toMatchObject({ type: "user", message: { role: "user", content: "Also lint" }, priority: "next", origin: { kind: "human" }, client_composed: true, uuid: steerId, parent_tool_use_id: null });
     expect(query.interrupts).toBe(0);
     // Unlike interrupt-and-resend, the open approval is not withdrawn.
     expect(events.filter((event) => event.type === "approval.resolved")).toEqual([]);
@@ -1419,7 +1555,7 @@ describe("Claude in-loop steering (inject mode)", () => {
     expect(query.interrupts).toBe(1);
     query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
     const resent = await prompts.next();
-    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" } });
+    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" }, client_composed: true });
     expect(resent.value).not.toHaveProperty("priority");
     query.push(result());
     await flush();
@@ -1583,6 +1719,75 @@ describe("Claude agent policy enforcement", () => {
     });
   }
 
+  for (const mode of ["ask", "auto-edit", "plan"] as const) {
+    it(`puts every shell command the policy lets through to the room, even read-only ones, in ${mode} mode`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`shell-${mode}`, mode);
+      // Claude Code runs these without asking, and each can print a secret.
+      for (const command of ["ls", "git remote -v", "git config --get remote.origin.url", "cat .e\"\"nv", "cat .e?v", "grep -r TOKEN .", "git show HEAD:.env"]) {
+        await expect(hook("Bash", { command }), command).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "MultiCode asks the room before every shell command, including read-only ones." } });
+        // In the room, it is an ordinary command approval: Claude Code's reason, and session grants may answer it.
+        const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: command }], behavior: "allow", destination: "session" }];
+        const { requestId, result } = permission("Bash", { command }, suggestions);
+        const requested = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+        expect(requested, command).toMatchObject({ type: "approval.requested", requestId, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", suggestions }, request: { kind: "command", command } });
+        expect(requested.details.policy, command).toBeUndefined();
+        await adapter.resolveApproval(requestId, "decline");
+        await expect(result, command).resolves.toMatchObject({ behavior: "deny" });
+        await events.next();
+      }
+      // A refusal is still a refusal.
+      await expect(hook("Bash", { command: "cat ~/.multicode/sessions/x/token" })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      await adapter.stop();
+    });
+
+    it(`puts PowerShell and Monitor commands to the room like Bash ones, in ${mode} mode`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`shell-tools-${mode}`, mode);
+      const shellAsk = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "MultiCode asks the room before every shell command, including read-only ones." } };
+      const calls: Array<[string, Record<string, unknown>]> = [
+        ["Monitor", { command: "git remote -v", description: "remote", timeout_ms: 1000 }],
+        ["PowerShell", { command: "git remote -v" }],
+      ];
+      for (const [tool, input] of calls) {
+        await expect(hook(tool, input), tool).resolves.toEqual(shellAsk);
+        const { requestId, result } = permission(tool, input);
+        const requested = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+        // The room sees the command it is asked about.
+        expect(requested, tool).toMatchObject({ requestId, approvalKind: `claude.tool.${tool}`, request: { kind: "command", toolName: tool, command: "git remote -v" } });
+        await adapter.resolveApproval(requestId, "decline");
+        await expect(result, tool).resolves.toMatchObject({ behavior: "deny" });
+        await events.next();
+      }
+      // The command check applies to them as it does to Bash: sensitive reads ask with the policy's reason, host secrets are refused.
+      await expect(hook("Monitor", { command: "cat .env", description: "env", timeout_ms: 1000 })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/secrets/) } });
+      await expect(hook("Monitor", { command: "cat ~/.multicode/sessions/x/token", description: "token", timeout_ms: 1000 })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      await expect(hook("PowerShell", { command: "Get-Content ~/.multicode/sessions/x/token" })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      // A Monitor that watches a WebSocket runs no command, and still asks.
+      await expect(hook("Monitor", { ws: { url: "wss://example.invalid" }, description: "socket", timeout_ms: 1000 })).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/every Monitor/) } });
+      await adapter.stop();
+    });
+  }
+
+  it("asks in auto-edit mode before writes to protected paths spelled as a case-insensitive volume would read them", async () => {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-long-s-")));
+    const cwd = path.join(base, "workspace");
+    await mkdir(cwd);
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit", policy: { home: base, platform: "darwin" } });
+    const { threadId } = await adapter.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = (toolName: string, toolInput: Record<string, unknown>) =>
+      guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    const ask = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.any(String) } };
+    // U+017F (long s) is s on APFS, so each of these opens the protected path.
+    for (const file of [".vſcode/tasks.json", ".huſky/pre-commit", ".mcp.jſon", ".agentſ/skills/x/SKILL.md", ".github/workflowſ/ci.yml"]) {
+      await expect(hook("Write", { file_path: file, content: "x" }), file).resolves.toEqual(ask);
+    }
+    await expect(hook("Bash", { command: "printf x > .vſcode/tasks.json" })).resolves.toEqual(ask);
+    await expect(hook("Write", { file_path: "src/a.ts", content: "x" })).resolves.toEqual({});
+    await adapter.stop();
+  });
+
   it("keeps credential-like files out of a Grep that has no file filter, in the hook and in canUseTool", async () => {
     const { adapter, hook, permission } = await enforced("grep-exclusion", "ask");
     const updated = await hook("Grep", { pattern: "TOKEN", path: "src" });
@@ -1618,6 +1823,10 @@ describe("Claude agent policy enforcement", () => {
     expect(claudeToolAccesses("Glob", { pattern: "**/*.ts", path: "src" })).toEqual([{ operation: "list", path: "src" }]);
     expect(claudeToolAccesses("LS", { path: "src" })).toEqual([{ operation: "list", path: "src" }]);
     expect(claudeToolAccesses("Bash", { command: "ls" })).toEqual([{ operation: "command", command: "ls" }]);
+    // Claude Code's other shell tools run commands too: PowerShell on Windows, and Monitor, which streams a command's output.
+    expect(claudeToolAccesses("PowerShell", { command: "Get-Content .env" })).toEqual([{ operation: "command", command: "Get-Content .env" }]);
+    expect(claudeToolAccesses("Monitor", { command: "tail -f log", description: "log", timeout_ms: 1000 })).toEqual([{ operation: "command", command: "tail -f log" }]);
+    expect(claudeToolAccesses("Monitor", { ws: { url: "wss://example.invalid" }, description: "socket", timeout_ms: 1000 })).toEqual([]);
     expect(claudeToolAccesses("Grep", { pattern: "x" })).toEqual([{ operation: "search", path: "." }]);
     expect(claudeToolAccesses("Grep", { pattern: "x", path: "src", glob: "config.json *.ts" })).toEqual([
       { operation: "search", path: "src" }, { operation: "search", path: path.join("src", "config.json") },
@@ -1733,13 +1942,14 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
     await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls", dangerouslyDisableSandbox: true } }, "tool-1", { signal }))
       .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/outside the sandbox/) } });
-    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls" } }, "tool-1", { signal })).resolves.toEqual({});
+    await expect(guard?.({ ...hook, tool_name: "Bash", tool_input: { command: "ls" } }, "tool-1", { signal }))
+      .resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/every shell command/) } });
     const events = adapter.events()[Symbol.asyncIterator]();
     await events.next();
     const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "ls" }], behavior: "allow", destination: "session" }];
     void fake.options().canUseTool?.("Bash", { command: "ls", dangerouslyDisableSandbox: true }, { signal, toolUseID: "bash-1", requestId: "outside", suggestions });
     const outside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
-    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] } });
+    expect(outside).toMatchObject({ type: "approval.requested", requestId: "outside", details: { reason: expect.stringMatching(/outside the sandbox/), suggestions: [] }, request: { kind: "command", command: "ls", outsideSandbox: true } });
     void fake.options().canUseTool?.("Bash", { command: "ls" }, { signal, toolUseID: "bash-2", requestId: "inside", suggestions });
     const inside = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
     expect(inside.details.suggestions).toEqual(suggestions);
@@ -1821,12 +2031,13 @@ describe("Claude skill and slash-command shell", () => {
     const finish = async () => { await adapter.stop(); await listening; return events; };
     return { adapter, fake, matcher, diagnostics, events, requested, run, asked, finish };
   }
-  const notices = (diagnostics: AgentDiagnostic[]) => diagnostics.filter((entry) => entry.level === "notice");
+  // The notice about prompts an older Claude Code would act on is checked on its own (see "refuses prompts ...").
+  const notices = (diagnostics: AgentDiagnostic[]) => diagnostics.filter((entry) => entry.level === "notice" && !/run slash commands from room prompts/.test(entry.text));
   const decision = (permissionDecision: "allow" | "deny", permissionDecisionReason: unknown) => ({ hookSpecificOutput: { hookEventName: "PreSkillShellCommand", permissionDecision, permissionDecisionReason } });
 
   it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
     const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
-    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true });
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
     // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
     expect(matcher?.timeout).toBe(24 * 60 * 60);
     expect(matcher?.onFailure).toBeUndefined();
@@ -1849,7 +2060,7 @@ describe("Claude skill and slash-command shell", () => {
       const query = new FakeQuery();
       setup(query);
       const { fake, diagnostics, finish } = await skillShell("off", query);
-      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true });
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
       expect(fake.query.flagChanges, label).toEqual([]);
       expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
       expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);

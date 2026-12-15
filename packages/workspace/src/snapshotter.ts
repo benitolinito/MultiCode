@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { git, GitConfigChangedError, gitRaw } from "./git.js";
+import { committedAttributesArgs, git, GitConfigChangedError, gitRaw } from "./git.js";
 
 /**
  * Captures the working tree of a repository (tracked and untracked files,
@@ -51,8 +51,9 @@ export class WorkspaceSnapshotter {
 
   private async writeTree(head: string): Promise<string> {
     const options = { env: { GIT_INDEX_FILE: this.indexPath }, maxBuffer: 40 * 1024 * 1024 };
-    await gitRaw(this.root, ["read-tree", "-m", head], options);
-    await gitRaw(this.root, ["add", "-A", "--", "."], options);
-    return (await gitRaw(this.root, ["write-tree"], options)).trim();
+    // Each step can rehash a racily clean file through its clean filter.
+    await gitRaw(this.root, [...committedAttributesArgs, "read-tree", "-m", head], options);
+    await gitRaw(this.root, [...committedAttributesArgs, "add", "-A", "--", "."], options);
+    return (await gitRaw(this.root, [...committedAttributesArgs, "write-tree"], options)).trim();
   }
 }

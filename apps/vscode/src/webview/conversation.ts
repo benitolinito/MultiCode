@@ -298,12 +298,15 @@ export function installConversationListeners() {
     target.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });
   });
   elements.conversation.addEventListener('scroll', () => updatePendingPill(), { passive: true });
+  // The extension decides what a chat link may open. Stop the click here, in the capture phase,
+  // so VS Code's own webview link handler (which ignores preventDefault) never opens it as well.
   elements.conversation.addEventListener('click', event => {
     const link = event.target instanceof Element ? event.target.closest('.markdown a[href]') : null;
     if (!link) return;
     const href = link.getAttribute('href');
     if (!href || href.startsWith('#')) return;
     event.preventDefault();
+    event.stopPropagation();
     post('openLink', { href });
-  });
+  }, true);
 }

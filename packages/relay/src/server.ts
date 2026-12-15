@@ -106,7 +106,8 @@ class PipeRoom {
   constructor(
     readonly code: string,
     readonly resumeToken: string,
-    readonly ownerIp: string,
+    /** The network key of the host's latest connection; its rooms count against that network. */
+    public ownerIp: string,
     hostSocket: WebSocket,
     private readonly maxConnections: number,
     private readonly hostResumeWindowMs: number,
@@ -284,19 +285,12 @@ export class RelayServer {
     this.webSocketServer = webSocketServer;
     this.httpServer = httpServer;
 
+    // Nothing a request carries may throw out of this listener and take the relay down; a failure ends only its socket.
     httpServer.on("upgrade", (request, socket, head) => {
-      const url = new URL(request.url ?? "/", "http://relay.invalid");
-      const pathname = url.pathname;
-      const roomCode = roomCodeFromPath(pathname);
-      const legacy = pathname === "/host" || /^\/rooms\/[^/]+$/.test(pathname);
-      if (pathname !== "/v3/host" && !roomCode && !legacy) { this.rejectUpgrade(socket); return; }
-      webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-        this.alive.add(webSocket);
-        webSocket.on("pong", () => this.alive.add(webSocket));
-        if (legacy) this.refuseOutdatedClient(webSocket);
-        else if (roomCode) this.acceptParticipant(webSocket, roomCode);
-        else this.acceptHost(webSocket, networkKey(this.clientIp(request).ip), url.searchParams.has("room"));
-      });
+      try { this.upgrade(webSocketServer, request, socket, head); } catch (error) {
+        this.log("error", "relay.handler_error", { error: error instanceof Error ? error.message : String(error) });
+        socket.destroy();
+      }
     });
 
     try {
@@ -346,6 +340,26 @@ export class RelayServer {
     this.log("info", "relay.stopped", {});
   }
 
+  private upgrade(webSocketServer: WebSocketServer, request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    let url: URL;
+    // A request-target URL cannot parse (`//[`, say) names no route.
+    try { url = new URL(request.url ?? "/", "http://relay.invalid"); } catch { this.rejectUpgrade(socket); return; }
+    const pathname = url.pathname;
+    const roomCode = roomCodeFromPath(pathname);
+    const legacy = pathname === "/host" || /^\/rooms\/[^/]+$/.test(pathname);
+    if (pathname !== "/v3/host" && !roomCode && !legacy) { this.rejectUpgrade(socket); return; }
+    // Browsers send Origin on every WebSocket upgrade; MultiCode's clients (Node `ws`) never do. Refusing it keeps
+    // a web page from creating rooms that count against its visitor's network.
+    if (request.headers.origin !== undefined) { this.rejectUpgrade(socket, "403 Forbidden"); return; }
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      this.alive.add(webSocket);
+      webSocket.on("pong", () => this.alive.add(webSocket));
+      if (legacy) this.refuseOutdatedClient(webSocket);
+      else if (roomCode) this.acceptParticipant(webSocket, roomCode);
+      else this.acceptHost(webSocket, networkKey(this.clientIp(request).ip), url.searchParams.has("room"));
+    });
+  }
+
   /** The address a host's rooms count against; each kind of doubtful address is logged once per relay, never the address itself. */
   private clientIp(request: IncomingMessage): ClientIp {
     const resolved = resolveClientIp(request.headers, request.socket.remoteAddress, this.trustProxy);
@@ -383,13 +397,27 @@ export class RelayServer {
         refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound);
         return;
       }
+      // Ending frees a slot rather than taking one, so it needs none on the network asking.
+      if (message.end === true) {
+        room.close("The host ended the room", closeCode.ended);
+        refuse(socket, "The host ended the room", closeCode.ended);
+        return;
+      }
+      // The room moves to the network now hosting it, so it cannot be held from one network while it counts against another.
+      if (room.ownerIp !== ownerIp) {
+        if (this.roomsOwnedBy(ownerIp) >= this.maxRoomsPerIp) {
+          refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, closeCode.busy);
+          return;
+        }
+        room.ownerIp = ownerIp;
+      }
       room.resume(socket);
       return;
     }
     if (message.t !== "create") { refuse(socket, "Expected a room create or resume request", closeCode.badSetup); return; }
     if (resumeOnly) { refuse(socket, "Could not create the room; try again", closeCode.busy); return; }
     if (this.rooms.size >= this.maxRooms) { refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
-    if ([...this.rooms.values()].filter((room) => room.ownerIp === ownerIp).length >= this.maxRoomsPerIp) {
+    if (this.roomsOwnedBy(ownerIp) >= this.maxRoomsPerIp) {
       refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, closeCode.busy);
       return;
     }
@@ -402,6 +430,10 @@ export class RelayServer {
     this.rooms.set(code, room);
     control(socket, { t: "created", code, resumeToken: room.resumeToken });
     this.log("info", "room.created", { room: code, rooms: this.rooms.size });
+  }
+
+  private roomsOwnedBy(ownerIp: string): number {
+    return [...this.rooms.values()].filter((room) => room.ownerIp === ownerIp).length;
   }
 
   private acceptParticipant(socket: WebSocket, code: string): void {
@@ -420,8 +452,8 @@ export class RelayServer {
     socket.close(closeCode.outdated, "Update MultiCode"); // FROZEN: matched by deployed clients
   }
 
-  private rejectUpgrade(socket: Duplex): void {
-    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+  private rejectUpgrade(socket: Duplex, status = "404 Not Found"): void {
+    socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
     socket.destroy();
   }
 }

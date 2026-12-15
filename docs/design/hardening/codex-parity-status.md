@@ -372,7 +372,7 @@ Corrections:
     - Codex's known-safe set (cat, ls, grep, git status/log/diff, sed -n…) runs without asking in every mode.
     - Neither sandbox restricts reads.
     So ask does not close security P9 (reading ~/.multicode/…/room-state.json) for Codex. Only the asymmetric reviewer invite or an AgentPolicy read-deny does.
-    - MCP tool calls under untrusted may not ask. The harness verifies this, and the docs say so.
+    - MCP tool calls under untrusted may not ask. The harness verifies this, and the docs say so. Since then, room threads turn off every MCP server Codex's config/read lists, and ChatGPT apps, through the thread's `config`, so this concerns only tools that reach a thread some other way.
 
 **Design.** codex.ts:
 

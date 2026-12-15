@@ -1,5 +1,5 @@
 {
-  "source": "Approval events as hosts from wave 15 on send them: approval.requested carries the typed `request` next to `details`, and resolutions and answers carry `actorName`. The Claude events follow ClaudeAgentAdapter.canUseTool, the Codex ones normalizeCodexMessage (workspace /work). `previous` is how the client before `request` (c50fdad's approvalView) renders each request from `details` alone; compat.test.ts checks that reading still holds.",
+  "source": "Approval events as hosts from wave 15 on send them: approval.requested carries the typed `request` next to `details`, and resolutions and answers carry `actorName`. The Claude events follow ClaudeAgentAdapter.canUseTool (a tool no other field describes also carries its input as `arguments`, which clients before it ignore), the Codex ones normalizeCodexMessage (workspace /work). `previous` is how the client before `request` (c50fdad's approvalView) renders each request from `details` alone; compat.test.ts checks that reading still holds.",
   "messages": [
     {
       "message": { "type": "agent.event", "event": {
@@ -34,6 +34,14 @@
         ] }
       } },
       "previous": { "kind": "plan", "heading": "Approve this plan?", "title": "Allow Claude to use Plan approval?", "summary": "Plan approval", "toolName": "ExitPlanMode", "plan": "1. do it" }
+    },
+    {
+      "message": { "type": "agent.event", "event": {
+        "type": "approval.requested", "requestId": "toolu_fetch", "approvalKind": "claude.tool.WebFetch",
+        "details": { "toolName": "WebFetch", "displayName": "Web Fetch", "title": "Allow Claude to use Web Fetch?", "description": "Claude wants to fetch content from docs.example.org", "input": { "url": "https://docs.example.org/x?q=1", "prompt": "summarize" }, "summary": "Web Fetch: https://docs.example.org/x?q=1", "suggestions": [] },
+        "request": { "kind": "network", "title": "Allow Claude to use Web Fetch?", "toolName": "WebFetch", "reason": "Claude wants to fetch content from docs.example.org", "arguments": "{\n  \"url\": \"https://docs.example.org/x?q=1\",\n  \"prompt\": \"summarize\"\n}" }
+      } },
+      "previous": { "kind": "tool", "heading": "Allow Claude to use Web Fetch?", "title": "Allow Claude to use Web Fetch?", "summary": "Web Fetch: https://docs.example.org/x?q=1", "toolName": "WebFetch", "reason": "Claude wants to fetch content from docs.example.org" }
     },
     {
       "message": { "type": "agent.event", "event": {

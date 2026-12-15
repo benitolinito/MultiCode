@@ -171,7 +171,7 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
     expect(helloCapabilities(0)).toBeDefined();
     expect(helloCapabilities(0)).not.toContain("workspace-mirror-v1");
-    expect(host.hellos[0]?.client).toEqual({ version: productVersion, features: ["decision-digest-v1"] });
+    expect(host.hellos[0]?.client).toEqual({ version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] });
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(1) });
     // Any checkpoint request is sent synchronously when the announcement is
     // received, so once the bridge has seen it, a prompt sent now arrives after
@@ -213,6 +213,19 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(fatal).toEqual([hostOutdatedMessage]));
     expect(showErrorMessage).toHaveBeenCalledWith(hostOutdatedMessage, "Update MultiCode");
     await waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.extensions.action.checkForUpdates"));
+  });
+
+  it("shows a host's outdated message without a link the notification would run", async () => {
+    const host = await startHost();
+    const { bridge, messages, fatal } = bridgeWithSpies();
+    cleanups.push(() => bridge.dispose(), host.close);
+    bridge.connect(host.url, `${code}.${secret}`, "Grace");
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    const message = "Update first. [Update](command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22x%22%7D)";
+
+    await host.sendText(JSON.stringify({ t: "error", message, fatal: true, code: closeCode.outdated }));
+    await waitFor(() => expect(fatal).toEqual([message]));
+    await waitFor(() => expect(showErrorMessage).toHaveBeenCalledWith("Update first. [Update] (command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22x%22%7D)", "Update MultiCode"));
   });
 
   it("does not offer an update for other fatal errors", async () => {

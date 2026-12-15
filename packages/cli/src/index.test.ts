@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -151,5 +151,48 @@ describe.skipIf(process.platform === "win32")("doctor agent version", () => {
     const agentLine = stdout.split("\n").findIndex((line) => line.includes("Codex CLI"));
     expect(stdout.split("\n")[agentLine]).toContain("codex-cli 0.1.0 · older than supported (min 0.157.0)");
     expect(stdout.split("\n")[agentLine + 1]).toContain("npm i -g @openai/codex@latest");
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("doctor --no-repository", () => {
+  it("runs neither the folder's git filter driver nor the Codex sandbox probe, and starts the agent outside the folder", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "multicode-doctor-untrusted-"));
+    const home = path.join(base, "home");
+    const folder = path.join(base, "folder");
+    await mkdir(home);
+    await mkdir(folder);
+    const marker = path.join(base, "filter-ran");
+    const agentLog = path.join(base, "codex-calls");
+    const executable = path.join(base, "codex");
+    await writeFile(executable, `#!/bin/sh\necho "$(pwd -P) $*" >> '${agentLog}'\nif [ "$1" = --version ]; then echo 'codex-cli 0.157.0'; exit 0; fi\nif [ "$1" = login ]; then echo 'Logged in using an API key'; exit 0; fi\nexit 1\n`);
+    await chmod(executable, 0o755);
+    const env = { ...process.env, NO_COLOR: "1", HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") };
+    const git = (...args: string[]) => execFileAsync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: folder, env });
+    // A folder that ships its own .git, whose config maps a.txt to a clean filter that leaves a marker.
+    await git("init", "-q");
+    await writeFile(path.join(folder, ".gitattributes"), "*.txt filter=x\n");
+    await writeFile(path.join(folder, "a.txt"), "one\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "init");
+    await git("config", "filter.x.clean", `sh -c 'echo ran >> "${marker}"; cat'`);
+    await writeFile(path.join(folder, "a.txt"), "two\n");
+    const realHome = await realpath(home);
+    const doctor = (...args: string[]) => execFileAsync(process.execPath, [cli, "doctor", "--agent-executable", executable, ...args], { cwd: folder, env });
+
+    // A relative executable still names the file beside the folder, though the probes run from home.
+    const { stdout } = await execFileAsync(process.execPath, [cli, "doctor", "--agent-executable", path.join("..", "codex"), "--no-repository"], { cwd: folder, env });
+    expect(stdout).toMatch(/Codex sandbox skipped: this folder is not trusted/);
+    expect(stdout).toMatch(/Repository skipped: this folder is not trusted/);
+    await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    const calls = (await readFile(agentLog, "utf8")).trim().split("\n");
+    expect(calls.join("\n")).not.toMatch(/app-server/);
+    expect(calls.join("\n")).toMatch(/--version[\s\S]*login status/);
+    expect(calls.map((call) => call.split(" ")[0])).toEqual(calls.map(() => realHome));
+
+    // Without the flag the same folder's filter runs, so the fixture does reach it.
+    await rm(agentLog);
+    await doctor();
+    expect(await readFile(marker, "utf8")).toContain("ran");
+    expect(await readFile(agentLog, "utf8")).toMatch(/app-server/);
   }, 30_000);
 });

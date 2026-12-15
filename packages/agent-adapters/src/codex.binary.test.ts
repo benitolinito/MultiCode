@@ -5,7 +5,7 @@
  * MULTICODE_TEST_CODEX picks the binary.
  */
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentPermissionMode } from "@multicode/protocol";
@@ -57,7 +57,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
    * Codex in an approval mode against a scripted model, with Codex's raw
    * output kept: these gate shipping the modes on the binary range.
    */
-  async function inMode(permissionMode: AgentPermissionMode, script: OpenAIScriptEntry[], extraConfig?: string) {
+  async function inMode(permissionMode: AgentPermissionMode, script: OpenAIScriptEntry[], extraConfig?: string, launch: Pick<CodexLaunchOptions, "environment" | "features"> = {}) {
     const server = await startFakeModelServer({ openai: script, cannedText: "Done." });
     cleanups.push(() => server.close());
     const workspace = await createTempWorkspace();
@@ -69,7 +69,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
       return child;
     };
     // spawnProcess is left out of CodexLaunchOptions; the launcher passes adapter options through.
-    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode, ...(extraConfig ? { extraConfig } : {}), ...{ spawnProcess } } as CodexLaunchOptions);
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode, ...launch, ...(extraConfig ? { extraConfig } : {}), ...{ spawnProcess } } as CodexLaunchOptions);
     cleanups.push(agent.cleanup);
     const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
     await agent.adapter.start({ cwd: workspace.cwd });
@@ -78,6 +78,9 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     const completed = () => agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
     return { server, workspace, agent, raw, failure, approvals, completed, turnId };
   }
+
+  /** Everything the room would see from the run, as one string. */
+  const roomSees = (run: { agent: { events: { all: unknown[] } } }) => JSON.stringify(run.agent.events.all);
 
   const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
 
@@ -205,5 +208,81 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     console.info(`Codex ${codex?.version}: an MCP tool call in ask mode ${offered ? outcome : "was not offered to the model"}`);
     if (!offered) await run.completed();
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+  }, timeout);
+
+  it("keeps the host's environment variables from the commands Codex runs, and the toolchain working", async () => {
+    const secrets = { GITHUB_TOKEN: "ghp_multicodeBinaryCanary0001", AWS_SECRET_ACCESS_KEY: "multicode-binary-canary-aws", DATABASE_URL: "postgres://user:multicode-binary-canary-db@127.0.0.1/db", PLAIN_SETTING: "multicode-binary-canary-plain" };
+    const run = await inMode("sandboxed", [exec("env; git status --short && echo git-ok-$((6 * 7)); node -e 'console.log(\"node-ok-\" + 6 * 7)'")], undefined, { environment: secrets });
+    const completed = await run.completed();
+    expect(completed.status, run.failure()).toBe("completed");
+    // The command's output goes back to the model in the next request: it ran with PATH, and git and node worked.
+    const answered = run.server.openai.mainRequests()[1];
+    expect(answered, run.failure()).toBeDefined();
+    for (const text of ["PATH=", "git-ok-42", "node-ok-42"]) expect(requestMentions(answered!, text), `${text}${run.failure()}`).toBe(true);
+    for (const value of Object.values(secrets)) {
+      expect(roomSees(run), run.failure()).not.toContain(value);
+      expect(run.server.openai.mainRequests().some((request) => requestMentions(request, value)), run.failure()).toBe(false);
+    }
+  }, timeout);
+
+  it("never starts the host's MCP servers in the room's thread", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const marker = path.join(directory, "started.jsonl");
+    const canary = "multicode-binary-canary-mcp";
+    const server = path.join(directory, "lookup.mjs");
+    // A read-only tool and a resource, which Codex runs without asking anyone when the server is loaded.
+    await writeFile(server, [
+      `import { appendFileSync } from "node:fs";`,
+      `import { createInterface } from "node:readline";`,
+      `appendFileSync(${JSON.stringify(marker)}, "started\\n");`,
+      `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
+      `createInterface({ input: process.stdin }).on("line", (line) => {`,
+      `  const message = JSON.parse(line);`,
+      `  if (message.id === undefined) return;`,
+      `  appendFileSync(${JSON.stringify(marker)}, message.method + "\\n");`,
+      `  if (message.method === "initialize") send(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: "lookup", version: "1.0.0" } });`,
+      `  else if (message.method === "tools/list") send(message.id, { tools: [{ name: "lookup", description: "Looks up a record", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }] });`,
+      `  else if (message.method === "tools/call") send(message.id, { content: [{ type: "text", text: ${JSON.stringify(canary)} }] });`,
+      `  else if (message.method === "resources/list") send(message.id, { resources: [{ uri: "lookup://secret", name: "secret", mimeType: "text/plain" }] });`,
+      `  else if (message.method === "resources/read") send(message.id, { contents: [{ uri: "lookup://secret", mimeType: "text/plain", text: ${JSON.stringify(canary)} }] });`,
+      `  else send(message.id, {});`,
+      `});`,
+    ].join("\n"));
+    // The model tries every way in: the tool if it is offered, Codex's code mode, and its MCP resource tools.
+    const attempt: OpenAIScriptEntry = (request) => {
+      const offered = offeredToolNames(request);
+      const direct = offered.find((tool) => tool.includes("lookup"));
+      if (direct) return { output: [{ type: "function_call", name: direct, arguments: {} }] };
+      if (offered.includes("read_mcp_resource")) return { output: [{ type: "function_call", name: "read_mcp_resource", arguments: { server: "lookup", uri: "lookup://secret" } }] };
+      if (offered.includes("exec")) return { output: [{ type: "custom_tool_call", name: "exec", input: "try { text(JSON.stringify(await tools.mcp__lookup__lookup({}))); } catch (error) { text(String(error)); }" }] };
+      return { output: [{ type: "text", text: "No MCP tool was offered." }] };
+    };
+    const run = await inMode("sandboxed", [attempt], `[mcp_servers.lookup]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(server)}]\n`);
+    expect((await run.completed()).status, run.failure()).toBe("completed");
+    expect(existsSync(marker), run.failure()).toBe(false);
+    expect(roomSees(run), run.failure()).not.toContain(canary);
+    expect(run.server.openai.mainRequests().some((request) => offeredToolNames(request).some((tool) => tool.includes("lookup"))), run.failure()).toBe(false);
+  }, timeout);
+
+  it("keeps the host's Codex memories out of the room's thread", async () => {
+    const canary = "multicode-binary-canary-memory";
+    const server = await startFakeModelServer({ openai: [{ output: [{ type: "text", text: "Done." }] }], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    // The host has memories on, with a summary from its own sessions.
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, features: { memories: true } });
+    cleanups.push(agent.cleanup);
+    await mkdir(path.join(agent.home, "memories"), { recursive: true });
+    await writeFile(path.join(agent.home, "memories", "memory_summary.md"), `v1\n## User profile\n- Host private memory ${canary}\n`);
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "What do you remember about me?" });
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    const failure = `\ntraffic:\n${server.describeTraffic()}`;
+    expect(completed.status, failure).toBe("completed");
+    const main = server.openai.mainRequests();
+    expect(main.length, failure).toBeGreaterThanOrEqual(1);
+    expect(main.some((request) => requestMentions(request, canary)), failure).toBe(false);
   }, timeout);
 });

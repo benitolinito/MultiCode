@@ -47,3 +47,18 @@ describe("session model and join output with minimal guard-passing messages", ()
     expect(() => printRoomMessage(history)).not.toThrow();
   });
 });
+
+describe("join output for an approval", () => {
+  it("prints a tool's arguments and warns about hidden characters", () => {
+    const printed: string[] = [];
+    vi.mocked(console.error).mockImplementation((line: unknown) => { printed.push(String(line)); });
+    const url = "https://docs.example.org/x?q=1";
+    printRoomMessage({ type: "agent.event", event: { type: "approval.requested", requestId: "f1", approvalKind: "claude.tool.WebFetch", details: { toolName: "WebFetch", summary: "Web Fetch" },
+      request: { kind: "network", title: "Allow Claude to use Web Fetch?", toolName: "WebFetch", arguments: JSON.stringify({ url }, null, 2) } } });
+    expect(printed.join("\n")).toContain(`"url": "${url}"`);
+    printed.length = 0;
+    printRoomMessage({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "item/commandExecution/requestApproval", details: { command: "echo ok ‮&& ls" } } });
+    expect(printed.join("\n")).toContain("Command: echo ok <U+202E>&& ls");
+    expect(printed.join("\n")).toContain("invisible or direction-changing characters");
+  });
+});

@@ -589,6 +589,41 @@ describe("timeline", () => {
     expect(activity().open).toBe(false);
   });
 
+  it("opens chat links only through the extension, never through VS Code's own link handler", async () => {
+    const m = await mountRoom();
+    await m.room(agentMessage("t1", "m1", "[web](https://example.com/) [file](src/app.ts#L3) [git](vscode://vscode.git/clone?url=x) [cmd](command:workbench.action.terminal.new)"));
+    const reply = article("message:m1");
+    expect($$("a", reply).map((link) => link.getAttribute("href"))).toEqual(["https://example.com/", "src/app.ts#L3"]);
+    // VS Code's webview frame opens any link whose click reaches its window listener.
+    const reachedWindow = vi.fn();
+    window.addEventListener("click", reachedWindow);
+    try {
+      for (const link of $$("a", reply)) await click(link);
+    } finally {
+      window.removeEventListener("click", reachedWindow);
+    }
+    expect(reachedWindow).not.toHaveBeenCalled();
+    expect(vscodeMock.openExternal).toHaveBeenCalledTimes(1);
+    expect(m.actions.openWorkspaceFile).toHaveBeenCalledWith("src/app.ts#L3");
+  });
+
+  it("keeps an item's HTML while later states mark it unchanged, and asks for everything again when it lacks some", async () => {
+    const m = await mountRoom();
+    await m.room(...turn(), commandOutput("t1", "c2", "\nmore output"), agentMessage("t1", "m2", "*Done*"));
+    expect(text($(".bubble strong", article("prompt:p1")))).toBe("the");
+    expect(text($(".markdown strong", article("message:m1")))).toBe("Found");
+
+    // The extension takes the webview to hold HTML it never received (a state it missed): the webview asks for everything.
+    (m.view as unknown as { posted: Map<string, string> }).posted.set("markdown:prompt:p2", "**Second** prompt");
+    const readies = () => m.posted.filter((message) => message.type === "ready").length;
+    const before = readies();
+    await m.room(promptStarted(queuedPrompt("p2", "**Second** prompt")));
+    expect(readies()).toBe(before + 1);
+    await settle();
+    expect(text($(".bubble strong", article("prompt:p2")))).toBe("Second");
+    expect(text($(".bubble strong", article("prompt:p1")))).toBe("the");
+  });
+
   it("forgets which items it has animated in when the conversation empties", async () => {
     const m = await mountRoom();
     const prompt = queuedPrompt("p1", "Hello");

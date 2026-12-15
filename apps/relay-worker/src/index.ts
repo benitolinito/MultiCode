@@ -109,6 +109,9 @@ export default {
     const participantCode = roomCodeFromPath(url.pathname);
     const legacy = url.pathname === "/host" || /^\/rooms\/[^/]+$/.test(url.pathname);
     if (!isUpgrade || (url.pathname !== "/v3/host" && !participantCode && !legacy)) return Response.json({ error: "Not found" }, { status: 404 });
+    // Browsers send Origin on every WebSocket upgrade; MultiCode's clients (Node `ws`) never do. Refusing it keeps
+    // a web page from creating rooms that count against its visitor's network.
+    if (request.headers.has("Origin")) return Response.json({ error: "Browser connections are not accepted" }, { status: 403 });
     if (legacy) {
       // Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show.
       return refuseUpgrade((socket) => {
@@ -137,6 +140,8 @@ interface RoomState {
   nextConnection: number;
   /** Set while the host is away: when the room closes unless it comes back. */
   hostAwayUntil: number | null;
+  /** Networks the room moved away from that could not be told then (see `resume`); close releases them too. */
+  owedReleases?: string[];
 }
 
 /** Survives hibernation with each socket. */
@@ -268,26 +273,13 @@ export class Room extends DurableObject<Env> {
     socket.serializeAttachment({ role: "gone" } satisfies Attachment);
 
     if (hello.t === "resume") {
-      const room = this.room;
-      const valid = room !== undefined
-        && canonicalRoomCode(String(hello.code ?? "")) === room.code
-        && typeof hello.resumeToken === "string"
-        && await secretMatches(room.resumeToken, hello.resumeToken);
-      // `this.room !== room`: the room closed while the token was being checked.
-      if (!valid || !room || this.room !== room) { refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound); return; }
-      // Closed while checking: leave the room as it was, waiting for its host.
-      if (socket.readyState !== WebSocket.OPEN) return;
-      const previous = this.host();
-      if (previous) {
-        previous.serializeAttachment({ role: "gone" } satisfies Attachment);
-        try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ } // FROZEN: matched by deployed clients
-      }
-      socket.serializeAttachment({ role: "host" } satisfies Attachment);
-      room.hostAwayUntil = null;
-      await this.ctx.storage.put("room", room);
-      const participants = this.participants();
-      control(socket, { t: "resumed", code: room.code, conns: participants.map((participant) => participant.conn) });
-      for (const participant of participants) control(participant.socket, { t: "host", status: "back" });
+      // Nothing else in this room (a close, the alarm, another resume) runs until the resume is done. It awaits other
+      // objects while it moves the room between networks, and an interleaving there could leave the room counted against
+      // no network. An error is rethrown outside: thrown inside, it would reset the object and every connection with it.
+      const failure = await this.ctx.blockConcurrencyWhile(async () => {
+        try { await this.resume(socket, route, hello); return undefined; } catch (error) { return { error }; }
+      });
+      if (failure) throw failure.error;
       return;
     }
 
@@ -305,6 +297,55 @@ export class Room extends DurableObject<Env> {
     await this.ctx.storage.put("room", this.room);
     socket.serializeAttachment({ role: "host" } satisfies Attachment);
     control(socket, { t: "created", code: this.room.code, resumeToken: this.room.resumeToken });
+  }
+
+  private async resume(socket: WebSocket, route: Route, hello: Extract<HostControl, { t: "resume" }>): Promise<void> {
+    const room = this.room;
+    const valid = room !== undefined
+      && canonicalRoomCode(String(hello.code ?? "")) === room.code
+      && typeof hello.resumeToken === "string"
+      && await secretMatches(room.resumeToken, hello.resumeToken);
+    if (!valid || !room) { refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound); return; }
+    // Ending frees a slot rather than taking one, so it needs none on the network asking.
+    if (hello.end === true) {
+      await this.closeRoom("The host ended the room");
+      refuse(socket, "The host ended the room", closeCode.ended);
+      return;
+    }
+    // The room moves to the network now hosting it, so it cannot be held from one network while it counts against another.
+    if (room.ownerIp !== route.ip) {
+      const network = this.env.NETWORKS.get(this.env.NETWORKS.idFromName(route.ip));
+      if (!(await network.claim(room.code, this.maxRoomsPerIp))) {
+        refuse(socket, `This network already has ${this.maxRoomsPerIp} open rooms`, closeCode.busy);
+        return;
+      }
+      // Closed while claiming: give the new slot back and leave the room as it was, waiting for its host.
+      if (socket.readyState !== WebSocket.OPEN) { await network.release(room.code); return; }
+      const previousIp = room.ownerIp;
+      room.ownerIp = route.ip;
+      await this.ctx.storage.put("room", room);
+      // The room has moved either way. An old network that can't be told now is told when the room closes,
+      // rather than keeping the slot until it goes stale a day later.
+      try { await this.env.NETWORKS.get(this.env.NETWORKS.idFromName(previousIp)).release(room.code); } catch {
+        room.owedReleases = [...new Set([...(room.owedReleases ?? []), previousIp])];
+        await this.ctx.storage.put("room", room);
+      }
+    }
+    // Closed while checking: leave the room as it was, waiting for its host.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    // Never confirm a room that has ended; its close released whichever network held it.
+    if (this.room !== room) { refuse(socket, "This room has closed or the resume credentials are invalid", closeCode.notFound); return; }
+    const previous = this.host();
+    if (previous) {
+      previous.serializeAttachment({ role: "gone" } satisfies Attachment);
+      try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ } // FROZEN: matched by deployed clients
+    }
+    socket.serializeAttachment({ role: "host" } satisfies Attachment);
+    room.hostAwayUntil = null;
+    await this.ctx.storage.put("room", room);
+    const participants = this.participants();
+    control(socket, { t: "resumed", code: room.code, conns: participants.map((participant) => participant.conn) });
+    for (const participant of participants) control(participant.socket, { t: "host", status: "back" });
   }
 
   private async addParticipant(socket: WebSocket): Promise<void> {
@@ -407,6 +448,8 @@ export class Room extends DurableObject<Env> {
     this.room = undefined;
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as Attachment;
+      // A host connection still owes its hello: its resume is refused like any for a closed room, or it times out.
+      if (attachment.role === "pending") continue;
       socket.serializeAttachment({ role: "gone" } satisfies Attachment);
       if (attachment.role === "participant") refuse(socket, reason, closeCode.ended);
       else if (attachment.role === "host") closeSocket(socket, closeCode.ended, reason);
@@ -414,6 +457,11 @@ export class Room extends DurableObject<Env> {
     this.participantLimits.clear();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    const next = this.nextDeadline();
+    if (next !== undefined) await this.ctx.storage.setAlarm(next);
+    for (const ip of room.owedReleases ?? []) {
+      try { await this.env.NETWORKS.get(this.env.NETWORKS.idFromName(ip)).release(room.code); } catch { /* it goes stale in a day */ }
+    }
     await this.env.NETWORKS.get(this.env.NETWORKS.idFromName(room.ownerIp)).release(room.code);
   }
 }
@@ -425,7 +473,8 @@ export class Network extends DurableObject<Env> {
 
   async claim(code: string, limit: number): Promise<boolean> {
     const rooms = await this.openRooms();
-    if (Object.keys(rooms).length >= limit) return false;
+    // A room this network already holds (one whose earlier release never arrived) only refreshes its time; it does not take a second slot.
+    if (!(code in rooms) && Object.keys(rooms).length >= limit) return false;
     rooms[code] = Date.now();
     await this.ctx.storage.put("rooms", rooms);
     return true;

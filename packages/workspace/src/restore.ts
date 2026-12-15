@@ -1,7 +1,7 @@
-import { mkdtemp, rm, unlink } from "node:fs/promises";
+import { lstat, mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { committedAttributesArgs, git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -55,7 +55,7 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
     if (restore.length) {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
-      await gitWithEnv(repository.root, ["--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
+      await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
     }
     for (const file of files.filter((candidate) => !present.has(candidate))) {
       await unlink(path.join(repository.root, ...file.split("/"))).catch((error: NodeJS.ErrnoException) => {
@@ -67,13 +67,47 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
   }
 }
 
+/** Index mode of a submodule's commit pointer (a gitlink). */
+const gitlinkMode = "160000";
+
+/**
+ * Refuse a path that git would expand to more than itself: a directory on
+ * disk, or one in the index or in HEAD (`head`, when reverting; e.g. a
+ * deleted directory), so an action on "one file" never reaches the files
+ * beneath it. A missing path is allowed, so a deletion can still be staged or
+ * reverted. A submodule's directory is allowed when git tracks it as one
+ * gitlink: in the index when staging, in HEAD when reverting. Git then moves
+ * only its commit pointer and leaves the files in it alone (reverting passes
+ * `--no-recurse-submodules`, so `submodule.recurse` cannot check it out).
+ */
+async function assertSingleFile(root: string, relative: string, head?: Map<string, string>): Promise<void> {
+  const refuse = () => new Error(`Not changing ${relative}: it is a directory, not a file. Accept or revert the files in it one by one.`);
+  const entry = await lstat(path.join(root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  });
+  const indexed = splitNul(await gitRaw(root, ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", "--", relative])).map((record) => {
+    const tab = record.indexOf("\t");
+    return { mode: record.slice(0, record.indexOf(" ")), name: record.slice(tab + 1) };
+  });
+  if ([...indexed.map(({ name }) => name), ...(head?.keys() ?? [])].some((name) => name !== relative)) throw refuse();
+  if (!entry || entry.isFile() || entry.isSymbolicLink()) return;
+  const indexGitlink = indexed.some(({ mode }) => mode === gitlinkMode);
+  if (head && !head.has(relative) && indexGitlink) throw new Error(`Not reverting ${relative}: it is a newly added submodule. Remove it on the host directly.`);
+  const gitlink = head ? head.get(relative)?.startsWith(`${gitlinkMode} `) : indexGitlink;
+  if (!gitlink) throw refuse();
+}
+
 /** Discard every uncommitted change to one file, staged or not, returning it to HEAD (or deleting it when HEAD lacks it). */
 export async function discardFileChanges(cwd: string, file: string): Promise<void> {
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
-  const inHead = (await treeEntries(cwd, "HEAD", [relative])).has(relative);
+  const head = await treeEntries(cwd, "HEAD", [relative]);
+  await assertSingleFile(repository.root, relative, head);
+  const inHead = head.has(relative);
   if (inHead) {
-    await git(repository.root, ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", relative]);
+    // `submodule.recurse=true` in the host's config would otherwise check out the recorded commit in a submodule and drop its uncommitted edits.
+    await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "restore", "--no-recurse-submodules", "--source=HEAD", "--staged", "--worktree", "--", relative]);
     return;
   }
   await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
@@ -86,5 +120,7 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
 export async function stageFile(cwd: string, file: string): Promise<void> {
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
-  await git(repository.root, ["--literal-pathspecs", "add", "-A", "--", relative]);
+  await assertSingleFile(repository.root, relative);
+  // Adding hashes the file through its clean filter, chosen by HEAD's .gitattributes (see committedAttributesArgs).
+  await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative]);
 }

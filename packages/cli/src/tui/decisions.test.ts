@@ -1,6 +1,8 @@
+import React from "react";
+import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
-import type { AgentQuestion, ApprovalView } from "@multicode/protocol";
-import { approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
+import { approvalView, outsideSandboxWarning, type AgentQuestion, type ApprovalView } from "@multicode/protocol";
+import { ApprovalPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 
 const question = (multiSelect: boolean, labels = ["Red", "Green", "Blue"]): AgentQuestion => ({
   id: "color",
@@ -105,5 +107,47 @@ describe("approvalDisplay with files", () => {
     ]);
     expect(approvalOptions(approval(undefined, { sessionOption }), true)[3]?.label).toBe("Allow for this session without seeing all");
     expect(approvalOptions(approval(undefined))).toHaveLength(3);
+  });
+});
+
+describe("approvalDisplay with arguments and hidden characters", () => {
+  const approval = (extra: Partial<ApprovalView>): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "tool", heading: "Allow?", isPlan: false, truncated: false, ...extra });
+
+  it("shows a tool's arguments, wrapped and cut at 20 lines, and asks twice when lines are hidden", () => {
+    const short = approvalDisplay(approval({ arguments: `{\n  "url": "https://e.org/x?q=1"\n}` }), 80);
+    expect(short).toMatchObject({ lines: [], arguments: ["{", `  "url": "https://e.org/x?q=1"`, "}"], hiddenLines: 0, partial: false });
+    const long = approvalDisplay(approval({ arguments: Array.from({ length: 25 }, (_, index) => `line ${index}`).join("\n") }), 80);
+    expect(long).toMatchObject({ hiddenLines: 5, partial: true, hidden: "… 5 more lines not shown" });
+    expect(long.arguments).toHaveLength(20);
+    expect(approvalDisplay(approval({ arguments: "x".repeat(100) }), 40).arguments).toEqual(["x".repeat(32), "x".repeat(32), "x".repeat(32), "x".repeat(4)]);
+  });
+
+  it("asks twice for a request with hidden characters, even when all of it shows", () => {
+    const shown = approvalDisplay(approval({ kind: "command", command: "echo ok <U+202E>&& ls", hiddenCharacters: true }), 80);
+    expect(shown).toMatchObject({ lines: ["echo ok <U+202E>&& ls"], hiddenLines: 0, partial: true, unseen: false });
+    expect(shown).not.toHaveProperty("hidden");
+    // The label says why: everything shows, with the hidden characters spelled out.
+    const sessionOption = { id: "accept-session", decision: "accept" as const, label: "Allow for this session" };
+    expect(approvalOptions(approval({ hiddenCharacters: true, sessionOption }), shown.partial, shown.unseen).map((option) => option.label)).toEqual(["Allow despite hidden characters", "Deny", "Deny and stop the turn", "Allow for this session despite hidden characters"]);
+    const cut = approvalDisplay(approval({ command: "ls", hiddenCharacters: true, truncated: true }), 80);
+    expect(approvalOptions(approval({ hiddenCharacters: true }), cut.partial, cut.unseen)[0]?.label).toBe("Allow without seeing all");
+  });
+});
+
+describe("ApprovalPrompt with a command's run options", () => {
+  it("warns about a command outside the sandbox and says how it runs", () => {
+    const approval = approvalView({ type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Bash", details: { toolName: "Bash" }, request: { kind: "command", title: "Run?", toolName: "Bash", command: "curl x", outsideSandbox: true, background: true, timeoutMs: 600_000 } });
+    const instance = render(React.createElement(ApprovalPrompt, { approval, selected: 1, actionable: true, sending: false, confirming: false, width: 400 }));
+    const frame = instance.lastFrame() ?? "";
+    expect(outsideSandboxWarning).toMatch(/^Runs outside the sandbox \(dangerouslyDisableSandbox\)/);
+    expect(frame).toContain("⚠ Runs outside the sandbox (dangerouslyDisableSandbox)");
+    expect(frame).toContain("Runs in the background");
+    expect(frame).toContain("Time limit: 10 min");
+    // Between the command and the options.
+    expect(frame.indexOf("curl x")).toBeLessThan(frame.indexOf("⚠ Runs outside"));
+    instance.unmount();
+    const plain = render(React.createElement(ApprovalPrompt, { approval: { ...approval, outsideSandbox: undefined, runNotes: undefined } as unknown as ApprovalView, selected: 1, actionable: true, sending: false, confirming: false, width: 400 }));
+    expect(plain.lastFrame()).not.toContain("outside the sandbox");
+    plain.unmount();
   });
 });

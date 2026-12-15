@@ -4,12 +4,13 @@ import type { HostControl } from "./host-control.js";
 
 type Settings = { model?: string; effort?: string };
 export type ActionFailure = { ok: false; reason: "reconnecting" | "not-host" | "error"; message: string };
-export type ActionResult<T = unknown> = { ok: true; value: T } | ActionFailure;
+/** `warning`: the action went through, with a caveat the person should hear. */
+export type ActionResult<T = unknown> = { ok: true; value: T; warning?: string } | ActionFailure;
 type BridgeSend = keyof Pick<CollaborationBridge, "sendPrompt" | "updateAgentSettings" | "updateQueuedPrompt" | "removeQueuedPrompt" | "steerQueuedPrompt" | "resolveApproval" | "resolveInput" | "requestInterrupt" | "sendWorkspaceAction">;
 export type HostControlLike = Pick<HostControl, "request" | "setRole">;
 export interface RoomSessionView { mode: "host" | "join" | undefined; hostControl: HostControlLike | undefined; bridge: Pick<CollaborationBridge, BridgeSend> }
 
-const done: ActionResult<undefined> = { ok: true, value: undefined };
+const done = { ok: true, value: undefined } as const satisfies ActionResult<undefined>;
 const fail = (reason: ActionFailure["reason"], message: string): ActionFailure => ({ ok: false, reason, message });
 const reconnecting = (what: string) => fail("reconnecting", `MultiCode is reconnecting; ${what}.`);
 const sent = (delivered: boolean, what: string): ActionResult => delivered ? done : reconnecting(what);
@@ -67,8 +68,9 @@ export class RoomActions {
   async role(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<ActionResult> {
     const host = this.host("Only the host can change what people in the room can do.");
     if (!host.ok) return host;
-    const failures = await host.value.setRole(participantIds, capability, grant);
-    return failures.length ? fail("error", `MultiCode could not change that role: ${failures.join("; ")}`) : done;
+    const { failures, warnings } = await host.value.setRole(participantIds, capability, grant);
+    if (failures.length) return fail("error", `MultiCode could not change that role: ${failures.join("; ")}`);
+    return warnings.length ? { ...done, warning: warnings.join(" ") } : done;
   }
 
   /** The host's control of its running room; checked before asking the host anything for a host-only action. */

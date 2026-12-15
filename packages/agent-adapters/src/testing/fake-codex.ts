@@ -110,9 +110,12 @@ export const scriptedCodexModels = [{
   supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Balanced" }],
 }];
 
+/** The config/read answer startScripted gives: a Codex with no MCP servers configured. */
+export const scriptedCodexConfig = { config: { mcp_servers: {} }, origins: {}, layers: null };
+
 /**
- * Starts an adapter on `fake`, answering initialize, model/list and
- * thread/start (thread `thr_1`), and returns it with the startup messages read.
+ * Starts an adapter on `fake`, answering initialize, model/list, config/read
+ * and thread/start (thread `thr_1`), and returns it with the startup messages read.
  */
 export async function startScripted(
   fake: ScriptedCodex,
@@ -130,6 +133,7 @@ export async function startScripted(
   const initialized = await fake.nextWrite();
   if (initialized.method !== "initialized") throw new Error(`Expected initialized, got ${initialized.method ?? "a reply"}`);
   await answer("model/list", { data: scriptedCodexModels });
+  await answer("config/read", scriptedCodexConfig);
   await answer("thread/start", { thread: { id: "thr_1" }, model: "gpt-test" });
   await started;
   return adapter;

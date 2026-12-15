@@ -54,7 +54,8 @@ export function roomAlert(message: RoomServerMessage, context: AlertContext, now
   if (event.type === "approval.requested" && context.canReview) {
     const view = approvalView(event);
     const cut = view.truncated ? " (too large to show in full)" : "";
-    return { kind: "approval", text: `${view.command ? `Approval needed to run: ${preview(view.command)}` : "The agent is waiting for an approval"}${cut}` };
+    const where = view.outsideSandbox ? " outside the sandbox" : "";
+    return { kind: "approval", text: `${view.command ? `Approval needed to run${where}: ${preview(view.command)}` : "The agent is waiting for an approval"}${cut}` };
   }
   if (event.type === "input.requested" && (mine(context.activePrompt) || context.canReview)) {
     return { kind: "question", text: `The agent has a question: ${preview(event.questions[0]?.question ?? "")}` };

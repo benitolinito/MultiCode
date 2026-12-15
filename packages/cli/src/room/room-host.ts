@@ -8,6 +8,7 @@ import {
   fitAgentEvent,
   trackDecisions,
   SessionKeyError,
+  DisplayNameError,
   clientFeature,
   closeCode,
   currentHostFeatures,
@@ -92,6 +93,8 @@ export interface RoomHostOptions {
   handshakeTimeoutMs?: number;
   /** Prompts each person may run; the host and reviewers are exempt. */
   promptLimit?: number | null;
+  /** How many prompts may wait in the queue; see `defaultQueueLimits`. */
+  queueLimits?: Partial<QueueLimits>;
   /** How much conversation to keep for late joiners, in bytes. */
   transcriptBytes?: number;
   /** The room's reviewer invites (a v1 secret, v2 public keys): who proves one is admitted as a reviewer, on a channel of their own. */
@@ -122,13 +125,16 @@ export interface RoomHostOptions {
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; rates: Map<string, { startedAt: number; count: number }>; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
 
 /**
  * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
  * reviewer role comes from the reviewer invite, so they must prove it again on
  * every connection. `reviewerRevoked`: the host took the role away, so the
- * invite no longer gives it to them.
+ * invite no longer gives it back when they reconnect with this rejoin key.
+ * Everyone holding the invite proves it the same way, so a rejoin under a new
+ * key (a fresh `multicode join`, say) is a new person to the room and the
+ * invite makes them a reviewer again; only replacing the invite stops that.
  */
 export interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
 
@@ -149,6 +155,32 @@ export interface RoomHostSnapshot {
 export interface PromptRecord { name: string; text: string; author?: GitAuthor }
 
 const maxPromptRecords = 500;
+
+/**
+ * How many prompts may wait in the queue. `perParticipant` counts one
+ * participant's prompts (by participant ID, which a reconnect with the same
+ * rejoin key keeps); `prompts` and `bytes` count the whole room's. Prompts
+ * from the host's terminal or control socket (`submitHostPrompt`) are counted
+ * but never refused; the host's own window joins as a participant like anyone.
+ */
+export interface QueueLimits { perParticipant: number; prompts: number; bytes: number }
+
+/**
+ * Every joiner is sent the whole queue, so `bytes` bounds that replay: well
+ * inside the 2.5 MiB a host may keep in flight to one reader
+ * (`relayReaderInFlightBudgetBytes`), and a full room of joiners at once
+ * (`relayDefaults.maxParticipantsPerRoom`) stays inside the relay's host
+ * burst (`relayLimits.hostBytes`). One prompt (60,000 characters) always fits.
+ */
+export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perParticipant: 10, prompts: 50, bytes: 1024 * 1024 });
+
+/** Participants whose request rates are remembered, so a reconnect keeps its window. */
+const maxRateParticipants = 512;
+
+/** A queued prompt's size as it goes out in a message. */
+function queuedBytes(prompt: QueuedPrompt): number {
+  return Buffer.byteLength(JSON.stringify(prompt));
+}
 
 /** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
 const maxReturningParticipants = 256;
@@ -199,6 +231,8 @@ export class RoomHost {
   private readonly transcript: RoomTranscript;
   /** Participant ID and roles by verified rejoin key. */
   private readonly returning = new Map<string, Remembered>();
+  /** The older-client warning each reviewer last got, by participant ID, so a reconnect on the same client doesn't repeat it. */
+  private readonly warnedReviewers = new Map<string, string>();
   private reviewer: ReviewerVerifier | undefined;
   /**
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
@@ -210,6 +244,9 @@ export class RoomHost {
   /** Whether prompts may start; see `holdDispatch`. */
   private ready: boolean;
   private readonly checkpointSender: CheckpointSender;
+  private readonly queueLimits: QueueLimits;
+  /** Request rate windows by participant ID, so reconnects share one budget. */
+  private readonly rates = new Map<string, Map<string, { startedAt: number; count: number }>>();
 
   constructor(private readonly options: RoomHostOptions) {
     this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
@@ -223,11 +260,19 @@ export class RoomHost {
     this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
     this.promptLimit = normalizeLimit(restore ? restore.promptLimit : options.promptLimit);
+    this.queueLimits = { ...defaultQueueLimits, ...options.queueLimits };
     if (restore) {
       for (const [key, remembered] of restore.returning.slice(-maxReturningParticipants)) this.returning.set(key, { ...remembered, capabilities: [...remembered.capabilities] });
       for (const entry of restore.usage) this.usage.set(entry.name.toLocaleLowerCase(), { ...entry });
       this.promptRecords.push(...restore.promptRecords.slice(-maxPromptRecords));
-      for (const prompt of restore.queue) { this.queue.push(prompt); this.seenPromptIds.add(prompt.promptId); }
+      // The saved queue is held to the same limits as live submissions.
+      let dropped = 0;
+      for (const prompt of restore.queue) {
+        if (prompt.participantId !== "host" && this.queueRefusal(prompt)) { dropped += 1; continue; }
+        this.queue.push(prompt);
+        this.seenPromptIds.add(prompt.promptId);
+      }
+      if (dropped) options.onWarning?.(`Dropped ${dropped === 1 ? "1 queued prompt" : `${dropped} queued prompts`} from the saved room: the queue was over its limit.`);
       this.endUnfinishedTurns();
     }
     this.host = {
@@ -407,23 +452,52 @@ export class RoomHost {
     this.checkpointSender.request({ conn: target.conn, ...checkpoint, windowed: transfer.windowed ?? target.connection.windowedCheckpoints === true });
   }
 
-  setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): void {
+  /**
+   * Set a connected participant's roles. Returns a warning for the host when
+   * the change is not what it seems: someone who joined with the reviewer
+   * invite and loses the role gets it back by rejoining with the invite, until
+   * the host replaces it (`setReviewerInvite`).
+   */
+  setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): { warning?: string } {
     const target = this.findParticipant(participantId);
     if (!target) throw new Error("Participant is no longer connected");
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
-    if (!hadReviewer && hasReviewer && !target.connection.features.has(clientFeature.decisionDigest)) {
-      this.options.onWarning?.(`${target.participant.name} runs an older MultiCode and can't approve or answer until they update.`);
-    }
+    if (!hadReviewer && hasReviewer) this.warnOlderReviewer(target.participant, target.connection.features);
+    if (!hasReviewer) this.warnedReviewers.delete(participantId);
+    // The connection may have been admitted without the invite role (after a revoke) while the person still holds the invite.
+    let invited = target.connection.reviewerByInvite === true;
     for (const remembered of this.returning.values()) {
       if (remembered.id !== participantId) continue;
+      if (remembered.reviewerByInvite) invited = true;
       remembered.capabilities = [...target.participant.capabilities];
-      // A role the host takes away stays away, even for someone holding the reviewer invite.
+      // A reconnect with the same rejoin key keeps the role away. The invite still proves itself under any other key.
       if (hadReviewer && !hasReviewer) remembered.reviewerRevoked = true;
       if (hasReviewer) delete remembered.reviewerRevoked;
     }
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
+    if (hadReviewer && !hasReviewer && invited) {
+      return { warning: `${target.participant.name} joined with the reviewer invite and can become a reviewer again by rejoining with it. To stop that, replace the invite with /reviewer-invite new (multicode reviewer-invite --new) and give the new one to the reviewers you keep.` };
+    }
+    return {};
+  }
+
+  /**
+   * Tells the host when a reviewer runs a MultiCode that can't decide, or that shows some requests incompletely. The
+   * host still takes that client's decisions: refusing them would leave its prompt stuck. `repeat: false` skips a
+   * warning this participant already got; losing the reviewer role forgets it, so a later grant warns again.
+   */
+  private warnOlderReviewer(participant: RoomParticipant, features: ReadonlySet<string>, repeat = true): void {
+    const warning = !features.has(clientFeature.decisionDigest) ? `${participant.name} runs an older MultiCode and can't approve or answer until they update.`
+      : !features.has(clientFeature.approvalViewV2) ? `${participant.name} runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.`
+      : undefined;
+    const already = this.warnedReviewers.get(participant.id) === warning;
+    this.warnedReviewers.delete(participant.id);
+    if (!warning) return;
+    if (repeat || !already) this.options.onWarning?.(warning);
+    this.warnedReviewers.set(participant.id, warning);
+    if (this.warnedReviewers.size > maxReturningParticipants) this.warnedReviewers.delete(this.warnedReviewers.keys().next().value as string);
   }
 
   /**
@@ -438,12 +512,18 @@ export class RoomHost {
     for (const [conn, connection] of this.connections) {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
+      this.warnedReviewers.delete(connection.participant.id);
+      if (!connection.participant.capabilities.includes("reviewer")) continue;
+      // Take the role away here, so whatever still arrives on this connection before the transport closes it is refused.
+      connection.participant.capabilities = connection.participant.capabilities.filter((capability) => capability !== "reviewer");
+      this.broadcast({ type: "participant.capabilities", participantId: connection.participant.id, capabilities: connection.participant.capabilities });
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
-      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
+      this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
       remembered.reviewerByInvite = false;
+      this.warnedReviewers.delete(remembered.id);
       remembered.capabilities = remembered.capabilities.filter((capability) => capability !== "reviewer");
     }
     this.options.onChange?.();
@@ -517,7 +597,8 @@ export class RoomHost {
       accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer, connection.exchange);
     } catch (error) {
       this.connections.delete(conn);
-      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed"); // FROZEN: matched by deployed clients
+      const reason = error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : error instanceof DisplayNameError ? error.message : "Invalid room handshake";
+      this.options.transport.kick(conn, reason, "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const { hello, channel } = accepted;
@@ -581,7 +662,10 @@ export class RoomHost {
     }
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
-    this.connections.set(conn, { stage: "admitted", channel, participant, rates: new Map(), features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
+    this.connections.set(conn, { stage: "admitted", channel, participant, features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
+    // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
+    if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
+    else this.warnedReviewers.delete(participant.id);
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",
@@ -620,7 +704,7 @@ export class RoomHost {
       return false;
     };
     const allow = (key: string, limit: number) => {
-      if (this.allowRate(connection, key, limit)) return true;
+      if (this.allowRate(participant.id, key, limit)) return true;
       fail("Slow down: too many requests");
       return false;
     };
@@ -705,6 +789,8 @@ export class RoomHost {
         if (this.steeringPromptIds.has(queued.promptId)) { fail("That prompt is already steering the active turn"); return; }
         if (message.type === "prompt.update") {
           const updated: QueuedPrompt = { ...queued, text: message.text, ...(message.model ? { model: message.model } : {}), ...(message.effort ? { effort: message.effort } : {}) };
+          // Only an edit that grows the prompt can be refused: the host's prompts may already have taken the queue past its bytes.
+          if (queuedBytes(updated) > queuedBytes(queued) && this.queuedBytes() - queuedBytes(queued) + queuedBytes(updated) > this.queueLimits.bytes) { fail(queueFullMessage); return; }
           this.queue[index] = updated;
           this.broadcast({ type: "prompt.updated", prompt: updated });
           return;
@@ -739,7 +825,7 @@ export class RoomHost {
           const used = (this.usage.get(key)?.prompts ?? 0) + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
           if (used >= limit) { fail(`You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`); return; }
         }
-        this.enqueue({
+        const prompt: QueuedPrompt = {
           promptId: message.promptId,
           participantId: participant.id,
           participantName: participant.name,
@@ -747,7 +833,10 @@ export class RoomHost {
           ...(message.model ? { model: message.model } : {}),
           ...(message.effort ? { effort: message.effort } : {}),
           submittedAt: new Date().toISOString(),
-        });
+        };
+        const refusal = this.queueRefusal(prompt);
+        if (refusal) { fail(refusal); return; }
+        this.enqueue(prompt);
         return;
       }
     }
@@ -780,12 +869,32 @@ export class RoomHost {
     return undefined;
   }
 
-  private allowRate(connection: Extract<Connection, { stage: "admitted" }>, key: string, limit: number): boolean {
+  /** A 60-second window per participant and key, shared by every connection that participant opens. */
+  private allowRate(participantId: string, key: string, limit: number): boolean {
     const now = Date.now();
-    let window = connection.rates.get(key);
-    if (!window || now - window.startedAt >= 60_000) { window = { startedAt: now, count: 0 }; connection.rates.set(key, window); }
+    let windows = this.rates.get(participantId);
+    if (!windows) {
+      windows = new Map();
+      this.rates.set(participantId, windows);
+      if (this.rates.size > maxRateParticipants) this.rates.delete(this.rates.keys().next().value as string);
+    }
+    let window = windows.get(key);
+    if (!window || now - window.startedAt >= 60_000) { window = { startedAt: now, count: 0 }; windows.set(key, window); }
     window.count += 1;
     return window.count <= limit;
+  }
+
+  private queuedBytes(): number {
+    return this.queue.reduce((sum, prompt) => sum + queuedBytes(prompt), 0);
+  }
+
+  /** Why a participant's prompt can't join the queue now, or undefined when it can. */
+  private queueRefusal(prompt: QueuedPrompt): string | undefined {
+    const { perParticipant, prompts, bytes } = this.queueLimits;
+    const own = this.queue.filter((queued) => queued.participantId === prompt.participantId).length;
+    if (own >= perParticipant) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
+    if (this.queue.length >= prompts || this.queuedBytes() + queuedBytes(prompt) > bytes) return queueFullMessage;
+    return undefined;
   }
 
   private enqueue(prompt: QueuedPrompt): void {
@@ -865,7 +974,7 @@ export class RoomHost {
 
   /**
    * Welcome a newcomer. A large workspace diff and its preview (or a long
-   * queue) can take the welcome past one sealed frame; then it goes without
+   * queue, which `queueLimits` bounds) can take the welcome past one sealed frame; then it goes without
    * them, one at a time, and what it left out follows as messages of their
    * own, which each fit. The preview stays in the welcome when it can, since
    * a preview sent on its own reads to clients as a new one.
@@ -905,6 +1014,8 @@ export class RoomHost {
     this.options.transport.broadcast(frame);
   }
 }
+
+const queueFullMessage = "The room's prompt queue is full. Wait for a prompt to run, or remove one.";
 
 function normalizeLimit(limit: number | null | undefined): number | null {
   if (limit === null || limit === undefined || !Number.isFinite(limit) || limit <= 0) return null;

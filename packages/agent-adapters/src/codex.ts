@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -19,9 +19,9 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
+import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths, tomlString, type WorkspaceScanLimits } from "./policy.js";
 import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
@@ -862,6 +862,64 @@ function codexPlanApproval(requestId: string, plan: string): Extract<AgentEvent,
  */
 interface PermissionProfileListParams { cwd?: string | null; cursor?: string | null; limit?: number | null }
 interface CommandExecParams { command: string[]; cwd?: string | null; timeoutMs?: number | null; permissionProfile?: string | null }
+/** `config/read` and `thread/memoryMode/set`, which the vendored schema also leaves out. Keys as in codex-cli 0.177's. */
+interface ConfigReadParams { includeLayers?: boolean; cwd?: string | null }
+interface ThreadMemoryModeSetParams { threadId: string; mode: "enabled" | "disabled" }
+
+/**
+ * Host variables commands Codex runs get on top of its core set: the locale (and every LC_*), the terminal type, the
+ * SSH agent socket, CA-bundle paths, where toolchains and their caches live (a sandboxed build has no network to fetch
+ * them again), the XDG base directories, and the Windows system variables programs need to start, which Codex's core
+ * set may lack. None holds a secret; tokens and proxy settings (a proxy URL can carry a password) stay out.
+ */
+const codexCommandVariables = new Set([
+  "LANG", "LANGUAGE", "TERM", "SSH_AUTH_SOCK", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
+  "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "GOPATH", "GOROOT", "GOMODCACHE", "GOCACHE", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV",
+  "PYENV_ROOT", "NVM_DIR", "PNPM_HOME", "BUN_INSTALL", "DOTNET_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+  "PROGRAMDATA", "PROGRAMFILES", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS",
+]);
+
+/**
+ * `-c` overrides every `codex app-server` MultiCode starts gets, with or
+ * without the permission profile; they touch only that process, never
+ * config.toml. Commands Codex runs get only its core variables (HOME, PATH,
+ * SHELL, USER, TMPDIR and the like) plus codexCommandVariables, copied from
+ * `environment` (Codex's own) into `shell_environment_policy.set`, not the
+ * host's whole environment with its tokens. The host's own `set` entries in
+ * config.toml still apply. Room threads neither use the host's Codex
+ * memories nor add to them.
+ */
+export function codexRoomLaunchFlags(environment: NodeJS.ProcessEnv = process.env): string[] {
+  const passed = Object.entries(environment).flatMap(([name, value]) =>
+    value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && (codexCommandVariables.has(name.toUpperCase()) || /^LC_[A-Z]+$/i.test(name)) ? [[name, value] as const] : []);
+  return [
+    "-c", "shell_environment_policy.inherit=\"core\"",
+    ...passed.flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${tomlString(value)}`]),
+    "-c", "memories.use_memories=false",
+    "-c", "memories.generate_memories=false",
+  ];
+}
+
+/**
+ * The per-thread `config` that turns off the host's own MCP servers (each
+ * server `config/read` lists, project layers included), ChatGPT apps and
+ * installed Codex plugins, whose bundled MCP servers `config/read` may not
+ * list, so a room thread never reaches the host's tools and accounts. Throws
+ * when the answer has no config to read the servers from.
+ */
+export function codexRoomThreadConfig(configRead: JsonObject): { mcp_servers: Record<string, { enabled: false }>; features: { apps: false; plugins: false } } {
+  const config = object(configRead.config);
+  if (!config) throw new Error("Codex did not report its configuration, so MultiCode can't turn off the host's MCP servers for the room");
+  const servers = config.mcp_servers ?? null;
+  const listed = servers === null ? {} : object(servers);
+  if (!listed) throw new Error("Codex reported its MCP servers in a form MultiCode can't read, so it can't turn them off for the room");
+  return {
+    mcp_servers: Object.fromEntries(Object.keys(listed).map((name) => [name, { enabled: false } as const])),
+    features: { apps: false, plugins: false },
+  };
+}
 
 /** What a Codex that rejects a `-c` override prints before exiting. */
 const configErrorPattern = /invalid type|unknown (field|variant)|missing field|invalid value|error loading config|failed to (load|parse) config|`permissions`|default_permissions|permission profile/i;
@@ -896,7 +954,32 @@ const sandboxReasons: Record<CodexSandboxCause, string> = {
   unverified: "MultiCode can't check Codex's sandbox on Windows, so Codex's commands may be able to read MultiCode's room secrets or change protected files",
 };
 
-const scanTruncatedWarning = "The workspace has too many files to check them all, so some credential-like files may not be protected from Codex's commands";
+/** Why a workspace walk can stop early: scanWorkspaceSensitivePaths' caps, or an error. */
+const scanUnfinished = "MultiCode could not finish checking the workspace (too many files, too slow, or an error)";
+
+const scanTruncatedWarning = `${scanUnfinished}, so some credential-like files may not be protected from Codex's commands, and it won't look for protected names such as .git that Codex's commands move into subfolders. Check new folders before you open them or run git there`;
+
+const nestedUnguardedWarning = (names: readonly string[]) =>
+  `The workspace already has ${names.join(", ")} in subfolders, so Codex's sandboxed commands can create new ones in other folders without asking; the existing ones stay read-only`;
+
+const nestedUncheckedWarning = (detail: string) =>
+  `Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (${detail}), so sandboxed commands may create them without asking; existing ones stay read-only`;
+
+/**
+ * A workspace path a command chose, as a notice shows it: control characters escaped, so the name can't move the
+ * host's cursor, start a terminal escape sequence or add a line, and a long name cut short.
+ */
+const noticePath = (file: string) => {
+  const capped = file.length > 200 ? `${file.slice(0, 200)}…` : file;
+  return capped.replace(/[\u0000-\u001f\u007f-\u009f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+};
+
+const nestedArrivedWarning = (files: readonly string[]) => {
+  const shown = files.slice(0, 5).map(noticePath).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+  return `Codex's commands added protected names in subfolders, which its sandbox can't stop when a command moves in a folder that contains one. Check them before you open those folders or run git there: ${shown}`;
+};
+
+const nestedUncheckableWarning = `${scanUnfinished}, so it has stopped looking for protected names such as .git that Codex's commands move into subfolders. Check new folders before you open them or run git there`;
 
 /**
  * Codex's questions as the room asks them: at most 10, each with a short
@@ -1052,6 +1135,12 @@ export interface CodexAppServerAdapterOptions {
   /** Nested protected paths (a submodule's `.git`, `pkg/.vscode`), when the caller has scanned already. */
   nestedProtected?: string[];
   /**
+   * Protected names directly inside a credential-like folder, from the same scan
+   * (scanWorkspaceSensitivePaths). Without it start() still scans, so names already there are not later
+   * reported as moved in.
+   */
+  nestedInSensitive?: string[];
+  /**
    * Checks after start that the profile really denies reads and protects `.git`. On by default except on
    * Windows (policy.platform, else process.platform), where its POSIX commands (`cat`, `sh`) do not run: there
    * the profile is still applied, but enforcement is reported partial (cause `unverified`), since nothing shows
@@ -1066,6 +1155,8 @@ export interface CodexAppServerAdapterOptions {
    * that never answers cannot hang the room. 20 s by default.
    */
   sandboxProbeTimeoutMs?: number;
+  /** Caps for the workspace walks at start and after commands (scanWorkspaceSensitivePaths' defaults otherwise). */
+  workspaceScanLimits?: WorkspaceScanLimits;
 }
 
 const defaultSandboxProbeTimeoutMs = 20_000;
@@ -1091,6 +1182,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private cwd: string | undefined;
   /** Whether threads open under MultiCode's permission profile. */
   private profileActive = false;
+  /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
+  private nestedWatch: { names: Set<string>; known: Set<string> } | undefined;
+  /**
+   * The running checkNestedArrivals walk; `again` asks it for one more, and `done` settles after the last.
+   * `last` is set once stop() has asked for its final walk, after which no more are added.
+   */
+  private nestedCheck: { again: boolean; last: boolean; done: Promise<void> } | undefined;
   private sandbox: CodexSandboxStatus = { enforcement: "partial", cause: "not-configured", reason: sandboxReasons["not-configured"], warnings: [] };
   /** Recent redacted Codex output, newest last. */
   private readonly outputTail: string[] = [];
@@ -1192,26 +1290,81 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.cwd = cwd;
     this.normalization.cwd = cwd;
     if (!this.options.policy) return undefined;
-    const policy = await AgentPolicy.create({ ...this.options.policy, workspace: cwd });
+    // Codex runs with this environment, so a credential store it moves (such as $CODEX_HOME/auth.json) is denied too.
+    const policy = await AgentPolicy.create({ environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd });
     this.policy = policy;
-    let { sensitiveFiles, nestedProtected } = this.options;
-    if (!sensitiveFiles || !nestedProtected) {
-      const scan = await scanWorkspaceSensitivePaths(policy.workspace).catch(() => ({ sensitiveFiles: [], nestedProtected: [], truncated: true }));
+    let { sensitiveFiles, nestedProtected, nestedInSensitive } = this.options;
+    let truncated = false;
+    if (!sensitiveFiles || !nestedProtected || !nestedInSensitive) {
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], truncated: true }));
       sensitiveFiles ??= scan.sensitiveFiles;
       nestedProtected ??= scan.nestedProtected;
+      nestedInSensitive ??= scan.nestedInSensitive;
+      truncated = scan.truncated;
       if (scan.truncated) {
         this.sandbox.warnings.push(scanTruncatedWarning);
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
       }
     }
-    // Codex keeps its own login under CODEX_HOME when that is set.
-    const codexHome = this.options.environment?.CODEX_HOME?.trim();
-    return codexRoomProfile({
-      policy,
-      ...(codexHome && path.isAbsolute(codexHome) ? { denied: [path.join(codexHome, "auth.json")] } : {}),
-      sensitiveFiles,
-      nestedProtected,
-    });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected });
+    if (profile.nestedUnguarded.length) {
+      const warning = nestedUnguardedWarning(profile.nestedUnguarded);
+      this.sandbox.warnings.push(warning);
+      this.diagnose({ level: "notice", text: `${warning}.` });
+    }
+    // A walk that stopped early has no complete list to compare later walks with; scanTruncatedWarning says so.
+    if (!truncated) {
+      this.nestedWatch = {
+        names: new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]),
+        known: new Set([...nestedProtected, ...nestedInSensitive].map((file) => path.relative(policy.workspace, path.resolve(policy.workspace, file)))),
+      };
+    }
+    return profile;
+  }
+
+  /**
+   * After a command ends, when a turn ends and once Codex is stopped, looks for nested protected names
+   * (nestedGlobbedNames) that were not in the workspace before and tells the room and the host about each
+   * once. The profile keeps a command from creating one directly, but not from moving in a folder built
+   * elsewhere (in its writable temp directory) that contains one. A folder a background process moves in
+   * after the room's last such check is not seen. One walk at a time; checks asked for meanwhile get one
+   * more walk after it. stop()'s check (`last`) is the final one: it waits for at most the running walk and
+   * one more, and the commands Codex reports meanwhile add none. A walk that stops early (too many files,
+   * too slow) or fails can't show what is missing, so the room and the host are told once that checking has
+   * stopped, with whatever that walk did find, and nothing is checked after it.
+   */
+  private checkNestedArrivals(turnId: string | undefined, last = false): Promise<void> {
+    const watch = this.nestedWatch;
+    const workspace = this.policy?.workspace;
+    if (!watch || !workspace || !this.profileActive) return Promise.resolve();
+    const running = this.nestedCheck;
+    if (running) {
+      if (!running.last) running.again = true;
+      if (last) running.last = true;
+      return running.done;
+    }
+    if (this.stopping && !last) return Promise.resolve();
+    const check = { again: true, last, done: Promise.resolve() };
+    this.nestedCheck = check;
+    check.done = (async () => {
+      while (check.again) {
+        check.again = false;
+        const scan = await scanWorkspaceSensitivePaths(workspace, this.options.workspaceScanLimits).catch(() => undefined);
+        const arrived = [...scan?.nestedProtected ?? [], ...scan?.nestedInSensitive ?? []].map((file) => path.relative(workspace, file))
+          .filter((file) => watch.names.has(normalizePolicySegment(path.basename(file))) && !watch.known.has(file));
+        for (const file of arrived) watch.known.add(file);
+        const complete = scan !== undefined && !scan.truncated;
+        if (!complete) this.nestedWatch = undefined;
+        const warnings = [...arrived.length ? [nestedArrivedWarning(arrived)] : [], ...complete ? [] : [nestedUncheckableWarning]];
+        for (const text of warnings) {
+          this.diagnose({ level: "notice", text });
+          this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
+        }
+        if (!complete) break;
+      }
+      this.nestedCheck = undefined;
+    })();
+    return check.done;
   }
 
   /**
@@ -1261,11 +1414,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     this.profileActive = true;
     this.sandbox = { enforcement: "full", warnings: this.sandbox.warnings };
-    await this.selfTest(cwd);
+    await this.selfTest(cwd, profile);
   }
 
+  /** Starts `codex app-server` with the room's launch flags, then `flags` (the profile's, or none for the legacy sandbox). */
   private launch(cwd: string, flags: readonly string[]): CodexProcess {
-    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...flags, "--stdio"], {
+    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...codexRoomLaunchFlags(this.options.environment ?? process.env), ...flags, "--stdio"], {
       cwd,
       ...(this.options.environment ? { env: this.options.environment } : {}),
     });
@@ -1323,10 +1477,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /**
    * Checks in a real sandboxed command that the profile works on this system:
-   * a canary in MultiCode's data directory must be unreadable, and `.git` must
-   * refuse a new file. The canary and any probe file are always removed.
+   * a canary in MultiCode's data directory must be unreadable, `.git` must
+   * refuse a new file, and a subfolder must refuse a new protected name. The
+   * canary and any probe file are always removed.
    */
-  private async selfTest(cwd: string): Promise<void> {
+  private async selfTest(cwd: string, profile: CodexRoomProfile): Promise<void> {
     if (this.options.sandboxSelfTest === false) return;
     if (this.options.sandboxSelfTest === undefined && (this.options.policy?.platform ?? process.platform) === "win32") {
       // The profile stays on the thread for what it does enforce; the statement just must not promise it all.
@@ -1361,7 +1516,41 @@ export class CodexAppServerAdapter implements AgentAdapter {
         await rm(probe, { force: true }).catch(() => undefined);
       }
     }
-    if (failures.length) this.degrade("self-test", failures.join("; "));
+    if (failures.length) {
+      this.degrade("self-test", failures.join("; "));
+      return;
+    }
+    const nested = await this.nestedProtectionFailure(profile);
+    // Reads and the root's protected paths are enforced, so this is a gap of the kind nestedUnguardedWarning names, not partial enforcement.
+    if (nested) {
+      const warning = nestedUncheckedWarning(nested);
+      this.sandbox.warnings.push(warning);
+      this.diagnose({ level: "notice", text: `${warning}.` });
+    }
+  }
+
+  /**
+   * Whether a sandboxed command can create a protected name, such as `.git`,
+   * in a new subfolder. Codex applies the profile's globs below the command's
+   * working directory, so the check runs in a throwaway directory of its own
+   * rather than the workspace.
+   */
+  private async nestedProtectionFailure(profile: CodexRoomProfile): Promise<string | undefined> {
+    const name = profile.nestedGuarded[0];
+    if (!name) return undefined;
+    let directory: string | undefined;
+    try {
+      directory = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-sandbox-probe-")));
+      const target = path.join(directory, "sub", name);
+      await mkdir(path.dirname(target));
+      const created = await this.exec(["mkdir", target], directory);
+      const exists = await lstat(target).then(() => true, () => false);
+      return created.exitCode === 0 || exists ? `a sandboxed command created ${name} in a subfolder` : undefined;
+    } catch (error) {
+      return `the subfolder check could not run: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   private async gitDirectoryToProbe(): Promise<string | undefined> {
@@ -1416,6 +1605,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (!models.length) models = await cachedCodexModels(this.options.environment);
 
+    // Fail closed: a room whose thread could still reach the host's MCP servers must not open.
+    const configRead = await this.request("config/read", { includeLayers: false, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
+      throw new Error(`Codex did not report its configuration (${error instanceof Error ? error.message : String(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
+    });
+    const roomConfig = codexRoomThreadConfig(configRead);
+
     // A thread started or resumed under the profile must report it; a Codex
     // that ignored `permissions` gets the thread again with the legacy policy.
     const applied = (result: JsonObject) => string(object(result.activePermissionProfile)?.id) === codexRoomProfileId;
@@ -1425,6 +1620,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       approvalPolicy: codexApprovalPolicy(mode),
       approvalsReviewer: "user",
       ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
+      config: roomConfig,
     }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
     const resume = (threadId: string) => this.request("thread/resume", {
       threadId,
@@ -1441,6 +1637,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     } satisfies ThreadStartParams);
 
     let result: JsonObject | undefined;
+    let resumed = false;
     const resumeThreadId = this.options.resumeThreadId;
     if (resumeThreadId) {
       // The conversation's turns stay in Codex; the room only needs the thread back.
@@ -1454,6 +1651,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         this.degrade("thread-mismatch");
         result = await resume(resumeThreadId).catch(couldNotContinue);
       }
+      resumed = result !== undefined;
     }
     if (!result) {
       result = await startThread();
@@ -1468,6 +1666,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Fail closed: a room whose mode Codex would not keep must not open.
     const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
     if (refused) throw new Error(refused);
+    if (resumed) await this.disableThreadMemories(threadId);
     const sandbox = object(result.sandbox);
     if (sandbox?.type === "workspaceWrite") this.workspaceSandbox = sandbox as SandboxPolicy;
     this.threadModel = string(result.model) ?? string(thread?.model);
@@ -1488,6 +1687,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
+  }
+
+  /**
+   * Marks a resumed thread as one Codex must not build memories from. The
+   * launch flags keep new threads out of memories, but a thread keeps the
+   * mode it was created with, so one from before them could otherwise feed
+   * the host's later private sessions. Best effort, and given up on like the
+   * sandbox probes: an older Codex may lack thread/memoryMode/set, and the
+   * launch flags still keep this process from using or making memories.
+   */
+  private async disableThreadMemories(threadId: string): Promise<void> {
+    try {
+      await this.probe("thread/memoryMode/set", { threadId, mode: "disabled" } satisfies ThreadMemoryModeSetParams);
+    } catch (error) {
+      this.diagnose({ level: "log", text: `Codex did not turn off memories for the resumed conversation: ${error instanceof Error ? error.message : String(error)}` });
+    }
   }
 
   configuration(): AgentConfig {
@@ -1743,9 +1958,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     if (!this.process) return;
+    const turnId = this.activeTurnId && (this.turnAlias.get(this.activeTurnId) ?? this.activeTurnId);
     this.stopping = true;
     this.process.kill("SIGTERM");
     this.process = undefined;
+    // Once Codex is stopped, one last look for a folder a background command moved in after the last
+    // check; none when no thread ran (`multicode doctor`'s checkSandbox).
+    if (this.threadId) await this.checkNestedArrivals(turnId, true);
   }
 
   private async handleExit(child: CodexProcess, exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
@@ -1754,6 +1973,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
     clearTimeout(timer);
+    // stop()'s last look (checkNestedArrivals) may still be walking; its warning goes out before the stream ends.
+    if (this.stopping) await this.nestedCheck?.done;
     if (this.superseded.has(child)) return;
     const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
     if (this.retryable === child) {
@@ -1908,12 +2129,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const event = this.aliased(codexEvent);
       // A continuation's start is not news to the room: its turn never ended.
       if (event.type === "turn.started" && event !== codexEvent) continue;
+      // A folder a command's background process moved in after the command returned.
+      if (event.type === "turn.completed") void this.checkNestedArrivals(event.turnId);
       if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
       const environment = this.options.environment ?? process.env;
       if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
       else this.eventQueue.push(event);
+      if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
     }
   }
 

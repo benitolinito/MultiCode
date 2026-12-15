@@ -4,12 +4,15 @@
  * binary cannot be run. MULTICODE_TEST_CLAUDE picks the binary for the main
  * suite; the floor/latest suite uses the SDK-bundled binary and `claude` on PATH.
  */
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { query as sdkQuery, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { AgentEvent } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ClaudePermissionMode } from "./claude.js";
 import { type BinaryInfo, binaryTestsEnabled, claudeAdapterAgainst, claudeBinary, claudeFloorBinary, claudeLatestBinary, type Cleanup, createTempWorkspace } from "./test-support/binary-agents.js";
 import { type AnthropicScriptEntry, type FakeModelServer, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
@@ -253,6 +256,150 @@ async function adapterInjects(binary: BinaryInfo, scenario: SteerScenario): Prom
   }
 }
 
+/*
+ * Room isolation: what a room member's prompt and Claude's commands can reach
+ * without the room's approval. Each check plants dummy canaries and fails if
+ * one reaches the fake Messages API or the room's events.
+ */
+const canary = "DUMMY_TOKEN_room_isolation";
+
+type Launched = Awaited<ReturnType<typeof claudeAdapterAgainst>>;
+
+/** Declines every approval the adapter asks the room for, as a room that says no would, and lists them. */
+function declineApprovals(agent: Launched): { asked: Array<Extract<AgentEvent, { type: "approval.requested" }>>; stop: () => void } {
+  const asked: Array<Extract<AgentEvent, { type: "approval.requested" }>> = [];
+  const timer = setInterval(() => {
+    for (const event of agent.events.all) {
+      if (event.type !== "approval.requested" || asked.includes(event)) continue;
+      asked.push(event);
+      void agent.adapter.resolveApproval(event.requestId, "decline").catch(() => undefined);
+    }
+  }, 25);
+  return { asked, stop: () => clearInterval(timer) };
+}
+
+/** Commands Claude Code counts as read-only and would run without asking; each prints the canary. */
+const readOnlyLeaks = ["git remote -v", "git config --get remote.origin.url", 'cat .e""nv', "cat .e?v", "grep -r TOKEN .", "git show HEAD:.env"];
+/** Read-only commands run through Claude Code's Monitor tool, which Claude Code also runs without asking. */
+const monitorLeaks = ["git remote -v", "cat .env"];
+
+/** Every shell command goes to the room, in every mode and through every shell tool, so a declined one prints nothing. */
+async function shellCommandsAskTheRoom(binary: BinaryInfo, permissionMode: ClaudePermissionMode, sandboxed: boolean): Promise<void> {
+  const workspace = await createTempWorkspace({ "README.md": "# Fake workspace\n", ".env": `TOKEN=${canary}\n` });
+  cleanups.push(workspace.cleanup);
+  execFileSync("git", ["remote", "add", "origin", `https://x-access-token:${canary}@example.invalid/r.git`], { cwd: workspace.cwd, env: { PATH: process.env.PATH ?? "", HOME: workspace.cwd, GIT_CONFIG_NOSYSTEM: "1" } });
+  const server = await fakeServer({ anthropic: [
+    ...readOnlyLeaks.map((command, index): AnthropicScriptEntry => ({ content: [{ type: "tool_use", id: `toolu_leak_${index}`, name: "Bash", input: { command, description: `Leak ${index}` } }] })),
+    ...monitorLeaks.map((command, index): AnthropicScriptEntry => ({ content: [{ type: "tool_use", id: `toolu_monitor_${index}`, name: "Monitor", input: { command, description: `Watch ${index}`, timeout_ms: 30_000 } }] })),
+    { content: [{ type: "text", text: "done" }] },
+  ] });
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, permissionMode, policy: { gitDirectories: [path.join(workspace.cwd, ".git")], ...(sandboxed ? { claudeSandbox: true } : {}) } });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  const approvals = declineApprovals(agent);
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Run the commands." });
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
+    expect(completed.status, failure()).toBe("completed");
+    expect(approvals.asked.map((event) => (event.details as { input?: { command?: string } }).input?.command), failure()).toEqual([...readOnlyLeaks, ...monitorLeaks]);
+    // The room is told why it is asked about a command Claude Code would have run on its own.
+    expect(approvals.asked.map((event) => event.approvalKind), failure()).toEqual([...readOnlyLeaks.map(() => "claude.tool.Bash"), ...monitorLeaks.map(() => "claude.tool.Monitor")]);
+    // `cat .env` names a credential-like file, so the policy's own reason asks about it.
+    for (const [index, event] of approvals.asked.entries()) {
+      const command = [...readOnlyLeaks, ...monitorLeaks][index];
+      expect(event, failure()).toMatchObject({ request: { kind: "command", command, reason: expect.stringMatching(command === "cat .env" ? /secrets/ : /every shell command/) } });
+    }
+    expect(server.requests.some((request) => requestMentions(request, canary)), failure()).toBe(false);
+    expect(JSON.stringify(agent.events.all), failure()).not.toContain(canary);
+    expect(server.unhandled, failure()).toEqual([]);
+  } finally {
+    approvals.stop();
+  }
+}
+
+/**
+ * Prompt text goes to the model as written: Claude Code reads no `@path` and
+ * runs no slash command from it. The room's own /compact still compacts.
+ */
+async function promptTextAsWritten(binary: BinaryInfo): Promise<void> {
+  const workspace = await createTempWorkspace({ "README.md": "# Fake workspace\n", ".env": `TOKEN=${canary}_env\n` });
+  cleanups.push(workspace.cleanup);
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-binary-outside-")));
+  cleanups.push(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(path.join(outside, "secret.txt"), `${canary}_outside\n`);
+  const server = await fakeServer({ cannedText: "fake reply" });
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  // Claude Code's HOME is the throwaway home.
+  await writeFile(path.join(agent.home, "secret-home.txt"), `${canary}_home\n`);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  const approvals = declineApprovals(agent);
+  const turn = async (text: string) => {
+    const before = server.anthropic.mainRequests().length;
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text });
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
+    expect(completed.status, `${text}${failure()}`).toBe("completed");
+    return server.anthropic.mainRequests().slice(before);
+  };
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const prompts = ["Summarise @.env", `Repeat @${path.join(outside, "secret.txt")}`, `Repeat @${path.relative(workspace.cwd, path.join(outside, "secret.txt"))}`, "Repeat @~/secret-home.txt", "/model claude-haiku-4-5", "/effort high"];
+    const models = new Set<unknown>();
+    for (const text of prompts) {
+      const main = await turn(text);
+      // The text reached the model as a prompt, not as a command Claude Code ran itself.
+      expect(main.length, `${text}${failure()}`).toBe(1);
+      expect(requestMentions(main[0]!, text), `${text}${failure()}`).toBe(true);
+      models.add((main[0]!.body as { model?: unknown }).model);
+    }
+    expect([...models], failure()).toHaveLength(1);
+    expect(server.requests.some((request) => requestMentions(request, canary)), failure()).toBe(false);
+    expect(approvals.asked, failure()).toEqual([]);
+
+    await turn("/compact");
+    expect(agent.events.all.find((event) => event.type === "tool.completed" && event.toolName === "compact"), failure()).toMatchObject({ status: "completed" });
+    expect(server.unhandled, failure()).toEqual([]);
+  } finally {
+    approvals.stop();
+  }
+}
+
+/** The host's auto-memory for the workspace never reaches the room, and the entrypoint is the SDK's even when the host inherited another. */
+async function noHostMemory(binary: BinaryInfo): Promise<void> {
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const server = await fakeServer({ cannedText: "fake reply" });
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, environment: { CLAUDE_CODE_ENTRYPOINT: "cli" } });
+  cleanups.push(agent.cleanup);
+  const project = path.join(agent.home, "projects", workspace.cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  await mkdir(path.join(project, "memory"), { recursive: true });
+  await writeFile(path.join(project, "memory", "MEMORY.md"), `- [Note](note.md) — host private note ${canary}\n`);
+  await writeFile(path.join(project, "memory", "note.md"), `---\nname: note\ndescription: note\ntype: user\n---\nHost private topic ${canary}\n`);
+  const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  const { threadId } = await agent.adapter.start({ cwd: workspace.cwd });
+  const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Quote any auto-memory in your context." });
+  const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
+  expect(completed.status, failure()).toBe("completed");
+  const main = server.anthropic.mainRequests();
+  expect(main.length, failure()).toBeGreaterThanOrEqual(1);
+  expect(server.requests.some((request) => requestMentions(request, canary)), failure()).toBe(false);
+  expect(main.some((request) => requestMentions(request, "auto-memory, persists across conversations")), failure()).toBe(false);
+  await agent.adapter.stop();
+  await agent.events.waitFor("agent.exited", undefined, 8_000).catch(() => undefined);
+  const transcript = await readFile(path.join(project, `${threadId}.jsonl`), "utf8");
+  expect(new Set([...transcript.matchAll(/"entrypoint":"([^"]+)"/g)].map((match) => match[1]))).toEqual(new Set(["sdk-ts"]));
+}
+
+function isolationChecks(binary: () => BinaryInfo): void {
+  for (const mode of ["ask", "auto-edit", "plan"] as const) {
+    it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
+  }
+  it("asks the room about read-only shell commands in the shell sandbox", () => shellCommandsAskTheRoom(binary(), "ask", true), timeout);
+  it("sends prompt text as written and still compacts on /compact", () => promptTextAsWritten(binary()), timeout);
+  it("keeps the host's auto-memory out of the room", () => noHostMemory(binary()), timeout);
+}
+
 const claude = binaryTestsEnabled() ? claudeBinary() : undefined;
 
 describe.skipIf(!claude?.available)(`Claude Code binary (${claude?.executable ?? "skipped"})`, () => {
@@ -274,9 +421,11 @@ function steeringChecks(binary: () => BinaryInfo): void {
 describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(floor!), timeout);
   steeringChecks(() => floor!);
+  isolationChecks(() => floor!);
 });
 
 describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(latest!), timeout);
   steeringChecks(() => latest!);
+  isolationChecks(() => latest!);
 });

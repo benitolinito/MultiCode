@@ -12,6 +12,16 @@ vi.mock("vscode", () => ({
   window: { showErrorMessage: vscodeMock.showErrorMessage },
 }));
 
+const renderers = vi.hoisted(() => ({ markdown: vi.fn<(source: string) => void>(), diff: vi.fn<(source: string) => void>() }));
+vi.mock("./markdown.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./markdown.js")>();
+  return { ...actual, renderChatMarkdown: (source: string) => { renderers.markdown(source); return actual.renderChatMarkdown(source); } };
+});
+vi.mock("./syntax-highlight.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./syntax-highlight.js")>();
+  return { ...actual, renderWorkspaceDiff: (source: string, maxLines?: number) => { renderers.diff(source); return actual.renderWorkspaceDiff(source, maxLines); } };
+});
+
 import { MultiCodeChatView, approvalPatchSource, type ChatActions } from "./chat-view.js";
 
 const actions: ChatActions = {
@@ -119,6 +129,44 @@ describe("MultiCodeChatView", () => {
     const settled = posted.at(-1)?.state?.timeline.find((entry) => entry.id === "approval:1");
     expect(settled).toMatchObject({ status: "approved", approval: { actorName: "Ana" } });
     expect(settled?.diffHtml).toBeUndefined();
+  });
+
+  it("renders and posts an unchanged timeline item once, however many messages publish after it, until the webview reloads", async () => {
+    const posted: Array<{ type: string; state?: { timeline: Array<Record<string, unknown>> } }> = [];
+    const view = new MultiCodeChatView({} as never, actions);
+    (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(message); return Promise.resolve(true); } } };
+    view.start("host");
+    const text = "```js\n" + "a ".repeat(29_995) + "\n```";
+    view.handle({ type: "prompt.started", prompt: { promptId: "p1", participantId: "guest", participantName: "Grace", text, submittedAt: new Date().toISOString() } });
+    view.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+    const diff = "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-old\n+new";
+    view.handle({ type: "workspace.diff", diff: { revision: "turn", text: diff, truncated: false, createdAt: new Date(0).toISOString(), additions: 1, deletions: 1, files: [{ path: "a.ts", additions: 1, deletions: 1 }] } });
+    renderers.markdown.mockClear();
+    renderers.diff.mockClear();
+    for (let delta = 0; delta < 20; delta += 1) {
+      view.handle({ type: "agent.event", event: { type: "agent.message.delta", threadId: "t", turnId: "turn", itemId: "m", text: "ok " } });
+    }
+    // Only the growing reply renders again; the prompt and the diff come from the cache.
+    expect(renderers.markdown.mock.calls.map(([source]) => source)).toEqual(Array.from({ length: 20 }, (_, index) => "ok ".repeat(index + 1)));
+    expect(renderers.diff).not.toHaveBeenCalled();
+    // Each delta posts only the reply's HTML; the webview keeps what it already holds for the rest.
+    const deltas = posted.slice(-20);
+    for (const message of deltas) {
+      const timeline = message.state?.timeline ?? [];
+      expect(timeline.filter((item) => item.markdownHtml !== undefined || item.diffHtml !== undefined).map((item) => item.kind)).toEqual(["assistant"]);
+      expect(timeline.find((item) => item.id === "prompt:p1")).toMatchObject({ sameHtml: true, text });
+      expect(timeline.find((item) => item.kind === "diff")).toMatchObject({ sameHtml: true });
+    }
+    const first = posted.find((message) => message.state?.timeline.some((item) => item.id === "prompt:p1"))?.state?.timeline ?? [];
+    expect(first.find((item) => item.id === "prompt:p1")?.markdownHtml).toContain('<code class="language-js">a a a');
+
+    // A webview that reloads gets every item's HTML again, from the cache.
+    await (view as unknown as { receive(message: unknown): Promise<void> }).receive({ type: "ready" });
+    expect(renderers.diff).not.toHaveBeenCalled();
+    const timeline = posted.at(-1)?.state?.timeline ?? [];
+    expect(timeline.some((item) => item.sameHtml)).toBe(false);
+    expect(timeline.find((item) => item.id === "prompt:p1")?.markdownHtml).toContain('<code class="language-js">a a a');
+    expect(timeline.find((item) => item.kind === "diff")?.diffHtml).toContain('class="diff-line diff-add"');
   });
 
   it("builds a unified diff from approval patches, adding a hunk where Codex sent bare content", () => {

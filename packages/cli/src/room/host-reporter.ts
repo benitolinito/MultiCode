@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import { canonicalRoomCode, describeAgentPolicy, sessionStatusFdEnv, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
+import { sanitizeTerminalText } from "../terminal-text.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled, type ConnectionState } from "../ui-events.js";
 
 /**
@@ -33,8 +34,9 @@ export interface HostReporter {
 /** The reporter for this process: the terminal's, or under `--ui-events` the UI's events (see `reportReady`). */
 export const hostReporter: HostReporter = {
   info: (line) => { if (!uiEventsEnabled()) console.log(line); },
-  warn: (message) => console.error(err.warning(message)),
-  error: (message) => console.error(err.error(message)),
+  // Warnings and errors can name participants, whose names come from other people.
+  warn: (message) => console.error(err.warning(sanitizeTerminalText(message))),
+  error: (message) => console.error(err.error(sanitizeTerminalText(message))),
   status: emitSessionStatus,
   connection: (state) => emitUiEvent({ kind: "connection", state }),
   agentEvent: printAgentEvent,

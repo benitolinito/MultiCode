@@ -137,6 +137,8 @@ describe("approval with a typed request (approvals:typed-approval-request)", () 
     for (const { message } of messages.filter((entry) => entry.previous)) {
       const event = message.event as Requested;
       expect(approvalView(event, "Codex").title).toBe(event.request?.title);
+      expect(approvalView(event, "Codex").arguments).toBe(event.request?.arguments);
     }
+    expect(messages.some(({ message }) => (message.event as Requested).request?.arguments)).toBe(true);
   });
 });

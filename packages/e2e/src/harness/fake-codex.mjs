@@ -115,6 +115,9 @@ function handle(message) {
     case "model/list":
       send({ id, result: { data: [{ id: "fake-model", model: "fake-model", displayName: "Fake model", description: "", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }] }] } });
       return;
+    case "config/read":
+      send({ id, result: { config: { mcp_servers: {} } } });
+      return;
     case "thread/start": {
       const threadId = `thr-${process.pid}-${++threads}`;
       send({ id, result: { thread: { id: threadId }, model: "fake-model", reasoningEffort: "medium" } });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, bootstrapJoinArguments, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -119,6 +119,17 @@ describe("codexModeArguments", () => {
 
   it("offers every Codex mode in the setting", () => {
     expect(setting?.enum).toEqual(["sandboxed", "ask", "auto-edit", "plan"]);
+  });
+});
+
+describe("bootstrapJoinArguments", () => {
+  it("tells the CLI not to share the git identity when credit is off", () => {
+    expect(bootstrapJoinArguments("invite", "Ada", { credit: false })).toEqual(["join", "invite", "--name", "Ada", "--bootstrap-only", "--no-credit"]);
+    expect(bootstrapJoinArguments("invite", "Ada", { relay: "wss://relay.example", credit: false })).toEqual(["join", "invite", "--name", "Ada", "--bootstrap-only", "--relay", "wss://relay.example", "--no-credit"]);
+  });
+
+  it("passes no credit flag when credit is on, so older CLIs still join", () => {
+    expect(bootstrapJoinArguments("invite", "Ada", { credit: true })).toEqual(["join", "invite", "--name", "Ada", "--bootstrap-only"]);
   });
 });
 

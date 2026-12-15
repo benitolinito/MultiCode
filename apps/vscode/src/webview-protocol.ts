@@ -7,8 +7,11 @@ import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
  * VS Code.
  */
 
-/** A timeline item with its Markdown or diff already rendered to HTML by the extension. */
-export type WebviewTimelineItem = TimelineItem & { markdownHtml?: string; diffHtml?: string; planHtml?: string };
+/**
+ * A timeline item with its Markdown or diff already rendered to HTML by the extension. `sameHtml` stands in for the
+ * HTML when it is unchanged since the last state posted: the webview takes it from that state's item with the same id.
+ */
+export type WebviewTimelineItem = TimelineItem & { markdownHtml?: string; diffHtml?: string; planHtml?: string; sameHtml?: true };
 
 export type WebviewState = Omit<ChatSnapshot, "timeline"> & { timeline: WebviewTimelineItem[] };
 

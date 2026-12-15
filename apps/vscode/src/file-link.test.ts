@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { parseWorkspaceFileReference, selectionLines } from "./file-link.js";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { parseWorkspaceFileReference, resolveWorkspaceFile, selectionLines } from "./file-link.js";
 
 describe("selectionLines", () => {
   const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
@@ -19,18 +20,54 @@ describe("parseWorkspaceFileReference", () => {
     expect(parseWorkspaceFileReference("src/view.ts:18:3")).toEqual({ file: "src/view.ts", line: 18, column: 3 });
     expect(parseWorkspaceFileReference("package.json:12")).toEqual({ file: "package.json", line: 12 });
     expect(parseWorkspaceFileReference("README.md:5:2")).toEqual({ file: "README.md", line: 5, column: 2 });
+    expect(parseWorkspaceFileReference("Makefile:12")).toEqual({ file: "Makefile", line: 12 });
   });
 
   it("accepts absolute and file URI references", () => {
     expect(parseWorkspaceFileReference("/repo/src/view.ts:8")).toEqual({ file: "/repo/src/view.ts", line: 8 });
     expect(parseWorkspaceFileReference("file:///repo/My%20File.ts#L5")).toEqual({ file: "/repo/My File.ts", line: 5 });
+    expect(parseWorkspaceFileReference("C:/repo/src/view.ts#L3")).toEqual({ file: "C:/repo/src/view.ts", line: 3 });
+    expect(parseWorkspaceFileReference("C:%5Crepo%5Cview.ts:7")).toEqual({ file: "C:\\repo\\view.ts", line: 7 });
   });
 
   it("rejects external, fragment-only, remote, and malformed references", () => {
     expect(parseWorkspaceFileReference("https://example.com/file.ts")).toBeUndefined();
     expect(parseWorkspaceFileReference("javascript:alert(1)")).toBeUndefined();
+    expect(parseWorkspaceFileReference("javascript:1?alert(1):0")).toBeUndefined();
+    expect(parseWorkspaceFileReference("vscode:1#x")).toBeUndefined();
+    expect(parseWorkspaceFileReference("command:12")).toBeUndefined();
+    expect(parseWorkspaceFileReference("VSCode-Insiders:3")).toBeUndefined();
     expect(parseWorkspaceFileReference("#section")).toBeUndefined();
     expect(parseWorkspaceFileReference("file://server/share/file.ts")).toBeUndefined();
     expect(parseWorkspaceFileReference("bad%2")).toBeUndefined();
+  });
+
+  it("rejects network paths, which Windows would resolve over SMB", () => {
+    for (const href of ["//attacker.example/share/a.ts", "\\\\attacker\\share\\b.ts", "%5C%5Cattacker%5Cshare%5Cb.ts", "/\\attacker/share/c.ts:3", "%2F%2Fattacker/share/d.ts", "file:////attacker/share/e.ts", "file:///%5C%5Cattacker%5Cshare%5Cf.ts"]) {
+      expect(parseWorkspaceFileReference(href), href).toBeUndefined();
+    }
+  });
+});
+
+describe("resolveWorkspaceFile", () => {
+  const identity = (target: string) => target;
+
+  it("resolves files inside the workspace, as written or through its real path", () => {
+    expect(resolveWorkspaceFile("C:\\repo", "src/a.ts", identity, path.win32)).toBe("C:\\repo\\src\\a.ts");
+    const realpath = (target: string) => target.replace(/^\/var\//, "/private/var/");
+    expect(resolveWorkspaceFile("/var/repo", "/private/var/repo/a.ts", realpath, path.posix)).toBe("/private/var/repo/a.ts");
+  });
+
+  it("never touches a target outside the workspace as written", () => {
+    const realpath = vi.fn(identity);
+    for (const file of ["//attacker.example/share/a.ts", "..\\..\\other\\a.ts", "D:\\other\\a.ts", "C:\\repo"]) {
+      expect(resolveWorkspaceFile("C:\\repo", file, realpath, path.win32), file).toBeUndefined();
+    }
+    expect(realpath.mock.calls.map(([target]) => target)).toEqual(["C:\\repo", "C:\\repo", "C:\\repo", "C:\\repo"]);
+  });
+
+  it("refuses a link whose real path leaves the workspace", () => {
+    const realpath = (target: string) => target === "/repo/escape.ts" ? "/etc/passwd" : target;
+    expect(resolveWorkspaceFile("/repo", "escape.ts", realpath, path.posix)).toBeUndefined();
   });
 });

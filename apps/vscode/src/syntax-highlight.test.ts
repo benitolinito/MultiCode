@@ -12,6 +12,38 @@ describe("syntax highlighting", () => {
     expect(html).not.toContain("<script>");
   });
 
+  it("renders representative code exactly as the regex tokenizer did", () => {
+    const cases: Array<[string, string, string]> = [
+      ["const total = items.map((item) => item.price * 2); // sum\n/* note */ obj .\n  prop = \"say \\\"hi\\\"\" + 'c' + `t`;", "ts", "<span class=\"tok-keyword\">const</span> total <span class=\"tok-operator\">=</span> items.<span class=\"tok-function\">map</span>((item) <span class=\"tok-operator\">=&gt;</span> item.<span class=\"tok-property\">price</span> <span class=\"tok-operator\">*</span> <span class=\"tok-number\">2</span>); <span class=\"tok-comment\">// sum</span>\n<span class=\"tok-comment\">/* note */</span> obj .\n  <span class=\"tok-property\">prop</span> <span class=\"tok-operator\">=</span> <span class=\"tok-string\">&quot;say \\&quot;hi\\&quot;&quot;</span> <span class=\"tok-operator\">+</span> <span class=\"tok-string\">&#39;c&#39;</span> <span class=\"tok-operator\">+</span> <span class=\"tok-string\">`t`</span>;"],
+      ["def run(x):\n    # comment\n    return None if x.value else 0x1F", "python", "<span class=\"tok-keyword\">def</span> <span class=\"tok-function\">run</span>(x)<span class=\"tok-operator\">:</span>\n    <span class=\"tok-comment\"># comment</span>\n    <span class=\"tok-keyword\">return</span> <span class=\"tok-constant\">None</span> <span class=\"tok-keyword\">if</span> x.<span class=\"tok-property\">value</span> <span class=\"tok-keyword\">else</span> <span class=\"tok-number\">0x1F</span>"],
+      [".card { color : red; margin: 0 }", "css", ".<span class=\"tok-property\">card</span> { <span class=\"tok-property\">color</span> <span class=\"tok-operator\">:</span> red; <span class=\"tok-property\">margin</span><span class=\"tok-operator\">:</span> <span class=\"tok-number\">0</span> }"],
+      ["<!-- note --><div class=\"x\">", "html", "<span class=\"tok-comment\">&lt;!-- note --&gt;</span><span class=\"tok-operator\">&lt;</span>div <span class=\"tok-keyword\">class</span><span class=\"tok-operator\">=</span><span class=\"tok-string\">&quot;x&quot;</span><span class=\"tok-operator\">&gt;</span>"],
+      // Openers that never close fall back to one-character and operator tokens.
+      ["\"open \\\n'never /* closed <!-- either", "js", "<span class=\"tok-string\">&quot;</span>open \\\n<span class=\"tok-string\">&#39;</span>never <span class=\"tok-comment\">/*</span> closed <span class=\"tok-comment\">&lt;!--</span> either"],
+    ];
+    for (const [source, language, html] of cases) expect(highlightCode(source, language)).toBe(html);
+  });
+
+  it("highlights in time linear in the source's length", () => {
+    const time = (source: string) => {
+      let best = Infinity;
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        highlightCode(source, "js");
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    // Plain identifiers, and openers that never close (each one would otherwise scan to the end again).
+    for (const unit of ["a ", '"\\', "/* ", "<!-- "]) {
+      const small = time(unit.repeat(Math.ceil(60_000 / unit.length)));
+      const large = time(unit.repeat(Math.ceil(240_000 / unit.length)));
+      expect(large).toBeLessThan(500);
+      // Four times the input: about four times the time, where quadratic work would take sixteen.
+      expect(large / Math.max(small, 2)).toBeLessThan(10);
+    }
+  });
+
   it("selects a language from common file extensions", () => {
     expect(languageForPath("src/view.tsx")).toBe("typescript");
     expect(languageForPath("scripts/release.sh")).toBe("shell");
@@ -56,5 +88,30 @@ describe("syntax highlighting", () => {
     expect(html).not.toContain("a/schema.sql");
     // The context line after them keeps its numbers: old 11, new 11.
     expect(html).toMatch(/diff-context"><span class="diff-marker"><\/span><span class="diff-gutter">11<\/span><span class="diff-gutter">11<\/span>/);
+  });
+
+  it("names a file by the last ` b/` of its header, and reads a long header line in linear time", () => {
+    const heading = (header: string) => /class="diff-file-heading">([^<]*)</.exec(renderWorkspaceDiff(`${header}\n@@ -1 +1 @@\n+x`))?.[1];
+    expect(heading("diff --git a/x b/y b/z")).toBe("z");
+    expect(heading("diff --git a/x b/y b/")).toBe("y b/");
+    expect(heading("diff --git a/ b/y")).toBeUndefined();
+    // A line terminator other than \n keeps the line from being a header at all.
+    expect(heading("diff --git a/x b/y\r b/z")).toBeUndefined();
+    expect(heading("diff --git a/x b/y ")).toBeUndefined();
+
+    const time = (separators: number) => {
+      const source = `diff --git a/x${" b/".repeat(separators)}\rq\n@@ -1 +1 @@\n+x`;
+      let best = Infinity;
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        renderWorkspaceDiff(source);
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    const small = time(20_000);
+    const large = time(80_000);
+    expect(large).toBeLessThan(500);
+    expect(large / Math.max(small, 2)).toBeLessThan(10);
   });
 });

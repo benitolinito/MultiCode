@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
@@ -39,6 +39,8 @@ export async function startAgent(adapter: AgentAdapter, cwd: string, options: { 
  * it and leave it open on the transport. `forget`: delete its saved state
  * first. A room that can't be kept is ended; a resumed room that fails before
  * it is running and before the relay took it back keeps its state, to try again.
+ * (A resumed room ended while its reopen is still trying is the exception:
+ * `shutdown` ends it on the relay, then forgets it.)
  */
 export function stopPlan(pausing: boolean, restored: boolean, running: boolean, relayConnected: boolean): { keep: boolean; forget: boolean } {
   const keep = pausing && (restored || running);
@@ -96,6 +98,12 @@ export class HostedRoom implements HostEngine {
   private boundPort: number;
   private threadId: string | undefined;
   private reconnecting = 0;
+  /** Set while `start` saves a resumed room and takes it back on the relay. */
+  private reopening = false;
+  /** That save, which ending the room waits for before it forgets the room. */
+  private reopenSave: Promise<void> | undefined;
+  /** Set when the room is ended while reopening: whether the relay ended it (see `shutdown`). */
+  private pausedRoomEnd: Promise<boolean> | undefined;
   private hosted: DirectHostedWorkspace | undefined;
   private safety: HostGitSafety | undefined;
   private saver: RoomSaver | undefined;
@@ -269,11 +277,16 @@ export class HostedRoom implements HostEngine {
   async start(): Promise<void> {
     const { saved, relay, room, deps: { store, reporter } } = this;
     if (saved && relay) {
-      // Save the restored numbering before anyone sees it, so a second restart can't reuse it.
-      await store.save(this.snapshot());
+      this.reopening = true;
       try {
+        // Save the restored numbering before anyone sees it, so a second restart can't reuse it.
+        await (this.reopenSave = store.save(this.snapshot()));
+        // Ended or paused meanwhile: don't take the room back (see `shutdown`).
+        if (this.stopping) return;
         this.reconnecting = (await relay.reopen(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "")).reconnecting;
       } catch (error) {
+        // Ended or paused meanwhile, which stopping has dealt with (see `shutdown`).
+        if (this.stopping) return;
         const message = error instanceof Error ? error.message : String(error);
         if (isRoomGoneClose(error instanceof RelayRefusal ? error.code : undefined, message)) {
           await this.forget();
@@ -281,6 +294,8 @@ export class HostedRoom implements HostEngine {
           throw new Error(`Room ${saved.code} has closed (the relay waits ${Math.round(resumableForMs / 60_000) - 1} minutes for its host). Its changes are still in your checkout; commit or stash them to start a new room.`);
         }
         throw error;
+      } finally {
+        this.reopening = false;
       }
     }
     this.threadId = await startAgent(this.adapter, this.workspacePath, this.options, reporter);
@@ -368,8 +383,18 @@ export class HostedRoom implements HostEngine {
     return `${this.token}.${this.reviewerSegment ?? this.reviewer.secret}`;
   }
 
-  /** `end` from IPC or stdin: wait 50 ms, so the reply flushes, then end the room. */
-  end(): void { setTimeout(() => void this.stop().catch((error: unknown) => this.deps.reporter.error(error instanceof Error ? error.message : String(error))), 50).unref(); }
+  /**
+   * `end` from IPC or stdin: wait 50 ms, so the reply flushes, then end the
+   * room. A resumed room still being taken back on the relay is ended there
+   * first, and the reply says whether the relay ended it.
+   */
+  async end(): Promise<HostCommandResults["end"]> {
+    const ending = () => void this.stop().catch((error: unknown) => this.deps.reporter.error(error instanceof Error ? error.message : String(error)));
+    if (this.reopening) ending();
+    if (this.pausedRoomEnd) return { ending: true, ended: await this.pausedRoomEnd };
+    setTimeout(ending, 50).unref();
+    return { ending: true };
+  }
 
   /** End the room now: forget its saved state (see `stopPlan`), release everything and close it on the transport. */
   stop(): Promise<void> { return this.shutdown("ended"); }
@@ -382,12 +407,21 @@ export class HostedRoom implements HostEngine {
     this.stopping ??= (async () => {
       const superseded = mode === "superseded";
       const { keep, forget } = superseded ? { keep: true, forget: false } : stopPlan(mode === "paused", this.restored, this.state === "running", Boolean(this.relay?.connected));
+      // Ended (`multicode end`, say) while a resumed room's reopen was still trying: the room is paused on the relay, so end it there too.
+      const endPaused = mode === "ended" && !keep && !forget && this.reopening;
       this.state = "stopping";
       const saving = this.saver?.close(keep && !superseded);
+      // Before `release` closes the IPC server, so an IPC `end` can answer whether the relay ended the room.
+      this.pausedRoomEnd = endPaused ? (async () => {
+        await Promise.all([saving, this.reopenSave?.catch(() => undefined)]);
+        await this.transport.close();
+        return this.endPausedRoom();
+      })() : undefined;
       if (keep) await saving;
       else if (forget) await this.forget();
+      await this.pausedRoomEnd;
       await this.release(keep);
-      if (!superseded) await (keep ? this.transport.pause() : this.transport.close());
+      if (!superseded && !endPaused) await (keep ? this.transport.pause() : this.transport.close());
       await (keep ? this.loopback?.pause() : this.loopback?.close());
       // Releasing the checkout must not be blocked by the git config tripwire.
       this.safety?.close();
@@ -396,6 +430,20 @@ export class HostedRoom implements HostEngine {
       this.state = "closed";
     })().finally(() => this.settle(mode));
     return this.stopping;
+  }
+
+  /** End the paused room on the relay with its saved token, then forget it; if the relay can't, say so and keep it, so ending can be tried again. Returns whether it ended. */
+  private async endPausedRoom(): Promise<boolean> {
+    const { saved, relay, code } = this;
+    if (saved?.transport.kind !== "relay" || !relay) return true;
+    try {
+      await relay.endPausedRoom(code, saved.transport.resumeToken);
+      await this.forget();
+      return true;
+    } catch (error) {
+      this.deps.reporter.error(`Could not end room ${code} on the relay (${error instanceof Error ? error.message : String(error)}); its saved state is kept. Run multicode end to try again.`);
+      return false;
+    }
   }
 
   private async forget(): Promise<void> { await this.deps.store.delete(this.hosted?.workspacePath ?? process.cwd(), this.roomId).catch(() => undefined); }

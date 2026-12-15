@@ -14,6 +14,18 @@ import { terminalAlert } from "./text.js";
 import { Gutter, Result } from "./gutter.js";
 import { TranscriptEntry } from "./transcript.js";
 
+/**
+ * How long an approval or question must be on screen, and the keyboard idle, before a key can decide it, so keys typed
+ * for a prompt never answer a request that appeared under them.
+ */
+const decisionArmMs = 800;
+/** After a deliberate key (an arrow, or a first press that asks for a second), the idle the next key still needs. */
+const decisionSettleMs = 300;
+const decisionNotice = "Keys don't decide while you're typing: pause for a moment, then choose.";
+const allowNotice = "Allowing takes a pause before the key: the highlight is back on Deny.";
+/** What a key that can't decide is told once the request is armed: `count` options of an approval, or a question's. */
+const choiceHint = (count?: number): string => count ? `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.` : "That key doesn't answer: use ↑↓ then enter · esc to skip.";
+
 export function InteractiveCli({
   options,
   spawnSession = defaultSpawn(options),
@@ -21,6 +33,7 @@ export function InteractiveCli({
   acceptPlan = defaultAcceptPlan,
   onAlert = terminalAlert,
   onExit,
+  now = Date.now,
 }: {
   options: InteractiveCliOptions;
   spawnSession?: SpawnSession;
@@ -28,6 +41,8 @@ export function InteractiveCli({
   acceptPlan?: AcceptPlan;
   onAlert?: (alert: RoomAlert) => void;
   onExit?: (code: number) => void;
+  /** The clock decision keys are armed by. */
+  now?: () => number;
 }): React.JSX.Element {
   const { exit } = useApp();
   const { columns = 80 } = useWindowSize();
@@ -45,7 +60,8 @@ export function InteractiveCli({
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
   const [suggestion, setSuggestion] = useState(0);
-  const [approvalChoice, setApprovalChoice] = useState(0);
+  // Starts on Deny, so enter alone never allows.
+  const [approvalChoice, setApprovalChoice] = useState(1);
   /** The approval whose "allow without seeing all" was pressed once and waits for a second press. */
   const [confirmingApproval, setConfirmingApproval] = useState<string | number | undefined>(undefined);
   // Progress is keyed by the question's request, so a new question starts fresh in the same render
@@ -54,6 +70,10 @@ export function InteractiveCli({
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const sentDecisions = useRef(new Set<string>());
   const leaveArmedAt = useRef(0);
+  /** When the approval or question on screen first showed, the last key or paste, and when the draft was last started. */
+  const decisionShownAt = useRef(0), lastKeyAt = useRef(Number.NEGATIVE_INFINITY), draftStartedAt = useRef(Number.NEGATIVE_INFINITY);
+  /** A deliberate key (an arrow, a pick, a first press that asks for a second) was taken: the next key needs a shorter idle. */
+  const engaged = useRef(false);
 
   const approval = session.room.approvals[0]?.view;
   const pendingQuestion = approval ? undefined : session.room.questions[0];
@@ -72,9 +92,13 @@ export function InteractiveCli({
   const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig, session.room.participants, session.room.selfId]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
 
-  // A new approval starts fresh in the render that shows it: an effect ran too late and undid a press made before it.
-  const [shownApproval, setShownApproval] = useState(approval?.requestId);
-  if (shownApproval !== approval?.requestId) { setShownApproval(approval?.requestId); setApprovalChoice(0); setConfirmingApproval(undefined); }
+  // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
+  // act on it (an effect ran too late and undid a press made before it). One shown while they couldn't, before they were
+  // made a reviewer or prompter, only starts then.
+  const shownDecision = approval && canApprove ? `approval:${String(approval.requestId)}` : pendingQuestion && canPrompt ? `input:${pendingQuestion.requestId}:${question.index}` : undefined;
+  const [armedDecision, setArmedDecision] = useState<string | undefined>(undefined);
+  // An approval starts on Deny with no first press, even one the user could act on before (a role taken and given back).
+  if (armedDecision !== shownDecision) { setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false; }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
     if (!notice) return;
@@ -204,6 +228,12 @@ export function InteractiveCli({
     // Line breaks are kept: they separate a pasted invite message's token from the words around it.
     if (screen === "join") { setJoinError(undefined); setToken((current) => `${current}${pasted.replace(/\r\n?/g, "\n")}`); return; }
     if (screen !== "session" || ended) return;
+    const at = now();
+    lastKeyAt.current = at;
+    engaged.current = false;
+    if (!draft.text) draftStartedAt.current = at;
+    // Pasting is typing for the composer: an approval's highlight goes back to Deny and a first press is dropped.
+    if (approval) { setApprovalChoice(1); setConfirmingApproval(undefined); }
     const typed = pasted.replace(/\r\n?/g, "\n");
     setDraft(({ text, cursor }) => ({ text: text.slice(0, cursor) + typed + text.slice(cursor), cursor: cursor + typed.length }));
   });
@@ -244,6 +274,16 @@ export function InteractiveCli({
 
   const handleSessionKey = (input: string, key: Key): void => {
     if (ended) return;
+    // A key decides only once the request has been on screen for a moment and the keyboard was idle before it (for less
+    // long after a deliberate key, but never at once: ↑ then enter is a reflex). Every key restarts the idle clock, so
+    // typing straight on never decides. Allowing always takes the full idle (`armed`): ↑ then enter, the reflex for
+    // recalling the last prompt, would otherwise allow with a glance at the screen between the keys.
+    const at = now();
+    const armed = at - decisionShownAt.current >= decisionArmMs && at - lastKeyAt.current >= decisionArmMs;
+    const ready = armed || (engaged.current && at - decisionShownAt.current >= decisionArmMs && at - lastKeyAt.current >= decisionSettleMs);
+    lastKeyAt.current = at;
+    if (!draft.text) draftStartedAt.current = at;
+    const swallow = (notice = decisionNotice): void => { engaged.current = false; setNotice(notice); };
 
     if (key.ctrl && input === "c") {
       if (draft.text) { setDraft(emptyDraft); return; }
@@ -254,27 +294,41 @@ export function InteractiveCli({
     }
 
     if (approval && canApprove) {
-      const { partial } = approvalDisplay(approval, Math.max(40, columns));
-      const options = approvalOptions(approval, partial);
+      const { partial, unseen } = approvalDisplay(approval, Math.max(40, columns));
+      const options = approvalOptions(approval, partial, unseen);
       const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
         const option = options[index];
         const id = `approval:${String(approval.requestId)}`;
         if (!option || sentDecisions.current.has(id)) return;
-        // Allowing what the user hasn't fully seen takes a second press. A participant also tells the host, which
-        // won't take a truncated accept without it; the host's own stdin is trusted and takes no flag.
-        if (option.decision === "accept" && partial && !confirming) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); return; }
+        // Allowing what the user hasn't fully seen, or for the whole session, takes a second press of the same choice.
+        // A participant also tells the host, which won't take a truncated accept without it; the host's own stdin is
+        // trusted and takes no flag.
+        if (option.decision === "accept" && (partial || option.session) && !(confirming && approvalChoice === index)) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); engaged.current = true; return; }
         sentDecisions.current.add(id);
         const acknowledge = option.decision === "accept" && approval.truncated && session.room.localRole === "participant" ? " --partial" : "";
         send(`/approve ${String(approval.requestId)} ${option.session ? "accept-session" : option.decision}${acknowledge}`);
       };
-      if (confirming && (key.upArrow || key.downArrow)) setConfirmingApproval(undefined);
-      if (key.upArrow) setApprovalChoice((current) => (current + options.length - 1) % options.length);
-      else if (key.downArrow) setApprovalChoice((current) => (current + 1) % options.length);
-      else if (/^[1-9]$/.test(input) && Number(input) <= options.length) decide(Number(input) - 1);
-      else if (input === "y") decide(0);
-      else if (input === "n" || key.escape) decide(1);
-      else if (key.return) decide(approvalChoice);
+      // A key that doesn't decide puts the highlight back on Deny and drops a first press, so neither a highlight moved
+      // nor a choice begun before typing went on is taken by the enter that submits what was typed.
+      const forget = (notice?: string): void => { setApprovalChoice(1); setConfirmingApproval(undefined); swallow(notice); };
+      // Esc denies at once. Arrows only move the highlight, and only once the request is armed or straight after an
+      // arrow that was; any other key waits until it is armed.
+      if (key.escape) { decide(1); return; }
+      if (key.upArrow || key.downArrow) {
+        if (!ready && !engaged.current) { forget(); return; }
+        if (confirming) setConfirmingApproval(undefined);
+        setApprovalChoice((current) => (current + (key.upArrow ? options.length - 1 : 1)) % options.length);
+        // Arrows pressed in a row while armed stay deliberate; the key after them still waits out decisionSettleMs.
+        engaged.current = true;
+        return;
+      }
+      const index = /^[1-9]$/.test(input) && Number(input) <= options.length ? Number(input) - 1 : input === "n" ? 1 : key.return ? approvalChoice : undefined;
+      if (!ready) { forget(); return; }
+      if (index === undefined) { forget(choiceHint(options.length)); return; }
+      if (options[index]?.decision === "accept" && !armed) { forget(allowNotice); return; }
+      engaged.current = false;
+      decide(index);
       return;
     }
 
@@ -288,12 +342,19 @@ export function InteractiveCli({
         return;
       }
       if (currentQuestion.options.length) {
+        // Arrows move the highlight once the question is armed or straight after an arrow that was, so typing can't
+        // move it; a pick (space) or an answer waits until the question is armed.
+        const arrow = key.upArrow || key.downArrow;
+        if (!ready && !(arrow && engaged.current)) { swallow(); return; }
         // Navigation goes through a functional updater so keys that arrive before a re-render all apply.
         if (questionNavigation(question, currentQuestion, input, key)) {
           setQuestion((current) => questionNavigation(current, currentQuestion, input, key) ?? current);
+          engaged.current ||= ready;
           return;
         }
-        if (submission) answerQuestion(pendingQuestion, { ...question.answers, [currentQuestion.id]: submission.answer });
+        if (!submission) { swallow(choiceHint()); return; }
+        engaged.current = false;
+        answerQuestion(pendingQuestion, { ...question.answers, [currentQuestion.id]: submission.answer });
         return;
       }
     }
@@ -318,6 +379,8 @@ export function InteractiveCli({
 
     if (key.return) {
       if (key.shift || key.meta) { applyDraftKey("\n", { ...key, return: false }); return; }
+      // A draft begun before a free-form question was armed was likely meant as a prompt: answering with it takes a pause.
+      if (freeformAnswer && draft.text.trim() && !ready && draftStartedAt.current < decisionShownAt.current + decisionArmMs) { swallow("This draft was started before the question appeared: pause, then press enter to answer with it."); return; }
       submit();
       return;
     }
@@ -327,6 +390,8 @@ export function InteractiveCli({
         ? Math.max(0, (historyIndex ?? history.length) - 1)
         : historyIndex === undefined ? undefined : historyIndex + 1 >= history.length ? undefined : historyIndex + 1;
       setHistoryIndex(index);
+      // A recalled prompt was written before a free-form question showed, so answering with it takes a pause too.
+      if (freeformAnswer) draftStartedAt.current = Number.NEGATIVE_INFINITY;
       const text = index === undefined ? "" : history[index] ?? "";
       setDraft({ text, cursor: text.length });
       return;

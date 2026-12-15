@@ -80,14 +80,20 @@ export function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): st
  * it is over instead of waiting out the relay's window, and forget it. A room
  * whose host is still running is left alone; one saved without a usable pid
  * counts as not running. Only the envelope is needed, so this also ends rooms
- * whose state is unreadable or from a newer build.
+ * whose state is unreadable or from a newer build. If the relay can't end it
+ * (it can't be reached, say), this throws and keeps the saved state, so ending
+ * can be tried again.
  */
 export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvelope, isAlive: (pid: number) => boolean = processAlive): Promise<boolean> {
   if (saved.pid !== undefined && isAlive(saved.pid)) return false;
-  await store.delete(saved.workspace, saved.roomId);
   if (saved.transport.kind === "relay") {
-    await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken).catch(() => undefined);
+    try {
+      await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken);
+    } catch (error) {
+      throw new Error(`Could not end paused room ${saved.code} on the relay (${error instanceof Error ? error.message : String(error)})`);
+    }
   }
+  await store.delete(saved.workspace, saved.roomId);
   return true;
 }
 
@@ -104,7 +110,8 @@ export async function restoringPausedRoom<T>(store: RoomStateStore, saved: Saved
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     emitSessionStatus({ kind: "resume-failed", reason: `the paused room could not be restored (${message})` });
-    await endPausedRoom(store, saved).catch(() => false);
+    const notEnded = await endPausedRoom(store, saved).then(() => undefined, (endError: unknown) => endError instanceof Error ? endError.message : String(endError));
+    if (notEnded) throw new Error(`Could not restore paused room ${saved.code} (${message}). ${notEnded}; run multicode end to try again.`);
     throw new Error(`Could not restore paused room ${saved.code} (${message}), so it was ended. Run multicode host to start a new room.`);
   }
 }
@@ -121,7 +128,11 @@ type ResumePlan = { kind: "resume"; saved: SavedRoom } | { kind: "new"; notResum
 export async function planResume(store: RoomStateStore, requested: HostRoomOptions, warn = (line: string) => console.error(err.warning(line)), cwd = process.cwd()): Promise<ResumePlan> {
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
   const endUnresumed = async (envelope: SavedRoomEnvelope, reason: string) => {
-    if (await endPausedRoom(store, envelope) && !uiEventsEnabled()) warn(`Ended paused room ${envelope.code}: ${reason}.`);
+    try {
+      if (await endPausedRoom(store, envelope) && !uiEventsEnabled()) warn(`Ended paused room ${envelope.code}: ${reason}.`);
+    } catch (error) {
+      warn(`${error instanceof Error ? error.message : String(error)}; the relay closes it when its resume window ends.`);
+    }
     return reason;
   };
   const loaded = await loadAfterPausingHost(() => store.load(cwd));

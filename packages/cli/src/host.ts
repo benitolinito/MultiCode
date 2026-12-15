@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
+import type { HostCommandResult } from "@multicode/protocol";
 import { HostControlClient } from "@multicode/session-core";
 import { closeDirectHostedWorkspace } from "@multicode/workspace";
 import { type AgentLaunchOptions, adapterFor, agentProvider, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
@@ -42,12 +43,17 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
 
 /** `multicode end`: end the room hosted from this checkout, whether it is running or paused. */
 export async function endRoom(options: { session?: string }): Promise<void> {
+  let answer: HostCommandResult<"end"> | undefined;
   try {
-    await HostControlClient.forSession(options.session).request({ type: "end" });
-    console.log(out.success("Room ended"));
-    return;
+    answer = await HostControlClient.forSession(options.session).request({ type: "end" });
   } catch (error) {
     if (options.session) throw error;
+  }
+  if (answer) {
+    // Only a host still taking a resumed room back on the relay says whether the relay ended it.
+    if (answer.ended === false) throw new Error("The host could not end the room on the relay, so its saved state is kept. Run multicode end to try again.");
+    console.log(out.success("Room ended"));
+    return;
   }
   const store = new RoomStateStore();
   const found = await loadAfterPausingHost(() => store.load(process.cwd()));
@@ -58,7 +64,10 @@ export async function endRoom(options: { session?: string }): Promise<void> {
   }
   const envelope = envelopeOf(found);
   if (!envelope) { console.log(out.muted("No running or paused room for this checkout.")); return; }
-  if (!await endPausedRoom(store, envelope)) throw new Error(`Room ${envelope.code} is still running (process ${String(envelope.pid)}), but did not answer. Stop it with Ctrl+C in its terminal.`);
+  const ended = await endPausedRoom(store, envelope).catch((error: unknown) => {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. Its saved state is kept; run multicode end to try again.`);
+  });
+  if (!ended) throw new Error(`Room ${envelope.code} is still running (process ${String(envelope.pid)}), but did not answer. Stop it with Ctrl+C in its terminal.`);
   console.log(out.success(`Ended paused room ${envelope.code}`));
 }
 

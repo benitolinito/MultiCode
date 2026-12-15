@@ -1,7 +1,7 @@
-import { stripVTControlCharacters } from "node:util";
-import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 import type { RoomHost } from "./room/room-host.js";
 
 /**
@@ -22,7 +22,8 @@ export interface HostEngine {
   revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
   reviewerInvite(rotate: boolean): { token: string; command: string };
-  end(): void;
+  /** Resolves when the room is ending; see `HostCommandResults["end"]` for `ended`. */
+  end(): Promise<HostCommandResults["end"]>;
   previewPullRequest(options: { title?: string; creditMultiCode?: boolean }): Promise<HostCommandResult<"pr-preview">>;
   openPullRequest(options: { title?: string; draft: boolean; creditMultiCode?: boolean; previewId?: string }): Promise<PullRequestResult>;
 }
@@ -37,11 +38,14 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "mode": return engine.changeMode(command.mode);
     case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])); return { resolved: true };
     case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
-    case "capabilities": engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]); return { updated: true };
+    case "capabilities": {
+      const { warning } = engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]);
+      return { updated: true, ...(warning ? { warning } : {}) };
+    }
     case "role": {
       const participant = roleChange(engine.room.participants(), command);
-      engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
-      return { participant };
+      const { warning } = engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
+      return { participant, ...(warning ? { warning } : {}) };
     }
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
@@ -54,7 +58,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
       const { type: _, ...options } = command;
       return engine.openPullRequest({ ...options, draft: command.draft !== false });
     }
-    case "end": engine.end(); return { ending: true };
+    case "end": return engine.end();
     case "revoke-grants": return { revoked: engine.revokeGrants() };
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
   }
@@ -98,15 +102,18 @@ export function parseSlashCommand(text: string): SlashCommand {
 /** Prints a usage table: one line per person, then the room total. */
 export function usageLines(report: UsageReport): string[] {
   if (!report.usage.length) return ["No prompts have run yet."];
-  const width = Math.max(...report.usage.map((entry) => entry.name.length));
-  const lines = report.usage.map((entry) => `${entry.name.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
+  // Names come from other people: strip terminal control sequences first.
+  const names = report.usage.map((entry) => sanitizeTerminalText(entry.name));
+  const width = Math.max(...names.map((name) => name.length));
+  const lines = report.usage.map((entry, index) => `${names[index]!.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
   lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
   if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
   return lines;
 }
 
+/** The preview the host checks before pushing. Its title and description hold other people's prompts, so control characters are removed. */
 export function pullRequestPreviewText(preview: HostCommandResult<"pr-preview">): string {
-  return stripVTControlCharacters(`Preview for ${preview.base} (nothing pushed)\n\n${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`);
+  return sanitizeTerminalText(`Preview for ${preview.base} (nothing pushed)\n\n${pullRequestPreviewDetail(preview)}`);
 }
 
 export function pullRequestLines(result: PullRequestResult): string[] {
@@ -117,7 +124,7 @@ export function pullRequestLines(result: PullRequestResult): string[] {
 
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
 export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
-  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${participant.name}  [${participant.capabilities.join(", ")}]`);
+  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (command.type === "usage") return usageLines(result as UsageReport);
@@ -125,6 +132,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
+  if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning(sanitizeTerminalText((result as HostCommandResults["role"]).warning as string))];
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
   // The room announces a new limit, which prints it here too.
   return [];

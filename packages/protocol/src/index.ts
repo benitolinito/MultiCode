@@ -81,6 +81,21 @@ export interface ApprovalRequest {
   /** One line per extra permission asked for. */
   permissions?: string[];
   options?: ApprovalOption[];
+  /**
+   * The tool's input as JSON text, for a tool no other field describes (an MCP tool, WebFetch, Skill). Optional and
+   * additive: clients that predate it show the request without it. A host that couldn't send all of it marks the event
+   * `truncated`.
+   */
+  arguments?: string;
+  /**
+   * How a command runs, when that differs from the default (Claude's Bash options): outside the sandbox
+   * (`dangerouslyDisableSandbox`, only in a room with a sandbox), in the background (`run_in_background`), or with a
+   * timeout the call sets (`timeout`). A Claude Monitor always runs in the background, until its `timeout_ms`.
+   * Optional and additive, like `arguments`.
+   */
+  outsideSandbox?: true;
+  background?: true;
+  timeoutMs?: number;
 }
 
 /** Who answered a decision, passed to the adapter call that settles it, so only the call that succeeds stamps a name. */

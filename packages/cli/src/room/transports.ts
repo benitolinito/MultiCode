@@ -86,6 +86,9 @@ export class RoomSuperseded extends Error {
   constructor() { super("Another host took over the room"); this.name = "RoomSuperseded"; }
 }
 
+/** What the host is told while a busy relay refuses its resume. */
+const busyStatus = (refusal: string) => `${refusal}; still trying to resume the room…`;
+
 /** Close `socket`, waiting at most a second for the close. */
 const closeAndWait = (socket: WebSocket, code: number, reason: string) => new Promise<void>((resolve) => { socket.once("close", () => resolve()); socket.close(code, reason); setTimeout(resolve, 1_000).unref(); });
 
@@ -120,6 +123,10 @@ export class RelayTransport implements RoomTransport {
   private code = "";
   private resumeToken = "";
   private stopping = false;
+  /** How the host stopped (see `disconnect`), so a reopen that succeeds afterwards closes the same way. */
+  private stoppedWith: [code: number, reason: string] = [1000, "Host stopped room"];
+  /** Cuts short a busy reopen's wait between tries when the host stops. */
+  private wakeRetry: (() => void) | undefined;
   /** Another host took the room over (see `RoomSuperseded`): frames are dropped, not held for a resume. */
   superseded = false;
   private readonly lostHandlers: Array<(error: Error) => void> = [];
@@ -156,8 +163,16 @@ export class RelayTransport implements RoomTransport {
    * reason starts like the one clients already treat as routine). Returns how many.
    */
   async reopen(code: string, resumeToken: string): Promise<{ code: string; reconnecting: number }> {
-    const socket = await this.connectOnce(code);
-    const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code, resumeToken }, "resumed");
+    const { socket, reply: resumed, backlog } = await this.untilNotBusy(async () => {
+      const socket = await this.connectOnce(code);
+      return { socket, ...await this.request(socket, { t: "resume", code, resumeToken }, "resumed") };
+    });
+    // Stopped while the relay answered: close the room as the stop asked (ending or pausing it), rather than keep it.
+    if (this.stopping) {
+      backlog.release();
+      await closeAndWait(socket, ...this.stoppedWith);
+      throw new Error("The host stopped before the room was resumed");
+    }
     this.code = resumed.code;
     this.resumeToken = resumeToken;
     for (const conn of resumed.conns) socket.send(JSON.stringify(kickControl(conn, "The host reconnected after a restart; catching you up", "catch-up")));
@@ -203,14 +218,20 @@ export class RelayTransport implements RoomTransport {
    */
   async pause(): Promise<void> { await this.disconnect(closeCode.hostPaused, "The host is restarting"); }
 
-  /** End a room an earlier run of the host left open, so its participants hear at once that it is over. */
+  /**
+   * End a room an earlier run of the host left open, so its participants hear
+   * at once that it is over. Resolves once the room is over, including when
+   * the relay says it already was. The relay ends it without giving it a slot
+   * on this network; a relay that predates that resumes it first.
+   */
   async endPausedRoom(code: string, resumeToken: string): Promise<void> {
     const socket = await this.connectOnce(code);
     try {
-      const { backlog } = await this.request(socket, { t: "resume", code, resumeToken }, "resumed");
+      const { backlog } = await this.request(socket, { t: "resume", code, resumeToken, end: true }, "resumed");
       backlog.release();
     } catch (error) {
       socket.terminate();
+      if (error instanceof RelayRefusal && isRoomGoneClose(error.code, error.message)) return;
       throw error;
     }
     await closeAndWait(socket, 1000, "Host stopped room");
@@ -218,6 +239,8 @@ export class RelayTransport implements RoomTransport {
 
   private async disconnect(code: number, reason: string): Promise<void> {
     this.stopping = true;
+    this.stoppedWith = [code, reason];
+    this.wakeRetry?.();
     if (this.socket?.readyState === WebSocket.OPEN) await closeAndWait(this.socket, code, reason);
   }
 
@@ -274,6 +297,7 @@ export class RelayTransport implements RoomTransport {
   private async resume(): Promise<void> {
     const deadline = Date.now() + this.resumeWindowMs;
     let lastError: unknown;
+    let reported: string | undefined;
     for (let attempt = 0; Date.now() < deadline && !this.stopping; attempt += 1) {
       try {
         const socket = await this.connectOnce(this.code);
@@ -298,10 +322,40 @@ export class RelayTransport implements RoomTransport {
         // Only the relay's own refusal is final; a connection that drops mid-handshake is worth retrying.
         const code = error instanceof RelayRefusal ? error.code : undefined;
         if (error instanceof Error && (isRoomGoneClose(code, error.message) || code === closeCode.outdated)) break;
+        // A busy relay (such as a network already at its room limit) may free up, so keep trying, but say why.
+        if (code === closeCode.busy && error instanceof Error && error.message !== reported) {
+          reported = error.message;
+          this.onStatus(busyStatus(error.message));
+        }
         await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 1_000 * 2 ** attempt)));
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Could not resume the room");
+  }
+
+  /**
+   * Run `attempt` until the relay stops refusing it as busy (a network
+   * already at its room limit may free a slot), for at most the resume window
+   * and saying why once, as `resume` does. Any other failure is thrown at once,
+   * and so is the last refusal once the host stops.
+   */
+  private async untilNotBusy<T>(attempt: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + this.resumeWindowMs;
+    let reported: string | undefined;
+    for (let tries = 0; ; tries += 1) {
+      try { return await attempt(); } catch (error) {
+        if (!(error instanceof RelayRefusal && error.code === closeCode.busy) || this.stopping) throw error;
+        const delay = Math.min(15_000, 1_000 * 2 ** tries);
+        if (Date.now() + delay >= deadline) throw error;
+        if (error.message !== reported) { reported = error.message; this.onStatus(busyStatus(error.message)); }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          this.wakeRetry = () => { clearTimeout(timer); resolve(); };
+        });
+        this.wakeRetry = undefined;
+        if (this.stopping) throw error;
+      }
+    }
   }
 
   private async connectWithRetry(waiting?: () => void): Promise<WebSocket> {
@@ -419,8 +473,10 @@ export class DirectTransport implements RoomTransport {
     return { port: this.boundPort };
   }
 
+  /** ws calls this inside its HTTP server's upgrade listener, so it must never throw: anything it cannot read is refused. */
   private admits(request: IncomingMessage): boolean {
-    const pathname = new URL(request.url ?? "/", "http://host.invalid").pathname;
+    let pathname: string;
+    try { pathname = new URL(request.url ?? "/", "http://host.invalid").pathname; } catch { return false; }
     const { pathSecret } = this.options;
     if (pathSecret === undefined) return roomCodeFromPath(pathname) === this.code;
     const match = /^\/host-ui\/([^/]+)(\/v3\/rooms\/[^/]+)$/.exec(pathname);
