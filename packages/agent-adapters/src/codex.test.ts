@@ -1820,6 +1820,35 @@ describe("CodexAppServerAdapter permission profile", () => {
       for (const id of ids) expect(reply(fake, id)).toBeUndefined();
     });
 
+    it("treats a repository without a .git that was there at launch as git's own data in every approval screen", async () => {
+      const paths = await profileFixture();
+      const bare = path.join(paths.workspace, "vendor", "bare");
+      await bareRepository(bare);
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      // A patch to its config would have VS Code run an fsmonitor program, so auto-edit puts it to the room.
+      patch(fake, "fc_bare_config", [path.join(bare, "config")]);
+      askToPatch(fake, 180, "fc_bare_config");
+      patch(fake, "fc_bare_hook", [path.join(bare, "hooks", "pre-commit")]);
+      askToPatch(fake, 181, "fc_bare_hook");
+      patch(fake, "fc_beside", [path.join(paths.workspace, "vendor", "notes.txt")]);
+      askToPatch(fake, 182, "fc_beside");
+      await vi.waitFor(() => expect(reply(fake, 182)).toEqual({ id: 182, result: { decision: "accept" } }));
+      // A permission request for its hooks and a command that writes its config carry the same warning as .git.
+      fake.send({ id: 183, method: "item/permissions/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "p_bare", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null, permissions: { network: null, fileSystem: { read: null, write: [path.join(bare, "hooks")] } } } });
+      fake.send({ id: 184, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_bare", startedAtMs: 0, environmentId: null, command: "echo x > vendor/bare/config", cwd: paths.workspace } });
+      await vi.waitFor(() => expect([...adapter["pendingApprovals"].keys()].sort()).toEqual([180, 181, 183, 184]));
+      await adapter.stop();
+      const requested = (await drain(adapter)).flatMap((event) => event.type === "approval.requested" ? [event] : []);
+      const why = expect.stringContaining("Git's own data");
+      expect(requested.map((event) => [event.requestId, (event.details as { policy?: unknown }).policy])).toEqual([
+        [180, expect.objectContaining({ decision: "ask", rule: "protected-write", why })],
+        [181, expect.objectContaining({ decision: "ask", rule: "protected-write", why })],
+        [183, expect.objectContaining({ decision: "ask", rule: "protected-write", why })],
+        [184, expect.objectContaining({ decision: "ask", rule: "protected-command", why })],
+      ]);
+      for (const id of [180, 181, 183, 184]) expect(reply(fake, id)).toBeUndefined();
+    });
+
     it("switches between ask and auto-edit for the next approval in the same turn", async () => {
       const paths = await profileFixture();
       const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });

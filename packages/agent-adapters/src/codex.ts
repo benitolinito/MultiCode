@@ -1354,7 +1354,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.normalization.cwd = cwd;
     if (!this.options.policy) return undefined;
     // Codex runs with this environment, so a credential store it moves (such as $CODEX_HOME/auth.json) is denied too.
-    const policy = await AgentPolicy.create({ environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd });
+    const policyOptions = { environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd };
+    let policy = await AgentPolicy.create(policyOptions);
     this.policy = policy;
     let { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories } = this.options;
     let truncated = false;
@@ -1370,10 +1371,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
       }
     }
-    // A repository folder not named `.git`, such as a bare one, is read-only as a nested `.git` is: its config runs too.
+    // A repository folder not named `.git`, such as a bare one, is protected as a nested `.git` is, since its config
+    // runs too: read-only in the profile (gitDirectoryPaths), and a write to it asks the room with gitDirectoryWhy
+    // in the approval screens (screenPath, evaluate, evaluateCommand), which go by the policy's git directories.
     // Not the root, which would take the whole workspace with it; it is still watched below.
-    const repositories = gitDirectories.filter((folder) => path.resolve(policy.workspace, folder) !== policy.workspace);
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected: [...nestedProtected, ...repositories] });
+    const workspace = policy.workspace;
+    const repositories = gitDirectories.map((folder) => path.resolve(workspace, folder)).filter((folder) => folder !== workspace);
+    if (repositories.length) {
+      policy = await AgentPolicy.create({ ...policyOptions, gitDirectories: [...(policyOptions.gitDirectories ?? []), ...repositories] });
+      this.policy = policy;
+    }
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected });
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
       this.sandbox.warnings.push(warning);
