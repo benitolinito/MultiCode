@@ -4,9 +4,9 @@ import { adoptUnchangedPortableCheckpoint, applyPortableWorkspaceCheckpoint, dec
 import type { MirroredWorkspaceState } from "./types.js";
 
 export interface MirrorReceiverOptions {
-  /** Where participant mirrors live; each room gets `mirrors/<room>` below it. */
+  /** Where participant mirrors live; each room and key gets its own directory under `mirrors/` below it. */
   dataDirectory: string;
-  /** The room ID from the welcome, or undefined before the room is ready. */
+  /** The room ID the invite names, or undefined before the room is ready. */
   roomId(): string | undefined;
   /** The room's checkpoint key, or undefined while there is no room connection. */
   checkpointKey(): Buffer | undefined;
@@ -209,7 +209,7 @@ export class MirrorReceiver {
     const checkpointKey = this.options.checkpointKey();
     if (full || !(declareHave || skipUnchanged) || !roomId || !checkpointKey) { this.send(checkpoint); return; }
     this.preparingSequence = checkpoint.sequence;
-    // With the room's key, a mirror another room wrote is not named as `have` nor adopted.
+    // The key picks the mirror, so a mirror another room's key wrote is never named as `have` nor adopted.
     const state = await readMirrorState({ dataDirectory: this.options.dataDirectory, roomId, checkpointKey });
     if (skipUnchanged && state?.commit === checkpoint.commit && this.preparingSequence === checkpoint.sequence) {
       const { sequence, commit } = checkpoint;

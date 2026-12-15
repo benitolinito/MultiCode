@@ -325,8 +325,9 @@ export class CollaborationBridge implements vscode.Disposable {
     if (message.type === "workspace.checkpoint.complete") {
       const receiver = this.checkpointReceiver();
       // The commit the mirror held, from its marker, so a window reloaded into the mirror still compares against it.
-      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId
-        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, ...(this.room ? { checkpointKey: this.room.contentKeys.checkpoint } : {}) }))?.commit
+      const checkpointKey = this.room?.contentKeys.checkpoint;
+      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId && checkpointKey
+        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, checkpointKey }))?.commit
         : undefined;
       await receiver.complete(message.sequence);
       return;

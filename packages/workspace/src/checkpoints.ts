@@ -266,25 +266,17 @@ interface MirroredWorkspaceMarker {
   sequence: number;
   commit: string;
   baseCommit?: string;
-  /** Names the room key that wrote the mirror (see `mirrorKeyFingerprint`). Absent in markers older releases wrote. */
-  keyFingerprint?: string;
 }
 
 /**
- * A one-way name for a room's checkpoint key. The mirror's directory comes
- * from the room code, which anyone ever invited knows, so another host could
- * claim the same code; the marker records which key wrote the mirror, and
- * only that key may change it.
+ * A one-way name for a room's checkpoint key, part of its mirror's directory.
+ * The room code alone is not enough: anyone ever invited to a room knows it,
+ * so another host could claim it, and would then write the files of the
+ * mirror VS Code opens as that room's workspace. With the key in the name,
+ * each key has its own mirror and no key can reach another's.
  */
-function mirrorKeyFingerprint(checkpointKey: Buffer): string {
-  return createHmac("sha256", checkpointKey).update("multicode/mirror-owner/v1").digest("base64url");
-}
-
-/** Throws when `checkpointKey` is given and the marker names another key. A marker that names none (from an older release) is taken by the first key that writes to it. */
-function assertMirrorOwner(marker: MirroredWorkspaceMarker, checkpointKey: Buffer | undefined): void {
-  if (checkpointKey && marker.keyFingerprint !== undefined && marker.keyFingerprint !== mirrorKeyFingerprint(checkpointKey)) {
-    throw new Error("Shared workspace mirror was made by another room with the same code; refusing to change it");
-  }
+function mirrorKeyTag(checkpointKey: Buffer): string {
+  return createHmac("sha256", checkpointKey).update("multicode/mirror-directory/v1").digest("hex").slice(0, 24);
 }
 
 /** Thrown when a thin workspace checkpoint arrives at a mirror that lacks the commit it was built against. */
@@ -541,8 +533,8 @@ const receiveTimeoutMs = 2 * 60_000;
 
 const commitHashPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
-function mirrorLocation(realDataDirectory: string, roomId: string): { workspacePath: string; markerPath: string } {
-  const roomDirectory = path.join(realDataDirectory, "mirrors", roomId);
+function mirrorLocation(realDataDirectory: string, roomId: string, checkpointKey: Buffer): { workspacePath: string; markerPath: string } {
+  const roomDirectory = path.join(realDataDirectory, "mirrors", `${roomId}-${mirrorKeyTag(checkpointKey)}`);
   return { workspacePath: path.join(roomDirectory, "workspace"), markerPath: path.join(roomDirectory, ".multicode-mirror.json") };
 }
 
@@ -562,7 +554,6 @@ async function readMirrorMarker(markerPath: string, roomId: string, workspacePat
     || typeof marker.creationNonce !== "string"
     || marker.creationNonce.length < 32
     || (marker.version === 2 && (typeof marker.baseCommit !== "string" || !marker.baseCommit))
-    || (marker.keyFingerprint !== undefined && typeof marker.keyFingerprint !== "string")
   ) throw new Error("Invalid MultiCode mirror marker");
   return marker;
 }
@@ -591,9 +582,9 @@ async function assertMirrorUnchanged(workspacePath: string, marker: MirroredWork
   if (currentTree !== synchronizedTree) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
 }
 
-/** An existing mirror of `roomId` with a valid marker, read without creating or changing anything. Undefined when there is none. */
-async function existingMirror(dataDirectory: string, roomId: string): Promise<{ workspacePath: string; markerPath: string; marker: MirroredWorkspaceMarker } | undefined> {
-  const { workspacePath, markerPath } = mirrorLocation(await realpath(path.resolve(dataDirectory)), roomId);
+/** An existing mirror of `roomId` under `checkpointKey` with a valid marker, read without creating or changing anything. Undefined when there is none. */
+async function existingMirror(dataDirectory: string, roomId: string, checkpointKey: Buffer): Promise<{ workspacePath: string; markerPath: string; marker: MirroredWorkspaceMarker } | undefined> {
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(path.resolve(dataDirectory)), roomId, checkpointKey);
   const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
   if (!marker) return undefined;
   await assertManagedRepository(workspacePath);
@@ -601,17 +592,15 @@ async function existingMirror(dataDirectory: string, roomId: string): Promise<{ 
 }
 
 /**
- * The version the room's mirror holds, for a `have` and the unchanged check:
- * null when there is no mirror, its marker is invalid, HEAD moved, the
- * marker's commit is missing, or (given `checkpointKey`) another room's key
- * wrote it. Changes nothing.
+ * The version the mirror of the room and `checkpointKey` holds, for a `have`
+ * and the unchanged check: null when there is no mirror, its marker is
+ * invalid, HEAD moved, or the marker's commit is missing. Changes nothing.
  */
-export async function readMirrorState(options: { dataDirectory: string; roomId: string; checkpointKey?: Buffer }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
+export async function readMirrorState(options: { dataDirectory: string; roomId: string; checkpointKey: Buffer }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
   try {
-    const mirror = await existingMirror(options.dataDirectory, sanitizeSessionId(options.roomId));
+    const mirror = await existingMirror(options.dataDirectory, sanitizeSessionId(options.roomId), options.checkpointKey);
     if (!mirror) return null;
     const { workspacePath, marker } = mirror;
-    assertMirrorOwner(marker, options.checkpointKey);
     const head = await git(workspacePath, ["rev-parse", "HEAD"]);
     if (head !== (marker.version === 2 ? marker.baseCommit : marker.commit)) return null;
     await git(workspacePath, ["cat-file", "-e", `${marker.commit}^{commit}`]);
@@ -625,22 +614,17 @@ export async function readMirrorState(options: { dataDirectory: string; roomId: 
  * Take checkpoint `sequence` as applied without a transfer, because the
  * mirror already holds its `commit` (a host restarted over an unchanged
  * tree). Requires the marker's commit to be `commit` and the mirror to be
- * clean, as apply would, and (given `checkpointKey`) written by that key;
- * moves the marker to `sequence` when it is newer. Throws otherwise, and the
- * caller then asks for the checkpoint.
+ * clean, as apply would; moves the marker to `sequence` when it is newer.
+ * Throws otherwise, and the caller then asks for the checkpoint.
  */
-export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string; checkpointKey?: Buffer }): Promise<MirroredWorkspaceState> {
+export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string; checkpointKey: Buffer }): Promise<MirroredWorkspaceState> {
   const roomId = sanitizeSessionId(options.roomId);
-  const mirror = await existingMirror(options.dataDirectory, roomId);
+  const mirror = await existingMirror(options.dataDirectory, roomId, options.checkpointKey);
   if (!mirror) throw new Error("There is no shared workspace mirror to keep");
   const { workspacePath, markerPath, marker } = mirror;
-  assertMirrorOwner(marker, options.checkpointKey);
   if (marker.commit !== options.commit) throw new Error("Shared workspace mirror holds another version than the workspace checkpoint");
   await assertMirrorUnchanged(workspacePath, marker);
-  const keyFingerprint = options.checkpointKey ? mirrorKeyFingerprint(options.checkpointKey) : marker.keyFingerprint;
-  if (options.sequence > marker.sequence || keyFingerprint !== marker.keyFingerprint) {
-    await writeMirrorMarker(markerPath, { ...marker, sequence: Math.max(options.sequence, marker.sequence), ...(keyFingerprint ? { keyFingerprint } : {}) });
-  }
+  if (options.sequence > marker.sequence) await writeMirrorMarker(markerPath, { ...marker, sequence: options.sequence });
   return { roomId, root: workspacePath, sequence: Math.max(options.sequence, marker.sequence), commit: marker.commit };
 }
 
@@ -656,15 +640,15 @@ export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory:
  * objects expand past its `maxPackBytes`, is refused with
  * MirrorCheckoutTooLargeError, also before the working tree changes (and the
  * last, before git reads the bundle at all).
- * With `checkpointKey` (the room's key, which every participant passes), a
- * mirror another key wrote is refused before anything changes, and the
- * marker records the key that wrote it.
+ * Each room key has its own mirror (see `mirrorKeyTag`), so a host that
+ * claims another room's code writes to a mirror of its own, never that room's.
  */
 export async function applyPortableWorkspaceCheckpoint(options: {
   dataDirectory: string;
   roomId: string;
   checkpoint: WorkspaceCheckpoint;
-  checkpointKey?: Buffer;
+  /** The room's checkpoint key, which picks the mirror. */
+  checkpointKey: Buffer;
   prerequisite?: string;
   /** Defaults to mirrorCheckoutLimits. */
   checkoutLimits?: MirrorCheckoutLimits;
@@ -672,10 +656,9 @@ export async function applyPortableWorkspaceCheckpoint(options: {
   const roomId = sanitizeSessionId(options.roomId);
   const configuredDataDirectory = path.resolve(options.dataDirectory);
   await mkdir(configuredDataDirectory, { recursive: true, mode: 0o700 });
-  const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId);
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId, options.checkpointKey);
   const { prerequisite } = options;
   const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
-  if (marker) assertMirrorOwner(marker, options.checkpointKey);
   if (prerequisite !== undefined && (!marker || !commitHashPattern.test(prerequisite))) throw new MirrorPrerequisiteMissingError(prerequisite);
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-mirror-apply-"));
   const bundlePath = path.join(temporaryDirectory, "workspace.bundle");
@@ -750,7 +733,6 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       sequence: options.checkpoint.sequence,
       commit: receivedCommit,
       baseCommit: receivedBaseCommit,
-      ...(options.checkpointKey ? { keyFingerprint: mirrorKeyFingerprint(options.checkpointKey) } : marker?.keyFingerprint ? { keyFingerprint: marker.keyFingerprint } : {}),
     };
     await writeMirrorMarker(markerPath, nextMarker);
     return { roomId, root: workspacePath, sequence: nextMarker.sequence, commit: nextMarker.commit };

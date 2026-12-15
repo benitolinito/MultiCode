@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -345,8 +345,9 @@ describe("CollaborationBridge workspace checkpoints", () => {
     await waitFor(() => expect(acks()).toHaveLength(1));
     await waitFor(() => expect(synchronized).toHaveLength(1));
     expect(synchronized[0]).toMatchObject({ roomId: "k7mnp4xq2r" });
-    expect(synchronized[0]?.root.endsWith(path.join("mirrors", "k7mnp4xq2r", "workspace"))).toBe(true);
-    await expect(readFile(path.join(dataDirectory, "mirrors", "abcde12345", ".multicode-mirror.json"), "utf8")).rejects.toThrow();
+    expect(path.basename(synchronized[0]?.root as string)).toBe("workspace");
+    expect(path.basename(path.dirname(synchronized[0]?.root as string))).toMatch(/^k7mnp4xq2r-/);
+    expect((await readdir(path.join(dataDirectory, "mirrors"))).filter((name) => !name.startsWith("k7mnp4xq2r-"))).toEqual([]);
     expect(diagnostics).toContain("room.welcome_room_mismatch");
   });
 

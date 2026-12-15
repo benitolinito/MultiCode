@@ -541,7 +541,7 @@ describe("MirrorReceiver, another room under the same room ID", () => {
   const features = { windowed: true, have: true, skipUnchanged: true };
   const otherKey = Buffer.alloc(32, 4);
 
-  it("neither acknowledges nor opens the mirror when another room's key wrote it, in either order", async () => {
+  it("applies each room's checkpoints to its own mirror, whichever room came first", async () => {
     const real = await hostMirror();
     const other = await hostMirror(otherKey);
     const a = await real(5, "FROM HOST A\n");
@@ -551,14 +551,17 @@ describe("MirrorReceiver, another room under the same room ID", () => {
     const first = await receiver({ features, checkpointKey: () => otherKey });
     await first.mirror.announced(b.full.descriptor);
     await first.deliver(b.full.descriptor, b.full.chunks);
-    expect(first.applied).toHaveLength(1);
+    const otherRoot = first.applied[0]?.root as string;
     const second = await receiver({ features, dataDirectory: first.dataDirectory });
     await second.mirror.announced(a.full.descriptor);
     // The other room's commit is not named as `have` to this room's host.
     expect(second.sent).toEqual([{ type: "workspace.checkpoint.request", sequence: 5, windowed: true }]);
-    await expect(second.deliver(a.full.descriptor, a.full.chunks)).rejects.toThrow(/another room with the same code/);
-    expect(second.sent.filter((message) => message.type === "workspace.ack")).toEqual([]);
-    expect(second.applied).toEqual([]);
+    await second.deliver(a.full.descriptor, a.full.chunks);
+    expect(second.sent.filter((message) => message.type === "workspace.ack")).toEqual([{ type: "workspace.ack", sequence: 5, commit: a.commit }]);
+    expect(second.applied).toEqual([expect.objectContaining({ sequence: 5, commit: a.commit })]);
+    expect(second.applied[0]?.root).not.toBe(otherRoot);
+    expect(await readFile(path.join(second.applied[0]?.root as string, "file.txt"), "utf8")).toBe("FROM HOST A\n");
+    expect(await readFile(path.join(otherRoot, "file.txt"), "utf8")).toBe("FROM HOST B\n");
 
     // The real room first: the other room's checkpoint leaves its files alone.
     const real2 = await receiver({ features });
@@ -567,10 +570,14 @@ describe("MirrorReceiver, another room under the same room ID", () => {
     const root = real2.applied[0]?.root as string;
     const intruder = await receiver({ features, checkpointKey: () => otherKey, dataDirectory: real2.dataDirectory });
     await intruder.mirror.announced(b.full.descriptor);
-    await expect(intruder.deliver(b.full.descriptor, b.full.chunks)).rejects.toThrow(/another room with the same code/);
-    expect(intruder.sent.filter((message) => message.type === "workspace.ack")).toEqual([]);
-    expect(intruder.applied).toEqual([]);
+    expect(intruder.sent).toEqual([{ type: "workspace.checkpoint.request", sequence: Number.MAX_SAFE_INTEGER, windowed: true }]);
+    await intruder.deliver(b.full.descriptor, b.full.chunks);
+    expect(intruder.applied[0]?.root).not.toBe(root);
     expect(await readFile(path.join(root, "file.txt"), "utf8")).toBe("FROM HOST A\n");
+    // The real room's next checkpoint still names its own mirror's commit, and applies.
+    const next = await real(6, "A again\n", a.commit);
+    await real2.mirror.announced(next.full.descriptor);
+    expect(real2.sent.at(-1)).toEqual({ type: "workspace.checkpoint.request", sequence: 6, windowed: true, have: a.commit });
   });
 
   it("acknowledges only the version the mirror holds, never a checkpoint it kept out for holding a later one", async () => {
