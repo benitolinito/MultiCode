@@ -18,6 +18,11 @@ if (verification) {
   if (!/^[\w-]+$/.test(verification)) throw new Error("Expected only the Search Console verification token.");
   home = home.replace("</head>", `  <meta name="google-site-verification" content="${verification}" />\n  </head>`);
 }
+// Cloudflare Web Analytics: a cookieless beacon, added to every page only when the token is configured.
+const analyticsToken = process.env.CLOUDFLARE_WEB_ANALYTICS_TOKEN;
+if (analyticsToken && !/^[0-9a-f]{32}$/i.test(analyticsToken)) throw new Error("Expected only the Cloudflare Web Analytics token (32 hex characters).");
+const analytics = analyticsToken ? `    <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${analyticsToken}"}'></script>\n` : "";
+home = home.replace("\n  </head>", `\n${analytics}  </head>`);
 write("index.html", home);
 write(".nojekyll", "");
 write("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${base}sitemap.xml\n`);
@@ -56,7 +61,7 @@ for (const { path, content, heading, description } of pages) {
     <link rel="icon" href="${root}assets/multicode-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="${root}multicode.css?v=guides" />
     <link rel="stylesheet" href="${root}assets/article.css" />
-  </head>
+${analytics}  </head>
   <body>
     <svg class="symbols" aria-hidden="true">${mark}</svg>
     <header>

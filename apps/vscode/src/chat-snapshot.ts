@@ -5,7 +5,7 @@
  */
 import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, AgentStatusEvent, ApprovalView } from "@multicode/protocol";
 
-export type ConnectionState = "idle" | "starting" | "connected" | "stopping" | "error";
+export type ConnectionState = "idle" | "starting" | "reconnecting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
 
 export interface TimelineItem {

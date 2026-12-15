@@ -8,6 +8,12 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - **When Codex asks to run a command with extra access, the approval now lists that access under the command, as full paths.** Before, the room saw only the command, so it couldn't tell that allowing it would also let the command write to, say, git's hooks, and MultiCode didn't warn about the protected folder when Codex named it by a shortcut such as "the project folder plus `.git/hooks`". Now the shortcut is worked out from the project, as Codex does, even when the command runs in another folder, so the warning and the listed paths match what allowing grants.
 - In VS Code, each permission a Codex request asks for is listed on its own line and wraps when it is long. Before, they were joined into one line that was cut off at the panel's edge, so the last ones could be hidden. The terminal UI and `multicode join` also list them one per line.
 - MultiCode no longer opens a Codex room when Codex's configuration sends approval requests to a reviewer other than the room, such as Codex's automatic reviewer. That reviewer would otherwise decide which commands may leave the sandbox without anyone in the room seeing them. The error says what to remove.
+- Follow a shared conversation with named speakers, visible queue controls and a record of who steered the running turn.
+- Copy an invitation directly from the header. Open **Room actions** (…) for logs and to leave or stop a room.
+- Expand a single command to see its output. Open its approval separately to check exactly what was allowed.
+- Paste the whole invite message, a join command, a link or just the token into the sidebar or **MultiCode: Join Room**. The field masks what you paste. The invite you send now says what MultiCode is and how to join.
+- Keep drafting through a temporary disconnect. Failed local sends and queue edits keep their text for manual retry. Leaving the room clears the draft.
+- Open a changed file to bring the patch into view. Code colors adapt to light, dark and high contrast themes.
 
 ## 0.5.7
 

@@ -28,7 +28,9 @@ export function approvalPatchSource(files: ApprovalFileView[] | undefined): stri
 
 const icons = {
   back: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
-  invite: '<path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8"/>',
+  invite: '<circle cx="6" cy="5" r="2.65"/><path d="M1.5 13.5c0-5.1 9-5.1 9 0M12.5 4v5m-2.5-2.5h5"/>',
+  more: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>',
+  down: '<path d="m4 6 4 4 4-4"/>',
   logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
   send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
@@ -101,6 +103,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 
   start(mode: "host" | "join", roomLabel?: string): void { this.model.start(mode, roomLabel); this.publish(); }
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
+  reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
   stopped(message?: string): void { this.model.stopped(message); this.publish(); }
   reset(): void { this.model.reset(); this.publish(); }
@@ -128,12 +131,19 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   private async receive(message: WebviewMessage): Promise<void> {
+    const reportSend = (sent: boolean) => {
+      if ((message.type === "submit" || message.type === "queueUpdate") && message.requestId !== undefined) {
+        this.post({ type: "sendResult", action: message.type, requestId: message.requestId, sent });
+      }
+    };
     try {
       await this.dispatch(message);
+      reportSend(true);
     } catch (error) {
       // Host actions run through the CLI and reject when it fails; say so rather than dropping it.
       void vscode.window.showErrorMessage(`MultiCode: ${plainNotice(error instanceof Error ? error.message : String(error))}`);
       // The webview already moved its picker to the mode that was not applied; have it show the real one.
+      reportSend(false);
       if (message.type === "agentMode") this.post({ type: "actionFailed", action: "agentMode" });
     }
   }
@@ -297,18 +307,27 @@ ${chatViewStyles}
 <body data-logo="${squareLogoUri.toString()}">
   <div id="app">
     <header>
-      <span id="dot" class="status" role="img" aria-label="Not connected"></span>
-      <div class="title"><span id="room" class="room">MultiCode</span><span id="agentName" class="agent-name"></span></div>
+      <div class="room-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path stroke="var(--accent)" d="M9.75 4.9 3.94 10.7a1.88 1.88 0 0 0 0 2.62l5.81 5.8 3.75-3.74"/>
+          <path stroke="currentColor" d="m14.25 4.9 5.81 5.8a1.88 1.88 0 0 1 0 2.62l-5.81 5.8"/>
+        </svg>
+        <span id="dot" class="status" role="img" aria-label="Not connected"></span>
+      </div>
+      <div class="title"><span id="agentName" class="agent-name"></span><span id="room" class="room">MultiCode</span></div>
       <button id="people" class="people-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="peoplePanel"></button>
       <div id="peoplePanel" class="people-panel" role="dialog" aria-label="People in this room" hidden></div>
       <div class="tools">
         <button id="back" class="icon" title="Back to start" aria-label="Back to start">${icon("back")}</button>
-        <button id="copy" class="icon" title="Copy invite" aria-label="Copy invite">${icon("invite")}</button>
-        <button id="output" class="icon" title="Open logs" aria-label="Open logs">${icon("logs")}</button>
-        <button id="stop" class="icon" title="Stop room" aria-label="Stop room">${icon("stop")}</button>
+        <button id="copy" class="icon" title="Copy invite" aria-label="Copy invite">${icon("invite")}<span>Invite</span></button>
+        <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
+        <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
+          <button id="output" class="ghost">${icon("logs")}Open logs</button>
+          <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
+        </div>
       </div>
     </header>
-    <div id="progress" class="progress" aria-hidden="true"></div>
+    <div id="reconnecting" role="status" hidden>Reconnecting… Your draft stays here.</div>
     <main id="conversation" aria-label="Conversation"></main>
     <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
     <footer>
@@ -319,13 +338,13 @@ ${chatViewStyles}
         <div id="mentions" class="mentions" role="listbox" aria-label="Files to mention" hidden></div>
         <div id="commands" class="mentions commands" role="listbox" aria-label="Room commands" hidden></div>
         <div id="usagePanel" class="mentions usage-panel" role="dialog" aria-label="Usage in this room" hidden></div>
-        <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions" aria-expanded="false"></textarea>
+        <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions commands"></textarea>
         <div class="composerbar">
           <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${icon("mention")}</button>
           <button id="commandsButton" class="icon mention-button" type="button" title="Room commands (/)" aria-label="Room commands" aria-haspopup="listbox">${icon("slash")}</button>
           <span class="model-group" id="modelGroup">
-            <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select></label>
-            <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select></label>
+            <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select>${icon("down")}</label>
+            <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select>${icon("down")}</label>
           </span>
           <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${icon("gauge")}<span id="usageText"></span></button>
           <span id="contextChip" class="context-chip num" role="img" hidden></span>
