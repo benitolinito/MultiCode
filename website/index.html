@@ -35,9 +35,9 @@
         }
       } catch {}
     </script>
-    <link rel="stylesheet" href="multicode.css" />
+    <link rel="stylesheet" href="multicode.css?v=shared-turn" />
     <script src="assets/signal.js" defer></script>
-    <script src="assets/demo.js" defer></script>
+    <script src="assets/demo.js?v=shared-turn" defer></script>
     <script src="multicode.js" defer></script>
   </head>
   <body id="top">
@@ -54,7 +54,6 @@
       <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></symbol>
       <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h9"/></symbol>
       <symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12m12-6a9 9 0 0 1-9 9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/></symbol>
-      <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
       <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-15a3.5 3.5 0 0 1 0 6.6m2 3a5 5 0 0 1 4 5"/></symbol>
       <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6 4 13 8-13 8z"/></symbol>
       <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M7 5v14M17 5v14"/></symbol>
@@ -125,72 +124,78 @@
         </div>
       </section>
 
-      <section class="demo wrap" id="product" aria-label="MultiCode demo">
-        <div class="titlebar">
-          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-          <div class="room-name"><svg aria-hidden="true"><use href="#lock"/></svg>team-chat <span>/</span> Demo room</div>
-          <div class="playback" hidden>
-            <button class="restart" type="button" aria-label="Restart demo" title="Restart demo">
-              <svg aria-hidden="true"><use href="#replay"/></svg>
-            </button>
-            <button class="play" type="button">
-              <svg aria-hidden="true"><use href="#play"/></svg><span>Play</span>
-            </button>
-          </div>
-          <div class="progress" aria-hidden="true"></div>
+      <section class="scene wrap" id="product" aria-label="MultiCode demo" data-state="passed" data-edit>
+        <p class="sr-only">Ben asks Codex to fix duplicate messages on reconnect. Luis steers the same turn, asking Codex to compare message IDs so two replies with the same text both appear. All three checks pass.</p>
+        <div class="filetop" aria-hidden="true">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="ts">TS</span>messages.ts
+          <span class="mainbranch"><svg><use href="#branch"/></svg>main</span>
         </div>
-        <p class="sr-only">Ben asks Codex to fix duplicate chat messages after reconnecting. Grouping messages by text hides one of two replies with the same wording. Luis asks Codex to deduplicate by message ID instead. The replayed message appears once, the order stays the same and both replies remain visible. All three tests pass.</p>
-        <div class="workspace" aria-hidden="true">
-          <div class="room">
-            <div class="panel-title">
-              <svg><use href="#mark"/></svg>Shared room <span class="online">2 connected</span>
-            </div>
-            <div class="conversation">
-              <div class="message" data-person="ben">
-                <span class="avatar ben">B</span>
-                <div>
-                  <div class="author">Ben <span class="role">Host</span><span class="state">Done</span></div>
-                  <p class="prompt">Fix duplicate messages after reconnecting.</p>
-                </div>
-              </div>
-              <div class="message" data-person="luis">
-                <span class="avatar luis">L</span>
-                <div>
-                  <div class="author">Luis <span class="state">Steered</span></div>
-                  <p class="prompt">Deduplicate by message ID instead of text.</p>
-                </div>
-                <svg class="steering-pointer"><use href="#pointer"/></svg>
-              </div>
-              <div class="message" data-person="codex">
-                <span class="agent-icon"><svg><use href="#terminal"/></svg></span>
-                <div>
-                  <div class="author">Codex <span class="state">Complete</span></div>
-                  <p class="prompt">Updated the logic to use message IDs. All three tests pass.</p>
-                </div>
-              </div>
+        <div class="roomtop" aria-hidden="true"><svg><use href="#mark"/></svg>Shared room<span class="online">2 connected</span></div>
+        <div class="diff" aria-hidden="true">
+          <div><i>1</i><em>function</em> <b>mergeMessages</b>(</div>
+          <div><i>2</i>  current: <u>Message</u>[],</div>
+          <div><i>3</i>  incoming: <u>Message</u>[]</div>
+          <div><i>4</i>) {</div>
+          <div><i>5</i>  <em>const</em> all = [...current, ...incoming]</div>
+          <div><i>6</i>  <em>const</em> unique = <em>new</em> <u>Map</u>(</div>
+          <div class="old"><i>7</i>    all.<b>map</b>(m <em>=&gt;</em> [<mark>m.text</mark>, m])</div>
+          <div class="new"><i>7</i>    all.<b>map</b>(m <em>=&gt;</em> [<mark>m.id</mark>, m])</div>
+          <div><i>8</i>  )</div>
+          <div><i>9</i>  <em>return</em> [...unique.<b>values</b>()]</div>
+          <div><i>10</i>}</div>
+        </div>
+        <div class="thread" aria-hidden="true">
+          <div class="entry ask">
+            <span class="avatar ben">B</span>
+            <div class="copy"><strong>Ben</strong><small>Host</small><p>Fix duplicate messages on reconnect.</p></div>
+          </div>
+          <div class="entry plan">
+            <span class="agent"><svg><use href="#codex"/></svg></span>
+            <div class="copy"><strong>Codex</strong><p>I’m matching messages by text.</p></div>
+          </div>
+          <div class="entry steer">
+            <span class="avatar luis">L</span>
+            <div class="copy">
+              <strong>Luis</strong><small class="steering">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path pathLength="1" d="M4 20v-5a7 7 0 0 1 7-7h9"/>
+                  <path pathLength="2" d="M20 8l-5-5M20 8l-5 5"/>
+                </svg>
+                <span>Steered Codex</span>
+              </small>
+              <p>Use the <span class="term">message ID</span> instead.<br>Two replies can have the same text.</p>
             </div>
           </div>
-          <div class="editor">
-            <div class="panel-title">
-              <span class="agent-label"><svg><use href="#terminal"/></svg>Codex <span>/</span></span>
-              <span class="filename"><svg><use href="#code-icon"/></svg>messages.ts</span>
-              <span class="branch"><svg><use href="#branch"/></svg>main</span>
-            </div>
-            <pre><code><span data-line="1"><em>const</em> all: <b>Message</b>[] = [</span>
-<span data-line="2">  ...current, ...incoming</span>
-<span data-line="3">]</span>
-<del data-line="4"><b>setMessages</b>(all)</del>
-<ins data-line="4"><span><em>const</em> unique = <em>new</em> <b>Map</b>(</span></ins>
-<ins data-line="5"><span>  all.<b>map</b>(m <em>=&gt;</em> [<mark>m.id</mark>, m])</span></ins>
-<ins data-line="6"><span>)</span></ins>
-<ins data-line="7"><span><b>setMessages</b>([...unique.<b>values</b>()])</span></ins></code></pre>
-            <div class="tests">
-              <div class="test-header"><span><svg><use href="#terminal"/></svg> messages.test.ts</span><strong>3 tests passed</strong></div>
-              <div class="test" data-result="pass">Replayed message <span>1 copy</span></div>
-              <div class="test" data-result="pass">Message order <span>A → B → C</span></div>
-              <div class="test" data-result="pass">Same text, different IDs <span>2 of 2</span></div>
+          <div class="entry done">
+            <span class="agent"><svg><use href="#codex"/></svg></span>
+            <div class="copy">
+              <strong>Codex</strong>
+              <p class="desktop-reply">I kept both replies and removed the duplicate.</p>
+              <p class="mobile-reply">Both replies stay visible.</p>
             </div>
           </div>
+        </div>
+        <div class="results">
+          <button type="button" class="result" disabled aria-expanded="false" aria-controls="report">
+            <svg class="verdict" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 3 3 5-6"/></svg>
+            <strong>3 tests passed</strong><svg aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+          <span class="detail">messages.test.ts</span>
+          <div class="report" id="report" hidden>
+            <b>messages.test.ts</b>
+            <ul>
+              <li>Replayed message <span>1 copy</span></li>
+              <li>Message order <span>A → B → C</span></li>
+              <li>Same text, different IDs <span>2 of 2</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="player" hidden>
+          <button class="toggle" type="button" title="Play demo" aria-label="Play demo"><svg aria-hidden="true"><use href="#play"/></svg></button>
+          <button class="reset" type="button" title="Restart demo" aria-label="Restart demo"><svg aria-hidden="true"><use href="#replay"/></svg></button>
+          <input type="range" min="0" max="10000" step="100" value="10000" aria-label="Demo position" />
+          <span class="clock" aria-hidden="true"><span>0:10</span> / 0:10</span>
         </div>
       </section>
 

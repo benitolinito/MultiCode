@@ -1,19 +1,5 @@
 // A scripted shared turn. Run each version of messages.ts on local fixtures.
 (() => {
-  const demo = document.querySelector("#product");
-  const play = demo.querySelector(".play");
-  const restart = demo.querySelector(".restart");
-  const progress = demo.querySelector(".progress");
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let still = reduced.matches;
-  const duration = 14000;
-  const firstRun = 4050;
-  const luisStart = 4800;
-  const steerStart = 6900;
-  const steeredAt = 8000;
-  const finalRun = 10300;
-  const completeAt = 11000;
-
   function checkMessages(dedupe) {
     const a = { id: "A", text: "Ready?" };
     const b = { id: "B", text: "Yes" };
@@ -25,198 +11,225 @@
       { id: "E", author: "Luis", text: "Thanks!" },
     ]);
     return [
-      { passed: replay.length === 1 && replay[0].id === a.id,
-        detail: replay.length === 1 ? "1 copy" : replay.length + " copies" },
+      {
+        passed: replay.length === 1 && replay[0].id === a.id,
+        detail: replay.length === 1 ? "1 copy" : replay.length + " copies",
+      },
       { passed: order.join() === "A,B,C", detail: order.join(" → ") },
       { passed: replies.map(m => m.id).join() === "D,E", detail: replies.length + " of 2" },
     ];
   }
 
-  const before = checkMessages(all => all);
   const byText = checkMessages(all => [...new Map(all.map(m => [m.text, m])).values()]);
   const byId = checkMessages(all => [...new Map(all.map(m => [m.id, m])).values()]);
 
-  const [ben, luis, agent] = [...demo.querySelectorAll(".message")].map(row => ({
-    row,
-    state: row.querySelector(".state"),
-    prompt: row.querySelector(".prompt"),
-    text: row.querySelector(".prompt").textContent,
-  }));
-  const pointer = demo.querySelector(".steering-pointer");
-  const removed = demo.querySelector("del");
-  const additions = demo.querySelectorAll("ins");
-  const key = demo.querySelector("mark");
-  const tests = demo.querySelector(".tests");
-  const rows = tests.querySelectorAll(".test");
-  const summary = tests.querySelector("strong");
+  const scene = document.getElementById("product");
+  const get = selector => scene.querySelector(selector);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const toggle = get(".toggle");
+  const seek = get(".player input");
+  const button = get(".result");
+  const report = get(".report");
+  const lines = get(".diff");
+  const newLine = get(".new");
+  const steer = get(".steer");
+  const reply = get(".done");
+  const icon = get(".verdict");
+  const confirmation = get(".steering");
+  const [shaft, tip] = confirmation.querySelectorAll("path");
+  const label = confirmation.querySelector("span");
+  const answer = get(".desktop-reply");
+  const compact = get(".mobile-reply");
+  const answerText = answer.textContent;
+  const lastLines = scene.querySelectorAll(".new ~ div");
+  const cases = report.querySelectorAll("li");
+  const displayTime = get(".clock span");
+  const end = Number(seek.max);
+  const luisAt = 760;
+  const confirmAt = 1500;
+  const replyAt = 2360;
+  const testAt = 3710;
+  const finishAt = 4580;
+  let elapsed = reduced.matches ? end : 0;
+  let playing = !reduced.matches;
+  let visible = false;
+  let previous, frame, shownState, lastCue;
+  const ease = x => 1 - (1 - x) ** 3;
+  const smooth = x => x * x * (3 - 2 * x);
+  const write = (el, v) => {
+    if (el.textContent !== v) el.textContent = v;
+  };
+  const opacity = (el, v) => {
+    el.style.opacity = v;
+  };
 
-  function setText(node, value) {
-    if (node.textContent !== value) node.textContent = value;
-  }
-
-  function message(person, label, text, active, typing = false) {
-    setText(person.state, label);
-    setText(person.prompt, text);
-    person.row.classList.toggle("active", active);
-    person.row.classList.toggle("complete", label === "Done" || label === "Complete");
-    person.prompt.classList.toggle("typing", typing);
-  }
-
-  function changeLine(line, fraction) {
-    line.classList.toggle("pending", fraction <= 0);
-    const writing = fraction > 0 && fraction < 1;
-    line.classList.toggle("writing", writing);
-    const source = line.firstElementChild;
-    source.style.width = writing ? Math.ceil(fraction * source.textContent.length) + "ch" : "";
-  }
-
-  function showTests(time) {
-    const checks = time < luisStart ? before : time < completeAt ? byText : byId;
-    // Luis adds the regression test for two distinct replies in the same turn.
-    const count = time < steeredAt ? 2 : 3;
-    const running = (time >= firstRun && time < luisStart) || (time >= finalRun && time < completeAt);
-    let failed = 0;
-    rows.forEach((row, i) => {
-      row.classList.toggle("pending", i >= count);
-      if (i >= count) return;
-      const { passed, detail } = checks[i];
-      if (!passed) failed++;
-      const status = running ? "running" : passed ? "pass" : "fail";
-      if (row.dataset.result !== status) row.dataset.result = status;
-      setText(row.querySelector("span"), running ? "" : detail);
+  function status(state) {
+    if (state === shownState) return;
+    shownState = scene.dataset.state = state;
+    const running = state === "running";
+    const results = state === "passed" ? byId : byText;
+    const fails = results.filter(test => !test.passed).length;
+    const summary = running ? "Testing…" : fails ? fails + " test failed" : results.length + " tests passed";
+    write(get(".result strong"), summary);
+    write(get(".detail"), !running && fails ? "Same text, different IDs" : "messages.test.ts");
+    get(".verdict path").setAttribute(
+      "d",
+      running ? "M12 6v6l4 2" : fails ? "m9 9 6 6m-6 0 6-6" : "m7.5 12 3.2 3.2 5.8-6.4",
+    );
+    cases.forEach((item, i) => {
+      const { passed, detail } = results[i];
+      item.classList.toggle("failed", !running && !passed);
+      write(item.querySelector("span"), running ? "…" : detail);
     });
-    const status = running ? "running" : failed ? "fail" : "pass";
-    if (tests.dataset.status !== status) tests.dataset.status = status;
-    const result = failed ? failed + (failed === 1 ? " test failed" : " tests failed") : count + " tests passed";
-    setText(summary, running ? "Running…" : result);
   }
 
-  function render(time) {
-    // Derive every animation from the same clock so pause and replay stay in sync.
-    function fraction(start, end) {
-      if (still) return time < start ? 0 : 1;
-      return Math.max(0, Math.min(1, (time - start) / (end - start)));
-    }
-    const done = time >= completeAt;
-    const steered = time >= steeredAt;
-    const first = fraction(0, 1700);
-    const second = fraction(luisStart, 6250);
-    const steering = time >= steerStart && !steered;
-
-    message(ben, first < 1 ? "Typing…" : done ? "Done" : "Running",
-      ben.text.slice(0, Math.ceil(first * ben.text.length)), !steered, first < 1);
-    const luisLabel = !second ? "Online" : second < 1 ? "Typing…" :
-      steered ? "Steered" : steering ? "↗ Steer" : "Queued";
-    message(luis, luisLabel, second ? luis.text.slice(0, Math.ceil(second * luis.text.length)) :
-      "Joined the room.", second > 0 && !done, second > 0 && second < 1);
-    luis.prompt.classList.toggle("waiting", !second);
-    luis.row.classList.toggle("steering", steering);
-
-    const action = time < 1700 ? "One message appears twice on reconnect." :
-      time < firstRun ? "I’ll group messages by text." :
-      time < luisStart ? "Testing a reconnect…" :
-      !steered ? "The replayed message now appears once." :
-      time < 9100 ? "Two replies had the same text. One was lost." :
-      time < finalRun ? "Switching the map key to the message ID." :
-      !done ? "Running all three tests…" : agent.text;
-    message(agent, done ? "Complete" : "Turn 1", action, done);
-
-    // Luis sends his queued prompt into the same turn.
-    const approach = (1 - fraction(steerStart, steeredAt - 180)) ** 2;
-    const pressing = time >= steeredAt - 180 && !steered;
-    pointer.style.opacity = still ? 0 : fraction(steerStart, steerStart + 330) - fraction(steeredAt, steeredAt + 330);
-    pointer.style.transform = `translate(${-65 * approach}px, ${36 * approach}px) scale(${pressing ? .78 : 1})`;
-    // Keep the first edit on screen while Luis changes just the map key.
-    const erase = fraction(9100, 9450);
-    const type = still ? erase : fraction(9450, 9750);
-    const field = erase < 1 ? "text".slice(0, Math.ceil(4 * (1 - erase))) : "id".slice(0, Math.ceil(2 * type));
-    setText(key, "m." + field);
-    key.classList.toggle("by-text", type === 0);
-    key.classList.toggle("writing", erase > 0 && type < 1);
-    const firstLine = fraction(2100, 2630);
-    removed.classList.toggle("unchanged", firstLine === 0);
-    changeLine(additions[0], firstLine);
-    changeLine(additions[1], fraction(2630, 3220));
-    changeLine(additions[2], fraction(3220, 3270));
-    changeLine(additions[3], fraction(3270, 3960));
-    showTests(time);
-    progress.style.transform = `scaleX(${time / duration})`;
+  // Keep the label in the layout. Only the stroke, text opacity and ink change.
+  function renderConfirmation(t, still) {
+    const ms = still ? (t >= confirmAt ? 350 : 0) : Math.max(0, Math.min(350, t - confirmAt));
+    if (ms === lastCue) return;
+    lastCue = ms;
+    const progress = (from, to) => smooth(Math.max(0, Math.min(1, (ms - from) / (to - from))));
+    const draw = progress(0, 145);
+    const head = progress(135, 215);
+    shaft.style.setProperty("--draw", draw);
+    tip.style.setProperty("--draw", head);
+    opacity(shaft, progress(0, 38));
+    opacity(tip, progress(135, 165));
+    opacity(label, progress(148, 310));
+    confirmation.style.setProperty("--accent", (1 - progress(222, 350)) * 100 + "%");
   }
 
-  let elapsed = still ? duration : 0;
-  let playing = !still;
-  let onscreen = false;
-  let frame, previous;
+  // Drive the conversation and diff from the same clock so seeking preserves their timing.
+  function render(t) {
+    const still = reduced.matches;
+    const fraction = (a, b) => (still ? Number(t >= a) : Math.max(0, Math.min(1, (t - a) / (b - a))));
+    const replying = t >= replyAt;
+    const testing = t >= testAt;
+    const complete = t >= finishAt;
+    const luis = ease(fraction(luisAt, 1120));
+    const insert = smooth(fraction(2900, 3330));
+    const reveal = smooth(fraction(3140, 3580));
+    const result = ease(fraction(finishAt, finishAt + 360));
+    const reset = still || !playing || t === end ? 1 : 1 - smooth(fraction(9590, end));
+    opacity(steer, luis * reset);
+    steer.style.transform = "translateY(" + (1 - luis) * 4 + "px)";
+    renderConfirmation(t, still);
+    const emphasis = smooth(fraction(2420, 2780)) - smooth(fraction(2850, 3060));
+    lines.style.setProperty("--focus-word", emphasis);
+    scene.toggleAttribute("data-edit", t >= 2870);
+    opacity(newLine, reveal);
+    newLine.style.clipPath = "inset(0 " + (100 - 100 * ease(reveal)) + "% 0 0)";
+    newLine.style.setProperty("--caret", !still && t >= 3410 && t < 4140 ? 1 : 0);
+    const keyLength = still ? 4 : Math.floor(4 * fraction(3290, 3690));
+    write(get(".new mark"), "m.id".slice(0, keyLength));
+    for (const line of lastLines) line.style.transform = "translateY(" + (insert - 1) * 100 + "%)";
+    opacity(lines, 0.85 + 0.15 * reset);
+
+    const response = ease(fraction(replyAt, replyAt + 310));
+    reply.style.setProperty("--response", response * reset);
+    write(answer, complete ? answerText : "I’ll switch to IDs and rerun the tests.");
+    const transition = 1 - fraction(finishAt - 130, finishAt);
+    opacity(answer, reset * (complete ? result : response * transition));
+    answer.style.transform = "translateY(" + (1 - (complete ? result : response)) * 4 + "px)";
+    write(
+      compact,
+      complete ? "Both replies stay visible." : replying ? "Switching to IDs…" : "Matching by text…",
+    );
+    opacity(compact, reset * (complete ? result : transition));
+    status(complete ? "passed" : testing ? "running" : "failed");
+    icon.style.transform =
+      testing && !complete && !still ? "rotate(" + 360 * fraction(testAt, finishAt) + "deg)" : "none";
+    write(displayTime, "0:" + String(Math.floor(t / 1000)).padStart(2, "0"));
+    seek.style.setProperty("--time", (100 * t) / end + "%");
+    seek.value = t;
+    const seconds = (seek.valueAsNumber / 1000).toFixed(1) + " of " + end / 1000 + " seconds";
+    if (seek.getAttribute("aria-valuetext") !== seconds) seek.setAttribute("aria-valuetext", seconds);
+  }
 
   function tick(now) {
-    const delta = now - previous;
-    if (delta >= 30) {
-      elapsed += Math.min(delta, 100);
-      previous = now;
-      if (elapsed >= duration) {
-        if (still) {
-          elapsed = duration;
-          playing = false;
-          sync();
-          return;
-        }
-        elapsed %= duration;
-      }
-      render(elapsed);
+    elapsed += Math.max(0, now - previous);
+    previous = now;
+    if (elapsed >= end) {
+      if (reduced.matches) return start(end, false);
+      elapsed %= end;
     }
+    render(elapsed);
     frame = requestAnimationFrame(tick);
   }
 
   function sync() {
     cancelAnimationFrame(frame);
-    const running = playing && onscreen && !document.hidden;
-    progress.hidden = still;
-    setText(play.querySelector("span"), running ? "Pause" : "Play");
-    play.setAttribute("aria-label", running ? "Pause demo" : "Play demo");
-    play.querySelector("use").setAttribute("href", running ? "#pause" : "#play");
-    // Keep the completed example readable until the code first comes into view.
-    render(!onscreen && elapsed === 0 ? duration : elapsed);
-    if (running) {
+    const run = visible && playing && !document.hidden && report.hidden;
+    toggle.title = run ? "Pause demo" : "Play demo";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.querySelector("use").setAttribute("href", run ? "#pause" : "#play");
+    render(!visible && !elapsed ? end : elapsed);
+    if (run) {
       previous = performance.now();
       frame = requestAnimationFrame(tick);
     }
   }
 
-  function start(time, center = false) {
-    elapsed = time;
-    playing = true;
-    if (center || !onscreen) demo.scrollIntoView({ block: "center" });
+  function closeReport() {
+    if (report.hidden) return;
+    report.hidden = true;
+    button.setAttribute("aria-expanded", "false");
     sync();
   }
 
-  demo.querySelector(".playback").hidden = false;
-  play.addEventListener("click", () => {
-    if (elapsed === duration) elapsed = 0;
-    if (!playing || !onscreen) start(elapsed);
-    else {
-      playing = false;
-      sync();
+  function start(ms, run, center = false) {
+    closeReport();
+    elapsed = ms;
+    playing = run;
+    if (center) scene.scrollIntoView({ block: "center" });
+    sync();
+  }
+  button.disabled = false;
+  get(".player").hidden = false;
+  button.addEventListener("click", () => {
+    if (!report.hidden) return closeReport();
+    report.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    sync();
+  });
+  document.addEventListener("click", event => {
+    if (!event.target.closest(".results")) closeReport();
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !report.hidden) {
+      closeReport();
+      button.focus();
     }
   });
-  restart.addEventListener("click", () => start(0));
-  document.querySelectorAll(".collaborator").forEach(cursor => {
-    cursor.disabled = false;
-    cursor.addEventListener("click", () => {
-      start(cursor.classList.contains("luis") ? luisStart : 0, true);
-      play.focus({ preventScroll: true });
+  get(".results").addEventListener("focusout", e => {
+    if (e.relatedTarget && !e.relatedTarget.closest(".results, .player")) closeReport();
+  });
+  seek.addEventListener("keydown", event => {
+    if (event.key === " ") {
+      event.preventDefault();
+      toggle.click();
+    }
+  });
+  seek.addEventListener("input", () => start(Number(seek.value), false));
+  toggle.addEventListener("click", () =>
+    start(elapsed >= end ? 0 : elapsed, !playing || !visible || !report.hidden, !visible),
+  );
+  get(".reset").addEventListener("click", () => start(0, true, !visible));
+  for (const person of document.querySelectorAll(".collaborator")) {
+    person.disabled = false;
+    person.addEventListener("click", () => {
+      start(person.classList.contains("ben") ? 0 : luisAt, true, true);
+      toggle.focus({ preventScroll: true });
     });
-  });
-
-  new IntersectionObserver(([entry]) => {
-    onscreen = entry.intersectionRatio >= .2;
-    sync();
-  }, { threshold: .2 }).observe(demo.querySelector("pre"));
+  }
+  reduced.addEventListener("change", () => start(reduced.matches ? end : 0, !reduced.matches));
   document.addEventListener("visibilitychange", sync);
-  reduced.addEventListener("change", event => {
-    still = event.matches;
-    playing = !still;
-    elapsed = still ? duration : 0;
-    sync();
-  });
+  new IntersectionObserver(
+    ([entry]) => {
+      visible = entry.intersectionRatio >= 0.32;
+      sync();
+    },
+    { threshold: 0.32 },
+  ).observe(lines);
   sync();
 })();
