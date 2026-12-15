@@ -32,8 +32,11 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   const command = approval.command || '', isPlan = approval.isPlan === true;
   const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
+  const permissions = approval.permissions ?? [];
   if (command) body.append(commandBlock(command));
-  else if (approval.summary && approval.summary !== approval.title) body.append(node('div', 'decision-meta', approval.summary));
+  // Each extra permission on a line of its own, wrapped rather than cut: allowing grants every one of them.
+  else if (permissions.length) body.append(permissionList(permissions));
+  else if (approval.summary && approval.summary !== approval.title) { const meta = node('div', 'decision-meta', approval.summary); meta.title = approval.summary; body.append(meta); }
   // How the command runs, when that differs from the default (approvalView's outsideSandbox and runNotes); skipping the sandbox first, as a warning.
   if (approval.outsideSandbox === true && pending) body.append(node('div', 'decision-danger', "Runs outside the sandbox (dangerouslyDisableSandbox): if allowed, it can read and change anything the host's account can."));
   if (pending) for (const note of approval.runNotes ?? []) body.append(node('div', 'decision-reason', note));
@@ -83,6 +86,14 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
+}
+
+/** A permission request's lines, its paths in logical order like a command's, wrapped so no target is hidden. */
+function permissionList(permissions: string[]) {
+  const list = node('ul', 'decision-permissions decision-logical');
+  list.dir = 'ltr';
+  for (const line of permissions) list.append(node('li', '', line));
+  return list;
 }
 
 /**

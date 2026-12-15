@@ -151,3 +151,19 @@ describe("ApprovalPrompt with a command's run options", () => {
     plain.unmount();
   });
 });
+
+describe("ApprovalPrompt with a permissions request", () => {
+  it("shows each permission on its own line, wrapped in full", () => {
+    const long = `Read: /w/${"deep/".repeat(40)}last`;
+    const permissions = ["Network access", "Write: /w/.git/hooks", long];
+    const approval = approvalView({ type: "approval.requested", requestId: 1, approvalKind: "item/permissions/requestApproval", details: { cwd: "/w" }, request: { kind: "permissions", title: "Allow Codex more access?", permissions } });
+    const instance = render(React.createElement(ApprovalPrompt, { approval, selected: 0, actionable: true, sending: false, confirming: false, width: 80 }));
+    const frame = instance.lastFrame() ?? "";
+    const rows = frame.split("\n").map((row) => row.replace(/[│╭╮╰╯─]/g, "").trim());
+    expect(rows).toContain("Network access");
+    expect(rows).toContain("Write: /w/.git/hooks");
+    expect(rows.join("").replace(/\s/g, "")).toContain(long.replace(/\s/g, ""));
+    expect(frame).not.toContain("; ");
+    instance.unmount();
+  });
+});

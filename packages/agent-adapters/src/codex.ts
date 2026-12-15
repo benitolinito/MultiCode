@@ -21,7 +21,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths, tomlString, type WorkspaceScanLimits } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, expandHome, scanWorkspaceSensitivePaths, tomlString, type WorkspaceScanLimits } from "./policy.js";
 import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
@@ -413,18 +413,23 @@ function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | und
   };
 }
 
-/** One line per extra permission a permissions request asks for. */
+const accessLabels: Record<string, string> = { read: "Read", write: "Write", deny: "Deny" };
+
+/**
+ * One line per extra permission a permissions request asks for. The adapter resolves a request first
+ * (resolvedPermissions), so each target is an absolute path or pattern; a special path is spelled out whole.
+ */
 function permissionLines(permissions: JsonObject | undefined): string[] {
   const lines: string[] = [];
   if (object(permissions?.network)?.enabled === true) lines.push("Network access");
   const fileSystem = object(permissions?.fileSystem);
   for (const access of ["read", "write"] as const) {
-    for (const entry of Array.isArray(fileSystem?.[access]) ? fileSystem[access] : []) if (string(entry)) lines.push(`${access === "read" ? "Read" : "Write"}: ${string(entry)}`);
+    for (const entry of Array.isArray(fileSystem?.[access]) ? fileSystem[access] : []) if (string(entry)) lines.push(`${accessLabels[access]}: ${string(entry)}`);
   }
   for (const raw of Array.isArray(fileSystem?.entries) ? fileSystem.entries : []) {
-    const entry = object(raw), where = object(entry?.path);
-    const target = string(where?.path) ?? string(where?.pattern) ?? string(object(where?.value)?.kind) ?? JSON.stringify(where?.value ?? where ?? null);
-    lines.push(`${string(entry?.access) ?? "access"}: ${target}`);
+    const entry = object(raw), where = object(entry?.path), access = string(entry?.access);
+    const target = string(where?.path) ?? string(where?.pattern) ?? JSON.stringify(where?.value ?? where ?? null);
+    lines.push(`${accessLabels[access ?? ""] ?? access ?? "Access"}: ${target}`);
   }
   return lines;
 }
@@ -807,7 +812,7 @@ export function codexTurnPolicy(mode: AgentPermissionMode, context: CodexPolicyC
  * Why a thread's effective policy can't carry the room's mode, from Codex's
  * thread/start or thread/resume response; undefined when it can. A thread
  * under MultiCode's profile reports the profile's legacy translation as its
- * sandbox, so only the approval policy is checked there.
+ * sandbox, so only the approval policy and reviewer are checked there.
  */
 export function refusedThreadPolicy(result: Record<string, unknown>, requested: "on-request" | "untrusted", profileApplied: boolean): string | undefined {
   const sandbox = string(object(result.sandbox)?.type);
@@ -817,6 +822,11 @@ export function refusedThreadPolicy(result: Record<string, unknown>, requested: 
   const approval = result.approvalPolicy;
   if (approval !== undefined && approval !== null && approval !== requested) {
     return `Codex's own configuration (config.toml or a managed requirements file) sets approval policy ${JSON.stringify(approval)} instead of "${requested}", so MultiCode can't keep the room's approval mode. Remove that approval_policy override, then start the room again`;
+  }
+  // Another reviewer (Codex's auto-review subagent) would decide requests to leave the sandbox without the room seeing them.
+  const reviewer = result.approvalsReviewer;
+  if (reviewer !== undefined && reviewer !== null && reviewer !== "user") {
+    return `Codex's own configuration (config.toml or a managed requirements file) sends approval requests to reviewer ${JSON.stringify(reviewer)} instead of the room's reviewers. Remove that approvals_reviewer setting or requirement, then start the room again`;
   }
   return undefined;
 }
@@ -1020,34 +1030,117 @@ function unsupportedRequestReply(method: string): Pick<JsonRpcMessage, "result" 
 }
 
 /**
- * The paths a Codex file-system permission overlay asks for, with the access each needs. The special `root`
- * entry means the whole file system: each of `roots`, which on Windows is one per drive that matters.
+ * What the paths in a Codex permission request are resolved against: the request's working directory (for relative
+ * paths and the project root), the home `~` names, the $TMPDIR Codex runs with, and the file-system roots (`/` on POSIX;
+ * on Windows a drive root each for the drives that matter).
  */
-function requestedPaths(fileSystem: JsonObject | undefined, roots: readonly string[]): Array<{ path: string; operation: "read" | "write" }> {
-  if (!fileSystem) return [];
+export interface CodexPathContext { cwd: string | undefined; home: string; tmpdir: string | undefined; roots: readonly string[]; platform: NodeJS.Platform }
+
+/** A path from a request as an absolute path: `~` and $HOME are the home, and a relative path lies under the cwd. */
+function absolutePath(file: string, context: CodexPathContext): string | undefined {
+  const expanded = expandHome(file, context.home);
+  if (path.isAbsolute(expanded)) return path.resolve(expanded);
+  return context.cwd ? path.resolve(context.cwd, expanded) : undefined;
+}
+
+/**
+ * One file-system entry of a request, with its target as absolute paths (several for the whole file system on
+ * Windows), or why it can't be: what such an entry opens up depends on Codex, not on anything the room could be shown.
+ * A deny entry only takes access away, so it goes back as Codex sent it.
+ */
+function resolvedEntry(raw: unknown, context: CodexPathContext): JsonObject[] | string {
+  const entry = object(raw), access = entry?.access, target = object(entry?.path), type = string(target?.type);
+  if (entry && access === "deny") return [entry];
+  if (access !== "read" && access !== "write") return `${JSON.stringify(access ?? null)} access`;
+  const at = (files: Array<string | undefined>, what: string): JsonObject[] | string =>
+    files.length && files.every(Boolean) ? files.map((file) => ({ path: { type: "path", path: file }, access })) : what;
+  const file = string(target?.path);
+  if (type === "path") return at([file === undefined ? undefined : absolutePath(file, context)], "a relative path");
+  if (type === "glob_pattern") {
+    const pattern = expandHome(string(target?.pattern) ?? "", context.home);
+    // Where a pattern that starts with a wildcard, or climbs with "..", can reach isn't its literal prefix.
+    if (!pattern || /^[*?[{]/.test(pattern)) return "a pattern that doesn't start with a folder";
+    if (pattern.includes("..")) return 'a pattern with ".." in it';
+    const absolute = path.isAbsolute(pattern) ? pattern : context.cwd ? path.join(context.cwd, pattern) : undefined;
+    return absolute ? [{ path: { type: "glob_pattern", pattern: absolute }, access }] : "a relative pattern";
+  }
+  const special = type === "special" ? object(target?.value) : undefined, kind = string(special?.kind);
+  // The project root is the thread's working directory, which is the request's.
+  if (kind === "project_roots") return at([context.cwd && path.resolve(context.cwd, string(special?.subpath) ?? ".")], "the project folder");
+  if (kind === "root") return at([...context.roots], "the whole file system");
+  if (kind === "tmpdir") return at([context.tmpdir && path.isAbsolute(context.tmpdir) ? path.resolve(context.tmpdir) : undefined], "the temporary folder, with $TMPDIR not set");
+  if (kind === "slash_tmp") return at([context.platform === "win32" ? undefined : "/tmp"], "/tmp");
+  // `minimal` is Codex's own list of system folders; `unknown` a special path this Codex doesn't know itself.
+  return kind ? `the special path "${kind.slice(0, 40)}"` : "a file-system entry MultiCode doesn't know";
+}
+
+/**
+ * A permission request with every file-system target resolved to the absolute path the room is shown, the policy
+ * screens and an accept grants, or why it can't be resolved (the request is then declined). Fields MultiCode can't
+ * show make it unresolvable too, so a grant never carries what the room didn't see.
+ */
+export function resolvedPermissions(permissions: JsonObject | undefined, context: CodexPathContext): JsonObject | string {
+  const resolved: JsonObject = {};
+  for (const [key, value] of Object.entries(permissions ?? {})) {
+    if (value === null || value === undefined) resolved[key] = value;
+    else if (key === "network" && object(value)) resolved[key] = value;
+    else if (key === "fileSystem") {
+      const fileSystem = resolvedFileSystem(value, context);
+      if (typeof fileSystem === "string") return fileSystem;
+      resolved[key] = fileSystem;
+    } else return `a "${key.slice(0, 40)}" permission`;
+  }
+  return resolved;
+}
+
+/** A request's file-system overlay with each target resolved (see resolvedPermissions), or why it can't be. */
+function resolvedFileSystem(value: unknown, context: CodexPathContext): JsonObject | string {
+  const fileSystem = object(value);
+  if (!fileSystem) return "a file-system permission MultiCode doesn't know";
+  const resolved: JsonObject = {};
+  for (const [key, field] of Object.entries(fileSystem)) {
+    if (field === null || field === undefined || (key === "globScanMaxDepth" && typeof field === "number")) resolved[key] = field;
+    else if ((key === "read" || key === "write") && Array.isArray(field)) {
+      if (!field.every((entry) => typeof entry === "string")) return "a file-system entry MultiCode doesn't know";
+      const files = field.map((entry) => absolutePath(entry as string, context));
+      if (!files.every(Boolean)) return "a relative path";
+      resolved[key] = files;
+    } else if (key === "entries" && Array.isArray(field)) {
+      const entries: JsonObject[] = [];
+      for (const entry of field) {
+        const result = resolvedEntry(entry, context);
+        if (typeof result === "string") return result;
+        entries.push(...result);
+      }
+      resolved[key] = entries;
+    } else return `a "${key.slice(0, 40)}" file-system permission`;
+  }
+  return resolved;
+}
+
+/**
+ * The paths a file-system overlay asks for, with the access each needs: its targets once resolved, and for a glob the
+ * folder its literal prefix names, under which everything it can match lies. None when it can't be resolved (the
+ * request is declined before it is screened).
+ */
+function requestedPaths(fileSystem: unknown, context: CodexPathContext): Array<{ path: string; operation: "read" | "write" }> {
+  if (fileSystem === null || fileSystem === undefined) return [];
+  const resolved = resolvedFileSystem(fileSystem, context);
+  if (typeof resolved === "string") return [];
   const paths: Array<{ path: string; operation: "read" | "write" }> = [];
   for (const operation of ["read", "write"] as const) {
-    const list = fileSystem[operation];
+    const list = resolved[operation];
     if (Array.isArray(list)) for (const entry of list) if (typeof entry === "string") paths.push({ path: entry, operation });
   }
-  for (const raw of Array.isArray(fileSystem.entries) ? fileSystem.entries : []) {
-    const entry = object(raw);
-    const access = string(entry?.access);
+  for (const raw of Array.isArray(resolved.entries) ? resolved.entries : []) {
+    const entry = object(raw), access = entry?.access, target = object(entry?.path);
     if (access !== "read" && access !== "write") continue;
-    const target = object(entry?.path);
-    const kind = string(target?.type);
-    if (kind === "path" && string(target?.path)) paths.push({ path: string(target?.path) as string, operation: access });
-    else if (kind === "glob_pattern") {
-      // The pattern's literal prefix: everything a glob can match lies under it.
-      const pattern = string(target?.pattern) ?? "";
+    const file = string(target?.path), pattern = string(target?.pattern);
+    if (file) paths.push({ path: file, operation: access });
+    else if (pattern) {
       const wildcard = pattern.search(/[*?[{]/);
       const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
       paths.push({ path: /[\\/]$/.test(literal) ? literal : path.dirname(literal), operation: access });
-    } else if (kind === "special") {
-      const special = object(target?.value);
-      const which = string(special?.kind);
-      if (which === "root") for (const root of roots) paths.push({ path: root, operation: access });
-      else if (which === "unknown" && string(special?.path)) paths.push({ path: string(special?.path) as string, operation: access });
     }
   }
   return paths;
@@ -1056,8 +1149,8 @@ function requestedPaths(fileSystem: JsonObject | undefined, roots: readonly stri
 /** The response Codex expects for an approval request of each kind. */
 function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
   if (approval.kind === "item/permissions/requestApproval") {
-    // Accepting grants what was asked for this turn; anything else grants nothing.
-    // The grant echoes Codex's own request back, so it has the profile's shape.
+    // Accepting grants what was asked for this turn; anything else grants nothing. The request was resolved before the
+    // room saw it (resolvedPermissions), so the grant is exactly what the room was shown and the policy screened.
     const requested = decision === "accept" ? object(approval.params.permissions) as GrantedPermissionProfile | undefined : undefined;
     return requested ? { permissions: requested, scope: "turn" } : { permissions: {} };
   }
@@ -2104,6 +2197,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.requestInput(message.id, loose<ToolRequestUserInputParams>(message.params));
       return;
     }
+    if (message.id !== undefined && message.method) {
+      const resolved = this.resolvedRequest(message);
+      if (typeof resolved === "string") {
+        // Never reaches the room: an accept would grant something no one could be shown.
+        try { this.write({ id: message.id, result: approvalResponse({ kind: message.method, params: object(message.params) ?? {} }, "decline") }); } catch { return; }
+        const turnId = string(object(message.params)?.turnId);
+        this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", `Codex asked for more access (${resolved}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.`, { turnId, tone: "warning" }));
+        return;
+      }
+      message = resolved;
+    }
     const events = normalizeCodexMessage(message, this.normalization);
     if (message.id !== undefined && message.method) {
       let approval = events.find((event) => event.type === "approval.requested");
@@ -2261,6 +2365,37 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.eventQueue.push({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
   }
 
+  /** What the paths in a request's permissions resolve against (CodexPathContext). */
+  private pathContext(params: JsonObject | undefined): CodexPathContext {
+    const policy = this.policy;
+    const cwd = string(params?.cwd) ?? this.cwd ?? policy?.workspace;
+    // "/" on POSIX. On Windows a drive root each: the workspace's and those holding MultiCode's data and the credentials.
+    const anchors = policy ? [cwd ?? policy.workspace, policy.workspace, policy.home, ...policy.hostControlPaths(), ...policy.credentialPaths()] : cwd ? [cwd] : [];
+    return {
+      cwd,
+      home: policy?.home ?? this.options.policy?.home ?? homedir(),
+      tmpdir: (this.options.environment ?? process.env).TMPDIR,
+      roots: [...new Set(anchors.map((entry) => path.parse(path.resolve(entry)).root))],
+      platform: this.options.policy?.platform ?? process.platform,
+    };
+  }
+
+  /**
+   * A permission request with its file-system targets resolved to absolute paths (resolvedPermissions), so what the room
+   * is shown, what the policy screens and what an accept grants are the same; or why it can't be resolved. A command's
+   * extra permissions are checked the same way, though Codex grants them as it sent them.
+   */
+  private resolvedRequest(message: JsonRpcMessage): JsonRpcMessage | string {
+    const params = object(message.params), method = message.method;
+    if (method === "item/permissions/requestApproval" satisfies ServerRequest["method"]) {
+      const permissions = resolvedPermissions(object(params?.permissions), this.pathContext(params));
+      return typeof permissions === "string" ? permissions : { ...message, params: { ...params, permissions } };
+    }
+    const extra = method === "item/commandExecution/requestApproval" satisfies ServerRequest["method"] ? object(params?.additionalPermissions) : undefined;
+    const resolved = extra ? resolvedPermissions(extra, this.pathContext(params)) : undefined;
+    return typeof resolved === "string" ? resolved : message;
+  }
+
   /**
    * The policy's verdict on an approval request, from the paths and command
    * it names: `deny` for MultiCode's data and credential stores, `ask` (sent
@@ -2270,12 +2405,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private screenApproval(kind: string, params: JsonObject): PolicyVerdict | undefined {
     const policy = this.policy;
     if (!policy) return undefined;
-    const cwd = string(params.cwd) ?? this.cwd ?? policy.workspace;
+    const context = this.pathContext(params);
+    const cwd = context.cwd ?? policy.workspace;
     const verdicts: PolicyVerdict[] = [];
-    // "/" on POSIX. On Windows a drive root each: the workspace's and those holding MultiCode's data and the credentials.
-    const roots = [...new Set([cwd, policy.workspace, policy.home, ...policy.hostControlPaths(), ...policy.credentialPaths()].map((entry) => path.parse(path.resolve(entry)).root))];
     const screen = (fileSystem: unknown) => {
-      for (const entry of requestedPaths(object(fileSystem), roots)) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
+      for (const entry of requestedPaths(fileSystem, context)) verdicts.push(policy.screenPath(entry.path, entry.operation, cwd));
     };
     if (kind === "item/permissions/requestApproval") screen(object(params.permissions)?.fileSystem);
     if (kind === "item/commandExecution/requestApproval") {

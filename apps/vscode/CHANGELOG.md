@@ -2,6 +2,12 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **When Codex asks the room for more access, the approval now shows every file and folder it would open up, as a full path.** Codex can name a folder by a shortcut, such as "the project folder plus `.git/hooks`". Before, the approval showed only `write: project_roots`, so a reviewer couldn't tell that allowing it would let Codex change git's hooks, and MultiCode didn't warn about the protected folder or decline a shortcut that led to its room secrets or your credentials, as it does for the same path written out. Now MultiCode works out the path first, shows it, checks it like any other, and allowing grants exactly that path. A request it can't turn into exact paths, such as a pattern that starts with a wildcard or a kind of folder Codex itself doesn't know, is declined and the room is told why.
+- In VS Code, each permission a Codex request asks for is listed on its own line and wraps when it is long. Before, they were joined into one line that was cut off at the panel's edge, so the last ones could be hidden. The terminal UI and `multicode join` also list them one per line.
+- MultiCode no longer opens a Codex room when Codex's configuration sends approval requests to a reviewer other than the room, such as Codex's automatic reviewer. That reviewer would otherwise decide which commands may leave the sandbox without anyone in the room seeing them. The error says what to remove.
+
 ## 0.5.7
 
 - **Codex rooms no longer use your own MCP servers, ChatGPT apps and Codex plugins.** Before, Codex in a room could use the ones you set up for yourself, and read-only MCP tools ran without asking, with their output shown to everyone in the room. Now MultiCode turns them all off for the room's conversation, including MCP servers that come with a plugin, and doesn't open the room if Codex won't say which MCP servers it has.

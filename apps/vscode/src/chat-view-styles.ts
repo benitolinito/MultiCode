@@ -277,6 +277,8 @@ export const chatViewStyles = `
        them. The cost: Hebrew, Arabic or Persian words in them (a commit message, a folder name) draw letter-reversed. */
     .decision-logical { direction: ltr; unicode-bidi: bidi-override; }
     .decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .decision-permissions { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; font: 11.5px/1.45 var(--mono); }
+    .decision-permissions li { white-space: pre-wrap; overflow-wrap: anywhere; }
     .decision .markdown { max-height: 320px; overflow: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
     .decision-files { display: grid; gap: 8px; min-width: 0; }

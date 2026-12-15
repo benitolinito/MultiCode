@@ -350,6 +350,11 @@ async function anchor(target: string): Promise<Anchor> {
 
 const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict => ({ ...fields, sessionGrantable: false });
 
+/** `file` with a leading `~`, `$HOME` or `${HOME}` as `home`, as a shell would read it; anything else unchanged. */
+export function expandHome(file: string, home: string): string {
+  return file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => home);
+}
+
 const hostControlPlace = "MultiCode's data directory or a credential store, which agents may not use";
 const hostControlMessage = `path is in ${hostControlPlace}`;
 const hostControlWhy = "MultiCode's room secrets and the host's credentials never go to an agent.";
@@ -541,7 +546,7 @@ export class AgentPolicy {
   }
 
   private expandCommandToken(token: string): string {
-    const expanded = token.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => this.home);
+    const expanded = expandHome(token, this.home);
     return path.resolve(this.workspace, expanded);
   }
 
@@ -553,7 +558,7 @@ export class AgentPolicy {
    * `base` resolves a relative path (the request's cwd; the workspace by default).
    */
   screenPath(file: string, operation: "read" | "write", base: string = this.workspace): PolicyVerdict {
-    const expanded = file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => this.home);
+    const expanded = expandHome(file, this.home);
     const target = path.resolve(base, expanded);
     const relative = this.workspaceRelative(target);
     const touches = [...this.hostControl, ...this.credentials].some((entry) => {

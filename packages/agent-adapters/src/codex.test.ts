@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { CodexAppServerAdapter, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -1465,6 +1465,43 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(JSON.stringify(events)).not.toContain(paths.dataDirectory);
   });
 
+  it("screens, shows and grants a special path as the absolute path it means, and declines one it can't resolve", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    const base = { threadId: "thr_p", turnId: "turn_1", itemId: "item_1", environmentId: null, startedAtMs: 0, cwd: paths.workspace, reason: null };
+    const ask = (id: number, path: Record<string, unknown>, access = "write") => fake.send({ id, method: "item/permissions/requestApproval", params: { ...base, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path, access }] } } } });
+    const home = path.relative(paths.workspace, paths.home);
+    // The project root plus a subpath: the same protected write as naming it, so the same warning.
+    ask(80, { type: "special", value: { kind: "project_roots", subpath: ".git/hooks" } });
+    const hooks = path.join(paths.workspace, ".git", "hooks");
+    expect((await events.next()).value).toMatchObject({
+      type: "approval.requested", requestId: 80,
+      request: { kind: "permissions", permissions: [`Write: ${hooks}`] },
+      details: { permissions: { fileSystem: { entries: [{ path: { type: "path", path: hooks }, access: "write" }] } }, policy: { decision: "ask", rule: "protected-write" } },
+    });
+    await adapter.resolveApproval(80, "accept");
+    expect(fake.written().find((message) => message.id === 80)).toEqual({ id: 80, result: { permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: hooks }, access: "write" }] } }, scope: "turn" } });
+    // A subpath that leaves the project for MultiCode's data is declined like the path itself.
+    ask(81, { type: "special", value: { kind: "project_roots", subpath: path.join(home, ".multicode") } });
+    // What Codex itself would make of these is not something the room could be shown.
+    ask(82, { type: "special", value: { kind: "unknown", path: paths.workspace, subpath: path.join(home, ".multicode") } }, "read");
+    ask(83, { type: "glob_pattern", pattern: `{${paths.dataDirectory},/x}/**` }, "read");
+    const command = (id: number, additionalPermissions: Record<string, unknown>) => fake.send({ id, method: "item/commandExecution/requestApproval", params: { ...base, itemId: `cmd_${id}`, command: "touch x", additionalPermissions } });
+    command(84, { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: { kind: "minimal" } }, access: "read" }] } });
+    // A command's extra permissions are screened as resolved too.
+    command(85, { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: { kind: "project_roots", subpath: ".git/hooks" } }, access: "write" }] } });
+    expect((await events.next()).value).toMatchObject({ type: "approval.resolved", requestId: 80, decision: "accept" });
+    expect((await events.next()).value).toMatchObject({ type: "agent.error", message: expect.stringContaining("MultiCode's data directory") });
+    for (const what of ['the special path "unknown"', "a pattern that doesn't start with a folder", 'the special path "minimal"']) {
+      expect((await events.next()).value).toMatchObject({ type: "agent.status", kind: "warning", turnId: "turn_1", text: `Codex asked for more access (${what}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.` });
+    }
+    expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId: 85, details: { policy: { decision: "ask", rule: "protected-write" } } });
+    expect([81, 82, 83, 84].map((id) => fake.written().find((message) => message.id === id)?.result)).toEqual([{ permissions: {} }, { permissions: {} }, { permissions: {} }, { decision: "decline" }]);
+    await adapter.stop();
+  });
+
   it("declines an escalated command that reads MultiCode's data", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
@@ -1555,7 +1592,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       expect(codexTurnPolicy("plan", { ...legacyContext, supportsPlanMode: true })).not.toHaveProperty("collaborationMode");
     });
 
-    it("refuses a thread Codex runs with full access or another approval policy", () => {
+    it("refuses a thread Codex runs with full access, another approval policy or another reviewer", () => {
       expect(refusedThreadPolicy({ sandbox: { type: "workspaceWrite" }, approvalPolicy: "untrusted" }, "untrusted", false)).toBeUndefined();
       // An older Codex reports neither.
       expect(refusedThreadPolicy({}, "on-request", false)).toBeUndefined();
@@ -1565,10 +1602,17 @@ describe("CodexAppServerAdapter permission profile", () => {
       expect(refusedThreadPolicy({ approvalPolicy: { granular: {} } }, "on-request", true)).toMatch(/approval policy/);
       // Under the profile the legacy sandbox field is only its translation.
       expect(refusedThreadPolicy({ sandbox: { type: "externalSandbox" }, approvalPolicy: "on-request" }, "on-request", true)).toBeUndefined();
+      // Codex's auto-reviewer would decide what the room's reviewers should, with or without the profile.
+      for (const profileApplied of [false, true]) {
+        expect(refusedThreadPolicy({ approvalPolicy: "on-request", approvalsReviewer: "auto_review" }, "on-request", profileApplied)).toMatch(/reviewer "auto_review" instead of the room's reviewers.*approvals_reviewer/);
+        expect(refusedThreadPolicy({ approvalPolicy: "untrusted", approvalsReviewer: "guardian_subagent" }, "untrusted", profileApplied)).toMatch(/reviewer "guardian_subagent"/);
+        expect(refusedThreadPolicy({ approvalPolicy: "on-request", approvalsReviewer: "user" }, "on-request", profileApplied)).toBeUndefined();
+        expect(refusedThreadPolicy({ approvalPolicy: "on-request", approvalsReviewer: null }, "on-request", profileApplied)).toBeUndefined();
+      }
     });
 
-    it("fails start closed on full access, an external sandbox or an overridden approval policy", async () => {
-      for (const result of [{ sandbox: { type: "dangerFullAccess" } }, { sandbox: { type: "externalSandbox", networkAccess: "restricted" } }, { approvalPolicy: "never", sandbox: { type: "workspaceWrite" } }]) {
+    it("fails start closed on full access, an external sandbox, an overridden approval policy or another reviewer", async () => {
+      for (const result of [{ sandbox: { type: "dangerFullAccess" } }, { sandbox: { type: "externalSandbox", networkAccess: "restricted" } }, { approvalPolicy: "never", sandbox: { type: "workspaceWrite" } }, { approvalPolicy: "untrusted", approvalsReviewer: "auto_review", sandbox: { type: "workspaceWrite" } }]) {
         const paths = await profileFixture();
         const fake = scriptedCodex();
         const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: paths.policy, permissionMode: "ask", onDiagnostic: () => undefined });
@@ -1988,10 +2032,71 @@ describe("Codex tool items", () => {
     expect(codexApprovalRequest("item/commandExecution/requestApproval", { command: "curl x", networkApprovalContext: { host: "x.dev", protocol: "https" } }, cache)).toMatchObject({ kind: "network", title: "Allow Codex to reach x.dev?", command: "curl x" });
     expect(codexApprovalRequest("item/permissions/requestApproval", { cwd: "/w", reason: null, permissions: {
       network: { enabled: true },
-      fileSystem: { read: ["/r"], write: ["/w/out"], entries: [{ path: { type: "glob_pattern", pattern: "/h/**" }, access: "read" }, { path: { type: "special", value: { kind: "root" } }, access: "write" }] },
-    } }, cache)).toEqual({ kind: "permissions", title: "Allow Codex more access?", cwd: "/w", permissions: ["Network access", "Read: /r", "Write: /w/out", "read: /h/**", "write: root"] });
+      fileSystem: { read: ["/r"], write: ["/w/out"], entries: [{ path: { type: "glob_pattern", pattern: "/h/**" }, access: "read" }, { path: { type: "path", path: "/" }, access: "write" }, { path: { type: "glob_pattern", pattern: "**/*.env" }, access: "deny" }] },
+    } }, cache)).toEqual({ kind: "permissions", title: "Allow Codex more access?", cwd: "/w", permissions: ["Network access", "Read: /r", "Write: /w/out", "Read: /h/**", "Write: /", "Deny: **/*.env"] });
+    // The adapter resolves a special path before the room sees it; one that reaches this anyway is spelled out whole.
+    expect(codexApprovalRequest("item/permissions/requestApproval", { permissions: { fileSystem: { entries: [{ path: { type: "special", value: { kind: "project_roots", subpath: ".git" } }, access: "deny" }] } } }, cache))
+      .toMatchObject({ permissions: ['Deny: {"kind":"project_roots","subpath":".git"}'] });
     expect(codexApprovalRequest("item/fileChange/requestApproval", { itemId: "missing" }, cache)).toEqual({ kind: "file-change", title: "Codex wants to change files", files: [] });
     expect(codexApprovalRequest("item/future/requestApproval", {}, cache)).toBeUndefined();
+  });
+
+  it("resolves a permissions request to the absolute paths it opens up, or says why it can't", () => {
+    const context: CodexPathContext = { cwd: path.resolve("/w"), home: path.resolve("/h"), tmpdir: path.resolve("/t"), roots: [path.parse(path.resolve("/")).root], platform: "linux" };
+    const entry = (target: Record<string, unknown>, access = "write") => ({ path: target, access });
+    const special = (value: Record<string, unknown>, access = "write") => entry({ type: "special", value }, access);
+    const at = (file: string, access = "write") => entry({ type: "path", path: file }, access);
+    const fileSystem = (entries: unknown[]) => ({ network: null, fileSystem: { read: null, write: null, entries } });
+    expect(resolvedPermissions(fileSystem([
+      special({ kind: "project_roots", subpath: ".git/hooks" }),
+      special({ kind: "project_roots", subpath: null }, "read"),
+      special({ kind: "project_roots", subpath: "../elsewhere" }),
+      special({ kind: "tmpdir" }),
+      special({ kind: "slash_tmp" }, "read"),
+      special({ kind: "root" }, "read"),
+      at("src/../out"),
+      at("~/notes", "read"),
+      entry({ type: "glob_pattern", pattern: "src/**/*.ts" }, "read"),
+      entry({ type: "glob_pattern", pattern: "~/docs/*.md" }, "read"),
+      // A deny entry only takes access away, so it goes back as sent.
+      entry({ type: "glob_pattern", pattern: "**/*.env" }, "deny"),
+      special({ kind: "minimal" }, "deny"),
+    ]), context)).toEqual({ network: null, fileSystem: { read: null, write: null, entries: [
+      at(path.resolve("/w/.git/hooks")),
+      at(path.resolve("/w"), "read"),
+      at(path.resolve("/elsewhere")),
+      at(path.resolve("/t")),
+      at("/tmp", "read"),
+      at(path.parse(path.resolve("/")).root, "read"),
+      at(path.resolve("/w/out")),
+      at(path.resolve("/h/notes"), "read"),
+      entry({ type: "glob_pattern", pattern: path.join(path.resolve("/w"), "src/**/*.ts") }, "read"),
+      entry({ type: "glob_pattern", pattern: path.join(path.resolve("/h"), "docs/*.md") }, "read"),
+      entry({ type: "glob_pattern", pattern: "**/*.env" }, "deny"),
+      special({ kind: "minimal" }, "deny"),
+    ] } });
+    // The legacy lists too, and the network and other file-system fields stay as they are.
+    expect(resolvedPermissions({ network: { enabled: true }, fileSystem: { read: ["docs", "/abs"], write: ["~"], globScanMaxDepth: 3 } }, context))
+      .toEqual({ network: { enabled: true }, fileSystem: { read: [path.resolve("/w/docs"), path.resolve("/abs")], write: [path.resolve("/h")], globScanMaxDepth: 3 } });
+    // What depends on Codex rather than on anything the room could be shown.
+    for (const [permissions, why] of [
+      [fileSystem([special({ kind: "unknown", path: "/w", subpath: "../h/.ssh" }, "read")]), 'the special path "unknown"'],
+      [fileSystem([special({ kind: "minimal" }, "read")]), 'the special path "minimal"'],
+      [fileSystem([special({ kind: "someday" })]), 'the special path "someday"'],
+      [fileSystem([entry({ type: "glob_pattern", pattern: "{/h/.multicode,/x}/**" }, "read")]), "a pattern that doesn't start with a folder"],
+      [fileSystem([entry({ type: "glob_pattern", pattern: "/w/*/../../h/.ssh/*" }, "read")]), 'a pattern with ".." in it'],
+      [fileSystem([entry({ type: "glob_pattern", pattern: "**/id_rsa" }, "read")]), "a pattern that doesn't start with a folder"],
+      [fileSystem([entry({ type: "socket", path: "/w" })]), "a file-system entry MultiCode doesn't know"],
+      [fileSystem([at("/w", "execute")]), '"execute" access'],
+      [fileSystem(["/w"]), "null access"],
+      [{ fileSystem: { read: [42], write: null } }, "a file-system entry MultiCode doesn't know"],
+      [{ fileSystem: { read: null, write: null, mounts: ["/"] } }, 'a "mounts" file-system permission'],
+      [{ network: null, fileSystem: null, macos: { preferences: "readwrite" } }, 'a "macos" permission'],
+    ] as const) expect(resolvedPermissions(permissions as Record<string, unknown>, context), why).toBe(why);
+    // Nothing to resolve them against.
+    expect(resolvedPermissions(fileSystem([special({ kind: "project_roots", subpath: null })]), { ...context, cwd: undefined })).toBe("the project folder");
+    expect(resolvedPermissions(fileSystem([special({ kind: "tmpdir" })]), { ...context, tmpdir: undefined })).toBe("the temporary folder, with $TMPDIR not set");
+    expect(resolvedPermissions(fileSystem([special({ kind: "slash_tmp" })]), { ...context, platform: "win32" })).toBe("/tmp");
   });
 
   it("routes a patch's steps through the adapter and enriches its approval", async () => {
