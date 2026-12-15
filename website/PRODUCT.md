@@ -24,7 +24,7 @@ The public website is static HTML, CSS and JavaScript. GitHub Pages publishes th
 
 ## Evidence on Hand
 
-The repository README documents requirements, installation, permissions, the relay and Git behavior. The project is MIT licensed. The interlocking brackets in assets/multicode-mark.svg are the project mark. The demo and screenshots use example messages. The [Open VSX listing](https://open-vsx.org/extension/benitolinito/multicode) supports the 100+ download milestone in the Cursor and Windsurf guide. It counts downloads, which can include updates. No customer endorsements are supplied.
+The repository README documents requirements, installation, permissions, the relay and Git behavior. The project is MIT licensed. The interlocking brackets in assets/multicode-mark.svg are the project mark. The demo uses example messages. The Quickstart illustration shows possible combinations of tools in a room. The [Open VSX listing](https://open-vsx.org/extension/benitolinito/multicode) supports the 100+ download milestone in the Cursor and Windsurf guide. It counts downloads, which can include updates. No customer endorsements are supplied.
 
 ## Brand Commitments
 

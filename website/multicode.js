@@ -54,8 +54,30 @@ role.addEventListener("change", () => {
 });
 
 const tabs = [...document.querySelectorAll('[role="tab"]')];
-const editorPreview = document.getElementById("editor-preview");
-const terminalPreview = document.getElementById("terminal-preview");
+const roomKeys = document.querySelector(".room-keys");
+const examples = {
+  "vscode-tab": ["#vscode", "#terminal", "Ben hosts in VS Code. Luis joins from the terminal."],
+  "openvsx-tab": ["#cursor", "#windsurf", "Ben hosts in Cursor. Luis joins from Windsurf."],
+  "cli-tab": ["#terminal", "#vscode", "Ben hosts in the terminal. Luis joins from VS Code."],
+};
+
+function showTools(tab) {
+  const [host, guest, caption] = examples[tab.id];
+  const hostIcon = roomKeys.querySelector(".host-tool");
+  if (hostIcon.getAttribute("href") === host) return;
+  hostIcon.setAttribute("href", host);
+  roomKeys.querySelector(".guest-tool").setAttribute("href", guest);
+  roomKeys.querySelector("figcaption").textContent = caption;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const key of roomKeys.querySelectorAll(".key")) {
+    key.getAnimations().forEach(animation => animation.cancel());
+    key.animate(
+      [{ transform: "none" }, { transform: "translateY(7px)", offset: .35 }, { transform: "none" }],
+      { duration: 300, delay: key.classList.contains("shared-key") ? 120 : 0, easing: "ease-in-out" },
+    );
+  }
+}
+
 function showGuide(selected) {
   for (const tab of tabs) {
     const active = tab === selected;
@@ -63,8 +85,7 @@ function showGuide(selected) {
     tab.tabIndex = active ? 0 : -1;
     document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
   }
-  editorPreview.hidden = selected.id === "cli-tab";
-  terminalPreview.hidden = !editorPreview.hidden;
+  showTools(selected);
 }
 
 document.querySelector(".tabs").hidden = false;
@@ -94,24 +115,6 @@ document.querySelectorAll('a[href="#agents"]').forEach((link) => {
   link.addEventListener("click", () => { agents.open = true; });
 });
 if (location.hash === "#agents") agents.open = true;
-
-const zoom = document.querySelector(".zoom");
-if (zoom.showModal) {
-  document.querySelectorAll(".capture").forEach((link) => {
-    link.addEventListener("click", (event) => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      const image = link.querySelector("img").cloneNode();
-      image.loading = "eager";
-      zoom.append(image);
-      zoom.showModal();
-    });
-  });
-  zoom.addEventListener("click", (event) => {
-    if (event.target === zoom) zoom.close();
-  });
-  zoom.addEventListener("close", () => zoom.querySelector("img").remove());
-}
 
 const copyStatus = document.getElementById("copy-status");
 document.querySelectorAll(".command button").forEach((button) => {

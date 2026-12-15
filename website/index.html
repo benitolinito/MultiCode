@@ -289,29 +289,57 @@
           <span class="sr-only" id="copy-status" role="status"></span>
         </div>
 
-        <div class="previews">
-          <figure id="editor-preview">
-            <a class="capture" href="assets/room-editor.webp" aria-label="Enlarge Ben’s VS Code screenshot">
-              <img src="assets/room-editor.webp" width="960" height="944" loading="lazy" alt="Ben’s MultiCode panel shows Luis steering Codex to keep both replies with different IDs." />
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M4 14v6h6M4 20l7-7"/></svg>
-            </a>
-            <figcaption><svg aria-hidden="true"><use href="#vscode"/></svg>Ben’s view in VS Code <span>Example</span></figcaption>
-          </figure>
-          <figure id="terminal-preview">
-            <a class="capture" href="assets/room-terminal.webp" aria-label="Enlarge Luis’s terminal screenshot">
-              <img src="assets/room-terminal.webp" width="1224" height="1204" loading="lazy" alt="Luis’s terminal shows his prompt added to Ben’s turn and all three tests passing." />
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M4 14v6h6M4 20l7-7"/></svg>
-            </a>
-            <figcaption><svg aria-hidden="true"><use href="#terminal"/></svg>Luis’s view in the terminal <span>Example</span></figcaption>
-          </figure>
-        </div>
-        <dialog class="zoom" aria-label="Example room screenshot">
-          <form method="dialog">
-            <button class="icon-button" aria-label="Close screenshot" autofocus>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
-            </button>
-          </form>
-        </dialog>
+        <figure class="room-keys">
+          <svg viewBox="0 0 560 484" aria-hidden="true">
+            <defs>
+              <g id="circuit">
+                <path class="traces" d="M116 177 46 222Q7 247 46 272L203 373M144 194 78 236Q61 247 78 258L225 352M133 184 259 265Q280 278 280 303V368"/>
+                <path class="connection" d="M133 184 62 230Q36 247 62 264L280 404"/>
+                <circle cx="113" cy="297" r="5" class="contact"/>
+              </g>
+              <path id="key-shadow" d="M-86 -8 -12 -56Q0 -64 12 -56L86 -8Q98 0 86 8L12 56Q0 64 -12 56L-86 8Q-98 0 -86 -8Z"/>
+              <image id="white-key" href="assets/key-ice.webp" x="-100" y="-64" width="200" height="171.43"/>
+            </defs>
+            <use href="#circuit"/>
+            <use href="#circuit" transform="translate(560 0) scale(-1 1)"/>
+            <g class="key-shadows">
+              <use href="#key-shadow" x="133" y="198"/>
+              <use href="#key-shadow" x="427" y="198"/>
+              <use href="#key-shadow" transform="translate(280 397) scale(1.28)"/>
+            </g>
+
+            <g transform="translate(133 144)">
+              <g class="key">
+                <use href="#white-key"/>
+                <use class="host-tool" href="#vscode" x="-39" y="-39" width="78" height="78" transform="scale(1 .78)"/>
+              </g>
+            </g>
+            <g transform="translate(427 144)">
+              <g class="key">
+                <use href="#white-key"/>
+                <use class="guest-tool" href="#terminal" x="-39" y="-39" width="78" height="78" transform="scale(1 .78)"/>
+              </g>
+            </g>
+            <g transform="translate(280 336)">
+              <g class="key shared-key">
+                <image href="assets/key-blue.webp" x="-128" y="-82" width="256" height="219.43"/>
+                <use href="#mark" x="-66" y="-66" width="132" height="132" transform="scale(1 .74)"/>
+              </g>
+            </g>
+
+            <g class="key-label ben" transform="translate(82 39) rotate(-8)">
+              <path d="M0 18H-57Q-69 18 -69 6V-6Q-69 -18 -57 -18H-12Q0 -18 0 -6Z"/>
+              <text x="-34" y="7">Ben</text>
+              <use href="#pointer" x="-38" y="-57" width="34" height="34" transform="rotate(180)"/>
+            </g>
+            <g class="key-label luis" transform="translate(478 39) rotate(8)">
+              <path d="M0 18H57Q69 18 69 6V-6Q69 -18 57 -18H12Q0 -18 0 -6Z"/>
+              <text x="34" y="7">Luis</text>
+              <use href="#pointer" x="-38" y="-57" width="34" height="34" transform="scale(1 -1)"/>
+            </g>
+          </svg>
+          <figcaption>Ben hosts in VS Code. Luis joins from the terminal.</figcaption>
+        </figure>
       </section>
 
       <section class="security" id="security" aria-labelledby="security-heading">

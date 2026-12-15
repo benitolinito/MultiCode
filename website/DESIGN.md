@@ -117,7 +117,7 @@ Large headings and generous margins give readers room to scan. Inside the editor
 **Key Characteristics:**
 - Interlocking brackets in blue and ink
 - Two named cursors and a field of blue dots
-- A dark editor, a compact row of supported tools and real product screenshots
+- A dark editor, a compact row of supported tools and a keyboard illustration
 
 ## Colors
 
@@ -131,7 +131,7 @@ Set headings in IBM Plex Sans at weight 520 for the hero and section headings an
 
 ## Layout
 
-Center the reading column (67rem) inside a wider navigation bar (78rem). Put setup instructions and screenshots side by side at roughly equal widths. Split the FAQ into heading and detail columns (2:3). The closing band centers the heading over both actions.
+Center the reading column (67rem) inside a wider navigation bar (78rem). Put setup instructions and the keyboard illustration side by side at roughly equal widths. Split the FAQ into heading and detail columns (2:3). The closing band centers the heading over both actions.
 
 At 53rem the menu collapses, setup stacks and the conversation moves above the editor. At 43rem show Ben and Luis above the diff and Codex’s response below it. Keep the test count beside the filename on phones and short laptops. Reserve space for wrapping messages so the demo height stays fixed. On phones the cursors move below the actions and the display size changes to `clamp(2rem, 9.8vw, 4.1rem)`. At 23rem the playback button shows only its icon.
 
@@ -152,7 +152,7 @@ Use rounded rectangles for actions, commands and the room. Place teammate initia
 - **People and roles** shows how the host controls access. Changing Luis’s role updates a checklist of permissions.
 - **Supported tools** use monochrome marks with readable names. Editor links select the corresponding guide. Agent links open the compatibility question.
 - **Setup** has three tabs in order — VS Code, Cursor & Windsurf, and CLI. A blue rule (3px) marks the selected tab. On narrow screens, keep the labels and hide the icons. Each tab shows installation, then separate instructions for hosting and joining. The Cursor & Windsurf guide links to Open VSX and lets visitors copy the extension ID. Copy controls confirm success with a check and text. A failed copy selects the text for manual copying.
-- **Screenshots** show Ben’s VS Code panel for the extension guides and Luis’s terminal for the CLI guide. Frame them with MultiCode blue and a subtle dot pattern. Keep each screenshot legible at full size and accessible by keyboard.
+- **Keyboard illustration** connects two white keys to one blue MultiCode key. Ben’s and Luis’s cursors point to their tools. The icons and caption follow the setup tab, showing how different tools can share a room. On a tab change, the two tool keys press first, followed by the shared key. Skip the motion when the visitor requests reduced motion.
 - **Questions** expand in place. The plus rotates into a blue cross when open.
 
 ## Do's and Don'ts

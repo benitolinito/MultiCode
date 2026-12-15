@@ -2,7 +2,7 @@
 version: 1
 slug: "index-html"
 primary_target: "index.html"
-related_targets: ["multicode.css","multicode.js","assets/signal.js","assets/demo.js","assets/room-editor.webp","assets/room-terminal.webp"]
+related_targets: ["multicode.css","multicode.js","assets/signal.js","assets/demo.js","assets/key-ice.webp","assets/key-blue.webp"]
 ---
 
 # MultiCode home
@@ -17,6 +17,6 @@ The demo should play automatically when in view. Show Ben and Luis steering one 
 
 At 390 × 844, keep both prompts, the whole diff and the test count on the first screen. On shorter phones wait for the code to come into view before playing.
 
-Link supported editors to their setup tab and agents to the compatibility FAQ. Keep hosting and joining visible together. Show Ben’s extension panel or Luis’s terminal alongside the relevant guide. Use actual product renders with the same example session.
+Link supported editors to their setup tab and agents to the compatibility FAQ. Keep hosting and joining visible together. Illustrate how Ben and Luis can share a room across tools. Keep the two tool keys, cursors and shared blue MultiCode key alongside the guide. Change the icons and caption when visitors change tabs.
 
 Check both themes and mobile layouts. Preserve access to setup with JavaScript disabled. Respect reduced motion and support keyboard, mouse, and touch.

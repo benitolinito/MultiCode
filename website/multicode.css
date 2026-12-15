@@ -476,67 +476,43 @@ h1 span { color: var(--blue); }
 .setup-guide ul { padding: 0; list-style: none; }
 .setup-guide li + li { margin-top: 1.7rem; }
 .setup-guide li + li p { margin-top: .35rem; }
-.previews figure { margin: 0; }
-.previews figure:not([hidden]) + figure { margin-top: 2rem; }
-.capture {
+
+/* The selected guide pairs two tools with one shared room. */
+.room-keys {
   position: relative;
-  display: block;
-  cursor: zoom-in;
-  border-radius: 1rem;
-  padding: clamp(.75rem, 1.6vw, 1.45rem);
-  background:
-    radial-gradient(#fff4 .8px, transparent 1px) 0 0 / 8px 8px,
-    linear-gradient(135deg, #4a87ff, var(--brand) 42%, #0c3283);
+  margin: 0;
+  text-align: center;
+  color: var(--text);
+  font-size: .95rem;
 }
-.capture img {
+.room-keys::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 2rem;
+  background: radial-gradient(circle, var(--blue) 1px, transparent 1.15px) center / 14px 14px;
+  mask-image: radial-gradient(ellipse closest-side, black, transparent 121%);
+  opacity: .42;
+}
+.room-keys > svg {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: .55rem;
-  box-shadow: 0 8px 16px #061a4c55, 0 0 0 1px #0004;
+  overflow: visible;
+  position: relative;
+  stroke: none;
 }
-.capture svg {
-  position: absolute;
-  right: -.38rem;
-  bottom: -.38rem;
-  width: 2.5rem;
-  height: 2.5rem;
-  padding: .65rem;
-  background: #111827;
-  border: 1px solid #ffffff40;
-  color: white;
-  border-radius: 50%;
-}
-.capture:is(:hover, :focus-visible) svg { background: var(--brand); }
-.previews figcaption {
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  margin-top: .9rem;
-  font-size: .93rem;
-  font-weight: 600;
-}
-.previews figcaption span { margin-left: auto; font-size: .86rem; color: var(--text); font-weight: 450; }
-.zoom {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: white;
-  max-width: 96vw;
-  max-height: 96vh;
-}
-.zoom form { display: flex; justify-content: end; padding: .45rem; }
-.zoom::backdrop { background: #020611e6; }
-.zoom img {
-  display: block;
-  width: auto;
-  height: auto;
-  max-width: 94vw;
-  max-height: calc(96dvh - 4rem);
-  border: 1px solid #ffffff38;
-  border-radius: .6rem;
-}
-html:has(.zoom[open]) { overflow: hidden; }
+.traces { stroke: var(--blue); opacity: .17; stroke-width: 1.5; }
+.connection { stroke: var(--blue); stroke-width: 3.5; }
+.contact { fill: var(--paper); stroke: var(--blue); stroke-width: 3; }
+.key-shadows { fill: #0a3b9666; filter: blur(13px); }
+[data-theme="dark"] .key-shadows { fill: #01040a; }
+.host-tool, .guest-tool { color: #13254b; stroke: currentColor; stroke-width: 3; }
+.shared-key { --brand: white; color: #0a1a42; stroke: currentColor; }
+.key-label path { fill: var(--player); }
+.key-label use { color: var(--player); stroke-width: .5; }
+.key-label text { text-anchor: middle; font-size: 20px; font-weight: 680; fill: var(--player-text); }
+.room-keys figcaption { margin-top: 1rem; text-wrap: balance; }
+
 .command {
   --focus: #75a2ff;
   background: #111827;
@@ -724,7 +700,7 @@ footer small { color: var(--text); width: 100%; }
   .split, .setup, .security .wrap { grid-template-columns: 1fr; gap: 2rem; }
   .split > div, .setup > div, .security .wrap > div { max-width: 40rem; width: 100%; margin-inline: auto; }
   .split > :first-child p { font-size: 1rem; }
-  .setup .previews { max-width: 32rem; }
+  .room-keys { width: min(100%, 30rem); margin-inline: auto; }
   .compatibility, .compatibility div { gap: 3.2vw; }
   footer nav { order: 1; width: 100%; }
   footer small { order: 2; }
@@ -786,7 +762,7 @@ footer small { color: var(--text); width: 100%; }
   .compatibility a { gap: .38em; }
   .closing p { font-size: 1rem; }
   h3 { font-size: 1.26rem; }
-  .previews figcaption, .previews figcaption span { font-size: .83rem; }
+  .room-keys figcaption { font-size: .9rem; }
   .command { padding-left: .75rem; font-size: .9rem; }
   .security p { font-size: 1rem; }
   .person, .access { padding-inline: 1rem; }
@@ -801,7 +777,6 @@ footer small { color: var(--text); width: 100%; }
 @media (max-width: 23rem) {
   .agent-label svg { display: none; }
   .message .prompt { min-height: 2.86em; }
-  .previews figcaption span { display: none; }
   footer { column-gap: .5rem; }
   .room-name { font-size: .74rem; }
   .room-name svg { display: none; }
