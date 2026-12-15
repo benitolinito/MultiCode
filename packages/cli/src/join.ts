@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
-import { canRun, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, displayNameRule, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -9,6 +9,7 @@ import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
 import { updateHint } from "./distribution.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 export const outdatedHint = updateHint();
 
@@ -43,11 +44,15 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
 
 /** Join a room from the terminal: follow the shared agent session and add prompts to its queue. */
 export async function joinRoom(inviteOrCode: string, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
+  // The host would refuse the hello; say why before connecting.
+  if (!validDisplayName(options.name.trim())) throw new Error(`Invalid --name: ${displayNameRule}.`);
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
   // Room content is end-to-end encrypted either way; TLS still hides the room code and traffic from the network.
   if (!/^wss?:\/\//i.test(inviteOrCode)) remoteUrl(invite.baseUrl, "");
   // Only the host sees the git identity; it credits this participant as a co-author in pull requests.
-  const author = options.credit === false ? undefined : await readGitAuthor(process.cwd());
+  // A bootstrap connection hands off before it could prompt, so it never sends one: the client it
+  // hands off to (the VS Code extension) shares the identity itself, if the person allows it.
+  const author = options.credit === false || options.bootstrapOnly ? undefined : await readGitAuthor(process.cwd());
   let joined = false;
   let connectedOnce = false;
   let warnedUnavailable = false;
@@ -71,7 +76,7 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       printRoomMessage(message);
       // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
       if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
-        console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${String(message.event.requestId)} accept --partial`));
+        console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${sanitizeTerminalText(String(message.event.requestId))} accept --partial`));
       }
       if (message.type === "room.welcome" && !joined) {
         joined = true;
@@ -100,14 +105,17 @@ export async function joinRoom(inviteOrCode: string, options: { name: string; re
       } else if (notice.kind === "host-back") {
         emitUiEvent({ kind: "connection", state: "connected" });
         console.error(err.success("The host is back."));
-      } else console.error(err.error(notice.message));
+      } else {
+        // A relay error or close reason: text from the relay or host, sanitized like room messages.
+        console.error(err.error(sanitizeTerminalText(notice.message)));
+      }
     },
     onFatal: (message, info) => {
       printRoomMessage({ type: "room.error", message, fatal: true });
       if (info?.outdated) console.error(err.warning(outdatedHint));
       finish();
     },
-    onError: (error) => console.error(err.error(error.message)),
+    onError: (error) => console.error(err.error(sanitizeTerminalText(error.message))),
   });
 
   const send = (message: RoomClientMessage): void => {

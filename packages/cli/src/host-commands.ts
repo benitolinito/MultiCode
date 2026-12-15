@@ -1,7 +1,7 @@
-import { stripVTControlCharacters } from "node:util";
 import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 import type { RoomHost } from "./room/room-host.js";
 
 /**
@@ -98,15 +98,18 @@ export function parseSlashCommand(text: string): SlashCommand {
 /** Prints a usage table: one line per person, then the room total. */
 export function usageLines(report: UsageReport): string[] {
   if (!report.usage.length) return ["No prompts have run yet."];
-  const width = Math.max(...report.usage.map((entry) => entry.name.length));
-  const lines = report.usage.map((entry) => `${entry.name.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
+  // Names come from other people: strip terminal control sequences first.
+  const names = report.usage.map((entry) => sanitizeTerminalText(entry.name));
+  const width = Math.max(...names.map((name) => name.length));
+  const lines = report.usage.map((entry, index) => `${names[index]!.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
   lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
   if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
   return lines;
 }
 
+/** The preview the host checks before pushing. Its title and description hold other people's prompts, so control characters are removed. */
 export function pullRequestPreviewText(preview: HostCommandResult<"pr-preview">): string {
-  return stripVTControlCharacters(`Preview for ${preview.base} (nothing pushed)\n\n${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`);
+  return sanitizeTerminalText(`Preview for ${preview.base} (nothing pushed)\n\n${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`);
 }
 
 export function pullRequestLines(result: PullRequestResult): string[] {
@@ -117,7 +120,7 @@ export function pullRequestLines(result: PullRequestResult): string[] {
 
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
 export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
-  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${participant.name}  [${participant.capabilities.join(", ")}]`);
+  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (command.type === "usage") return usageLines(result as UsageReport);

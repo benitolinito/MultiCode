@@ -573,6 +573,24 @@ describe("timeline", () => {
     expect(activity().open).toBe(false);
   });
 
+  it("opens chat links only through the extension, never through VS Code's own link handler", async () => {
+    const m = await mountRoom();
+    await m.room(agentMessage("t1", "m1", "[web](https://example.com/) [file](src/app.ts#L3) [git](vscode://vscode.git/clone?url=x) [cmd](command:workbench.action.terminal.new)"));
+    const reply = article("message:m1");
+    expect($$("a", reply).map((link) => link.getAttribute("href"))).toEqual(["https://example.com/", "src/app.ts#L3"]);
+    // VS Code's webview frame opens any link whose click reaches its window listener.
+    const reachedWindow = vi.fn();
+    window.addEventListener("click", reachedWindow);
+    try {
+      for (const link of $$("a", reply)) await click(link);
+    } finally {
+      window.removeEventListener("click", reachedWindow);
+    }
+    expect(reachedWindow).not.toHaveBeenCalled();
+    expect(vscodeMock.openExternal).toHaveBeenCalledTimes(1);
+    expect(m.actions.openWorkspaceFile).toHaveBeenCalledWith("src/app.ts#L3");
+  });
+
   it("forgets which items it has animated in when the conversation empties", async () => {
     const m = await mountRoom();
     const prompt = queuedPrompt("p1", "Hello");

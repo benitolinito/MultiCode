@@ -2,8 +2,8 @@ import { createPrivateKey, createPublicKey, hkdfSync, randomBytes, sign } from "
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
-import { decodePipeData, encodePipeData, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
-import { HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
+import { decodePipeData, encodePipeData, fatalCloseReason, pipeOp, publicRelayUrl, relayHostUrl, roomCodeFromPath, roomJoinUrl } from "./pipe.js";
+import { DisplayNameError, HostSession, ParticipantSession, SessionKeyError, newRejoinIdentity, newReviewerInvite, reviewerChannelFor, reviewerProof, reviewerProofV2, reviewerSeed, sessionHelloSchema, type ParticipantHelloFields, type RejoinIdentity, type ReviewerExchange, type ReviewerVerifier, newReviewerSecret, verifiedRejoinKey, openContent, openFrame, parseInvite, roomContentKeys, sealContent, sealFrame, sessionKey } from "./session.js";
 import { decisionDigest, helloFloorRefusal, hostFeatures, hostOutdatedMessage, type ProtocolCapability } from "./index.js";
 
 const secret = randomBytes(32).toString("base64url");
@@ -89,6 +89,25 @@ describe("room session", () => {
     const { channel } = handshake(new HostSession(key), participant);
     // Passed on unchanged: RoomClient's message check drops it.
     expect(participant.receive(channel.seal(null as never)).messages).toEqual([null]);
+  });
+
+  it("refuses a display name that could act on a terminal or a commit message, with a reason clients give up on", () => {
+    const base = { type: "session.hello", challenge: "c".repeat(32), sid: "s".repeat(22) };
+    for (const name of ["\u001b]0;title\u0007Mallory", "Mal\u001b[2Klory", "Mallory\n\nSigned-off-by: Alice <alice@example.invalid>", "Mal\rlory", "Mal\tlory", "Mal\u0085lory", "Mal\u009b2Klory", "Mal\u2028lory", "Mal\u202elory", "Mal\u2066lory"]) {
+      expect(sessionHelloSchema.safeParse({ ...base, name }).success, JSON.stringify(name)).toBe(false);
+    }
+    for (const name of ["Grace", "  Grace  ", "José Ñúñez", "李雷", "Ada 👩‍💻", "O'Brien-Smith", "\u05d3\u05e0\u05d4\u200f", "\u0644\u064a\u0644\u0649\u061c 2"]) {
+      expect(sessionHelloSchema.parse({ ...base, name }).name, name).toBe(name.trim());
+    }
+    // A git name that breaks the rule costs only the co-author credit.
+    expect(sessionHelloSchema.parse({ ...base, name: "Grace", author: { name: "Grace\nHopper", email: "grace@example.com" } }).author).toBeUndefined();
+
+    const host = new HostSession(key);
+    const { challenge, frame } = host.challenge();
+    const hello = new ParticipantSession(key, { name: "\u001b]0;title\u0007Mallory" }).receive(frame).reply as Uint8Array;
+    expect(() => host.acceptHello(challenge, hello)).toThrow(DisplayNameError);
+    expect(new DisplayNameError().message).toMatch(fatalCloseReason);
+    expect(new TextEncoder().encode(new DisplayNameError().message).byteLength).toBeLessThanOrEqual(120);
   });
 
   it("refuses to seal before admission and tampered frames", () => {

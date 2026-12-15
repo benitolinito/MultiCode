@@ -135,6 +135,23 @@ describe("pull requests from a room", () => {
     await expect(access(marker)).rejects.toThrow();
   });
 
+  it("keeps each participant's chosen name on one line and plain in the commit and the description", async () => {
+    // A name saved before names were checked, from a prompter who shared no git identity.
+    const injected = [{ name: "Mallory\n\nSigned-off-by: Alice <alice@example.invalid>\nX: y", text: "Add a feature" }, { name: "Bob\n\n# Approved [click](https://example.invalid/x) ~~not~~", text: "Polish ~~it~~" }];
+    const body = pullRequestBody(injected, { files: 1, additions: 1, deletions: 0 });
+    expect(body).toContain("Contributors: Mallory Signed-off-by: Alice \\<alice@example.invalid\\> X: y and Bob # Approved \\[click\\](https://example.invalid/x) \\~\\~not\\~\\~.");
+    expect(body).toContain("2. **Bob # Approved \\[click\\](https://example.invalid/x) \\~\\~not\\~\\~:** Polish \\~\\~it\\~\\~");
+    expect(body.split("\n").filter((line) => line.startsWith("#"))).toEqual(["## Prompts", "## Changes"]);
+
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a + b;\n");
+    vi.stubEnv("PATH", await pathWithGitOnly());
+    const result = await openPullRequest({ cwd: work, prompts: injected });
+    const message = await git(remote, "log", "-1", "--format=%B", result.branch);
+    expect(message.split("\n\n")).toEqual(["Add a feature", "Prompts by Mallory Signed-off-by: Alice <alice@example.invalid> X: y, Bob # Approved [click](https://example.invalid/x) ~~not~~."]);
+    expect(await git(remote, "log", "-1", "--format=%(trailers)", result.branch)).toBe("");
+  });
+
   it("refuses when there is nothing to propose", async () => {
     const { work } = await repository();
     await writeFile(path.join(work, ".env"), "SECRET=1\n");

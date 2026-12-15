@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ParticipantSession, agentStatus, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -501,6 +501,31 @@ describe("RoomHost over the relay", () => {
     expect(capabilities()).toEqual(["viewer", "prompter"]);
   });
 
+  it("takes the role away from old-invite reviewers at once, before the transport closes their connection", async () => {
+    const minted = newReviewerInvite();
+    const { room, join, code, calls, transport } = await setUp();
+    room.setReviewerInvite({ code, keys: [minted.key] });
+    const grace = await join("Grace", undefined, undefined, { rejoin: newRejoinIdentity(), reviewer: { secret: minted.segment, code } });
+    const { selfId } = await grace.welcome;
+    const request = { type: "approval.requested" as const, threadId: "t", turnId: "u", requestId: 12, approvalKind: "command", details: { command: "npm test" } };
+    room.publishAgentEvent(request);
+    const shown = (await grace.next("agent.event", (message) => message.event.type === "approval.requested")).event as typeof request;
+
+    // A relay that ignores the kick, or a client that never finishes closing, keeps the connection open.
+    const kick = vi.spyOn(transport, "kick").mockImplementation(() => undefined);
+    room.setReviewerInvite({ code, keys: [newReviewerInvite().key] });
+    expect(kick).toHaveBeenCalledWith(expect.any(Number), "The host replaced the reviewer invite", "reconnect");
+    expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+    expect((await grace.next("participant.capabilities", (message) => message.participantId === selfId)).capabilities).toEqual(["viewer", "prompter"]);
+
+    grace.send({ type: "approval.resolve", requestId: 12, decision: "accept", digest: decisionDigest(shown) });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("reviewer"));
+    grace.send({ type: "workspace.action", action: { action: "accept-file", path: "a.txt" } });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("reviewer"));
+    expect(calls.approvals).toEqual([]);
+    expect(calls.actions).toEqual([]);
+  });
+
   it("accepts an answer only while decisionTransition keeps the request open: a turn end closes it", async () => {
     const reviewerSecret = newReviewerSecret();
     const { room, join, code, calls } = await setUp();
@@ -988,6 +1013,25 @@ describe.each(["relay", "direct"] as const)("RoomHost kicks over a %s connection
     expect(lin.socket.readyState).toBe(WebSocket.OPEN);
     expect(lin.messages.filter((message) => message.type === "participant.joined" || message.type === "participant.left")).toEqual([]);
     expect(warnings).toEqual(["Turned away Lin: their MultiCode is too old for this room."]);
+  });
+
+  it("refuses a display name with control characters, which a RoomClient reports as fatal with the reason", async () => {
+    const warnings: string[] = [];
+    const { baseUrl, code, room, kicks } = await hostRoom({ onWarning: (message) => { warnings.push(message); } });
+    const fatals: string[] = [];
+    const client = new RoomClient({
+      invite: { baseUrl, code, secret, joinUrl: roomJoinUrl(baseUrl, code) },
+      hello: { name: "\u001b]0;PWNED\u0007Mallory" },
+      onMessage: () => undefined,
+      onFatal: (message) => { fatals.push(message); },
+      reconnectDelayMs: 20,
+    });
+    cleanups.push(() => client.close());
+    client.start();
+    await vi.waitFor(() => expect(fatals).toEqual([new DisplayNameError().message]));
+    if (kicks) expect(kicks()).toContainEqual({ t: "kick", conn: expect.any(Number), reason: new DisplayNameError().message, code: closeCode.kicked });
+    expect(room.participants()).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 
   it("turns away a participant over the limit with a sealed room.error coded 4007", async () => {

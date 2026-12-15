@@ -28,6 +28,7 @@ import {
   type KickKind,
 } from "./pipe.js";
 import { checkHistoryEntries, checkRoomServerMessage } from "./server-messages.js";
+import { DisplayNameError } from "./session.js";
 
 type ErrorControl = { message: string; fatal?: boolean; code?: number };
 /** What a participant's socket gets for one event: relay error controls, then a close. */
@@ -150,6 +151,8 @@ const newRelay: Relay = {
 const hostKicks: Array<{ reason: string; headFatal: boolean; kind: KickKind }> = [
   { reason: "Invalid room key. Ask the host for a new invite.", headFatal: true, kind: "removed" },
   { reason: "Invalid room handshake", headFatal: true, kind: "removed" },
+  // A refused display name: the HEAD host refused it as any invalid handshake.
+  { reason: new DisplayNameError().message, headFatal: true, kind: "removed" },
   { reason: "The room handshake timed out", headFatal: true, kind: "removed" },
   { reason: "Room participant limit reached", headFatal: true, kind: "removed" },
   { reason: "The host ended the room", headFatal: true, kind: "ended" },

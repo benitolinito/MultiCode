@@ -5,6 +5,7 @@ import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multi
 import { agentExecutable } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
 import { inviteShareText } from "./invite.js";
+import { plainNotice } from "./notice.js";
 import type { ActionResult } from "./room-actions.js";
 
 /** Every command in package.json's `contributes.commands`, on the controller or the helpers below. */
@@ -36,7 +37,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
 /** A failed action as a notification: an error for a failed request, a warning otherwise. Undefined on failure. */
 function report<T>(result: ActionResult<T>): T | undefined {
   if (result.ok) return result.value;
-  void (result.reason === "error" ? vscode.window.showErrorMessage : vscode.window.showWarningMessage)(result.message);
+  void (result.reason === "error" ? vscode.window.showErrorMessage : vscode.window.showWarningMessage)(plainNotice(result.message));
   return undefined;
 }
 

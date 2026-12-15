@@ -14,6 +14,7 @@ import type {
   WorkspaceDiff,
 } from "@multicode/protocol";
 import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
+import { plainNotice } from "./notice.js";
 import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
 
 /** A synchronized mirror, with a note for the status bar when the checkpoint changed control files in an untrusted mirror. */
@@ -275,7 +276,7 @@ export class CollaborationBridge implements vscode.Disposable {
     console.error(`MultiCode could not apply a room event: ${error.message}`);
     if (/workspace checkpoint|workspace mirror|shared workspace/i.test(error.message)) {
       this.resetCheckpointTransfer();
-      void vscode.window.showErrorMessage(`MultiCode could not synchronize the shared workspace: ${error.message}`);
+      void vscode.window.showErrorMessage(`MultiCode could not synchronize the shared workspace: ${plainNotice(error.message)}`);
     }
   }
 
@@ -345,7 +346,7 @@ export class CollaborationBridge implements vscode.Disposable {
         if (warning?.kind === "note") controlFilesNote = warning.note;
         if (warning?.kind === "warning") {
           this.diagnostic("workspace.control_files_changed", { sequence: workspace.sequence, files: warning.files.length });
-          void vscode.window.showWarningMessage(warning.message, reviewChangesAction, manageTrustAction).then((choice) => {
+          void vscode.window.showWarningMessage(plainNotice(warning.message), reviewChangesAction, manageTrustAction).then((choice) => {
             if (choice === reviewChangesAction) return this.reviewMirrorChanges(workspace.root, previous, workspace.commit, warning.files);
             if (choice === manageTrustAction) return vscode.commands.executeCommand("workbench.trust.manage");
             return undefined;
@@ -378,7 +379,7 @@ export class CollaborationBridge implements vscode.Disposable {
 
   private async offerUpdate(message: string): Promise<void> {
     const update = "Update MultiCode";
-    if (await vscode.window.showErrorMessage(message, update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
+    if (await vscode.window.showErrorMessage(plainNotice(message), update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {

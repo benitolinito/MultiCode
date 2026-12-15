@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
+import { DisplayNameError } from "./session.js";
 import {
   canonicalRoomCode,
   closeCode,
@@ -153,6 +154,7 @@ const knownReasons = [
   "Update MultiCode",
   relayOutdatedMessage,
   hostOutdatedMessage,
+  new DisplayNameError().message,
 ];
 
 describe("close-code table", () => {
