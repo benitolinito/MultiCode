@@ -41,6 +41,11 @@ function oneLine(text: string, max: number): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML). */
+const markdownText = (text: string): string => text.replace(/([\\`*_~[\]<>])/g, "\\$1");
+/** Everyone who prompted, by the names they chose, each on one line so none can start a paragraph (or trailers) of the commit message. */
+const promptNames = (prompts: PromptRecord[]): string[] => [...new Set(prompts.map((prompt) => oneLine(prompt.name, 64)))];
+
 export function slugify(text: string): string {
   return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "changes";
 }
@@ -72,14 +77,14 @@ export function coAuthors(prompts: PromptRecord[], self?: GitAuthor): GitAuthor[
 
 /** The pull request description: who took part, what they asked for, and the size of the change. */
 export function pullRequestBody(prompts: PromptRecord[], stats: { files: number; additions: number; deletions: number }, creditMultiCode = false): string {
-  const names = [...new Set(prompts.map((prompt) => prompt.name))];
+  const names = promptNames(prompts).map(markdownText);
   const people = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
   const lines = people ? [`Contributors: ${people}.`, ""] : [];
   if (prompts.length) {
     lines.push("## Prompts", "");
     const shown = prompts.slice(-50);
     if (shown.length < prompts.length) lines.push(`_${prompts.length - shown.length} earlier prompts not shown._`, "");
-    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${prompt.name}:** ${oneLine(prompt.text, 500).replace(/([\\`*_[\]<>])/g, "\\$1")}`));
+    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${markdownText(oneLine(prompt.name, 64))}:** ${markdownText(oneLine(prompt.text, 500))}`));
     lines.push("");
   }
   lines.push("## Changes", "", `${stats.files} ${stats.files === 1 ? "file" : "files"} changed, +${stats.additions} −${stats.deletions}`);
@@ -127,7 +132,7 @@ async function preparePullRequest(options: PullRequestOptions) {
   const body = pullRequestBody(options.prompts, stats, options.creditMultiCode);
   const selfEmail = await gitOptional(root, ["config", "user.email"]);
   const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
-  const message = [title, `Prompts by ${[...new Set(options.prompts.map((prompt) => prompt.name))].join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
+  const message = [title, `Prompts by ${promptNames(options.prompts).join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
   const { remote, base } = await remoteAndBase(root);
   const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
   const commitMessage = message.join("\n\n");

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 interface WorkspaceFileReference {
   file: string;
   line?: number;
@@ -10,6 +12,32 @@ function positiveInteger(value: string | undefined): number | undefined {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+/** Schemes VS Code dispatches itself, so `command:12` is never read as a file named `command`. */
+const dispatchedSchemes = /^(?:command|vscode(?:-[a-z]+)?)$/i;
+
+/**
+ * Whether a link target that starts like a URL scheme (`x:`) names a file instead: a Windows
+ * drive path (`C:/repo/a.ts`, its backslash possibly URL-encoded) or a file at the root with a
+ * line and column suffix (`README.md:12`, `Makefile:3`). Nothing may follow the line, so no
+ * scheme's query or fragment gets through.
+ */
+export function isSchemeLikeFilePath(href: string): boolean {
+  if (/^[A-Za-z]:(?:[\\/]|%5C)/i.test(href)) return true;
+  const name = /^([^/\\:?#]+):\d+(?::\d+)?$/.exec(href)?.[1];
+  return name !== undefined && !dispatchedSchemes.test(name);
+}
+
+/**
+ * Whether a link target names a network location: two leading slashes or backslashes in any mix,
+ * possibly URL-encoded (`//host/share`, `%5C%5Chost%5Cshare`). On Windows that is a UNC path, and
+ * merely resolving one connects to the host and sends it the user's credentials.
+ */
+export function isNetworkPath(href: string): boolean {
+  let target = href.trim();
+  try { target = decodeURIComponent(target); } catch { /* A malformed escape cannot decode to a separator. */ }
+  return /^[\\/]{2}/.test(target);
+}
+
 /** Parse a Markdown link target that may point at a workspace file and location. */
 export function parseWorkspaceFileReference(href: string): WorkspaceFileReference | undefined {
   const input = href.trim();
@@ -18,7 +46,6 @@ export function parseWorkspaceFileReference(href: string): WorkspaceFileReferenc
   let file = input;
   let fragment = "";
   const scheme = /^([A-Za-z][A-Za-z\d+.-]*):/.exec(input)?.[1]?.toLowerCase();
-  const windowsDrive = /^[A-Za-z]:[\\/]/.test(input);
   if (scheme === "file") {
     try {
       const url = new URL(input);
@@ -30,8 +57,7 @@ export function parseWorkspaceFileReference(href: string): WorkspaceFileReferenc
       return undefined;
     }
   } else {
-    // `README.md:12` looks like a scheme but is a file at the root with a line (and column) suffix.
-    if (scheme && !windowsDrive && !/^[^/\\:]+:\d+(?::\d+)?(?:[?#].*)?$/.test(input)) return undefined;
+    if (scheme && !isSchemeLikeFilePath(input)) return undefined;
     const hashIndex = file.indexOf("#");
     if (hashIndex >= 0) {
       fragment = file.slice(hashIndex + 1);
@@ -57,8 +83,27 @@ export function parseWorkspaceFileReference(href: string): WorkspaceFileReferenc
     }
   }
 
-  if (!file || file.endsWith("/") || file.endsWith("\\")) return undefined;
+  if (!file || file.endsWith("/") || file.endsWith("\\") || isNetworkPath(file)) return undefined;
   return { file, ...(line ? { line } : {}), ...(column ? { column } : {}) };
+}
+
+function isStrictlyInside(base: string, target: string, paths: typeof path): boolean {
+  const relative = paths.relative(base, target);
+  return !!relative && relative !== ".." && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
+}
+
+/**
+ * The real path of a linked file inside the room workspace, or undefined when it lies outside.
+ * The target must be inside the workspace as written before it is touched, so a link that leaves
+ * it (a UNC share on Windows) is never resolved on disk, and again once symlinks are resolved.
+ * Throws when the file does not exist.
+ */
+export function resolveWorkspaceFile(root: string, file: string, realpath: (target: string) => string, paths: typeof path = path): string | undefined {
+  const target = paths.resolve(root, file);
+  const realRoot = realpath(root);
+  if (!isStrictlyInside(root, target, paths) && !isStrictlyInside(realRoot, target, paths)) return undefined;
+  const realTarget = realpath(target);
+  return isStrictlyInside(realRoot, realTarget, paths) ? realTarget : undefined;
 }
 
 /**

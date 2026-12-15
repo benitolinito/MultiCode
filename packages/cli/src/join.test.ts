@@ -19,6 +19,9 @@ vi.mock("./ui-events.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./ui-events.js")>(),
   emitUiEvent: (event: unknown) => { uiEvents.push(event); },
 }));
+/** The git identity joinRoom would send the host for co-author credit. */
+const readGitAuthor = vi.hoisted(() => vi.fn(async () => ({ name: "Grace Hopper", email: "grace@example.com" })));
+vi.mock("./pull-request.js", async (importOriginal) => ({ ...await importOriginal<typeof import("./pull-request.js")>(), readGitAuthor }));
 const connections = () => uiEvents.flatMap((event) => (event as { kind: string }).kind === "connection" ? [(event as { state: string }).state] : []);
 const type = (text: string): void => { if (!typed.line) throw new Error("No prompt input yet"); typed.line(text); };
 
@@ -44,6 +47,22 @@ describe("joinRoom", () => {
     expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
     // The hello meets the host's floor and says which MultiCode this is.
     expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] } });
+  });
+
+  it("never reads or sends the git identity on a bootstrap connection, which hands off before it could prompt", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+
+    readGitAuthor.mockClear();
+    await joinRoom(directInvite(host.url), { name: "Grace", bootstrapOnly: true });
+    expect(host.hellos[0]).not.toHaveProperty("author");
+    expect(readGitAuthor).not.toHaveBeenCalled();
+
+    // A connection that stays, and may prompt, does send it unless told not to.
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true });
+    cleanups.push(async () => { await typed.leave?.(); await joining; });
+    await vi.waitFor(() => expect(host.hellos[1]).toMatchObject({ author: { name: "Grace Hopper", email: "grace@example.com" } }));
   });
 
   it("fails with the room's reason when the invite's secret is wrong", async () => {
@@ -115,6 +134,31 @@ describe("joinRoom", () => {
     await vi.waitFor(() => expect(connections()).toEqual(["reconnecting"]));
     expect(errors.join("\n")).toContain("Room unavailable; waiting for it to come back…");
     expect(errors.join("\n")).not.toContain("Connection to the room lost");
+  });
+
+  it("strips terminal control sequences from relay notices, close reasons and a cut request's id", async () => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line: unknown) => { errors.push(String(line)); });
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
+    cleanups.push(async () => { await typed.leave?.(); await joining; });
+    await vi.waitFor(() => expect(connections()).toEqual(["connected"]));
+    host.sendToLatest({ type: "agent.event", event: { type: "approval.requested", requestId: "rq\u001b]0;TITLE\u0007\u001b[2K", approvalKind: "command", turnId: "t", itemId: "i", truncated: true, details: { command: "ls" } } });
+    await host.sendText(JSON.stringify({ t: "error", message: "RELAY-NOTICE\u001b]0;TITLE\u0007\u001b[1A\u001b[2K" }));
+    host.closeLatest(closeCode.reconnect, "KICK\u001b[2J\u001b]52;c;ZWNobyBoaQ==\u0007");
+    await vi.waitFor(() => expect(errors.join("\n")).toContain("KICK"));
+    const printed = errors.join("\n");
+    expect(printed).toContain("/approve rq accept --partial");
+    expect(printed).toContain("RELAY-NOTICE");
+    // Only this CLI's own colours remain.
+    expect(printed.replace(/\u001b\[[0-9;]*m/g, "")).not.toMatch(/[\u0007\u001b\u009b]/);
+  });
+
+  it("refuses a display name with control characters before connecting", async () => {
+    await expect(joinRoom("ws://127.0.0.1:9/v3/rooms/x", { name: "Mallory\n\nSigned-off-by: Alice", credit: false })).rejects.toThrow("Invalid --name: a display name cannot contain control characters, line breaks or text-direction characters.");
   });
 
   it("sends /undo for the turn the host names, and before one says so without sending", async () => {

@@ -20,4 +20,29 @@ describe("renderChatMarkdown", () => {
     expect(html).not.toContain('href="javascript:');
     expect(html).toContain("&lt;script&gt;");
   });
+
+  it("keeps only web, mail and workspace file links live", () => {
+    const html = renderChatMarkdown([
+      "[web](https://example.com/a) [mail](mailto:ada@example.com) [file](src/app.ts#L3) [line](README.md:12) [up](../notes.md)",
+      "[git](vscode://vscode.git/clone?url=x) [ins](vscode-insiders://x) [cmd](command:workbench.action.terminal.new) [local](file:///etc/hosts) [data](data:text/html,x)",
+      "<vscode://vscode.git/clone?url=x>",
+      // Shaped like `file:line`, to slip past the file-reference exception.
+      "[js](javascript:1?alert(1):0) [JS](JaVaScRiPt:1#x) [vb](vbscript:1?x) [d](data:1?x) [c](command:12) [v](vscode:1?x) [f](file:1)",
+      "<javascript:1?alert(1):0>",
+      "[win](C:/Users/me/repo/src/app.ts#L12) [col](app.ts:4:2) [make](Makefile:12) [vi](vscode-insiders:2)",
+      // Scheme-less network paths, which Windows would open over SMB.
+      "[unc](//attacker.example/share/a.ts) [bs](%5C%5Cattacker%5Cshare%5Cb.ts) [raw](\\\\\\\\attacker\\\\share\\\\c.ts) [mix](/%5Cattacker/share/d.ts)",
+    ].join("\n\n"));
+
+    expect([...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1])).toEqual([
+      "https://example.com/a",
+      "mailto:ada@example.com",
+      "src/app.ts#L3",
+      "README.md:12",
+      "../notes.md",
+      "C:/Users/me/repo/src/app.ts#L12",
+      "app.ts:4:2",
+      "Makefile:12",
+    ]);
+  });
 });

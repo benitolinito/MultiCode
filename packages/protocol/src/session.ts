@@ -46,11 +46,32 @@ export interface SessionFrame {
 export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3; reviewerDh?: string }
 export interface SessionAccepted { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number }
 
+/**
+ * Display names are printed in other people's terminals and written into the
+ * host's commits, so they are one line of printable text: no control
+ * characters (C0, DEL, C1), no line or paragraph separators, and no
+ * bidirectional embeddings, overrides or isolates that would reorder the text
+ * printed around them. The invisible direction marks (LRM, RLM, ALM) often
+ * come with names copied from right-to-left text and are allowed.
+ */
+const unsafeNameCharacter = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
+export const displayNameRule = "a display name cannot contain control characters, line breaks or text-direction characters";
+export function validDisplayName(name: string): boolean { return !unsafeNameCharacter.test(name); }
+
+/**
+ * Raised for a hello whose name breaks `displayNameRule`. Its message is the
+ * close reason; "Invalid room" makes clients that predate it give up too
+ * (`fatalCloseReason`).
+ */
+export class DisplayNameError extends Error {
+  constructor() { super(`Invalid room handshake: ${displayNameRule}.`); }
+}
+
 export const sessionHelloSchema = z.object({
   type: z.literal("session.hello"),
   challenge: z.string().min(16).max(64),
   sid: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
-  name: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(64).refine(validDisplayName, displayNameRule),
   /** Anything but the two real roles maps to 'viewer', the least privilege: undefined would mean the host's default. */
   requestedRole: z.unknown().transform((role) => role === undefined ? undefined : role === "viewer" || role === "participant" ? role : "viewer" as const).optional(),
   /**
@@ -75,7 +96,7 @@ export const sessionHelloSchema = z.object({
    * opens a pull request. Only the host sees it; a malformed value is dropped
    * rather than failing the handshake.
    */
-  author: z.object({ name: z.string().trim().min(1).max(128), email: z.string().trim().email().max(256) }).optional().catch(undefined),
+  author: z.object({ name: z.string().trim().min(1).max(128).refine(validDisplayName), email: z.string().trim().email().max(256) }).optional().catch(undefined),
   /**
    * Proof that this is the same participant as before a reconnect: an Ed25519
    * public key the participant keeps for the life of its room connection, and
@@ -216,14 +237,17 @@ export class HostSession {
 
   /**
    * Validate a connection's answer to `challenge`. Throws `SessionKeyError`
-   * for the wrong key. `reviewer` is what the room's reviewer invites are
+   * for the wrong key and `DisplayNameError` for a name that breaks
+   * `displayNameRule`. `reviewer` is what the room's reviewer invites are
    * checked against, and `exchange` the challenge's (see `reviewerChannelFor`):
    * a hello that proves one gets a reviewer channel (`reviewer: "verified"`);
    * one that tries and fails is admitted as anyone else (`reviewer: "refused"`).
    */
   acceptHello(challenge: string, bytes: Uint8Array, reviewer?: ReviewerVerifier, exchange?: ReviewerExchange): { hello: SessionHello; channel: HostChannel; reviewer?: "verified" | "refused" } {
     const frame = openFrame(this.key, bytes);
-    const hello = sessionHelloSchema.parse(frame.m);
+    const parsed = sessionHelloSchema.safeParse(frame.m);
+    if (!parsed.success) throw parsed.error.issues.some((issue) => issue.code === "custom" && issue.path[0] === "name") ? new DisplayNameError() : parsed.error;
+    const hello = parsed.data;
     if (hello.challenge !== challenge) throw new Error("The room handshake was answered for a different challenge");
     if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
     const reviewerKey = hello.reviewer && reviewer ? reviewerChannelFor(hello, reviewer, exchange) : undefined;

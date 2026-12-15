@@ -8,6 +8,7 @@ import {
   fitAgentEvent,
   trackDecisions,
   SessionKeyError,
+  DisplayNameError,
   clientFeature,
   closeCode,
   currentHostFeatures,
@@ -512,8 +513,12 @@ export class RoomHost {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
       this.warnedReviewers.delete(connection.participant.id);
+      if (!connection.participant.capabilities.includes("reviewer")) continue;
+      // Take the role away here, so whatever still arrives on this connection before the transport closes it is refused.
+      connection.participant.capabilities = connection.participant.capabilities.filter((capability) => capability !== "reviewer");
+      this.broadcast({ type: "participant.capabilities", participantId: connection.participant.id, capabilities: connection.participant.capabilities });
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
-      if (connection.participant.capabilities.includes("reviewer")) this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
+      this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const remembered of this.returning.values()) {
       if (!remembered.reviewerByInvite) continue;
@@ -592,7 +597,8 @@ export class RoomHost {
       accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer, connection.exchange);
     } catch (error) {
       this.connections.delete(conn);
-      this.options.transport.kick(conn, error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : "Invalid room handshake", "removed"); // FROZEN: matched by deployed clients
+      const reason = error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : error instanceof DisplayNameError ? error.message : "Invalid room handshake";
+      this.options.transport.kick(conn, reason, "removed"); // FROZEN: matched by deployed clients
       return;
     }
     const { hello, channel } = accepted;

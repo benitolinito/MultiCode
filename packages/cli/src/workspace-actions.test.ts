@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -159,6 +159,79 @@ describe("TurnHistory", () => {
     await symlink(outside, path.join(root, "out"));
     await writeFile(path.join(outside, "x.txt"), "x\n");
     await expect(turns.apply({ action: "accept-file", path: "out/x.txt" }, "Ben")).rejects.toThrow(/escapes/);
+  });
+
+  it("acts on one file only, never on a directory and the sensitive files in it", async () => {
+    const root = await repository();
+    await mkdir(path.join(root, "config"));
+    await writeFile(path.join(root, "config", "app.json"), "{}\n");
+    await run("git", ["add", "config/app.json"], { cwd: root });
+    await run("git", ["commit", "-q", "-m", "config"], { cwd: root });
+    await writeFile(path.join(root, "config", ".env"), "SECRET=1\n");
+    await writeFile(path.join(root, "config", "app.json"), "{\"changed\":true}\n");
+    const turns = new TurnHistory(root);
+
+    await expect(turns.apply({ action: "accept-file", path: "config" }, "Ben")).rejects.toThrow(/is a directory, not a file/);
+    await expect(turns.apply({ action: "revert-file", path: "config" }, "Ben")).rejects.toThrow(/is a directory, not a file/);
+    expect(await staged(root)).toEqual([]);
+    expect(await read(root, "config/.env")).toBe("SECRET=1\n");
+    expect(await read(root, "config/app.json")).toBe("{\"changed\":true}\n");
+
+    // A deleted directory is still a directory to git: it would stage or restore everything that was in it.
+    await run("git", ["add", "-f", "config/.env"], { cwd: root });
+    await rm(path.join(root, "config"), { recursive: true });
+    await expect(turns.apply({ action: "accept-file", path: "config" }, "Ben")).rejects.toThrow(/is a directory, not a file/);
+    await expect(turns.apply({ action: "revert-file", path: "config" }, "Ben")).rejects.toThrow(/is a directory, not a file/);
+    expect(await staged(root)).toEqual(["config/.env"]);
+
+    // A deleted file can still be accepted.
+    await unlink(path.join(root, "a.txt"));
+    await turns.apply({ action: "accept-file", path: "a.txt" }, "Ben");
+    expect(await staged(root)).toEqual(["a.txt", "config/.env"]);
+  });
+
+  it("accepts and reverts a submodule bump as its commit pointer only", async () => {
+    const root = await repository();
+    const sub = path.join(root, "sub");
+    const inner = (...args: string[]) => run("git", args, { cwd: sub });
+    await mkdir(sub);
+    await inner("init", "-q");
+    await inner("config", "user.email", "test@example.com");
+    await inner("config", "user.name", "Test");
+    await writeFile(path.join(sub, "f.txt"), "1\n");
+    await inner("add", "f.txt");
+    await inner("commit", "-q", "-m", "one");
+    // A registered, active submodule, with the host's git set to recurse into submodules by default.
+    await writeFile(path.join(root, ".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n");
+    await run("git", ["config", "submodule.sub.url", "./sub"], { cwd: root });
+    await run("git", ["config", "submodule.sub.active", "true"], { cwd: root });
+    await run("git", ["config", "submodule.recurse", "true"], { cwd: root });
+    await run("git", ["add", ".gitmodules", "sub"], { cwd: root });
+    await run("git", ["commit", "-q", "-m", "submodule"], { cwd: root });
+    await writeFile(path.join(sub, "f.txt"), "2\n");
+    await inner("commit", "-q", "-am", "two");
+    const bumped = (await inner("rev-parse", "HEAD")).stdout.trim();
+    await writeFile(path.join(sub, "f.txt"), "uncommitted\n");
+    await writeFile(path.join(sub, ".env"), "SECRET=1\n");
+    const pointer = async () => (await run("git", ["ls-files", "-s", "sub"], { cwd: root })).stdout.split(" ")[1];
+    const turns = new TurnHistory(root);
+
+    await turns.apply({ action: "accept-file", path: "sub" }, "Ben");
+    expect(await staged(root)).toEqual(["sub"]);
+    expect(await pointer()).toBe(bumped);
+
+    await turns.apply({ action: "revert-file", path: "sub" }, "Ben");
+    expect(await staged(root)).toEqual([]);
+    expect(await pointer()).not.toBe(bumped);
+    expect((await inner("rev-parse", "HEAD")).stdout.trim()).toBe(bumped);
+    expect(await read(root, "sub/f.txt")).toBe("uncommitted\n");
+    expect(await read(root, "sub/.env")).toBe("SECRET=1\n");
+
+    // A plain directory where HEAD has a submodule would stage the files in it.
+    await run("git", ["rm", "-q", "--cached", "sub"], { cwd: root });
+    await rm(path.join(sub, ".git"), { recursive: true });
+    await expect(turns.apply({ action: "accept-file", path: "sub" }, "Ben")).rejects.toThrow(/is a directory, not a file/);
+    expect(await staged(root)).toEqual(["sub"]);
   });
 });
 

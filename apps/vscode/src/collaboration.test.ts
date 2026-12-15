@@ -215,6 +215,19 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.extensions.action.checkForUpdates"));
   });
 
+  it("shows a host's outdated message without a link the notification would run", async () => {
+    const host = await startHost();
+    const { bridge, messages, fatal } = bridgeWithSpies();
+    cleanups.push(() => bridge.dispose(), host.close);
+    bridge.connect(host.url, `${code}.${secret}`, "Grace");
+    await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
+    const message = "Update first. [Update](command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22x%22%7D)";
+
+    await host.sendText(JSON.stringify({ t: "error", message, fatal: true, code: closeCode.outdated }));
+    await waitFor(() => expect(fatal).toEqual([message]));
+    await waitFor(() => expect(showErrorMessage).toHaveBeenCalledWith("Update first. [Update] (command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22x%22%7D)", "Update MultiCode"));
+  });
+
   it("does not offer an update for other fatal errors", async () => {
     const host = await startHost();
     const { bridge, messages, fatal } = bridgeWithSpies();

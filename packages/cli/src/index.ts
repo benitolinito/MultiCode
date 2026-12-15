@@ -12,6 +12,7 @@ import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 const program = new Command()
   .name("multicode")
@@ -98,7 +99,7 @@ program.command("status").description("Show a live room's daemon status").argume
   console.log(`${out.label("Participants")} ${status.participants.length || "none"}`);
   if (status.sessionGrants?.length) {
     console.log(`${out.label("Allowed for the session")} ${out.muted("(multicode revoke-grants to clear)")}`);
-    for (const grant of status.sessionGrants) console.log(`  ${out.command(grant.command)}${grant.cwd ? out.muted(` in ${grant.cwd}`) : ""} ${out.muted(`by ${grant.actorName}`)}`);
+    for (const grant of status.sessionGrants) console.log(`  ${out.command(sanitizeTerminalText(grant.command))}${grant.cwd ? out.muted(` in ${sanitizeTerminalText(grant.cwd)}`) : ""} ${out.muted(`by ${sanitizeTerminalText(grant.actorName)}`)}`);
   }
 });
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
@@ -156,12 +157,13 @@ program.command("answer").description("Answer a pending structured agent questio
   await control(options).request(parsed.command);
   console.log(out.success(`${out.label("Input resolved")} ${out.muted(`request ${requestId}`)}`));
 });
-program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await control(options).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${participant.name}\t${participant.capabilities.join(",")}`); });
+program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await control(options).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${sanitizeTerminalText(participant.name)}\t${participant.capabilities.join(",")}`); });
 for (const grant of [true, false]) program.command(grant ? "grant" : "revoke").description(`${grant ? "Grant" : "Revoke"} a participant capability`).argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (query: string, capability: string, options: { session?: string }) => {
   if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability");
   const { participant, warning } = await control(options).setRole(query, capability as GrantableCapability, grant);
-  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${participant.name}`));
-  if (warning) console.error(err.warning(warning));
+  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${sanitizeTerminalText(participant.name)}`));
+  // The warning names the participant, whose name comes from them.
+  if (warning) console.error(err.warning(sanitizeTerminalText(warning)));
 });
 program.command("export").description("Export a preserved room as a patch, branch, or commit").argument("<room-id>").option("--format <format>", "patch, branch, or commit", "patch").option("--output <path>").option("--branch <name>").action(async (roomId: string, options: { format: string; output?: string; branch?: string }) => { if (!["patch", "branch", "commit"].includes(options.format)) throw new Error("Invalid export format"); await exportRoom(roomId, options as { format: "patch" | "branch" | "commit"; output?: string; branch?: string }); });
 program.command("leave").description("Remove a preserved room workspace").argument("<room-id>").option("--force").action(cleanupRoomWorkspace);
