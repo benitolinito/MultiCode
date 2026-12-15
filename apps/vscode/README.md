@@ -74,7 +74,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 ## Commands
 
 - **MultiCode: Host Room** — choose Codex or Claude (experimental) and create an encrypted room.
-- **MultiCode: Join Room** — paste the full invitation or its room token.
+- **MultiCode: Join Room** — paste the invite message, a join link or the room token.
 - **MultiCode: Open Chat** — open the shared-agent sidebar.
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.
 - **MultiCode: Stop or Leave Room** — end the current session.
