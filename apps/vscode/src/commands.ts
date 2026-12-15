@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import * as vscode from "vscode";
 import { describeUsage, parseInvite, promptCount, publicRelayUrl, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
@@ -203,14 +204,22 @@ async function copyReviewerInvite(c: MultiCodeController): Promise<void> {
   void vscode.window.showWarningMessage("Reviewer invite copied. Whoever joins with it can approve commands and undo turns, so share it only with people you trust.");
 }
 
+/**
+ * Check Setup. In a folder that is not trusted, doctor runs from the home
+ * directory with --no-repository, so neither git nor the agent runs in the
+ * folder: git status would run filter drivers from the folder's own .git.
+ */
 export async function doctor(c: MultiCodeController, provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex")): Promise<void> {
   c.output.clear();
   c.output.show(true);
+  const trusted = vscode.workspace.isTrusted;
   const { args: authArgs, credentials } = await c.signIn.doctorLaunch(provider);
-  c.output.appendLine(`$ multicode doctor --agent ${provider}\n`);
+  c.output.appendLine(`$ multicode doctor --agent ${provider}${trusted ? "" : " --no-repository"}\n`);
+  if (!trusted) c.output.appendLine(`This folder is not trusted, so the repository${provider === "codex" ? " and Codex sandbox" : ""} checks are skipped. Trust the folder and run Check Setup again to include them.\n`);
   const command = c.cli.command();
   const configuredExecutable = agentExecutable(provider);
-  const child = spawn(command.executable, [...command.prefixArgs, "doctor", "--agent", provider, ...authArgs, ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : [])], { cwd: c.workspaceDirectory(false), env: c.cli.environment(credentials) });
+  const args = [...command.prefixArgs, "doctor", "--agent", provider, ...authArgs, ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : []), ...(trusted ? [] : ["--no-repository"])];
+  const child = spawn(command.executable, args, { cwd: trusted ? c.workspaceDirectory(false) : homedir(), env: c.cli.environment(credentials) });
   child.stdout.on("data", (data: Buffer) => c.output.append(data.toString()));
   child.stderr.on("data", (data: Buffer) => c.output.append(data.toString()));
   child.once("error", (error) => c.reportLaunchError(error));

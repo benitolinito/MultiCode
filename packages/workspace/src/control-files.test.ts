@@ -27,6 +27,16 @@ describe("repositoryControlFiles", () => {
     expect(await repositoryControlFiles(path.join(root, "sub"))).toEqual([".gitconfig-extra", ".githooks", "shared.gitconfig"]);
   });
 
+  it("leaves out the top-level .git but keeps hooks paths spelled differently", async () => {
+    const root = await repository();
+    await git(root, "config", "core.hooksPath", ".git/hooks");
+    expect(await repositoryControlFiles(root)).toEqual([]);
+    await git(root, "config", "core.hooksPath", ".GIT/hooks");
+    expect(await repositoryControlFiles(root)).toEqual([".GIT/hooks"]);
+    await git(root, "config", "core.hooksPath", "vendor/.git/hooks");
+    expect(await repositoryControlFiles(root)).toEqual(["vendor/.git/hooks"]);
+  });
+
   it("leaves out paths outside the workspace", async () => {
     const root = await repository();
     await git(root, "config", "include.path", "../../outside.gitconfig");

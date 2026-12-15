@@ -67,6 +67,7 @@ MultiCode.
 multicode                          # interactive terminal UI: host, or paste a room token to join
 multicode doctor                   # check Node.js, Git, the agent CLI and its sign-in
 multicode doctor --agent claude
+multicode doctor --no-repository   # in a folder you do not trust: skip the repository and Codex sandbox checks, run the rest from home
 multicode host                     # host a room with Codex
 multicode host --agent claude      # host a room with Claude Code (experimental)
 multicode join <full-room-token>   # join a room

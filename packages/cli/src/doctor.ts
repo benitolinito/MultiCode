@@ -1,4 +1,5 @@
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import path, { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 import { type AgentVersionCheck, CodexAppServerAdapter, agentVersionContracts } from "@multicode/agent-adapters";
@@ -91,9 +92,23 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
   }
 }
 
-export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string } = {}): Promise<void> {
+/** Why doctor left out a check that runs git or the agent in the current folder. */
+const untrustedFolderSkip = "skipped: this folder is not trusted";
+
+/**
+ * With `repository: false` (`--no-repository`), for a folder that is not
+ * trusted, doctor skips the checks that read the current folder: git status
+ * (a repository's own filter drivers would run) and the Codex sandbox probe.
+ * It then moves to the home directory, so git and the agent's version and
+ * sign-in checks do not start in that folder either. An agent executable
+ * given as a path is resolved against the folder first.
+ */
+export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string; repository?: boolean } = {}): Promise<void> {
+  const inFolder = options.repository !== false;
   const provider = agentProvider(options.agent ?? "codex");
-  const executable = agentExecutable(provider, options.agentExecutable);
+  const configured = agentExecutable(provider, options.agentExecutable);
+  const executable = !inFolder && /[\\/]/.test(configured) ? path.resolve(configured) : configured;
+  if (!inFolder) process.chdir(homedir());
   const [versionLine, gitVersion, agentCheck] = await Promise.all([
     productVersionLine(),
     versionOf("git", ["--version"]),
@@ -128,7 +143,9 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
     loginCheck = { name: loginName, ok: false, detail: error instanceof Error ? error.message : String(error) };
   }
 
-  const sandboxCheck = provider === "codex" && agentVersion ? await codexSandboxCheck(executable, agentVersion) : undefined;
+  const sandboxCheck = provider === "codex" && agentVersion
+    ? inFolder ? await codexSandboxCheck(executable, agentVersion) : { name: "Codex sandbox", ok: true, warn: true, detail: untrustedFolderSkip }
+    : undefined;
 
   const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
@@ -144,12 +161,16 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
     if (check.hint) console.log(`  ${out.muted(check.hint)}`);
   }
 
-  try {
-    const repository = await inspectRepository(process.cwd());
-    console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
-    console.log(`  ${out.muted("HEAD")} ${repository.head.slice(0, 12)}${repository.dirty ? out.muted(" (uncommitted changes excluded)") : ""}`);
-  } catch (error) {
-    console.log(`${chalk.red("✗")} ${out.label("Repository")} ${error instanceof Error ? error.message : String(error)}`);
+  if (inFolder) {
+    try {
+      const repository = await inspectRepository(process.cwd());
+      console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
+      console.log(`  ${out.muted("HEAD")} ${repository.head.slice(0, 12)}${repository.dirty ? out.muted(" (uncommitted changes excluded)") : ""}`);
+    } catch (error) {
+      console.log(`${chalk.red("✗")} ${out.label("Repository")} ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else {
+    console.log(`${chalk.yellow("!")} ${out.label("Repository")} ${out.muted(untrustedFolderSkip)}`);
   }
 
   // Agent stderr and failure details go here, never to the room.

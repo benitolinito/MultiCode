@@ -3,6 +3,7 @@ import * as root from "./index.js";
 import {
   type EgressPoint,
   egressPoints,
+  foldPolicyCase,
   isSensitiveReadPath,
   isSensitiveWorkspacePath,
   isWorkspaceControlPath,
@@ -24,8 +25,32 @@ describe("normalizePolicySegment", () => {
     ["GIT~1", "win32", ".git"],
     ["GIT~1", "linux", "git~1"],
     ["Café", "darwin", "café"],
+    [".vſcode", "darwin", ".vscode"],
+    [".ıdea", "win32", ".idea"],
+    ["K", "linux", "k"],
+    ["Straẞe", "darwin", "strasse"],
+    [".ｖｓｃｏｄｅ", "darwin", ".vscode"],
   ])("%j on %s is %j", (segment, platform, expected) => {
     expect(normalizePolicySegment(segment, platform)).toBe(expected);
+  });
+
+  it("folds every character whose case mapping or compatibility form is ASCII letters to those letters", () => {
+    const missed: string[] = [];
+    for (let codePoint = 0x80; codePoint <= 0x10ffff; codePoint += 1) {
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
+      const character = String.fromCodePoint(codePoint);
+      for (const mapped of [character.toLowerCase(), character.toUpperCase(), character.normalize("NFKD")]) {
+        if (/^[a-z]+$/i.test(mapped) && normalizePolicySegment(character, "darwin") !== mapped.toLowerCase()) missed.push(codePoint.toString(16));
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it("folds case to a fixed point without adding path syntax", () => {
+    for (const text of ["ẞ", "ſ", "İ", "Σ", "／", "‥"]) {
+      expect(foldPolicyCase(foldPolicyCase(text)), text).toBe(foldPolicyCase(text));
+      expect(foldPolicyCase(text), text).not.toMatch(/[\\/.:]/);
+    }
   });
 });
 
@@ -56,6 +81,15 @@ describe("protected workspace paths", () => {
     "ça/.vscode/settings.json".normalize("NFD"),
     ".Vscode/settings.json".normalize("NFD"),
     ".vscode\\settings.json",
+    // U+017F (long s), which case-insensitive volumes read as s, and dotless i, which the policy folds to i more broadly than APFS.
+    ".v\u017fcode/tasks.json",
+    ".hu\u017fky/pre-commit",
+    ".mcp.j\u017fon",
+    "pkg/.mcp.j\u017fon",
+    ".agent\u017f/skills/x/SKILL.md",
+    ".github/workflow\u017f/ci.yml",
+    ".g\u0131t/config",
+    ".\u0131dea/workspace.xml",
   ])("protects %j", (file) => {
     expect(protectedWorkspaceRule(file, "linux")).toBeDefined();
     expect(protectedWorkspaceRule(file, "darwin")).toBeDefined();
@@ -81,9 +115,17 @@ describe("protected workspace paths", () => {
     "src/.gitkeep",
     "docs/vscode.md",
     "README.md",
+    // Accents are not case: no filesystem reads \u015b as s.
+    ".v\u015bcode/tasks.json",
   ])("does not protect %j", (file) => {
     expect(protectedWorkspaceRule(file, "linux")).toBeUndefined();
     expect(protectedWorkspaceRule(file, "win32")).toBeUndefined();
+  });
+
+  it("names every protected path in its folded form", () => {
+    const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").flatMap((name) => name.replace(/\/$/, "").split("/")));
+    expect(names).toContain("workflows");
+    for (const name of names) expect(normalizePolicySegment(name, "darwin")).toBe(name);
   });
 
   it("gives every rule a reason", () => {
@@ -99,11 +141,13 @@ describe("protected workspace paths", () => {
     expect(isWorkspaceControlPath(".multicode/x", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".vscode/.git/x", "linux")).toBe(true);
     expect(isWorkspaceControlPath("src/a.ts", "linux")).toBe(false);
+    expect(isWorkspaceControlPath(".v\u017fcode/tasks.json", "darwin")).toBe(true);
+    expect(isWorkspaceControlPath(".mcp.j\u017fon", "darwin")).toBe(true);
   });
 });
 
 describe("sensitive reads", () => {
-  it.each([".env", "a/.env.local", "keys/id_rsa", ".git/config", ".GIT/config", "sub/.git/credentials", ".git/credentials"])("asks to read %j", (file) => {
+  it.each([".env", "a/.env.local", "keys/id_rsa", "keys/id_r\u017fa", ".git/config", ".GIT/config", "sub/.git/credentials", ".git/credentials"])("asks to read %j", (file) => {
     expect(isSensitiveReadPath(file, "linux")).toBe(true);
   });
 
@@ -119,6 +163,8 @@ describe("sensitive workspace paths", () => {
     "config/.env.template",
     "CONFIG/.ENV.EXAMPLE",
     "src/config.ts",
+    // Accents are not case: no filesystem reads \u015b as s.
+    "keys/id_r\u015ba",
   ])("allows shareable template %s", (file) => {
     expect(isSensitiveWorkspacePath(file)).toBe(false);
   });
@@ -134,6 +180,19 @@ describe("sensitive workspace paths", () => {
     "certificates/server.key",
     "certificates/client.p12",
     "certificates/client.pfx",
+    // Spellings a case-insensitive volume opens as a credential file.
+    "keys/id_r\u017fa",
+    "keys/id_ecd\u017fa",
+    "keys/ID_RSA",
+    "keys/ID_R\u017fA",
+    "deploy/.ENV",
+    "deploy/.ENV.LOCAL",
+    "deploy/.\uff25\uff4e\uff56",
+    "certificates/server.\uff50\uff45\uff4d",
+    "deploy/.e\u200cnv",
+    // Folding never turns a sensitive name into a template.
+    ".env.\uff45xample",
+    ".env.exampl\u00ade",
   ])("blocks credential-like path %s", (file) => {
     expect(isSensitiveWorkspacePath(file)).toBe(true);
   });

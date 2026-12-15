@@ -2,6 +2,13 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- **Check Setup no longer runs Git in a folder you haven't trusted.** A folder's own `.git` config can make `git status` run its programs. In an untrusted folder, **MultiCode: Check Setup** now runs `multicode doctor --no-repository` from your home directory and shows the repository and Codex sandbox checks as skipped until you trust the folder. In the terminal, `multicode doctor --no-repository` does the same.
+- Protected files such as `.vscode/`, `.husky/` and `.mcp.json` now ask the room even when an agent spells the name with look-alike letters that a Mac or Windows disk can read as the plain name, such as a long s (ſ) in `.vſcode/tasks.json`. Before, an agent in Auto-edit mode could change them that way without asking.
+- Credential files spelled with such letters, such as `id_rſa`, now count as credential files too. So do names in fullwidth letters such as `.ｅｎｖ`: no disk reads those as `.env`, but MultiCode folds them to be safe. Either way, reading one asks the room, they stay on the host unless you agree to share them, and a room won't start while one is committed.
+- Codex's sandbox now keeps a `core.hooksPath` folder read-only when its path contains a `.git` folder other than the repository's own, such as `vendor/.git/hooks`, or `.GIT/hooks` on Linux. Before, the sandbox could leave such a folder writable.
+
 ## 0.5.5
 
 - **Join a teammate’s room.** Invitations now include [setup instructions](https://benitolinito.github.io/MultiCode/join/) for VS Code, Cursor, Windsurf and the terminal. The private token stays separate from the link.

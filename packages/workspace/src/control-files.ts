@@ -29,7 +29,10 @@ async function toplevel(root: string): Promise<string> {
  * the origin of an included setting), and a `core.hooksPath` directory. An
  * agent that changes them changes what the host's next git command runs.
  * Paths are relative to the repository's top level, with `/` separators;
- * anything outside it, and git's own directory, is left out.
+ * anything outside it, and anything under the top-level `.git` (protected by
+ * that exact path already), is left out. Other spellings, such as `.GIT/hooks`
+ * on a case-sensitive volume or `vendor/.git/hooks`, are kept: git runs hooks
+ * from whatever directory core.hooksPath names.
  */
 export async function repositoryControlFiles(root: string): Promise<string[]> {
   const top = await toplevel(root);
@@ -38,7 +41,7 @@ export async function repositoryControlFiles(root: string): Promise<string[]> {
   const found = new Set<string>();
   const consider = (target: string) => {
     const relative = within(top, target);
-    if (relative && !relative.split("/").some((segment) => segment.toLowerCase() === ".git")) found.add(relative);
+    if (relative && relative !== ".git" && !relative.startsWith(".git/")) found.add(relative);
   };
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const origin = fields[index] as string;

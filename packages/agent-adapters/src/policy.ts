@@ -6,9 +6,11 @@ import {
   type AgentPolicySummary,
   type AgentProvider,
   type PolicyVerdict,
+  foldPolicyCase,
   isSensitiveReadPath,
   isSensitiveWorkspacePath,
   normalizePolicyPath,
+  normalizePolicySegment,
   protectedWorkspaceRule,
 } from "@multicode/protocol";
 
@@ -344,7 +346,7 @@ export class AgentPolicy {
 
   private comparable(target: string): string {
     const normalized = path.resolve(target).normalize("NFC");
-    return this.platform === "darwin" || this.platform === "win32" ? normalized.toLowerCase() : normalized;
+    return this.platform === "darwin" || this.platform === "win32" ? foldPolicyCase(normalized) : normalized;
   }
 
   private within(parent: string, target: string): boolean {
@@ -815,7 +817,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
       const name = child.name;
       const absolute = path.join(directory, name);
       const nested = directory !== root;
-      if (nested && nestedProtectedNames.has(name.toLowerCase())) nestedProtected.push(absolute);
+      if (nested && nestedProtectedNames.has(normalizePolicySegment(name))) nestedProtected.push(absolute);
       if (isSensitiveWorkspacePath(name)) { sensitiveFiles.push(absolute); continue; }
       if (child.isDirectory() && !unscannedDirectories.has(name.toLowerCase())) queue.push(absolute);
     }
