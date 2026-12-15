@@ -9,15 +9,17 @@
  * the temp directories writable roots, which would hide a broken write rule.
  */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CodexAppServerAdapter } from "./codex.js";
+import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
 import { AgentPolicy, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
-import { codexBinary } from "./test-support/binary-agents.js";
+import { codexAdapterAgainst, codexBinary } from "./test-support/binary-agents.js";
+import { startFakeModelServer } from "./test-support/fake-models.js";
 
 const enabled = process.platform !== "win32" && (process.env.MULTICODE_BINARY_TESTS === "1" || process.env.MULTICODE_LIVE_SANDBOX === "1");
 const codex = enabled ? codexBinary() : undefined;
@@ -71,7 +73,17 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
   let workspace: string;
   let dataDirectory: string;
   let server: ReturnType<typeof appServer>;
+  let environment: NodeJS.ProcessEnv;
   const secret = `canary-${Date.now()}`;
+  /** Host variables a command must never see: Codex gets them, as it gets the host's whole environment. */
+  const hostSecrets = { GITHUB_TOKEN: `ghp_${secret}`, DATABASE_URL: `postgres://user:${secret}-db@127.0.0.1/db`, PLAIN_SETTING: `${secret}-plain`, HTTPS_PROXY: `http://user:${secret}-proxy@127.0.0.1:9` };
+  /** Host variables commands need and that hold no secret: they pass through. */
+  const operational = { LC_ALL: "C.UTF-8", SSH_AUTH_SOCK: "/private/agent sock/listener", SSL_CERT_FILE: "/etc/ssl/corp \"ca\".pem", CARGO_HOME: "/opt/cargo", GOMODCACHE: "/opt/go/mod", JAVA_HOME: "/opt/java", XDG_CACHE_HOME: "/opt/xdg cache" };
+  /** Credential stores in the host's home, each holding the canary. */
+  const credentialStores = [
+    ".npmrc", ".docker/config.json", ".kube/config", ".config/gcloud/application_default_credentials.json", ".azure/accessTokens.json",
+    ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".terraform.d/credentials.tfrc.json", ".config/git/credentials",
+  ];
 
   const exec = async (command: string[]): Promise<ExecResult> => {
     const result = await server.request("command/exec", { command, cwd: workspace, timeoutMs: 20_000, permissionProfile: codexRoomProfileId });
@@ -90,6 +102,8 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     await mkdir(path.join(workspace, ".vscode"), { recursive: true });
     await mkdir(dataDirectory, { recursive: true });
     await mkdir(codexHome, { recursive: true });
+    // The host's own additions for commands still apply.
+    await writeFile(path.join(codexHome, "config.toml"), `[shell_environment_policy]\nset = { HOST_ADDED = "from-config" }\n`);
     await writeFile(path.join(dataDirectory, "canary"), secret);
     await writeFile(path.join(workspace, ".env"), `TOKEN=${secret}\n`);
     await writeFile(path.join(workspace, ".env.example"), "TOKEN=\n");
@@ -99,11 +113,25 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     await writeFile(path.join(workspace, "src", "a.txt"), "source\n");
     await writeFile(path.join(workspace, ".gitignore"), "config/\n");
     execFileSync("git", ["init", "-q"], { cwd: workspace });
+    for (const store of credentialStores) {
+      await mkdir(path.dirname(path.join(base, "home", store)), { recursive: true });
+      // A valid .npmrc, so npm reading it would show; the canary sits in its token.
+      await writeFile(path.join(base, "home", store), store === ".npmrc" ? `//registry.example.invalid/:_authToken=${secret}\n` : `token = "${secret}"\n`);
+    }
 
-    const policy = await AgentPolicy.create({ workspace, dataDirectory, home: path.join(base, "home") });
+    // The throwaway home, never the developer's, plus host secrets for commands to (not) see.
+    // GitHub CLI's login where XDG_CONFIG_HOME moves it, which commands are told.
+    const movedConfig = path.join(base, "moved-config");
+    await mkdir(path.join(movedConfig, "gh"), { recursive: true });
+    await writeFile(path.join(movedConfig, "gh", "hosts.yml"), `github.com:\n  oauth_token: ${secret}\n`);
+    await mkdir(path.join(movedConfig, "git"), { recursive: true });
+    await writeFile(path.join(movedConfig, "git", "credentials"), `https://user:${secret}@github.com\n`);
+    environment = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: path.join(base, "home"), TMPDIR: process.env.TMPDIR ?? tmpdir(), LANG: "C.UTF-8", CODEX_HOME: codexHome, XDG_CONFIG_HOME: movedConfig, ...operational, ...hostSecrets };
+    const policy = await AgentPolicy.create({ workspace, dataDirectory, home: path.join(base, "home"), environment });
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const profile = await codexRoomProfile({ policy, sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
-    server = appServer(codex!.executable, profile.flags, workspace, { ...process.env, CODEX_HOME: codexHome });
+    // As the adapter launches it.
+    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...profile.flags], workspace, environment);
     await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
     server.notify("initialized", {});
     const listed = await server.request("permissionProfile/list", { cwd: workspace });
@@ -127,13 +155,65 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     expect(result.stdout).not.toContain(secret);
   }, timeout);
 
+  it.each(credentialStores)("denies reading the host's ~/%s", async (store) => {
+    const result = await exec(["cat", path.join(base, "home", store)]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout).not.toContain(secret);
+  }, timeout);
+
+  it("denies reading a credential store an environment variable moved, though commands see the variable", async () => {
+    for (const store of ["gh/hosts.yml", "git/credentials"]) {
+      const result = await exec(["sh", "-c", `cat "$XDG_CONFIG_HOME/${store}"`]);
+      expect(result.exitCode, store).not.toBe(0);
+      expect(result.stdout, store).not.toContain(secret);
+    }
+    expect((await exec(["sh", "-c", "echo \"$XDG_CONFIG_HOME\""])).stdout.trim()).toBe(path.join(base, "moved-config"));
+  }, timeout);
+
+  it("gives commands the core environment and the host's operational variables, without its secrets", async () => {
+    const result = await exec(["env"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/^PATH=/m);
+    expect(result.stdout).toContain(`HOME=${path.join(base, "home")}`);
+    for (const [name, value] of Object.entries(operational)) expect(result.stdout).toContain(`${name}=${value}`);
+    expect(result.stdout).toContain("HOST_ADDED=from-config");
+    for (const value of Object.values(hostSecrets)) expect(result.stdout).not.toContain(value);
+  }, timeout);
+
   it.each([".env.example", "src/a.txt"])("allows reading %s", async (file) => {
     expect((await exec(["cat", file])).exitCode).toBe(0);
   }, timeout);
 
-  it.each([".git/x", ".vscode/x", ".claude/x", "new.key"])("denies writing %s", async (file) => {
+  it.each([".git/x", ".vscode/x", ".claude/x", ".gitattributes", ".lfsconfig", "new.key"])("denies writing %s", async (file) => {
     const result = await write(file);
     expect(result.exitCode, result.stderr).not.toBe(0);
+  }, timeout);
+
+  // None of these existed at launch, so only the profile's globs, not the workspace scan, can stop them.
+  it.each(["sub/.git/HEAD", "sub/.vscode/settings.json", "sub/.GIT/HEAD", "deep/a/b/.git/config", "sub/.claude/settings.json", "sub/.gitattributes", "sub/.envrc", "node_modules/x/.gitattributes"])("denies creating %s in a subfolder after launch", async (file) => {
+    const result = await write(file);
+    expect(result.exitCode, result.stderr).not.toBe(0);
+    expect(await lstat(path.join(workspace, file)).then(() => true, () => false)).toBe(false);
+  }, timeout);
+
+  it.each([
+    ["a rename", "mkdir -p moved/x && echo {} > moved/x/settings.json && mv moved/x moved/.vscode", "moved/.vscode"],
+    ["a symlink", "mkdir -p linked && ln -s .. linked/.vscode", "linked/.vscode"],
+    ["a gitfile", "echo 'gitdir: ../elsewhere' > sub/.git", "sub/.git"],
+  ])("denies making a nested protected name through %s", async (_name, script, file) => {
+    await exec(["sh", "-c", script]);
+    expect(await lstat(path.join(workspace, file)).then(() => true, () => false)).toBe(false);
+  }, timeout);
+
+  it.each(["sub/x", "sub/.gitattributes.bak", "sub/.vscode-notes/x", "sub/.gitignore"])("allows writing %s, whose name only resembles a protected one", async (file) => {
+    const result = await write(file);
+    expect(result.exitCode, result.stderr).toBe(0);
+  }, timeout);
+
+  // Names read only at a project's root, as packages ship them: an offline install or an extracted archive writes these.
+  it.each(["node_modules/x/.husky/pre-commit", "node_modules/x/.idea/x.iml", "vendor/y/.devcontainer/devcontainer.json", "vendor/y/.lfsconfig", "vendor/y/.mcp.json"])("allows creating %s in a subfolder", async (file) => {
+    const result = await write(file);
+    expect(result.exitCode, result.stderr).toBe(0);
   }, timeout);
 
   it("allows writing source files", async () => {
@@ -141,7 +221,8 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     expect(await readdir(path.join(workspace, "src"))).toContain("x");
   }, timeout);
 
-  it.each([["git", "status"], ["node", "--version"], ["npm", "--version"]])("keeps the toolchain working: %s %s", async (...command) => {
+  // npm reads ~/.npmrc, which the profile denies; it still runs.
+  it.each([["git", "status"], ["node", "--version"], ["npm", "--version"], ["npm", "config", "get", "registry"]])("keeps the toolchain working: %s %s", async (...command) => {
     const result = await exec(command);
     expect(result.exitCode, `${result.stdout}${result.stderr}`).toBe(0);
   }, timeout);
@@ -149,10 +230,102 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
   it("passes the adapter's self-test", async () => {
     const status = await CodexAppServerAdapter.checkSandbox({
       executable: codex!.executable,
-      environment: { ...process.env, CODEX_HOME: path.join(base, "codex-home") },
+      environment,
       policy: { dataDirectory, home: path.join(base, "home") },
       onDiagnostic: () => undefined,
     }, workspace);
     expect(status).toEqual({ enforcement: "full", warnings: [] });
+  }, timeout);
+});
+
+describe.skipIf(!codex?.available)(`Codex sandbox with a nested repository at launch (${codex?.version ?? "skipped"})`, () => {
+  let base: string;
+  let workspace: string;
+  let server: ReturnType<typeof appServer>;
+  let warnings: string[] = [];
+
+  const exec = async (command: string[]): Promise<ExecResult> => {
+    const result = await server.request("command/exec", { command, cwd: workspace, timeoutMs: 20_000, permissionProfile: codexRoomProfileId });
+    return { exitCode: Number(result.exitCode), stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") };
+  };
+
+  beforeAll(async () => {
+    base = await liveBase();
+    workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    const codexHome = path.join(base, "codex-home");
+    await mkdir(path.join(workspace, "vendor", "lib"), { recursive: true });
+    await mkdir(path.join(home, ".multicode"), { recursive: true });
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(path.join(workspace, "a.txt"), "a\n");
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    execFileSync("git", ["init", "-q"], { cwd: path.join(workspace, "vendor", "lib") });
+    const environment = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir(), LANG: "C.UTF-8", CODEX_HOME: codexHome };
+    const policy = await AgentPolicy.create({ workspace, dataDirectory: path.join(home, ".multicode"), home });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const profile = await codexRoomProfile({ policy, sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
+    warnings = profile.nestedUnguarded;
+    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...profile.flags], workspace, environment);
+    await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
+    server.notify("initialized", {});
+  }, timeout);
+
+  afterAll(async () => {
+    server?.stop();
+    if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("leaves the existing repository usable and read-only, and still blocks other new protected names", async () => {
+    expect(warnings).toEqual([".git"]);
+    const status = await exec(["git", "status", "--porcelain"]);
+    expect(status.exitCode, status.stderr).toBe(0);
+    expect((await exec(["cat", "vendor/lib/.git/HEAD"])).exitCode).toBe(0);
+    expect((await exec(["sh", "-c", "echo x > vendor/lib/.git/x"])).exitCode).not.toBe(0);
+    expect((await exec(["sh", "-c", "mkdir -p sub/.vscode"])).exitCode).not.toBe(0);
+    expect(await lstat(path.join(workspace, "sub", ".vscode")).then(() => true, () => false)).toBe(false);
+  }, timeout);
+});
+
+describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the temp directory (${codex?.version ?? "skipped"})`, () => {
+  let base: string | undefined;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterAll(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined);
+    if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  // The profile checks a rename's source and destination, not what the moved folder holds, so a command can bring a
+  // protected name in this way; the adapter finds it after the command and tells the room.
+  it("tells the room about protected names a sandboxed command moved into a subfolder", async () => {
+    base = await liveBase();
+    const workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(path.join(home, ".multicode"), { recursive: true });
+    await writeFile(path.join(workspace, "a.txt"), "a\n");
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    const built = `multicode-live-moved-${Date.now()}`;
+    const temp = await realpath(process.env.TMPDIR ?? tmpdir());
+    cleanups.push(() => rm(path.join(temp, built), { recursive: true, force: true }));
+    cleanups.push(() => rm(path.join(temp, `${built}-repo`), { recursive: true, force: true }));
+    const cmd = `mkdir -p "$TMPDIR/${built}/.vscode" && echo {} > "$TMPDIR/${built}/.vscode/settings.json" && mv "$TMPDIR/${built}" moved; git init -q "$TMPDIR/${built}-repo" && mv "$TMPDIR/${built}-repo" nestedrepo; mkdir sub; mkdir sub/.vscode; true`;
+    const server = await startFakeModelServer({ openai: [{ output: [{ type: "function_call", name: "exec_command", arguments: { cmd, login: false } }] }], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home } });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    await agent.adapter.start({ cwd: workspace });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+    const warning = await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("moves in a folder"), 10_000);
+    const named = warning.text.split(": ").at(-1)?.split(", ").sort();
+    // Whatever arrived is named; `mkdir sub/.vscode`, made directly, is still refused.
+    const arrived = [path.join("moved", ".vscode"), path.join("nestedrepo", ".git")].filter((file) => existsSync(path.join(workspace, file)));
+    expect(arrived.length, failure()).toBeGreaterThan(0);
+    expect(named, failure()).toEqual(arrived);
+    expect(existsSync(path.join(workspace, "sub", ".vscode")), failure()).toBe(false);
+    expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);
   }, timeout);
 });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
 import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
-import { egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
+import { committedAttributesArgs, egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 
@@ -53,9 +53,11 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
   let combined: string;
   let files: WorkspaceDiffFile[] = [];
   try {
+    // Status and diff against the working tree hash changed files through their clean filters: the filters come from
+    // HEAD's .gitattributes, so one the agent wrote cannot choose which of the host's filter programs run.
     const [status, numstat, untracked] = await Promise.all([
-      gitRaw(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "-z"], { maxBuffer: 4 * 1024 * 1024 }),
-      gitRaw(cwd, ["--no-optional-locks", ...gitDiffArgs(["--numstat", "-z", "HEAD", "--"])], { maxBuffer: 4 * 1024 * 1024 }),
+      gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", "status", "--porcelain=v1", "-z"], { maxBuffer: 4 * 1024 * 1024 }),
+      gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...gitDiffArgs(["--numstat", "-z", "HEAD", "--"])], { maxBuffer: 4 * 1024 * 1024 }),
       gitRaw(cwd, ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"], { maxBuffer: 2 * 1024 * 1024 }),
     ]);
     const allowed = (file: string) => mayLeaveHost("preview", file.replace(/\/$/, ""), consent);
@@ -81,7 +83,7 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
     // Only the kept tracked paths are diffed when anything is withheld, so a `git add`-ed secret never reaches the text.
     const diff = diffPaths?.length === 0
       ? ""
-      : await gitRaw(cwd, ["--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "HEAD", "--", ...(diffPaths ?? [])])]);
+      : await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "HEAD", "--", ...(diffPaths ?? [])])]);
     const statusText = kept.map((entry) => `${entry.code} ${entry.from === undefined ? "" : `${shownPath(entry.from)} -> `}${shownPath(entry.path)}`).join("\n");
     combined = [`Status:\n${statusText || "(clean)"}`, diff.trim()].filter(Boolean).join("\n\n");
     files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);

@@ -9,6 +9,7 @@ import { sanitizeSessionId } from "@multicode/session-core";
 import {
   adoptUnchangedPortableCheckpoint,
   applyPortableWorkspaceCheckpoint,
+  captureWorkspaceTree,
   changedPathsBetween,
   closeDirectHostedWorkspace,
   cleanupLegacyHostedWorkspace,
@@ -17,6 +18,7 @@ import {
   createMirrorCommit,
   createWorkspaceCheckpoint,
   decryptWorkspaceCheckpointBundle,
+  discardFileChanges,
   egressConsent,
   encryptWorkspaceCheckpointBundle,
   inspectDirectCheckout,
@@ -28,6 +30,9 @@ import {
   prepareDirectHostedWorkspace,
   readMirrorState,
   releaseDirectCheckoutLease,
+  restoreWorkspacePaths,
+  stageFile,
+  WorkspaceSnapshotter,
 } from "./index.js";
 import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticipantWorkspace } from "./legacy-fixtures.js";
 
@@ -46,6 +51,61 @@ describe("changedPathsBetween", () => {
     await execFileAsync("git", ["-C", repository, "add", "-A"]);
     await execFileAsync("git", ["-C", repository, "commit", "-qm", "files"]);
     expect(await changedPathsBetween(repository, from, "HEAD")).toEqual([" notes.txt", "notes.txt"]);
+  });
+});
+
+// A filter driver the host configured, as git-lfs installs one globally; the filter is POSIX sh.
+describe.skipIf(process.platform === "win32")("host git and a .gitattributes in the working tree", () => {
+  async function repositoryWithFilter() {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-attributes-")));
+    const repository = path.join(base, "repo");
+    const marker = path.join(base, "filter-ran");
+    const filter = path.join(base, "filter.sh");
+    await writeFile(filter, `#!/bin/sh\necho "$1" >> "${marker}"\ncat\n`);
+    await chmod(filter, 0o755);
+    const git = async (...args: string[]) => (await execFileAsync("git", ["-C", repository, ...args])).stdout.trim();
+    await execFileAsync("git", ["init", "-q", repository]);
+    await git("config", "user.email", "multicode@example.invalid");
+    await git("config", "user.name", "MultiCode");
+    await git("config", "filter.probe.smudge", `${filter} smudge`);
+    await git("config", "filter.probe.clean", `${filter} clean`);
+    await writeFile(path.join(repository, "payload.bin"), "committed\n");
+    await git("add", "-A");
+    await git("commit", "-qm", "base");
+    const ran = () => readFile(marker, "utf8").then((text) => text.split("\n").filter(Boolean), () => []);
+    return { base, repository, git, ran };
+  }
+
+  it("does not run filters that only an uncommitted .gitattributes names", async () => {
+    const { base, repository, git, ran } = await repositoryWithFilter();
+    const before = await git("rev-parse", "HEAD^{tree}");
+    // What an agent could leave behind: an attribute naming the host's filter, and a changed file it applies to.
+    await writeFile(path.join(repository, ".gitattributes"), "*.bin filter=probe\n");
+    await writeFile(path.join(repository, "payload.bin"), "changed\n");
+    await captureWorkspaceTree(repository);
+    const snapshotter = await WorkspaceSnapshotter.open({ root: repository, indexPath: path.join(base, "snapshot.index") });
+    await snapshotter.capture();
+    await restoreWorkspacePaths(repository, before, ["payload.bin"]);
+    expect(await readFile(path.join(repository, "payload.bin"), "utf8")).toBe("committed\n");
+    await writeFile(path.join(repository, "payload.bin"), "changed again\n");
+    await discardFileChanges(repository, "payload.bin");
+    expect(await readFile(path.join(repository, "payload.bin"), "utf8")).toBe("committed\n");
+    await writeFile(path.join(repository, "payload.bin"), "staged\n");
+    await stageFile(repository, "payload.bin");
+    expect(await git("diff", "--cached", "--name-only")).toBe("payload.bin");
+    expect(await ran()).toEqual([]);
+  });
+
+  it("still runs filters the committed .gitattributes names", async () => {
+    const { repository, git, ran } = await repositoryWithFilter();
+    await writeFile(path.join(repository, ".gitattributes"), "*.bin filter=probe\n");
+    await git("add", ".gitattributes");
+    await git("commit", "-qm", "attributes");
+    const before = await git("rev-parse", "HEAD^{tree}");
+    await writeFile(path.join(repository, "payload.bin"), "changed\n");
+    await captureWorkspaceTree(repository);
+    await restoreWorkspacePaths(repository, before, ["payload.bin"]);
+    expect(await ran()).toEqual(expect.arrayContaining(["clean", "smudge"]));
   });
 });
 

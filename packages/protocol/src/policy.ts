@@ -74,6 +74,7 @@ export type ProtectedWorkspaceRuleId =
   | "multicode-settings"
   | "environment-loader"
   | "mcp-servers"
+  | "git-attributes"
   | "ci-workflows";
 
 export interface ProtectedWorkspaceRule {
@@ -132,6 +133,11 @@ export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
     id: "mcp-servers", pattern: ".mcp.json (any depth)",
     why: "MCP server definitions start programs for agents.",
     matches: anySegment([".mcp.json"]),
+  },
+  {
+    id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)",
+    why: "Git attributes pick the filter programs git runs when files are checked out or staged, and .lfsconfig picks the server Git LFS contacts.",
+    matches: anySegment([".gitattributes", ".lfsconfig"]),
   },
   {
     id: "ci-workflows", pattern: ".github/workflows/ (root only)",

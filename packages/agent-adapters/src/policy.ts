@@ -32,6 +32,12 @@ export interface AgentPolicyOptions {
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   /**
+   * The environment the agent runs with, for credential stores a variable
+   * moves out of the home directory (credentialPathVariables). Defaults to
+   * `process.env`.
+   */
+  environment?: NodeJS.ProcessEnv;
+  /**
    * Claude only (codex ignores it): run Claude's Bash commands in Claude
    * Code's sandbox, which cannot read the data directory, the host-control
    * paths or the credential paths. The host's --claude-sandbox; off by default.
@@ -178,7 +184,14 @@ export interface PolicyAccess {
   path: string;
 }
 
-/** Credential stores under the home directory that agents may never use. */
+/**
+ * Credential stores under the home directory that agents may never use: the
+ * Codex profile's read denies, Claude's sandbox denyRead and evaluateCommand's
+ * host-control check all come from this list, and the README names each one.
+ * `.npmrc` is here although npm reads it at startup: npm still runs when it is
+ * unreadable, and it can hold registry publish tokens. Only an install from a
+ * private registry that needs those tokens fails in the sandbox.
+ */
 export const credentialPathNames: readonly string[] = [
   ".ssh",
   ".aws",
@@ -186,9 +199,71 @@ export const credentialPathNames: readonly string[] = [
   ".config/gh",
   ".netrc",
   ".git-credentials",
+  ".config/git/credentials",
   ".codex/auth.json",
   ".claude/.credentials.json",
+  ".npmrc",
+  ".docker/config.json",
+  ".kube",
+  ".config/gcloud",
+  ".azure",
+  ".pypirc",
+  ".cargo/credentials",
+  ".cargo/credentials.toml",
+  ".terraform.d/credentials.tfrc.json",
 ];
+
+/**
+ * Variables that move a credential store out of the home directory, with
+ * where the credentials sit under the path each names ("" for the path
+ * itself). Agents may not use these either when the variable holds an
+ * absolute path, since commands can read the variable to find them.
+ * `KUBECONFIG` may list several files. Names match case-insensitively, as
+ * npm's `npm_config_userconfig` is usually written in lower case.
+ */
+export const credentialPathVariables: Readonly<Record<string, readonly string[]>> = {
+  CARGO_HOME: ["credentials", "credentials.toml"],
+  XDG_CONFIG_HOME: ["gh", "gcloud", "git/credentials"],
+  GH_CONFIG_DIR: [""],
+  CLOUDSDK_CONFIG: [""],
+  DOCKER_CONFIG: ["config.json"],
+  NPM_CONFIG_USERCONFIG: [""],
+  CODEX_HOME: ["auth.json"],
+  CLAUDE_CONFIG_DIR: [".credentials.json"],
+  GNUPGHOME: [""],
+  AWS_SHARED_CREDENTIALS_FILE: [""],
+  AWS_CONFIG_FILE: [""],
+  AZURE_CONFIG_DIR: [""],
+  KUBECONFIG: [""],
+  TF_CLI_CONFIG_FILE: [""],
+};
+
+/**
+ * The absolute credential paths `environment` moves out of the home directory (credentialPathVariables).
+ * A path that is a filesystem root or holds `home`, such as `GNUPGHOME=$HOME`, is left out: denying it
+ * would hide the whole home directory, toolchains and often the workspace included.
+ */
+export function relocatedCredentialPaths(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home: string = homedir()): string[] {
+  const comparable = (target: string) => {
+    const resolved = path.resolve(target).normalize("NFC");
+    return platform === "darwin" || platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const tooBroad = (target: string) => path.parse(target).root === target || !escapes(path.relative(comparable(target), comparable(home)));
+  const found: string[] = [];
+  for (const [variable, value] of Object.entries(environment)) {
+    const names = credentialPathVariables[variable.toUpperCase()];
+    if (!names || !value) continue;
+    const places = variable.toUpperCase() === "KUBECONFIG" ? value.split(platform === "win32" ? ";" : ":") : [value];
+    for (const place of places.map((entry) => entry.trim())) {
+      if (!place || !path.isAbsolute(place)) continue;
+      for (const name of names) {
+        const target = name ? path.join(place, name) : path.resolve(place);
+        if (!tooBroad(target)) found.push(target);
+      }
+    }
+  }
+  return [...new Set(found)];
+}
 
 /** Whether a `path.relative` result leaves its base; a name like `..foo` does not. */
 const escapes = (relative: string): boolean =>
@@ -307,7 +382,10 @@ export class AgentPolicy {
     const dataDirectory = options.dataDirectory ?? path.join(home, ".multicode");
     const [hostControl, credentials, gitDirectories] = await Promise.all([
       Promise.all([dataDirectory, ...(options.hostControlPaths ?? [])].filter(Boolean).map(anchor)),
-      Promise.all(credentialPathNames.map((name) => anchor(path.join(home, name)))),
+      Promise.all([
+        ...credentialPathNames.map((name) => path.join(home, name)),
+        ...relocatedCredentialPaths(options.environment ?? process.env, platform, home),
+      ].map(anchor)),
       Promise.all([path.join(workspace, ".git"), ...(options.gitDirectories ?? [])].map(anchor)),
     ]);
     const sources = (options.extraProtected ?? []).filter((file) => normalizePolicyPath(file, platform).length > 0);
@@ -324,10 +402,13 @@ export class AgentPolicy {
   /**
    * What Claude's Bash sandbox must not read: MultiCode's data directory, the
    * other host-control paths and the credential paths, each as configured and
-   * as its real path, since the sandbox may match either spelling.
+   * as its real path, since the sandbox may match either spelling. A path that
+   * holds the workspace is left out, as in codexRoomProfile, so commands can
+   * still use the workspace kept under such a directory.
    */
   sandboxDenyRead(): string[] {
-    return [...new Set([...this.hostControl, ...this.credentials].flatMap((entry) => [entry.configured, entry.real]))];
+    return [...new Set([...this.hostControl, ...this.credentials].flatMap((entry) => [entry.configured, entry.real]))]
+      .filter((target) => !this.within(target, this.workspace));
   }
 
   /** The repository's git directories, as real paths. */
@@ -647,8 +728,33 @@ export const codexRoomProfileId = "multicode-room";
  * project-relative entry loses to the write grant `:workspace` gives /tmp.
  */
 const codexProtectedPaths: readonly string[] = [
-  ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".github/workflows",
+  ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".gitattributes", ".lfsconfig", ".github/workflows",
 ];
+
+/** The names protected at any depth, not only at the workspace root: existing copies below it are read-only. */
+const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/"));
+
+/**
+ * The nested names a sandboxed command also cannot create directly (nestedProtectedGlob): the ones a copy in a subfolder
+ * changes something for the host through. A nested `.git` is a repository the host's git and VS Code open, with its
+ * own config and hooks; git applies a nested `.gitattributes` to the files below it; direnv loads a nested `.envrc`;
+ * VS Code, Claude Code and Codex read `.vscode`, `.claude`, `.codex` and `.agents` when started in that subfolder.
+ * The others are read only at a project's root (`.lfsconfig`, `.husky`, `.idea`, `.devcontainer`, `.mcp.json`,
+ * `.multicode`), and packages often ship them, so a glob would refuse offline installs and archive extraction.
+ */
+const nestedGlobbedNames: readonly string[] = [".git", ".codex", ".agents", ".claude", ".vscode", ".envrc", ".gitattributes"];
+
+/**
+ * The `:project_roots` glob that keeps a sandboxed command from creating a
+ * protected name in a subfolder. Codex accepts globs only as `none`, and a
+ * glob that names a path denies that path alone, not what is inside it: so
+ * a new `sub/.git` cannot be made (by mkdir, rename or symlink), while an
+ * existing one would become unreadable to commands (git then refuses the
+ * repository). Only names with no copy below the root at launch get one.
+ * A folder moved in whole can still bring one, since only the rename's own
+ * paths are checked; the Codex adapter looks for those after each command.
+ */
+const nestedProtectedGlob = (name: string) => `*/**/${name}`;
 
 /**
  * Credential-like names that are never templates, denied under every project
@@ -704,6 +810,14 @@ export interface CodexRoomProfile {
   filesystem: Array<[path: string, access: CodexFilesystemAccess]>;
   /** `:project_roots` globs, all `none`. */
   globs: string[];
+  /** Protected names a command cannot create in a subfolder, through the profile's globs (from nestedGlobbedNames). */
+  nestedGuarded: string[];
+  /**
+   * Protected names that already exist below the workspace root, so the
+   * profile has no glob for them: commands cannot change the existing ones,
+   * but could create another copy elsewhere.
+   */
+  nestedUnguarded: string[];
   /** `-c` overrides for `codex app-server`; they touch only that process, never config.toml. */
   flags: string[];
 }
@@ -720,6 +834,8 @@ async function realAndConfigured(target: string): Promise<string[]> {
  * files are denied, and protected workspace paths are read-only, all by
  * absolute path so a write root such as /tmp cannot override them. A path
  * that contains the workspace is never denied, or the workspace would go too.
+ * Protected names that do not exist below the root yet cannot be created
+ * there directly (nestedProtectedGlob).
  */
 export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<CodexRoomProfile> {
   const { policy } = input;
@@ -746,7 +862,10 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   const id = codexRoomProfileId;
   const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";
   const filesystem = [...entries];
-  const globs = [...codexSensitiveGlobs];
+  const existingNested = new Set((input.nestedProtected ?? []).map((file) => path.basename(file).toLowerCase()));
+  const nestedGuarded = nestedGlobbedNames.filter((name) => !existingNested.has(name));
+  const nestedUnguarded = nestedGlobbedNames.filter((name) => existingNested.has(name));
+  const globs = [...codexSensitiveGlobs, ...nestedGuarded.map(nestedProtectedGlob)];
   const table = [
     ...filesystem.map(([target, access]) => `${tomlString(target)} = ${tomlString(access)}`),
     `${tomlString(":project_roots")} = { ${globs.map((glob) => `${tomlString(glob)} = "none"`).join(", ")} }`,
@@ -756,6 +875,8 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     extends: parent,
     filesystem,
     globs,
+    nestedGuarded,
+    nestedUnguarded,
     flags: [
       "-c", `default_permissions=${tomlString(id)}`,
       "-c", `permissions.${id}.extends=${tomlString(parent)}`,
@@ -769,21 +890,24 @@ interface WorkspaceSensitiveScan {
   sensitiveFiles: string[];
   /** Absolute protected directories and files below the workspace root, such as a nested `.git` or `.vscode`. */
   nestedProtected: string[];
+  /**
+   * Absolute protected names directly inside a credential-like folder (`.env.backup/.git`). The Codex profile
+   * denies that folder whole, so these are not for codexRoomProfile: only for comparing later walks with.
+   */
+  nestedInSensitive: string[];
   /** True when the walk stopped at a cap, so some files may be missing. */
   truncated: boolean;
 }
 
-interface WorkspaceScanLimits {
+export interface WorkspaceScanLimits {
   maxEntries?: number;
   timeMs?: number;
   maxResults?: number;
   now?: () => number;
 }
 
-/** Directories the walk never enters. */
+/** Directories the walk does not descend into; for the ones other than `.git` it still lists their own entries, as it does for credential-like names. */
 const unscannedDirectories = new Set([".git", "node_modules", "dist"]);
-/** Protected names a walk records when found below the root. */
-const nestedProtectedNames = new Set([".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json"]);
 
 /**
  * A bounded walk of the workspace for credential-like files and nested
@@ -800,10 +924,15 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
   const root = await realpath(workspace);
   const sensitiveFiles: string[] = [];
   const nestedProtected: string[] = [];
+  const nestedInSensitive: string[] = [];
   const queue: string[] = [root];
+  /** Unscanned directories, whose entries are only checked for nested protected names, such as a worktree's `dist/.git`. */
+  const shallow = new Set<string>();
+  /** The unscanned directories with credential-like names. */
+  const sensitiveDirectories = new Set<string>();
   let seen = 0;
   let truncated = false;
-  const full = () => sensitiveFiles.length + nestedProtected.length >= maxResults;
+  const full = () => sensitiveFiles.length + nestedProtected.length + nestedInSensitive.length >= maxResults;
   while (queue.length && !truncated) {
     if (now() > deadline) { truncated = true; break; }
     const directory = queue.shift() as string;
@@ -815,10 +944,18 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
       const name = child.name;
       const absolute = path.join(directory, name);
       const nested = directory !== root;
-      if (nested && nestedProtectedNames.has(name.toLowerCase())) nestedProtected.push(absolute);
-      if (isSensitiveWorkspacePath(name)) { sensitiveFiles.push(absolute); continue; }
-      if (child.isDirectory() && !unscannedDirectories.has(name.toLowerCase())) queue.push(absolute);
+      if (nested && nestedProtectedNames.includes(name.toLowerCase())) (sensitiveDirectories.has(directory) ? nestedInSensitive : nestedProtected).push(absolute);
+      if (shallow.has(directory)) continue;
+      if (isSensitiveWorkspacePath(name)) {
+        sensitiveFiles.push(absolute);
+        // A folder named like a credential (`.env.backup/`) can still hold a moved-in `.git`.
+        if (child.isDirectory()) { shallow.add(absolute); sensitiveDirectories.add(absolute); queue.push(absolute); }
+        continue;
+      }
+      if (!child.isDirectory() || name.toLowerCase() === ".git") continue;
+      if (unscannedDirectories.has(name.toLowerCase())) shallow.add(absolute);
+      queue.push(absolute);
     }
   }
-  return { sensitiveFiles, nestedProtected, truncated };
+  return { sensitiveFiles, nestedProtected, nestedInSensitive, truncated };
 }
