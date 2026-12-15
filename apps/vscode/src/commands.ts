@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import * as vscode from "vscode";
-import { describeUsage, promptCount, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
+import { describeUsage, extractInvite, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
-import { inviteShareText, roomInvite } from "./invite.js";
+import { inviteShareText } from "./invite.js";
 import { plainNotice } from "./notice.js";
 import type { ActionResult } from "./room-actions.js";
 
@@ -42,18 +42,33 @@ function report<T>(result: ActionResult<T>): T | undefined {
   return undefined;
 }
 
+/** The invite in what was pasted (a whole invite message, a join command, a link or a token), or why there is none. */
+export function roomInvite(value: string): { invite: string } | { error: string } {
+  try {
+    const invite = extractInvite(value);
+    parseInvite(invite, publicRelayUrl);
+    return { invite };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export function validRoomToken(value: string): boolean {
-  return roomInvite(value) !== undefined;
+  return "invite" in roomInvite(value);
 }
 
 export function askRoomToken(): Thenable<string | undefined> {
   return vscode.window.showInputBox({
     title: "Join a MultiCode room",
-    prompt: "Paste the invitation or the full room token",
+    prompt: "Paste the invite message or the room token shared by the host",
     password: true,
     placeHolder: "K7MNP-4XQ2R.<room-secret>",
     ignoreFocusOut: true,
-    validateInput: (value) => validRoomToken(value) ? undefined : "Paste the complete MultiCode room token",
+    validateInput: (value) => {
+      if (!value.trim()) return undefined;
+      const result = roomInvite(value);
+      return "error" in result ? result.error : undefined;
+    },
   });
 }
 

@@ -74,7 +74,7 @@ hostOptions(program
 program
   .command("join")
   .description(`Join a shared room through ${defaultRelayUrl}`)
-  .argument("<full-token>", "complete room token printed by the host")
+  .argument("[invite]", "room token or invite link from the host; leave it out to paste it (or the whole invite message) at a hidden prompt")
   .option("--name <name>", "participant display name", defaultName)
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "follow the agent without prompt permissions")

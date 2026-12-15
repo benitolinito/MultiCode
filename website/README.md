@@ -21,7 +21,7 @@ Rebuild after editing. For a new guide, create `pages/<slug>.html` with a plain-
 
 ## Search and discovery
 
-Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and four guides after deployment.
+Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and five guides after deployment.
 
 Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The site has no tracking scripts. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
 

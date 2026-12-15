@@ -1,0 +1,104 @@
+name: Bug report
+description: Something in MultiCode doesn't work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Never paste an invite message, a room token (anything with a dot after the room code, such as `XXXXX-XXXXX.<room-secret>`), a reviewer invite or a `ws://` or `wss://` invite link. Anyone who has one can join that room. Check pasted terminal output from `multicode host` or `multicode join` too. Only include a room code if the room has ended.
+
+        Found a security problem? Don't describe it here. [Ask for a private contact](https://github.com/benitolinito/MultiCode/issues/new?template=private_contact.yml) instead.
+  - type: input
+    id: version
+    attributes:
+      label: MultiCode version
+      description: Run `multicode --version`, or check the version in your editor's Extensions view. If others were in the room, list their versions too.
+      placeholder: "0.5.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where were you using MultiCode?
+      multiple: true
+      options:
+        - VS Code
+        - Cursor
+        - Windsurf
+        - Another VS Code-based editor
+        - CLI
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Were you hosting or joining?
+      options:
+        - Hosting
+        - Joining
+        - Both, on different machines
+        - Not in a room
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      description: The agent the room used.
+      options:
+        - Codex
+        - Claude Code
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 26.2, Windows 11, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: Run `node --version`. MultiCode needs 22.5 or newer.
+      placeholder: v22.12.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run MultiCode: Host Room and choose Codex
+        2. Join from a second machine with the CLI
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Include any error message. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Setup check
+      description: "Optional. Paste the output of `multicode doctor` or **MultiCode: Check Setup**. Remove anything private first, such as account names or file paths."
+      render: text
+  - type: checkboxes
+    id: token
+    attributes:
+      label: Before you submit
+      options:
+        - label: This report doesn't contain a room token, API key or other secret.
+          required: true

@@ -1,33 +1,24 @@
-import { parseInvite, publicRelayUrl } from "@multicode/protocol";
-
 export const marketplaceExtensionUrl = "https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode";
 
-const tokenLabel = "Keep this full token private:";
+export const joinPageUrl = "https://multicode.party/join/";
 
-/** Native single-line inputs can strip all newlines from a pasted invitation.
- * Only unwrap our own invitation format. Never fish tokens out of arbitrary chat. */
-export function roomInvite(value: string): string | undefined {
-  const input = value.trim();
-  const shared = input.startsWith("Join my MultiCode session");
-  const parts = shared ? input.split(tokenLabel) : [input];
-  if (shared && parts.length !== 2) return undefined;
-  const invite = parts.at(-1)!.trim();
-  if (/\s/.test(invite)) return undefined;
-  try {
-    parseInvite(invite, publicRelayUrl);
-    return invite;
-  } catch { return undefined; }
-}
-
+/**
+ * The invite people copy and send. Pasted whole into any join box, it still
+ * works: `extractInvite` finds the token. The token stays on its own line,
+ * after a line ending in a colon, so it is found even where line breaks are
+ * dropped, and it never goes into a website URL.
+ */
 export function inviteShareText(token: string): string {
   return [
-    "Join my MultiCode session",
+    "Join my MultiCode room: one shared Codex or Claude Code session you can prompt, steer and review with me, live. It's free, open source and end-to-end encrypted.",
     "",
-    "In VS Code, run “MultiCode: Join Room” and paste this invitation or the token below.",
-    "Install for VS Code: " + marketplaceExtensionUrl,
-    "Cursor, Windsurf or terminal: https://multicode.party/join/",
+    `To join, open ${joinPageUrl} and paste this whole message into MultiCode.`,
+    "Or run this in a terminal and paste the message when it asks:",
+    "npx @benitolinito/multicode join",
     "",
-    tokenLabel,
+    "VS Code extension: " + marketplaceExtensionUrl,
+    "",
+    "Room token (keep it private):",
     token.trim(),
   ].join("\n");
 }
