@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
-import { describeUsage, parseInvite, promptCount, publicRelayUrl, usageTotals } from "@multicode/protocol";
+import { describeUsage, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
@@ -116,7 +116,7 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
   const publish = "Push and Open Draft";
   const choice = await vscode.window.showWarningMessage(
     `Push a new branch and open a draft against ${preview.base}?`,
-    { modal: true, detail: `${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}` },
+    { modal: true, detail: pullRequestPreviewDetail(preview) },
     publish,
   );
   if (choice !== publish) return;

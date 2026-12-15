@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseHostCommand, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
+import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
@@ -171,6 +171,12 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "reviewer-invite", rotate: false }, { token: "t", command: "multicode join t" })[0]).toContain("multicode join t");
     expect(renderForTerminal({ type: "pr" }, { branch: "b", base: "main", files: 1, additions: 2, deletions: 0, url: "https://x/pr/1" })[0]).toContain("Opened a draft pull request (1 file, +2 −0): https://x/pr/1");
     expect(renderForTerminal({ type: "limit", limit: "3" }, usage)).toEqual([]);
+  });
+
+  it("spells out hidden characters in a pull request preview, under a warning", () => {
+    const preview = { title: "Fix \u202eparser", body: "Prompts", commitMessage: "Fix\n\nCo-authored-by: Gr\u200bace <g@example.com>", base: "main", previewId: "p" };
+    expect(renderForTerminal({ type: "pr-preview" }, preview)).toEqual([`Preview for main (nothing pushed)\n\n${pullRequestHiddenCharactersWarning}\n\nFix <U+202E>parser\n\nPrompts\n\nCommit message\n\nFix\n\nCo-authored-by: Gr<U+200B>ace <g@example.com>`]);
+    expect(renderForTerminal({ type: "pr-preview" }, { ...preview, title: "Fix parser", commitMessage: "Fix" })).toEqual(["Preview for main (nothing pushed)\n\nFix parser\n\nPrompts\n\nCommit message\n\nFix"]);
   });
 });
 

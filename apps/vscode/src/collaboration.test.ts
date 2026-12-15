@@ -171,7 +171,7 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
     expect(helloCapabilities(0)).toBeDefined();
     expect(helloCapabilities(0)).not.toContain("workspace-mirror-v1");
-    expect(host.hellos[0]?.client).toEqual({ version: productVersion, features: ["decision-digest-v1"] });
+    expect(host.hellos[0]?.client).toEqual({ version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] });
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(1) });
     // Any checkpoint request is sent synchronously when the announcement is
     // received, so once the bridge has seen it, a prompt sent now arrives after

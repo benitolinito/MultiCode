@@ -15,57 +15,89 @@ type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
 /** `outside`: Claude asked to run it outside its sandbox, so a grant made inside never covers it (nor the reverse). */
 type Subject = { command: string; cwd?: string; outside?: true };
 
-/** Programs that run code the repository defines (scripts, tests, build files, hooks), or that hide what they run. */
-const repositoryRunners = new Set([
-  "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "bun", "bunx", "deno", "corepack", "node", "nodejs", "tsx", "ts-node", "jest", "vitest", "mocha", "playwright",
-  "make", "gmake", "cmake", "ninja", "just", "rake", "bundle", "rails", "ruby", "perl", "php", "composer", "phpunit", "lua", "awk", "gawk",
-  "python", "python2", "python3", "py", "pytest", "py.test", "tox", "nox", "pip", "pip3", "pipenv", "poetry", "uv", "uvx", "hatch",
-  "cargo", "rustc", "gradle", "gradlew", "mvn", "mvnw", "ant", "sbt", "java", "kotlin", "groovy", "scala", "dotnet", "swift", "mix", "elixir", "R", "Rscript", "julia",
-  "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "pwsh", "powershell", "cmd", "osascript", "source", ".", "eval", "xargs", "parallel", "watch",
-  // Tools that load the repository's config as code (vite.config.ts, eslint.config.js, Dockerfile, Vagrantfile, build.zig...).
-  "eslint", "prettier", "vite", "webpack", "rollup", "babel", "next", "nuxt", "turbo", "nx", "lerna", "cypress", "karma", "ava", "nyc", "c8", "nodemon", "concurrently", "cross-env", "dotenv",
-  "docker", "docker-compose", "podman", "terraform", "pulumi", "ansible-playbook", "vagrant", "pod", "fastlane", "xcodebuild", "msbuild", "bazel", "bazelisk", "buck", "buck2", "pants", "meson", "scons", "ctest",
-  "zig", "cabal", "stack", "ghc", "runghc", "dune", "rebar3", "lein", "clojure", "clj", "bb", "nix", "nix-shell", "nix-build", "conda", "mamba", "pixi", "rye", "pdm", "rspec", "irb", "pre-commit", "mypy", "pylint",
-  // Programs that run another command given as arguments.
-  "flock", "unbuffer", "script", "strace", "ltrace", "gdb", "lldb", "valgrind", "hyperfine", "fakeroot", "chroot", "su", "runuser", "entr", "direnv", "tmux", "screen", "open",
-]);
-/** Git subcommands that run hooks (husky and friends live in the repository), and `go` subcommands that run its code. */
-const gitHookCommands = new Set(["commit", "push", "merge", "rebase", "am", "pull", "checkout", "switch", "cherry-pick", "revert", "apply", "clone", "submodule", "bisect", "filter-branch", "difftool", "mergetool", "worktree", "gc", "send-email"]);
-const goRunCommands = new Set(["test", "run", "generate", "build", "install", "vet", "tool"]);
-/** Words that only start the real command. */
-const wrappers = new Set(["env", "sudo", "doas", "time", "nice", "nohup", "timeout", "command", "builtin", "exec", "stdbuf", "caffeinate", "ionice"]);
-const scriptFile = /\.(sh|bash|zsh|fish|ps1|bat|cmd|py|pyw|js|mjs|cjs|jsx|ts|mts|cts|tsx|rb|pl|pm|php|lua|r|jl|mk|gradle|kts|exs?|swift|groovy|awk)$/i;
+/**
+ * Programs a session grant can cover: nothing in the workspace changes what they do. Every other program is refused,
+ * since package managers, test runners, build tools, interpreters and tools that load config as code run whatever the
+ * repository says, and new ones appear all the time. Git is refused too: it honours the config (diff drivers, textconv,
+ * gpg.program, fsmonitor) of whatever repository it discovers, and a directory holding plain HEAD, config, objects/ and
+ * refs/ files is one, so the agent can plant a repository AgentPolicy's `.git` protection never sees.
+ */
+const grantablePrograms = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "mkdir"]);
+/**
+ * An unquoted word of characters the shell reads as themselves; anything else (`$`, a backslash, `<`, `*`, `#`, `!`,
+ * braces, `~`, and `^`, which zsh's extended globbing reads as a pattern...) is grammar.
+ */
+const plainWord = /^[A-Za-z0-9_./:@%+=,-]+/;
+/** The only redirections read as plain, and only at the end of a command: errors sent to the output or discarded. */
+const quietRedirections = ["2>&1", "2>/dev/null"];
+
+type Word = { text: string; quoted: boolean; redirection?: true };
 
 /**
- * Whether a command runs code the repository defines, or can't be read well enough to tell. Never grantable: the agent
- * could change what it does between runs. Conservative on purpose; refusing a grant only means asking again.
+ * The command's simple commands as words with their quotes removed, or undefined when it uses any shell grammar beyond
+ * plain words, whole-word quotes, an option's value quoted to the end of its word (`--include='*.ts'`), `2>&1`,
+ * `2>/dev/null`, `;`, `&&`, `||`, `|` and newlines: substitutions, expansions, other redirections, globs, escapes,
+ * grouping, comments, background jobs, or any other quote inside a word.
+ */
+function simpleCommands(command: string): Word[][] | undefined {
+  const segments: Word[][] = [[]];
+  const words = () => segments[segments.length - 1] as Word[];
+  // Only these end a word; a non-breaking space, say, is part of it to the shell.
+  const ends = (character: string | undefined) => character === undefined || " \t\n;|&".includes(character);
+  let index = 0;
+  while (index < command.length) {
+    const character = command[index] as string;
+    if (character === " " || character === "\t") { index += 1; continue; }
+    if (command.startsWith("&&", index) || command.startsWith("||", index)) { segments.push([]); index += 2; continue; }
+    if (character === "\n" || character === ";" || character === "|") { segments.push([]); index += 1; continue; }
+    if (character === "'" || character === '"') {
+      const end = command.indexOf(character, index + 1);
+      if (end < 0 || !ends(command[end + 1])) return undefined;
+      const text = command.slice(index + 1, end);
+      if (character === '"' && /[$`\\!]/.test(text)) return undefined;
+      words().push({ text, quoted: true });
+      index = end + 1;
+      continue;
+    }
+    const redirection = quietRedirections.find((form) => command.startsWith(form, index) && ends(command[index + form.length]));
+    if (redirection) { words().push({ text: redirection, quoted: false, redirection: true }); index += redirection.length; continue; }
+    const plain = plainWord.exec(command.slice(index))?.[0];
+    if (!plain) return undefined;
+    let end = index + plain.length, text = plain;
+    const quote = command[end];
+    if (plain.endsWith("=") && (quote === "'" || quote === '"')) {
+      const close = command.indexOf(quote, end + 1);
+      if (close < 0) return undefined;
+      const value = command.slice(end + 1, close);
+      if (quote === '"' && /[$`\\!]/.test(value)) return undefined;
+      text += value;
+      end = close + 1;
+    }
+    if (!ends(command[end])) return undefined;
+    words().push({ text, quoted: false });
+    index = end;
+  }
+  return segments;
+}
+
+/**
+ * Whether a command may run code the repository defines, or can't be read well enough to tell. Never grantable: the agent
+ * could change what it does between runs. Fails closed: only programs on a short allowlist, written as plain words, can be
+ * granted; refusing a grant only means asking again.
  */
 export function runsRepositoryCode(command: string): boolean {
-  // Substitutions, process substitution and functions hide what runs.
-  if (/\$\(|`|<\(|>\(|\(\)\s*\{/.test(command)) return true;
-  for (const segment of command.split(/&&|\|\||[;|&\n(){}]/)) {
-    const words = segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/^['"]|['"]$/g, ""));
-    if (words.some((word) => word === "-exec" || word === "-execdir" || word === "-ok" || word === "-okdir")) return true;
-    let index = 0;
-    // Variable assignments come before the program.
-    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] as string)) index += 1;
-    const first = words[index];
+  const segments = simpleCommands(command);
+  if (!segments) return true;
+  for (const words of segments) {
+    const [first, ...rest] = words;
     if (!first) continue;
-    // A wrapper's own arguments (sudo -u bob, timeout -s KILL 5) can't be told from the command it runs, so every later
-    // word is read as that command could be: any runner, script or path refuses the grant.
-    const wrapped = wrappers.has(first) ? words.slice(index + 1) : undefined;
-    for (const program of wrapped ?? [first]) {
-      // A path (./configure, bin/rails, node_modules/.bin/x, /usr/bin/env) or a variable names something the command line can't show.
-      if (program.includes("/") || program.includes("\\") || program.startsWith("$") || program.startsWith("~")) return true;
-      const name = program.toLowerCase().replace(/\.exe$/, "");
-      // Interpreters are refused here, so a script only runs as the program itself (one found on PATH, say).
-      if (repositoryRunners.has(name) || repositoryRunners.has(program) || wrappers.has(name) || scriptFile.test(program)) return true;
-    }
-    if (wrapped) continue;
-    // Any word, not only the first: global options take values (git -C dir commit, go -C dir test).
-    const rest = words.slice(index + 1), name = first.toLowerCase().replace(/\.exe$/, "");
-    if (name === "git" && rest.some((word) => word === "-c" || word.startsWith("--exec-path") || word.startsWith("--config-env") || gitHookCommands.has(word))) return true;
-    if (name === "go" && rest.some((word) => goRunCommands.has(word))) return true;
+    // The program must be written plainly: `!`, reserved words, assignments, wrappers and paths are not on the list.
+    if (first.quoted || first.redirection || !grantablePrograms.has(first.text)) return true;
+    const redirected = rest.findIndex((word) => word.redirection);
+    if (redirected >= 0 && rest.slice(redirected).some((word) => !word.redirection)) return true;
+    const values = rest.flatMap((word) => word.redirection ? [] : [word.text]);
+    // ripgrep runs a preprocessor (--pre, --pre-glob) or a hostname program given as an option.
+    if (first.text === "rg" && values.some((value) => value.startsWith("--pre") || value.startsWith("--hostname-bin"))) return true;
   }
   return false;
 }
@@ -82,6 +114,8 @@ export function sessionGrantSubject(event: Requested): Subject | undefined {
   const command = view.command; // the exact text every client shows (approvalView's normalization)
   const plainCommand = event.approvalKind === "item/commandExecution/requestApproval" ? details.kind === undefined || details.kind === "command" : view.toolName === "Bash";
   if (event.request?.kind !== "command" || view.kind !== "command" || !command || !plainCommand) return undefined;
+  // The view spells hidden characters out as `<U+200B>`, so its text no longer names one exact command: never grantable.
+  if (view.hiddenCharacters) return undefined;
   if (details.additionalPermissions != null || details.networkApprovalContext != null || details.policy != null) return undefined;
   if (runsRepositoryCode(command)) return undefined;
   const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : {};

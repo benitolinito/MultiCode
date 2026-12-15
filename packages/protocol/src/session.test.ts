@@ -460,8 +460,8 @@ describe("feature negotiation in the hello", () => {
   });
 
   it("always sends the client's baseline features, its own, and its version when it has one", () => {
-    expect(sentHello({ name: "Grace" }).client).toEqual({ features: ["decision-digest-v1"] });
-    expect(sentHello({ name: "Grace", client: { version: "0.5.0", features: ["future-v9", "decision-digest-v1"] } }).client).toEqual({ version: "0.5.0", features: ["decision-digest-v1", "future-v9"] });
+    expect(sentHello({ name: "Grace" }).client).toEqual({ features: ["decision-digest-v1", "approval-view-v2"] });
+    expect(sentHello({ name: "Grace", client: { version: "0.5.0", features: ["future-v9", "decision-digest-v1"] } }).client).toEqual({ version: "0.5.0", features: ["decision-digest-v1", "approval-view-v2", "future-v9"] });
   });
 
   it("is parsed by every frozen host schema for every hello the extension and CLI can send", () => {
@@ -495,7 +495,7 @@ describe("feature negotiation in the hello", () => {
                     expect(parsed.data?.protocolCapabilities).toEqual(protocolCapabilities);
                     expect(parsed.data?.requestedRole).toBe(requestedRole);
                   }
-                  expect(sessionHelloSchema.parse(hello).client).toEqual({ ...(version ? { version } : {}), features: ["decision-digest-v1"] });
+                  expect(sessionHelloSchema.parse(hello).client).toEqual({ ...(version ? { version } : {}), features: ["decision-digest-v1", "approval-view-v2"] });
                   checked += 1;
                 }
               }

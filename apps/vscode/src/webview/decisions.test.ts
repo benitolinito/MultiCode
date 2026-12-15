@@ -21,13 +21,16 @@ const sessionOption = { id: "accept-session", decision: "accept", label: "Allow 
 const buttons = (card: HTMLElement) => [...card.querySelectorAll("button")] as HTMLButtonElement[];
 
 describe("renderApproval's session grant", () => {
-  it("adds 'Allow for session' when the host offers it, with what it covers as the tooltip", () => {
+  it("adds 'Allow for session' when the host offers it, with what it covers as the tooltip, and asks twice", () => {
     state.canApprove = true;
     posted.length = 0;
     const card = renderApproval(item({ sessionOption }), false);
-    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow", "Allow for session", "Deny", "Stop turn"]);
+    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow", "Allow for session…", "Deny", "Stop turn"]);
     const session = buttons(card)[1] as HTMLButtonElement;
     expect(session.title).toContain("This exact command in /w");
+    session.click();
+    expect(posted).toEqual([]);
+    expect(session.textContent).toBe("Click again to allow for the session");
     session.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", scope: "session" }]);
     expect(buttons(renderApproval(item({}), false)).map((button) => button.textContent)).toEqual(["Allow", "Deny", "Stop turn"]);
@@ -42,5 +45,67 @@ describe("renderApproval's session grant", () => {
     expect(posted).toEqual([]);
     session.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true, scope: "session" }]);
+  });
+});
+
+describe("renderApproval's arguments and hidden characters", () => {
+  it("shows a tool's arguments as text, left to right, with a one-click Allow", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const args = `{\n  "url": "https://docs.example.org/x?q=<b>bold</b>"\n}`;
+    const card = renderApproval(item({ kind: "network", heading: "Allow Claude to use Web Fetch?", command: undefined, cwd: undefined, summary: "Web Fetch", arguments: args }), false);
+    const block = card.querySelector("pre.decision-arguments") as HTMLPreElement;
+    expect(block.textContent).toBe(args);
+    expect(block.querySelector("b")).toBeNull();
+    expect(block.dir).toBe("ltr");
+    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow", "Deny", "Stop turn"]);
+    expect(renderApproval({ ...item({ arguments: args }), status: "approved" }, false).querySelector("pre.decision-arguments")).toBeNull();
+  });
+
+  it("draws a command, cwd and file paths in logical order, so right-to-left letters can't swap their words", async () => {
+    state.canApprove = true;
+    const { chatViewStyles } = await import("../chat-view-styles.js");
+    expect(chatViewStyles).toMatch(/\.decision-logical \{ direction: ltr; unicode-bidi: bidi-override; \}/);
+    const card = renderApproval(item({ command: "mv א ב", cwd: "/w/שלום", arguments: `{\n  "text": "שלום עולם"\n}`, files: [{ path: "א/ב", change: "create", content: "x" }] }), false);
+    for (const selector of ["pre.decision-command:not(.decision-arguments)", ".decision-file-path"]) expect(card.querySelector(selector)?.classList.contains("decision-logical"), selector).toBe(true);
+    // Arguments are mostly prose, one value a line: right-to-left text in them stays readable.
+    const args = card.querySelector("pre.decision-arguments") as HTMLPreElement;
+    expect(args.classList.contains("decision-logical")).toBe(false);
+    expect(args.dir).toBe("ltr");
+    expect([...card.querySelectorAll(".decision-meta.decision-logical")].map((meta) => meta.textContent)).toEqual(["/w/שלום", "Create: א/ב"]);
+  });
+
+  it("warns about hidden characters and asks twice before allowing", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const card = renderApproval(item({ command: "echo ok <U+202E>&& ls", hiddenCharacters: true, sessionOption }), false);
+    expect((card.querySelector("pre.decision-command") as HTMLPreElement).dir).toBe("ltr");
+    expect(card.querySelector(".decision-truncated")?.textContent).toContain("invisible or direction-changing characters");
+    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow despite hidden characters…", "Allow for session despite hidden characters…", "Deny", "Stop turn"]);
+    const allow = buttons(card)[0] as HTMLButtonElement;
+    allow.click();
+    expect(posted).toEqual([]);
+    allow.click();
+    expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true }]);
+  });
+});
+
+describe("renderApproval's command run options", () => {
+  it("warns about a command outside the sandbox, with the shared text, and says how it runs", async () => {
+    state.canApprove = true;
+    const { outsideSandboxWarning } = await import("@multicode/protocol");
+    const { chatViewStyles } = await import("../chat-view-styles.js");
+    expect(chatViewStyles).toContain(".decision-danger {");
+    const runNotes = ["Runs in the background (run_in_background): it keeps running while the agent carries on.", "Time limit: 10 min (timeout)"];
+    const card = renderApproval(item({ outsideSandbox: true, runNotes }), false);
+    const warning = card.querySelector(".decision-danger");
+    expect(warning?.textContent).toBe(outsideSandboxWarning);
+    // Right under the command, before the working directory.
+    expect(warning?.previousElementSibling?.matches("pre.decision-command")).toBe(true);
+    expect([...card.querySelectorAll(".decision-reason")].map((note) => note.textContent)).toEqual(runNotes);
+    // Allowing still takes one click: the warning is shown plainly.
+    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow", "Deny", "Stop turn"]);
+    expect(renderApproval(item({}), false).querySelector(".decision-danger")).toBeNull();
+    expect(renderApproval({ ...item({ outsideSandbox: true, runNotes }), status: "approved" }, false).querySelector(".decision-danger")).toBeNull();
   });
 });

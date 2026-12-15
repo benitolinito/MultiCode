@@ -530,7 +530,7 @@ function toolSummary(name: string, input: JsonObject): string {
   if (name === "Bash") return text(input.command) ?? "Run a shell command";
   const command = shellCommand(name, input);
   if (command) return `${toolDisplayName(name)}: ${command}`;
-  for (const key of ["file_path", "path", "pattern", "query", "description"]) {
+  for (const key of ["file_path", "path", "url", "pattern", "query", "description"]) {
     const value = text(input[key]);
     if (value) return `${toolDisplayName(name)}: ${value}`;
   }
@@ -542,12 +542,30 @@ const fileTools = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const heavyInputKeys = ["content", "old_string", "new_string", "edits", "new_source"];
 /** `details.summary` is at most this many UTF-8 bytes: for Bash it is the whole command, already in the input and the request. */
 const maxDetailsSummaryBytes = 1024;
+/** A tool's arguments in its typed request are at most this many UTF-8 bytes (the full input stays in `details`). */
+const maxApprovalArgumentsBytes = 16 * 1024;
+
+/**
+ * A tool's input as the reviewer reads it: indented JSON, cut to `maxApprovalArgumentsBytes` with a visible marker.
+ * `cut`: not all of it is there (`omittedBytes` says how much is missing), or it can't be written as JSON at all.
+ */
+export function claudeToolArguments(input: JsonObject): { text: string; cut: boolean; omittedBytes?: number } {
+  let json: string | undefined;
+  try { json = JSON.stringify(input, null, 2); } catch { json = undefined; }
+  if (json === undefined) return { text: "(The arguments can't be shown.)", cut: true };
+  const bytes = Buffer.byteLength(json, "utf8");
+  if (bytes <= maxApprovalArgumentsBytes) return { text: json, cut: false };
+  const kept = truncateUtf8(json, maxApprovalArgumentsBytes);
+  const omittedBytes = bytes - Buffer.byteLength(kept, "utf8");
+  return { text: `${kept}\n…[${Math.max(1, Math.round(omittedBytes / 1024))} KB not shown]`, cut: true, omittedBytes };
+}
 
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
- * target is already there, so it reads as an overwrite. Pure: the caller checks the file.
+ * target is already there, so it reads as an overwrite. `outsideSandbox`: a Bash call that would leave a sandbox the
+ * room has (without one, every command runs with the same rights, so none is flagged). Pure: the caller checks both.
  */
-export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined }, exists: boolean): ApprovalRequest {
+export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined; outsideSandbox?: boolean }, exists: boolean): ApprovalRequest {
   const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
@@ -557,7 +575,13 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
   const command = shellCommand(toolName, input);
-  if (command !== undefined) return { kind: "command", ...base, ...(command ? { command } : {}) };
+  if (command !== undefined) {
+    // For Bash, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
+    // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
+    const timeout = toolName === "Bash" && typeof input.timeout === "number" && Number.isFinite(input.timeout) ? { timeoutMs: input.timeout } : {};
+    const run = toolName === "Bash" ? { ...(options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(input.run_in_background === true ? { background: true as const } : {}), ...timeout } : {};
+    return { kind: "command", ...base, ...(command ? { command } : {}), ...run };
+  }
   if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
   if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);
   if (toolName === "MultiEdit" && shown) return files([{ path: shown, change: "edit", edits: (Array.isArray(input.edits) ? input.edits : []).flatMap(edit) }]);
@@ -570,7 +594,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
     const plan = text(input.plan);
     return { kind: "plan", ...base, ...(plan ? { plan } : {}), options: planApprovalOptions() };
   }
-  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base };
+  // No field above describes this tool's input (an MCP tool, WebFetch, Skill, ...), so the reviewer reads the input itself.
+  return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base, arguments: claudeToolArguments(input).text };
 }
 
 /** What `details` carries beside the typed request: the input without a file tool's content, and a capped summary. */
@@ -2144,13 +2169,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const outside = this.outsideSandbox(toolName, input);
     const suggestions = policy || outside ? undefined : options.suggestions;
     const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
+    const request = claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason, outsideSandbox: outside }, exists);
+    // Arguments the request couldn't carry whole mark the event cut, as the host marks one it cuts, so the room's
+    // acknowledge-to-allow rule applies.
+    const args = request.arguments === undefined ? undefined : claudeToolArguments(input);
+    const cut = args?.cut ? { truncated: true as const, ...(args.omittedBytes ? { omittedBytes: args.omittedBytes } : {}) } : {};
     // `details` is what clients that predate `request` read; the digest covers both, binding the approval to what was shown.
     return this.roomApproval(requestId, { toolName, input, ...(suggestions ? { suggestions } : {}) }, options.signal, { type: "approval.requested", requestId, approvalKind: `claude.tool.${toolName}`, details: {
       toolName, displayName: options.displayName ?? toolDisplayName(toolName), title: options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`, description: options.description,
       reason, input: legacyApprovalInput(toolName, input), summary: cappedSummary(toolSummary(toolName, input)), suggestions: suggestions ?? [],
       // Additive: clients that predate it show the generic approval.
       ...(policy ? { policy: { rule: policy.rule, path: policy.path, why: policy.why, sessionGrantable: false } } : {}),
-    }, request: claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason }, exists) });
+    }, request, ...cut });
   }
 
   private requestStructuredInput(input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
