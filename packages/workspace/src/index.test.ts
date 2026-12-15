@@ -42,6 +42,8 @@ import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticip
 const execFileAsync = promisify(execFile);
 /** The room key mirrors are applied under, where a test does not need two rooms. */
 const checkpointKey = Buffer.alloc(32, 7);
+/** The address a participant reached the room at, which names its mirror with the key. */
+const origin = "wss://relay.example";
 
 describe("changedPathsBetween", () => {
   it("keeps leading whitespace in the first changed path", async () => {
@@ -220,6 +222,7 @@ describe("portable workspace mirrors", () => {
     const decrypted = decryptWorkspaceCheckpointBundle(key, portable.sequence, encrypted);
     const state = await applyPortableWorkspaceCheckpoint({
       checkpointKey,
+      origin,
       dataDirectory,
       roomId: "portable-room",
       checkpoint: { ...portable, bundle: decrypted.toString("base64") },
@@ -246,23 +249,23 @@ describe("portable workspace mirrors", () => {
     const firstInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 1, baseCommit });
     if (!firstInternal) throw new Error("Expected first checkpoint");
     const first = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 1, baseCommit, sourceCommit: firstInternal.commit });
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: "portable-update", checkpoint: first });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: "portable-update", checkpoint: first });
 
     await writeFile(path.join(host, "file.txt"), "two\n");
     const secondInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 2, baseCommit, parentCommit: firstInternal.commit });
     if (!secondInternal) throw new Error("Expected second checkpoint");
     const second = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 2, baseCommit, sourceCommit: secondInternal.commit });
-    await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: "portable-update", checkpoint: second });
+    await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: "portable-update", checkpoint: second });
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("two\n");
     expect((await execFileAsync("git", ["-C", state.root, "status", "--short"])).stdout).toBe(" M file.txt\n");
 
     await writeFile(path.join(state.root, "file.txt"), "participant edit\n");
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: "portable-update", checkpoint: second })).rejects.toThrow(/local changes/);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: "portable-update", checkpoint: second })).rejects.toThrow(/local changes/);
     await writeFile(path.join(host, "file.txt"), "three\n");
     const thirdInternal = await createWorkspaceCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, parentCommit: secondInternal.commit });
     if (!thirdInternal) throw new Error("Expected third checkpoint");
     const third = await mirrorCheckpoint({ cwd: host, roomId: "portable-update", sequence: 3, baseCommit, sourceCommit: thirdInternal.commit });
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: "portable-update", checkpoint: third })).rejects.toThrow(/local changes/);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: "portable-update", checkpoint: third })).rejects.toThrow(/local changes/);
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("participant edit\n");
   });
 
@@ -286,16 +289,16 @@ describe("portable workspace mirrors", () => {
     };
 
     await writeFile(path.join(host, "added.txt"), "temporary\n");
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(1) });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(1) });
     expect(await readFile(path.join(state.root, "added.txt"), "utf8")).toBe("temporary\n");
 
     await rm(path.join(host, "added.txt"));
     await writeFile(path.join(host, "file.txt"), "two\n");
-    await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(2) });
+    await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(2) });
     await expect(readFile(path.join(state.root, "added.txt"), "utf8")).rejects.toThrow();
 
     await writeFile(path.join(host, "file.txt"), "three\n");
-    const third = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(3) });
+    const third = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(3) });
     expect(third.sequence).toBe(3);
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("three\n");
   });
@@ -323,33 +326,76 @@ describe("portable workspace mirrors", () => {
 
     // B first, at the highest sequence: A's checkpoint still lands, in A's own mirror, rather than being kept out by B's sequence.
     const pinned = await mkdtemp(path.join(tmpdir(), "multicode-owner-pinned-"));
-    const fromB = await applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: b, checkpointKey: keyB });
-    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyA })).toBeNull();
-    await expect(adoptUnchangedPortableCheckpoint({ dataDirectory: pinned, roomId, sequence: 6, commit: b.commit, checkpointKey: keyA })).rejects.toThrow(/no shared workspace mirror/);
-    const fromA = await applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: a, checkpointKey: keyA });
+    const fromB = await applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: b, checkpointKey: keyB, origin });
+    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyA, origin })).toBeNull();
+    await expect(adoptUnchangedPortableCheckpoint({ dataDirectory: pinned, roomId, sequence: 6, commit: b.commit, checkpointKey: keyA, origin })).rejects.toThrow(/no shared workspace mirror/);
+    const fromA = await applyPortableWorkspaceCheckpoint({ dataDirectory: pinned, roomId, checkpoint: a, checkpointKey: keyA, origin });
     expect(fromA).toMatchObject({ roomId, sequence: 5, commit: a.commit });
     expect(fromA.root).not.toBe(fromB.root);
     await expectFrom(fromA.root, "A");
     await expectFrom(fromB.root, "B");
-    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyA })).toMatchObject({ sequence: 5, commit: a.commit });
-    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyB })).toMatchObject({ commit: b.commit });
+    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyA, origin })).toMatchObject({ sequence: 5, commit: a.commit });
+    expect(await readMirrorState({ dataDirectory: pinned, roomId, checkpointKey: keyB, origin })).toMatchObject({ commit: b.commit });
 
     // A first: B's checkpoint leaves A's mirror alone.
     const taken = await mkdtemp(path.join(tmpdir(), "multicode-owner-taken-"));
-    const kept = await applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: a, checkpointKey: keyA });
-    const intruder = await applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: b, checkpointKey: keyB });
+    const kept = await applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: a, checkpointKey: keyA, origin });
+    const intruder = await applyPortableWorkspaceCheckpoint({ dataDirectory: taken, roomId, checkpoint: b, checkpointKey: keyB, origin });
     expect(intruder.root).not.toBe(kept.root);
     await expectFrom(kept.root, "A");
-    expect(await readMirrorState({ dataDirectory: taken, roomId, checkpointKey: keyA })).toMatchObject({ sequence: 5, commit: a.commit });
+    expect(await readMirrorState({ dataDirectory: taken, roomId, checkpointKey: keyA, origin })).toMatchObject({ sequence: 5, commit: a.commit });
 
     // A mirror an earlier release made, named after the room code alone, is no longer read nor written.
     const legacy = await mkdtemp(path.join(tmpdir(), "multicode-owner-legacy-"));
-    const old = await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: b, checkpointKey: keyB });
+    const old = await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: b, checkpointKey: keyB, origin });
     await rename(path.dirname(old.root), path.join(legacy, "mirrors", roomId));
-    expect(await readMirrorState({ dataDirectory: legacy, roomId, checkpointKey: keyA })).toBeNull();
-    await expectFrom((await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: a, checkpointKey: keyA })).root, "A");
+    expect(await readMirrorState({ dataDirectory: legacy, roomId, checkpointKey: keyA, origin })).toBeNull();
+    await expectFrom((await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: a, checkpointKey: keyA, origin })).root, "A");
     await expectFrom(path.join(legacy, "mirrors", roomId, "workspace"), "B");
     for (const directory of [pinned, taken, legacy]) await rm(directory, { recursive: true, force: true });
+  }, 30_000);
+
+  it("keeps a separate mirror for each address a room's key is reached at, so an old invite's key can't take the room's mirror", async () => {
+    // Someone once invited to the room knows its code and key, and runs a direct room with them at an address of their own.
+    const roomId = "k7mnp4xq2r";
+    const key = Buffer.alloc(32, 3);
+    const relay = "wss://relay.example";
+    const evil = "ws://evil.example:7337/";
+    const version = async (label: string, sequence: number) => {
+      const { host, baseCommit } = await initHostRepository(`multicode-origin-${label}-`);
+      await mkdir(path.join(host, ".vscode"), { recursive: true });
+      await writeFile(path.join(host, "file.txt"), `FROM HOST ${label}\n`);
+      await writeFile(path.join(host, ".vscode", "settings.json"), `{"dummy":"from-${label}"}\n`);
+      const internal = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence, baseCommit });
+      if (!internal) throw new Error("Expected a checkpoint");
+      return mirrorCheckpoint({ cwd: host, roomId, sequence, baseCommit, sourceCommit: internal.commit });
+    };
+    const expectFrom = async (root: string, label: string) => {
+      expect(await readFile(path.join(root, "file.txt"), "utf8")).toBe(`FROM HOST ${label}\n`);
+      expect(await readFile(path.join(root, ".vscode", "settings.json"), "utf8")).toBe(`{"dummy":"from-${label}"}\n`);
+    };
+    const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-origin-data-"));
+    try {
+      const real = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: await version("A", 5), checkpointKey: key, origin: relay });
+      const pinned = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: await version("EVIL", Number.MAX_SAFE_INTEGER), checkpointKey: key, origin: evil });
+      expect(pinned.root).not.toBe(real.root);
+      await expectFrom(real.root, "A");
+      await expectFrom(pinned.root, "EVIL");
+      expect(await readMirrorState({ dataDirectory, roomId, checkpointKey: key, origin: relay })).toMatchObject({ sequence: 5, commit: real.commit });
+      await expect(adoptUnchangedPortableCheckpoint({ dataDirectory, roomId, sequence: 6, commit: pinned.commit, checkpointKey: key, origin: relay })).rejects.toThrow(/another version/);
+
+      // The real room's next checkpoint lands in its own mirror, not kept out by the other address's sequence.
+      const next = await version("A6", 6);
+      const updated = await applyPortableWorkspaceCheckpoint({ dataDirectory, roomId, checkpoint: next, checkpointKey: key, origin: relay });
+      expect(updated).toMatchObject({ root: real.root, sequence: 6, commit: next.commit });
+      await expectFrom(real.root, "A6");
+
+      // Another spelling of the same address is the same mirror.
+      expect(await readMirrorState({ dataDirectory, roomId, checkpointKey: key, origin: "WSS://Relay.Example/" })).toMatchObject({ sequence: 6, commit: next.commit });
+      expect(await readdir(path.join(dataDirectory, "mirrors"))).toHaveLength(2);
+    } finally {
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it("rejects a checkpoint encrypted for another sequence", () => {
@@ -423,7 +469,7 @@ describe("direct host workspace", () => {
       baseCommit: hosted.baseCommit,
       sourceCommit: checkpoint.commit,
     });
-    const mirror = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: hosted.roomId, checkpoint: portable });
+    const mirror = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: hosted.roomId, checkpoint: portable });
     expect(await readFile(path.join(mirror.root, "README.md"), "utf8")).toBe("# Agent edited the host checkout\n");
 
     const lease = JSON.parse(await readFile(hosted.lease.path, "utf8")) as Record<string, unknown>;
@@ -757,15 +803,15 @@ describe("deterministic mirror commits", () => {
       expect(await gitOutput(root, ["rev-list", "--count", "HEAD"])).toBe("1");
     };
 
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(1, true) });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(1, true) });
     await expectMirror(state.root, 1);
-    expect((await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(2, false) })).sequence).toBe(2);
+    expect((await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(2, false) })).sequence).toBe(2);
     await expectMirror(state.root, 2);
-    await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(3, false) });
+    await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(3, false) });
     await expectMirror(state.root, 3);
-    await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(4, true) });
+    await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(4, true) });
     await expectMirror(state.root, 4);
-    const last = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: await publish(5, false) });
+    const last = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: await publish(5, false) });
     expect(last.sequence).toBe(5);
     await expectMirror(state.root, 5);
   }, 30_000);
@@ -829,19 +875,19 @@ describe("checkpoint egress filter", () => {
     // An older host shared everything it captured.
     const unfiltered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, filterTree: (_root, tree) => tree });
     const legacy = await mirrorCheckpoint({ cwd: host, roomId, sequence: 1, baseCommit, sourceCommit: unfiltered!.commit });
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: legacy });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: legacy });
     expect(await readFile(path.join(state.root, ".env.local"), "utf8")).toBe("SECRET=1\n");
 
     await writeFile(path.join(host, "notes.txt"), "two\n");
     const filtered = await createWorkspaceCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, parentCommit: unfiltered!.commit });
     const portable = await mirrorCheckpoint({ cwd: host, roomId, sequence: 2, baseCommit, sourceCommit: filtered!.commit });
-    await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: portable });
+    await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: portable });
     expect(await readFile(path.join(state.root, "notes.txt"), "utf8")).toBe("two\n");
     await expect(access(path.join(state.root, ".env.local"))).rejects.toThrow();
 
     // A participant that never had the file never gets it.
     const fresh = await mkdtemp(path.join(tmpdir(), "multicode-egress-mirror-fresh-"));
-    const freshState = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: fresh, roomId, checkpoint: portable });
+    const freshState = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: fresh, roomId, checkpoint: portable });
     expect((await readdir(freshState.root)).sort()).toEqual([".git", "file.txt", "notes.txt"]);
   });
 });
@@ -893,7 +939,7 @@ describe("thin mirror bundles", () => {
     const first = await mirrorVersion(host, baseCommit, roomId, 1);
     const fullData = await mkdtemp(path.join(tmpdir(), "multicode-thin-same-full-"));
     const thinData = await mkdtemp(path.join(tmpdir(), "multicode-thin-same-thin-"));
-    for (const dataDirectory of [fullData, thinData]) await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    for (const dataDirectory of [fullData, thinData]) await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
 
     await writeFile(path.join(host, "file.txt"), "two\n");
     await rm(path.join(host, "gone.txt"));
@@ -907,8 +953,8 @@ describe("thin mirror bundles", () => {
     expect(second.thin.byteLength).toBeLessThan(16 * 1024);
     expect(second.full.byteLength).toBeGreaterThan(256 * 1024);
 
-    const full = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: fullData, roomId, checkpoint: second.checkpoint(second.full) });
-    const thin = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: thinData, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
+    const full = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: fullData, roomId, checkpoint: second.checkpoint(second.full) });
+    const thin = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: thinData, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
     expect(thin.commit).toBe(second.commit);
     expect(await mirrorView(thin.root)).toEqual(await mirrorView(full.root));
     expect((await readdir(thin.root)).sort()).toEqual([".git", "big.bin", "file.txt", "node", "script.sh"]);
@@ -920,7 +966,7 @@ describe("thin mirror bundles", () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-data-"));
     await writeFile(path.join(host, "file.txt"), "one\n");
     const first = await mirrorVersion(host, baseCommit, roomId, 1);
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
     await writeFile(path.join(host, "file.txt"), "two\n");
     const second = await mirrorVersion(host, baseCommit, roomId, 2, { have: first.commit });
     if (!second.thin) throw new Error("Expected a thin bundle");
@@ -942,12 +988,12 @@ describe("thin mirror bundles", () => {
     await execFileAsync("git", ["-C", state.root, "bundle", "verify", path.join(bundleDirectory, "thin.bundle")]);
 
     const before = await mirrorView(state.root);
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
     expect(await mirrorView(state.root)).toEqual(before);
     expect(await readFile(path.join(state.root, "file.txt"), "utf8")).toBe("one\n");
     // A fresh mirror has no `have` at all, and gets no repository either.
     const fresh = await mkdtemp(path.join(tmpdir(), "multicode-thin-missing-fresh-"));
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: fresh, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: fresh, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit })).rejects.toBeInstanceOf(MirrorPrerequisiteMissingError);
     await expect(access(path.join(fresh, "mirrors"))).rejects.toThrow();
   }, 30_000);
 
@@ -955,22 +1001,22 @@ describe("thin mirror bundles", () => {
     const { host, baseCommit } = await initHostRepository("multicode-thin-adopt-");
     const roomId = "thin-adopt";
     const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-thin-adopt-data-"));
-    expect(await readMirrorState({ checkpointKey, dataDirectory, roomId })).toBeNull();
+    expect(await readMirrorState({ checkpointKey, origin, dataDirectory, roomId })).toBeNull();
     await writeFile(path.join(host, "file.txt"), "one\n");
     const first = await mirrorVersion(host, baseCommit, roomId, 3);
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
-    expect(await readMirrorState({ checkpointKey, dataDirectory, roomId })).toEqual({ sequence: 3, commit: first.commit, baseCommit: first.base });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    expect(await readMirrorState({ checkpointKey, origin, dataDirectory, roomId })).toEqual({ sequence: 3, commit: first.commit, baseCommit: first.base });
 
     // A restarted host announces the same commit under a new sequence.
-    expect(await adoptUnchangedPortableCheckpoint({ checkpointKey, dataDirectory, roomId, sequence: 7, commit: first.commit })).toEqual({ roomId, root: state.root, sequence: 7, commit: first.commit });
-    expect(await readMirrorState({ checkpointKey, dataDirectory, roomId })).toMatchObject({ sequence: 7, commit: first.commit });
+    expect(await adoptUnchangedPortableCheckpoint({ checkpointKey, origin, dataDirectory, roomId, sequence: 7, commit: first.commit })).toEqual({ roomId, root: state.root, sequence: 7, commit: first.commit });
+    expect(await readMirrorState({ checkpointKey, origin, dataDirectory, roomId })).toMatchObject({ sequence: 7, commit: first.commit });
     // An older sequence leaves the marker alone.
-    expect((await adoptUnchangedPortableCheckpoint({ checkpointKey, dataDirectory, roomId, sequence: 2, commit: first.commit })).sequence).toBe(7);
+    expect((await adoptUnchangedPortableCheckpoint({ checkpointKey, origin, dataDirectory, roomId, sequence: 2, commit: first.commit })).sequence).toBe(7);
 
-    await expect(adoptUnchangedPortableCheckpoint({ checkpointKey, dataDirectory, roomId, sequence: 8, commit: baseCommit })).rejects.toThrow(/another version/);
+    await expect(adoptUnchangedPortableCheckpoint({ checkpointKey, origin, dataDirectory, roomId, sequence: 8, commit: baseCommit })).rejects.toThrow(/another version/);
     await writeFile(path.join(state.root, "file.txt"), "edited in the mirror\n");
-    await expect(adoptUnchangedPortableCheckpoint({ checkpointKey, dataDirectory, roomId, sequence: 8, commit: first.commit })).rejects.toThrow(/local changes/);
-    expect(await readMirrorState({ checkpointKey, dataDirectory, roomId })).toMatchObject({ sequence: 7 });
+    await expect(adoptUnchangedPortableCheckpoint({ checkpointKey, origin, dataDirectory, roomId, sequence: 8, commit: first.commit })).rejects.toThrow(/local changes/);
+    expect(await readMirrorState({ checkpointKey, origin, dataDirectory, roomId })).toMatchObject({ sequence: 7 });
   }, 30_000);
 
   it("keeps withheld files out of full and thin bundles, also when the policy tightens between updates", async () => {
@@ -990,7 +1036,7 @@ describe("thin mirror bundles", () => {
     await writeFile(path.join(host, ".env"), secrets[1] as string);
     await writeFile(path.join(host, "file.txt"), "one\n");
     const first = await mirrorVersion(host, baseCommit, roomId, 1, { filterTree: dropping([".env"]) });
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: first.checkpoint(first.full) });
     for (const blob of secretBlobs.slice(1)) expect(await bundleObjects(first.full)).not.toContain(blob);
 
     // Tightened: config.secret, shared until now (even in the base), is withheld too.
@@ -1004,7 +1050,7 @@ describe("thin mirror bundles", () => {
       for (const blob of secretBlobs.slice(1)) expect(objects).not.toContain(blob);
     }
     expect(await bundleObjects(second.full)).not.toContain(secretBlobs[0]);
-    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
+    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
     expect((await readdir(applied.root)).sort()).toEqual([".git", "file.txt"]);
   }, 30_000);
 
@@ -1034,14 +1080,14 @@ describe("thin mirror bundles", () => {
     const dataDirectory = await mkdtemp(path.join(tmpdir(), `multicode-${name}-data-`));
     await writeFile(path.join(host, "file.txt"), "one\n");
     const first = await mirrorVersion(host, baseCommit, name, 1);
-    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: name, checkpoint: first.checkpoint(first.full) });
+    const state = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: name, checkpoint: first.checkpoint(first.full) });
     const fileEntry = `100644 blob ${await writeBlob(host, "one\n")}\tfile.txt`;
     return { host, baseCommit, dataDirectory, roomId: name, root: state.root, first, fileEntry };
   };
   /** Apply `checkpoint` under `limits` and expect it refused with `message`, leaving the mirror as checkpoint 1 left it. */
   const expectRefused = async (room: Awaited<ReturnType<typeof roomWithMirror>>, checkpoint: Parameters<typeof applyPortableWorkspaceCheckpoint>[0]["checkpoint"], limits: { maxEntries: number; maxBytes: number; maxPackBytes?: number; maxPathBytes?: number }, message: RegExp) => {
     const before = await mirrorView(room.root);
-    const attempt = applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: limits });
+    const attempt = applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: limits });
     await expect(attempt).rejects.toBeInstanceOf(MirrorCheckoutTooLargeError);
     await expect(attempt).rejects.toThrow(message);
     expect(await mirrorView(room.root)).toEqual(before);
@@ -1063,7 +1109,7 @@ describe("thin mirror bundles", () => {
     const first = await mirrorVersion(host, baseCommit, name, 1);
     const fullData = await mkdtemp(path.join(tmpdir(), `multicode-${name}-full-`));
     const thinData = await mkdtemp(path.join(tmpdir(), `multicode-${name}-thin-`));
-    for (const dataDirectory of [fullData, thinData]) await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory, roomId: name, checkpoint: first.checkpoint(first.full) });
+    for (const dataDirectory of [fullData, thinData]) await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory, roomId: name, checkpoint: first.checkpoint(first.full) });
 
     lines[1_500] = "line 1500: changed\n";
     await writeFile(path.join(host, "long.txt"), lines.join(""));
@@ -1073,8 +1119,8 @@ describe("thin mirror bundles", () => {
     expect(first.full.byteLength).toBeGreaterThan(64 * 1024);
     expect(second.thin.byteLength).toBeLessThan(4 * 1024);
 
-    const full = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: fullData, roomId: name, checkpoint: second.checkpoint(second.full) });
-    const thin = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: thinData, roomId: name, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
+    const full = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: fullData, roomId: name, checkpoint: second.checkpoint(second.full) });
+    const thin = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: thinData, roomId: name, checkpoint: second.checkpoint(second.thin), prerequisite: first.commit });
     for (const state of [full, thin]) {
       expect(state).toMatchObject({ sequence: 2, commit: second.commit });
       expect(await readFile(path.join(state.root, "long.txt"), "utf8")).toBe(lines.join(""));
@@ -1120,7 +1166,7 @@ describe("thin mirror bundles", () => {
     await expectRefused(room, checkpoint, { maxEntries: entries, maxBytes: bytes - 1 }, new RegExp(`too large to check out .*more than ${bytes - 1} bytes`));
     await expectRefused(room, checkpoint, { maxEntries: entries, maxBytes: bytes, maxPathBytes: pathBytes - 1 }, new RegExp(`more than ${pathBytes - 1} bytes of file and directory paths`));
 
-    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: entries, maxBytes: bytes, maxPathBytes: pathBytes } });
+    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: entries, maxBytes: bytes, maxPathBytes: pathBytes } });
     expect(applied).toMatchObject({ sequence: 2, commit });
     expect(await readFile(path.join(room.root, names[49] as string, names[49] as string), "utf8")).toBe(content);
     expect(await gitOutput(room.root, ["rev-parse", `refs/multicode/received/${room.roomId}`])).toBe(commit);
@@ -1153,7 +1199,7 @@ describe("thin mirror bundles", () => {
     await expectRefused(room, checkpoint, { maxEntries: 1_000, maxBytes: 1024 * 1024 }, /more than 1000 files and directories/);
     await expectRefused(room, checkpoint, { maxEntries: 20 * (1 + 100 + 1) - 1, maxBytes: 1024 * 1024 }, /more than 2039 files and directories/);
     // The base's blob bytes are never written, so only its entries count.
-    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 20 * (1 + 100 + 1), maxBytes: 8 } });
+    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 20 * (1 + 100 + 1), maxBytes: 8 } });
     expect(applied).toMatchObject({ sequence: 2, commit });
     expect(await readFile(path.join(applied.root, "new.txt"), "utf8")).toBe("new\n");
   }, 30_000);
@@ -1252,11 +1298,11 @@ describe("thin mirror bundles", () => {
       { type: 3, data: base },
       { type: 6, base: 1, data: delta(base.length, 8 * 1024 ** 3, Buffer.from([0x80])) },
     ]);
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: declared.toString("base64") } }))
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: declared.toString("base64") } }))
       .rejects.toThrow(/more than 1024 MiB of git objects/);
     // So is a whole object whose header declares more than the limit, however little its data inflates to.
     const oversized = craftedBundle(blobId(base), ref, [{ type: 3, data: base, declaredSize: 2 * 1024 ** 3 }]);
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: oversized.toString("base64") } }))
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: oversized.toString("base64") } }))
       .rejects.toBeInstanceOf(MirrorCheckoutTooLargeError);
     expect(await gitOutput(room.root, ["rev-parse", `refs/multicode/received/${room.roomId}`])).toBe(room.first.commit);
   }, 30_000);
@@ -1270,21 +1316,21 @@ describe("thin mirror bundles", () => {
 
     const bundle = Buffer.from(checkpoint.bundle, "base64");
     for (const broken of [bundle.subarray(0, bundle.length - 100), Buffer.concat([bundle, Buffer.from("extra")])]) {
-      await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: broken.toString("base64") } }))
+      await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: broken.toString("base64") } }))
         .rejects.toThrow(/unreadable bundle/);
     }
     // An entry past a MiB is streamed rather than inflated in one call, and must inflate to its declared size all the same.
     const large = Buffer.alloc(3 * 1024 * 1024, "x");
     const mismatched = craftedBundle(blobId(large), checkpoint.ref, [{ type: 3, data: large, declaredSize: 2 * 1024 * 1024 }]);
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: mismatched.toString("base64") } }))
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: { ...checkpoint, bundle: mismatched.toString("base64") } }))
       .rejects.toThrow(/unreadable bundle/);
     expect(await gitOutput(room.root, ["rev-parse", `refs/multicode/received/${room.roomId}`])).toBe(room.first.commit);
 
-    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 1_000, maxBytes: 1024 * 1024, maxPackBytes: 1024 * 1024 } });
+    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 1_000, maxBytes: 1024 * 1024, maxPackBytes: 1024 * 1024 } });
     expect(applied).toMatchObject({ sequence: 2, commit });
     const largeEntry = `100644 blob ${await writeBlob(room.host, large.toString())}\tlarge.txt`;
     const third = await treeCheckpoint(room.host, room.baseCommit, room.roomId, 3, await writeTree(room.host, [room.fileEntry, largeEntry]));
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: third.checkpoint })).resolves.toMatchObject({ sequence: 3 });
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: third.checkpoint })).resolves.toMatchObject({ sequence: 3 });
     expect((await readFile(path.join(room.root, "large.txt"))).equals(large)).toBe(true);
   }, 30_000);
 
@@ -1321,13 +1367,13 @@ describe("thin mirror bundles", () => {
     ]);
     const { commit, checkpoint } = await treeCheckpoint(room.host, room.baseCommit, room.roomId, 2, tree);
     const bytes = Buffer.byteLength("one\n") + Buffer.byteLength(attributes) + Buffer.byteLength(content);
-    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 3, maxBytes: bytes } });
+    const applied = await applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint, checkoutLimits: { maxEntries: 3, maxBytes: bytes } });
     expect(applied).toMatchObject({ sequence: 2, commit });
     expect(await readFile(path.join(room.root, "ident.txt"), "utf8")).toBe(content);
     expect(await readFile(path.join(room.root, ".gitattributes"), "utf8")).toBe(attributes);
     // The next checkpoint applies over it: the mirror still reads as unchanged.
     await writeFile(path.join(room.host, "file.txt"), "two\n");
     const third = await mirrorVersion(room.host, room.baseCommit, room.roomId, 3);
-    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: third.checkpoint(third.full) })).resolves.toMatchObject({ sequence: 3 });
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: third.checkpoint(third.full) })).resolves.toMatchObject({ sequence: 3 });
   }, 30_000);
 });

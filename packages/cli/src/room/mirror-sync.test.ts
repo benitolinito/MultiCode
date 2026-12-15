@@ -123,6 +123,7 @@ async function mirrorSyncHarness(options: { olderHost?: boolean } = {}) {
       dataDirectory,
       roomId: () => roomId,
       checkpointKey: () => client?.contentKeys.checkpoint,
+      origin: () => relayUrl,
       send: (message) => {
         sent.push(message);
         return client?.send(message) ?? false;

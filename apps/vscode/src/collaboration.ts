@@ -58,6 +58,8 @@ export class CollaborationBridge implements vscode.Disposable {
   private roomId = "";
   /** The ID the invite's room code gives (as hosts derive it), which names the mirror. */
   private inviteRoomId = "";
+  /** The relay or direct host address the invite reaches the room at, which also names the mirror. */
+  private inviteOrigin = "";
   /** Whether this client keeps a local mirror of the host workspace (participants); the host's own extension does not. */
   private mirrorWorkspace = true;
   /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
@@ -79,6 +81,7 @@ export class CollaborationBridge implements vscode.Disposable {
         dataDirectory: workspaceDataDirectory,
         roomId: () => this.roomId || undefined,
         checkpointKey: () => this.room?.contentKeys.checkpoint,
+        origin: () => this.inviteOrigin || undefined,
         send: (message) => this.send(message),
         onApplied: (workspace) => this.mirrorApplied(workspace),
         onDiagnostic: (event, details) => this.diagnostic(event, details),
@@ -131,6 +134,7 @@ export class CollaborationBridge implements vscode.Disposable {
     this.welcomed = false;
     this.roomId = "";
     this.inviteRoomId = invite.code.replace("-", "");
+    this.inviteOrigin = invite.baseUrl;
     this.resetCheckpointTransfer();
     this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, mirrorWorkspace });
     this.room = new RoomClient({
@@ -326,8 +330,8 @@ export class CollaborationBridge implements vscode.Disposable {
       const receiver = this.checkpointReceiver();
       // The commit the mirror held, from its marker, so a window reloaded into the mirror still compares against it.
       const checkpointKey = this.room?.contentKeys.checkpoint;
-      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId && checkpointKey
-        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, checkpointKey }))?.commit
+      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId && checkpointKey && this.inviteOrigin
+        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, checkpointKey, origin: this.inviteOrigin }))?.commit
         : undefined;
       await receiver.complete(message.sequence);
       return;

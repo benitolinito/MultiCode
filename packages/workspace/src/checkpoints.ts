@@ -269,14 +269,36 @@ interface MirroredWorkspaceMarker {
 }
 
 /**
- * A one-way name for a room's checkpoint key, part of its mirror's directory.
- * The room code alone is not enough: anyone ever invited to a room knows it,
- * so another host could claim it, and would then write the files of the
- * mirror VS Code opens as that room's workspace. With the key in the name,
- * each key has its own mirror and no key can reach another's.
+ * The address a participant reached the room at, as part of its mirror's
+ * name: scheme, host, port and path, with no trailing slash, so two spellings
+ * of one address share a mirror.
  */
-function mirrorKeyTag(checkpointKey: Buffer): string {
-  return createHmac("sha256", checkpointKey).update("multicode/mirror-directory/v1").digest("hex").slice(0, 24);
+function mirrorOrigin(origin: string): string {
+  try {
+    const url = new URL(origin);
+    url.hash = "";
+    url.search = "";
+    url.username = "";
+    url.password = "";
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return origin.trim().replace(/\/+$/, "");
+  }
+}
+
+/**
+ * A one-way name for a room's checkpoint key and the address the participant
+ * reached it at, part of its mirror's directory. The room code alone is not
+ * enough: anyone ever invited to a room knows it, so another host could claim
+ * it, and would then write the files of the mirror VS Code opens as that
+ * room's workspace. The key alone is not enough either, since every invite
+ * carries it: someone once invited could run a direct room with the same code
+ * and key at their own address. With both in the name, such a host gets a
+ * mirror of its own; only one that answers at the same address (the room's
+ * relay, or the direct host's address) with the room's key shares it.
+ */
+function mirrorKeyTag(checkpointKey: Buffer, origin: string): string {
+  return createHmac("sha256", checkpointKey).update(`multicode/mirror-directory/v2\0${mirrorOrigin(origin)}`).digest("hex").slice(0, 24);
 }
 
 /** Thrown when a thin workspace checkpoint arrives at a mirror that lacks the commit it was built against. */
@@ -533,8 +555,8 @@ const receiveTimeoutMs = 2 * 60_000;
 
 const commitHashPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
-function mirrorLocation(realDataDirectory: string, roomId: string, checkpointKey: Buffer): { workspacePath: string; markerPath: string } {
-  const roomDirectory = path.join(realDataDirectory, "mirrors", `${roomId}-${mirrorKeyTag(checkpointKey)}`);
+function mirrorLocation(realDataDirectory: string, roomId: string, checkpointKey: Buffer, origin: string): { workspacePath: string; markerPath: string } {
+  const roomDirectory = path.join(realDataDirectory, "mirrors", `${roomId}-${mirrorKeyTag(checkpointKey, origin)}`);
   return { workspacePath: path.join(roomDirectory, "workspace"), markerPath: path.join(roomDirectory, ".multicode-mirror.json") };
 }
 
@@ -582,9 +604,9 @@ async function assertMirrorUnchanged(workspacePath: string, marker: MirroredWork
   if (currentTree !== synchronizedTree) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
 }
 
-/** An existing mirror of `roomId` under `checkpointKey` with a valid marker, read without creating or changing anything. Undefined when there is none. */
-async function existingMirror(dataDirectory: string, roomId: string, checkpointKey: Buffer): Promise<{ workspacePath: string; markerPath: string; marker: MirroredWorkspaceMarker } | undefined> {
-  const { workspacePath, markerPath } = mirrorLocation(await realpath(path.resolve(dataDirectory)), roomId, checkpointKey);
+/** An existing mirror of `roomId` under `checkpointKey` at `origin` with a valid marker, read without creating or changing anything. Undefined when there is none. */
+async function existingMirror(dataDirectory: string, roomId: string, checkpointKey: Buffer, origin: string): Promise<{ workspacePath: string; markerPath: string; marker: MirroredWorkspaceMarker } | undefined> {
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(path.resolve(dataDirectory)), roomId, checkpointKey, origin);
   const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
   if (!marker) return undefined;
   await assertManagedRepository(workspacePath);
@@ -592,13 +614,13 @@ async function existingMirror(dataDirectory: string, roomId: string, checkpointK
 }
 
 /**
- * The version the mirror of the room and `checkpointKey` holds, for a `have`
+ * The version the mirror of the room, `checkpointKey` and `origin` holds, for a `have`
  * and the unchanged check: null when there is no mirror, its marker is
  * invalid, HEAD moved, or the marker's commit is missing. Changes nothing.
  */
-export async function readMirrorState(options: { dataDirectory: string; roomId: string; checkpointKey: Buffer }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
+export async function readMirrorState(options: { dataDirectory: string; roomId: string; checkpointKey: Buffer; origin: string }): Promise<{ sequence: number; commit: string; baseCommit?: string } | null> {
   try {
-    const mirror = await existingMirror(options.dataDirectory, sanitizeSessionId(options.roomId), options.checkpointKey);
+    const mirror = await existingMirror(options.dataDirectory, sanitizeSessionId(options.roomId), options.checkpointKey, options.origin);
     if (!mirror) return null;
     const { workspacePath, marker } = mirror;
     const head = await git(workspacePath, ["rev-parse", "HEAD"]);
@@ -617,9 +639,9 @@ export async function readMirrorState(options: { dataDirectory: string; roomId: 
  * clean, as apply would; moves the marker to `sequence` when it is newer.
  * Throws otherwise, and the caller then asks for the checkpoint.
  */
-export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string; checkpointKey: Buffer }): Promise<MirroredWorkspaceState> {
+export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory: string; roomId: string; sequence: number; commit: string; checkpointKey: Buffer; origin: string }): Promise<MirroredWorkspaceState> {
   const roomId = sanitizeSessionId(options.roomId);
-  const mirror = await existingMirror(options.dataDirectory, roomId, options.checkpointKey);
+  const mirror = await existingMirror(options.dataDirectory, roomId, options.checkpointKey, options.origin);
   if (!mirror) throw new Error("There is no shared workspace mirror to keep");
   const { workspacePath, markerPath, marker } = mirror;
   if (marker.commit !== options.commit) throw new Error("Shared workspace mirror holds another version than the workspace checkpoint");
@@ -640,15 +662,18 @@ export async function adoptUnchangedPortableCheckpoint(options: { dataDirectory:
  * objects expand past its `maxPackBytes`, is refused with
  * MirrorCheckoutTooLargeError, also before the working tree changes (and the
  * last, before git reads the bundle at all).
- * Each room key has its own mirror (see `mirrorKeyTag`), so a host that
- * claims another room's code writes to a mirror of its own, never that room's.
+ * Each room key and address has its own mirror (see `mirrorKeyTag`), so a
+ * host that claims another room's code, or its code and key from an old
+ * invite, at an address of its own writes to a mirror of its own.
  */
 export async function applyPortableWorkspaceCheckpoint(options: {
   dataDirectory: string;
   roomId: string;
   checkpoint: WorkspaceCheckpoint;
-  /** The room's checkpoint key, which picks the mirror. */
+  /** The room's checkpoint key, which picks the mirror with `origin`. */
   checkpointKey: Buffer;
+  /** The address the participant reached the room at: the invite's relay or direct host URL. */
+  origin: string;
   prerequisite?: string;
   /** Defaults to mirrorCheckoutLimits. */
   checkoutLimits?: MirrorCheckoutLimits;
@@ -656,7 +681,7 @@ export async function applyPortableWorkspaceCheckpoint(options: {
   const roomId = sanitizeSessionId(options.roomId);
   const configuredDataDirectory = path.resolve(options.dataDirectory);
   await mkdir(configuredDataDirectory, { recursive: true, mode: 0o700 });
-  const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId, options.checkpointKey);
+  const { workspacePath, markerPath } = mirrorLocation(await realpath(configuredDataDirectory), roomId, options.checkpointKey, options.origin);
   const { prerequisite } = options;
   const marker = await readMirrorMarker(markerPath, roomId, workspacePath);
   if (prerequisite !== undefined && (!marker || !commitHashPattern.test(prerequisite))) throw new MirrorPrerequisiteMissingError(prerequisite);

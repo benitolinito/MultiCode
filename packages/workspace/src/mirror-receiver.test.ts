@@ -21,6 +21,7 @@ const execFileAsync = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args])).stdout.trim();
 const key = Buffer.alloc(32, 9);
 const roomId = "mirror-receiver-room";
+const origin = "wss://relay.example";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -123,6 +124,7 @@ async function receiver(overrides: Partial<MirrorReceiverOptions> = {}) {
     dataDirectory,
     roomId: () => roomId,
     checkpointKey: () => key,
+    origin: () => origin,
     send: (message) => {
       if (!canSend) return false;
       sent.push(message);
@@ -509,6 +511,7 @@ describe("MirrorReceiver, thin bundles", () => {
       dataDirectory: original.dataDirectory,
       roomId: () => roomId,
       checkpointKey: () => key,
+      origin: () => origin,
       send: (message) => { sent.push(message); return true; },
       onApplied: () => undefined,
       // The newer announcement lands while the adopt is still running.
