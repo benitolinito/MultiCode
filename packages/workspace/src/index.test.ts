@@ -986,10 +986,10 @@ describe("thin mirror bundles", () => {
   it("refuses a checkpoint whose tree would check out past the limits before changing the mirror, and applies it within them", async () => {
     const room = await roomWithMirror("checkout-limits");
     // One small blob named 50 times in a tree, and that tree named 50 times: 2,500 files in 50 directories from a few objects.
-    // Long names spread the listing over several chunks.
+    // Long names spread the listing over several chunks, yet keep each checked-out path within Windows' 260-character limit.
     const content = "the same content in every file\n";
     const blob = await writeBlob(room.host, content);
-    const names = Array.from({ length: 50 }, (_, index) => `${"n".repeat(80)}-${index}`);
+    const names = Array.from({ length: 50 }, (_, index) => `${"n".repeat(40)}-${index}`);
     const inner = await writeTree(room.host, names.map((name) => `100644 blob ${blob}\t${name}`));
     const outer = await writeTree(room.host, [room.fileEntry, ...names.map((name) => `040000 tree ${inner}\t${name}`)]);
     const { commit, bundle, checkpoint } = await treeCheckpoint(room.host, room.baseCommit, room.roomId, 2, outer);

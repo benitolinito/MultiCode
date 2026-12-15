@@ -449,7 +449,11 @@ describe("MirrorReceiver, thin bundles", () => {
     await deliver(first.full.descriptor, first.full.chunks);
     // 500 directories of the same 500 files: 250,500 entries from three small objects.
     const second = await version(2, async (repository) => {
-      const tree = async (entries: string) => (await execFileAsync("sh", ["-c", 'printf "%s" "$2" | git -C "$1" mktree', "sh", repository, entries])).stdout.trim();
+      // The listing goes on stdin: as an argument it would pass Windows' 32,767-character command-line limit.
+      const tree = (entries: string) => new Promise<string>((resolve, reject) => {
+        const child = execFile("git", ["-C", repository, "mktree"], { encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+        child.stdin?.end(entries);
+      });
       const blob = (await execFileAsync("sh", ["-c", 'printf x | git -C "$1" hash-object -w --stdin', "sh", repository])).stdout.trim();
       const names = Array.from({ length: 500 }, (_, index) => `n${index}`);
       const inner = await tree(names.map((name) => `100644 blob ${blob}\t${name}\n`).join(""));
