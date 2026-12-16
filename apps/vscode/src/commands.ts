@@ -26,6 +26,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     // The command's name before Codex had modes, kept for keybindings: Claude's modes, as it always offered.
     "multicode.selectClaudeMode": () => selectAgentMode(c, "claude"),
     "multicode.stop": () => c.stop(),
+    "multicode.browserGuests": () => browserGuests(c),
     "multicode.copyReviewerInvite": () => copyReviewerInvite(c),
     "multicode.openPullRequest": () => openPullRequest(c),
     "multicode.setPromptLimit": () => setPromptLimit(c),
@@ -211,6 +212,34 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   await vscode.env.clipboard.writeText(inviteShareText(roomCode));
   if (mode !== "host" || !reviewerToken) { void vscode.window.showInformationMessage("MultiCode invite instructions copied."); return; }
   if (await vscode.window.showInformationMessage("MultiCode invite instructions copied. People who join with it can prompt.", "Copy Reviewer Invite Instead")) await copyReviewerInvite(c);
+}
+
+export async function browserGuests(c: MultiCodeController): Promise<void> {
+  const room = c.state.hostControl;
+  const status = report(await c.actions.viewerInvite("status"));
+  if (!status || !room || room !== c.state.hostControl) return;
+  const items = [
+    { label: "$(link) Copy read-only link", detail: "Anyone with the link can read new prompts, replies and activity for one hour.", action: "share" },
+    { label: "$(diff) Copy link with code changes", detail: "Also shares workspace diffs, which may include earlier edits and secrets.", action: "share-patches" },
+  ] as const;
+  const stop = { label: "$(circle-slash) Stop sharing", detail: "Revoke the current link for everyone.", action: "stop" } as const;
+  const choice = await vscode.window.showQuickPick(status.active ? [stop, ...items] : [...items], {
+    title: "Browser guests",
+    placeHolder: status.active ? "Sharing is on. Copying a new link revokes the current one." : "Guests can watch without installing MultiCode.",
+  });
+  if (!choice || room !== c.state.hostControl) return;
+  const result = report(await c.actions.viewerInvite(choice.action));
+  if (!result) return;
+  if (!result.active) {
+    void vscode.window.showInformationMessage("Browser sharing stopped.");
+  } else if (result.url) {
+    try {
+      await vscode.env.clipboard.writeText(result.url);
+      void vscode.window.showInformationMessage("Read-only link copied. Use Browser guests to stop sharing before the hour is up.");
+    } catch {
+      void vscode.window.showErrorMessage("Could not copy the link. Open Browser guests to revoke it or create another.");
+    }
+  }
 }
 
 /** The host's reviewer invite: whoever joins with it can also approve commands and undo turns. */

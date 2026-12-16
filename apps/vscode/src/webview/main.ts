@@ -47,6 +47,7 @@ function renderHeader() {
   elements.agentName.title = policy ? [...warnings, ...policyLines(policy, agentName())].join('\n') : '';
   elements.back.hidden = !state.canReturnToStart;
   elements.copy.hidden = !(state.mode === 'host' && state.connection === 'connected');
+  elements.browserGuests.hidden = state.mode !== 'host' || state.connection !== 'connected';
   elements.stop.hidden = !['starting', 'connected', 'reconnecting', 'stopping', 'error'].includes(state.connection);
   const stopLabel = state.mode === 'host' ? 'Stop room' : 'Leave room';
   if (elements.stopLabel.textContent !== stopLabel) elements.stopLabel.textContent = stopLabel;
@@ -127,7 +128,7 @@ function dismissRoomActions(event: FocusEvent) {
 }
 elements.more.addEventListener('focusout', dismissRoomActions);
 elements.roomActions.addEventListener('focusout', dismissRoomActions);
-for (const [button, action] of [[elements.stop, 'stop'], [elements.output, 'openOutput']] as const) {
+for (const [button, action] of [[elements.stop, 'stop'], [elements.browserGuests, 'browserGuests'], [elements.output, 'openOutput']] as const) {
   button.addEventListener('click', () => {
     closeRoomActions();
     elements.more.focus();

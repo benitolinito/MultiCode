@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex,nofollow,noarchive">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self' https://multicode-relay.blin97198.workers.dev; base-uri 'none'; form-action 'none'">
+    <meta name="theme-color" content="#090d15">
+    <title>Guest view · MultiCode</title>
+    <script src="viewer.js" defer></script>
+    <link rel="stylesheet" href="viewer.css">
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <svg viewBox="0 0 128 128" aria-hidden="true" stroke-width="15">
+            <path stroke="#4182ff" d="M52 23 17 58a8 8 0 0 0 0 12l35 35 25-25"/>
+            <path d="m76 23 35 35a8 8 0 0 1 0 12l-35 35"/>
+          </svg>
+          MultiCode
+        </div>
+        <div class="mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          Read-only
+        </div>
+        <button id="leave" hidden>Leave</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="notice" role="status">
+        <svg hidden id="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14.5v2"/></svg>
+        <svg id="busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/></svg>
+        <h1 id="message" tabindex="-1">Opening the room…</h1>
+        <p id="hint">Looking for a browser invitation.</p>
+        <a hidden id="start" href="https://multicode.party/#workflow" rel="noreferrer">Start your own session <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+        <noscript>Enable JavaScript and open the original invitation again.</noscript>
+      </div>
+      <div id="room" hidden>
+        <div class="heading">
+          <div class="session">
+            <h1 id="title"></h1>
+            <div id="status" role="status">Connecting</div>
+          </div>
+          <ul id="people" aria-label="Room participants"></ul>
+        </div>
+        <div class="panels">
+          <section aria-labelledby="activity">
+            <div class="label">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 3 21V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3Z"/><path d="M8 9h8M8 13h5"/></svg>
+              <h2 id="activity">Conversation</h2>
+              <span id="agent"></span>
+            </div>
+            <div class="scroll">
+              <div id="stream" tabindex="0" role="log" aria-label="Shared activity" aria-live="off"></div>
+              <button hidden id="latest">Jump to latest <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
+            </div>
+            <span class="sr-only" id="update" role="status"></span>
+            <div id="queue" hidden></div>
+          </section>
+          <details open id="changes">
+            <summary class="label">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/></svg>
+              Code changes
+              <span id="counts"></span>
+              <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <p id="empty"></p>
+            <div class="patch-tools" hidden id="tools">
+              <span id="file"></span>
+              <button type="button" id="wrap" aria-pressed="true" aria-controls="patch">Wrap lines</button>
+              <button type="button" id="raw" aria-pressed="false" aria-controls="patch">Raw diff</button>
+            </div>
+            <div id="patch" class="wrapped" tabindex="0" role="region" aria-label="Latest shared diff"></div>
+          </details>
+        </div>
+        <footer>
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14.5v2"/></svg><span id="scope"></span></span>
+          <span id="until"></span>
+        </footer>
+      </div>
+    </main>
+  </body>
+</html>

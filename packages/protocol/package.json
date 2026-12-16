@@ -26,6 +26,10 @@
       "types": "./dist/policy.d.ts",
       "import": "./dist/policy.js"
     },
+    "./viewer": {
+      "types": "./dist/viewer.d.ts",
+      "import": "./dist/viewer.js"
+    },
     "./limits": {
       "types": "./dist/limits.d.ts",
       "import": "./dist/limits.js"
