@@ -32,7 +32,7 @@ Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by d
 
 On a relay that supports browser guests, the host can open **Invite → Watch only** (in 0.5.8, **Room actions → Browser guests → Copy read-only link**). From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
 
-Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
+Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** (in 0.5.8, **Copy link with code changes**) or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
 
 Choose **Stop sharing** or run `multicode viewer-invite --stop` to revoke the link for everyone. Creating another link replaces the old one. Browser sharing ends when the host exits. See [browser guest setup and privacy](docs/design/BROWSER-GUEST.md) to run it locally.
 
@@ -117,7 +117,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Add File to Prompt** and **MultiCode: Add Selection to Prompt** — mention a file or the selected lines in the chat composer (also in the Explorer and editor context menus).
 - **MultiCode: Open Agent Preview (Not Merged)** — open the encrypted read-only preview of the host's workspace.
-- **MultiCode: Invite or Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
+- **MultiCode: Invite or Manage Browser Guests** (in 0.5.8, **MultiCode: Manage Browser Guests**) — create or revoke a one-hour read-only link (host only).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only; see **Reviewer invites** under [How it works](#how-it-works)).
 - **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
 - **MultiCode: Limit Prompts per Participant** (host only) and **MultiCode: Show Room Usage** — cap and review what each person's prompts use.
