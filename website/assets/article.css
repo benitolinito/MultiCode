@@ -20,3 +20,21 @@ header a:last-child { color: var(--blue); padding-block: .75rem; }
 @media (max-width: 30rem) {
   .install-links a { flex: 1 1 100%; }
 }
+
+.guide-search { display: grid; gap: .5rem; color: var(--text); font-size: .93rem; }
+.guide-search input { width: 100%; background: var(--wash); color: var(--ink); font: inherit; font-size: 1rem; border: 1px solid var(--rule); border-radius: .55rem; padding: .8rem 1rem; }
+.guide-search input::placeholder { color: var(--text); }
+#directory { display: grid; }
+#directory a { display: grid; gap: .25rem; padding: 1rem 0; border-bottom: 1px solid var(--rule); font-weight: 450; font-size: 1rem; line-height: 1.5; }
+#directory a:hover { text-decoration: none; }
+#directory strong { font-size: 1.1rem; color: var(--blue); }
+#directory a:hover strong { text-decoration: underline; }
+#directory span { color: var(--text); }
+#health { margin-top: 2rem; }
+#health dl { margin: 1rem 0; }
+#health dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; border-bottom: 1px solid var(--rule); padding-block: 1rem; }
+#health dt { color: var(--ink); }
+#health dd { margin: 0; font-weight: 600; }
+#health [data-state="success"] { color: #66dfab; }
+#health [data-state="failure"] { color: #ff9fa7; }
+#refresh { font-size: 1rem; }
