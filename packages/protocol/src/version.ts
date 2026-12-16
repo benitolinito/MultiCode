@@ -4,4 +4,4 @@
  * (scripts/release-metadata.test.mjs checks this); `npm run release:prepare`
  * rewrites it. Kept import-free so zod-free consumers can load it.
  */
-export const productVersion = "0.5.8";
+export const productVersion = "0.5.9";

@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.5.9
 
 - MultiCode is now tested with Codex 0.178 and Claude Code 2.1.350, so `multicode doctor` and **MultiCode: Check Setup** no longer call these versions newer than tested. Codex 0.157 and Claude Code 2.1.239 are still the oldest versions supported.
 - Chat in VS Code and the terminal UI now turns text into a link only when it has a scheme, such as `https://`, or is an email address. Bare names like `example.com` or `README.md` stay plain text; `README.md` used to become a link to `http://README.md`. This comes with markdown-it 15, along with updates to chalk, commander, ink and the Claude Agent SDK.
