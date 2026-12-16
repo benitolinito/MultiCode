@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Writes scripts/test-durations.json: how long each test file took on each CI
-// platform, read from the unit test jobs of a "Build VS Code extension" run.
+// platform, read from the unit test jobs of "Build VS Code extension" runs.
 // vitest.config.ts splits `--shard` runs by it, so each shard gets about the
 // same amount of work. Refresh it when the shards of a CI run finish far apart,
 // or after adding or splitting a slow test file.
 //
-//   node scripts/test-durations.mjs [run-id]
+//   node scripts/test-durations.mjs [run-id...]
 //
-// Without a run id, reads the newest successful run on main. Needs the gh CLI,
-// signed in. A platform the run has no unit test job for keeps its entries.
+// A file's time varies by a quarter or so from run to run, so given several
+// runs it records each file's mean. Without a run id, reads the newest
+// successful run on main. Needs the gh CLI, signed in. A platform the runs have
+// no unit test job for keeps its entries.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -53,31 +55,32 @@ function sorted(durations) {
 
 /** @param {string[]} args */
 export function main(args, io = { out: process.stdout, err: process.stderr }) {
-  if (args.length > 1) {
-    io.err.write("usage: node scripts/test-durations.mjs [run-id]\n");
+  const runs = args.length > 0 ? args : [gh(["run", "list", "--workflow", "build-vscode-extension.yml", "--branch", "main", "--status", "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId"]).trim()];
+  if (runs.some((run) => !/^\d+$/.test(run))) {
+    io.err.write("usage: node scripts/test-durations.mjs [run-id...]\n");
     return 2;
   }
-  const run = args[0] ?? gh(["run", "list", "--workflow", "build-vscode-extension.yml", "--branch", "main", "--status", "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId"]).trim();
-  if (!run) {
-    io.err.write("No successful run on main to read\n");
-    return 1;
-  }
-  /** @type {{ jobs: Array<{ name: string; databaseId: number }> }} */
-  const { jobs } = JSON.parse(gh(["run", "view", run, "--json", "jobs"]));
   /** @type {Record<string, Record<string, number>>} */
   const table = JSON.parse(readFileSync(output, "utf8"));
-  /** @type {Record<string, Record<string, number>>} */
+  /** Every time read for each platform's files, one per run that ran them. @type {Record<string, Record<string, number[]>>} */
   const read = {};
-  for (const job of jobs.filter(({ name }) => name.startsWith("Unit tests"))) {
-    const platform = platforms.find(([word]) => job.name.includes(word))?.[1];
-    if (!platform) continue;
-    Object.assign((read[platform] ??= {}), fileDurations(gh(["run", "view", "--job", String(job.databaseId), "--log"])));
+  for (const run of runs) {
+    /** @type {{ jobs: Array<{ name: string; databaseId: number }> }} */
+    const { jobs } = JSON.parse(gh(["run", "view", run, "--json", "jobs"]));
+    for (const job of jobs.filter(({ name }) => name.startsWith("Unit tests"))) {
+      const platform = platforms.find(([word]) => job.name.includes(word))?.[1];
+      if (!platform) continue;
+      for (const [file, duration] of Object.entries(fileDurations(gh(["run", "view", "--job", String(job.databaseId), "--log"])))) {
+        ((read[platform] ??= {})[file] ??= []).push(duration);
+      }
+    }
   }
   if (Object.keys(read).length === 0) {
-    io.err.write(`Run ${run} has no unit test job logs to read\n`);
+    io.err.write(`No unit test job logs to read in run ${runs.join(", ")}\n`);
     return 1;
   }
-  for (const [platform, durations] of Object.entries(read)) {
+  for (const [platform, times] of Object.entries(read)) {
+    const durations = Object.fromEntries(Object.entries(times).map(([file, each]) => [file, Math.round(each.reduce((sum, time) => sum + time, 0) / each.length)]));
     table[platform] = sorted(durations);
     const total = Object.values(durations).reduce((sum, duration) => sum + duration, 0);
     io.out.write(`${platform}: ${Object.keys(durations).length} files, ${Math.round(total / 1000)}s in all\n`);

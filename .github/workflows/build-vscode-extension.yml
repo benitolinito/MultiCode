@@ -437,6 +437,17 @@ jobs:
         shard: [1, 2, 3]
 
     steps:
+      # Defender scans every file npm and the tests' git processes write. With
+      # it off, npm ci took 19-21 s and the tests 648 s of file time; with it
+      # on, 29-33 s and 699-914 s over three runs. The runner is thrown away
+      # after the job. Never fails the job.
+      - name: Turn off Defender real-time scanning
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          "Real-time protection on: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+
       # Before checkout, so fixtures keep their LF line endings.
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
