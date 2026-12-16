@@ -47,20 +47,23 @@ A push to `main` runs the **Build VS Code extension** workflow
 `apps/vscode/package.json`, which is in the workflow's path filters, so the
 workflow runs. Its jobs:
 
-- **Test and package VSIX** (`build`): type-check, lint, the unit suite, the
-  packaged-bundle smoke test, the npm package (`npm run pack:cli`), the e2e
-  tests against the bundled CLI, and the release notes. Extracting the notes
+- **Package VSIX** (`build`): type-check, lint, the packaged-bundle smoke
+  test, the npm package (`npm run pack:cli`), the e2e tests against the
+  bundled CLI, and the release notes. Extracting the notes
   (`node scripts/changelog.mjs section <version> apps/vscode/CHANGELOG.md`)
   fails the build when the CHANGELOG has no section for the version.
 - **Smoke-test VSIX** (`smoke`): unpacks the VSIX and runs it on Linux and
   macOS across several Node versions, then installs the npm tarball with
   `npm i -g` into a temporary prefix and runs `multicode --version`, `--help`
   and `doctor` (`scripts/smoke-npm.mjs`). The Windows job does the same.
-- **Unit tests (macos-latest)** (`test-macos`).
+- **Unit tests (ubuntu-latest)** (`test-linux`): `npm test`, the whole suite.
+- **Unit tests (macos-latest, 1/3 to 3/3)** (`test-macos`): the suite in three
+  shards, split by `scripts/test-durations.json` (see `vitest.config.ts`).
 - **Publish GitHub Release** (`release`): runs only on a push to `main`, and
-  needs `build`, `test-macos` and `smoke`. The Windows jobs (**Smoke-test VSIX
-  (windows-latest, Node 22)**, **Unit tests (windows-latest)**), **VS Code
-  e2e (1.96.0 / stable)**, which installs the VSIX in real VS Code,
+  needs `build`, `test-linux`, `test-macos` and `smoke`. The Windows jobs
+  (**Smoke-test VSIX (windows-latest, Node 22)**, **Unit tests
+  (windows-latest, 1/3 to 3/3)**), **VS Code e2e (1.96.0 / stable)**, which
+  installs the VSIX in real VS Code,
   **Cross-version compatibility (N-1)**, which runs only when room protocol
   code changed (or there is no earlier commit to compare with), and **Lint
   workflows** run, but do not gate a release.

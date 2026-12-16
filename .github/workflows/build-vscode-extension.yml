@@ -77,8 +77,11 @@ jobs:
       - name: Run actionlint
         run: '"$RUNNER_TEMP/actionlint" -color'
 
+  # Type-checks, lints and packages. The unit tests run in the test-* jobs
+  # alongside it, so the smoke and VS Code e2e jobs that need the VSIX start
+  # without waiting for them.
   build:
-    name: Test and package VSIX
+    name: Package VSIX
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -114,9 +117,6 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Run tests
-        run: npm test
-
       - name: Verify build does not change the lockfile
         run: git diff --exit-code -- package-lock.json
 
@@ -147,7 +147,7 @@ jobs:
           node_modules/.bin/vsce --version
           node_modules/.bin/ovsx --version
 
-      # `Run tests` ran the e2e package against the tsc output; this runs it
+      # test-linux runs the e2e package against the tsc output; this runs it
       # against the CLI bundle that ships in the VSIX.
       - name: E2E tests against the bundled CLI
         env:
@@ -353,12 +353,44 @@ jobs:
           EXPECTED_VERSION: ${{ needs.build.outputs.extension-version }}
         run: xvfb-run -a node apps/vscode/e2e/run.mjs "$VSCODE_VERSION" artifact/*.vsix
 
-  # Linux runs the full suite in `build`. These legs run it too, including the
-  # relay-worker (wrangler dev) suite, whose harness launches wrangler portably.
+  # The full suite, including the e2e package and the relay-worker (wrangler
+  # dev) suite. Linux runs it whole: at about two minutes it already finishes
+  # with the sharded legs below.
+  test-linux:
+    name: Unit tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+  # The same suite as test-linux, the relay-worker suite included, whose harness
+  # launches wrangler portably. Process-heavy tests run several times slower on
+  # macOS and Windows runners, so each runs in three shards that vitest.config.ts
+  # balances by scripts/test-durations.json.
   test-macos:
-    name: Unit tests (macos-latest)
+    name: Unit tests (macos-latest, ${{ matrix.shard }}/3)
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
 
     steps:
       - name: Check out repository
@@ -379,17 +411,33 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: npx vitest run
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npx vitest run --shard="$SHARD/3"
 
   # Not in release.needs and continue-on-error: a Windows failure never blocks a
   # release. Add it to release.needs once it has been green for a while.
   test-windows:
-    name: Unit tests (windows-latest)
+    name: Unit tests (windows-latest, ${{ matrix.shard }}/3)
     runs-on: windows-latest
     continue-on-error: true
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
 
     steps:
+      # Defender scans every file npm and the tests' git processes write, which
+      # is most of what these jobs do; the runner is thrown away after the job.
+      # Never fails the job: a runner without Defender just keeps going.
+      - name: Turn off Defender real-time scanning
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          "Real-time protection on: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+
       # Before checkout, so fixtures keep their LF line endings.
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
@@ -412,7 +460,9 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        run: npx vitest run
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npx vitest run --shard="$env:SHARD/3"
 
   # This tree's host against the previous release's RoomClient, and the
   # previous release's host against this tree's RoomClient, over the Node relay
@@ -484,7 +534,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, test-macos, smoke]
+    needs: [build, test-linux, test-macos, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Never cancel a release part-way; a second release run waits for this one.
