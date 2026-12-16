@@ -28,7 +28,7 @@ In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolini
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
-Open **Room actions** (…) in the sidebar to view logs or leave a room. Hosts can also manage browser guests and stop the room.
+Open **Room actions** (…) in the sidebar to view logs or leave a room. Hosts can also stop the room there. Browser guests are under **Invite**.
 
 ## What your team gets
 

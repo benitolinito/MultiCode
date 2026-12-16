@@ -28,6 +28,20 @@ describe("copyInvite", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("sample"));
   });
 
+  it("offers the reviewer invite when the room has one", async () => {
+    const viewerInvite = vi.fn(async () => ({ ok: true, value: { active: false } }));
+    const reviewerInvite = vi.fn(async () => ({ ok: true, value: "reviewer-code" }));
+    const controller = { state: { mode: "host", roomCode: "sample", reviewerToken: "reviewer-code", hostControl: {} }, actions: { viewerInvite, reviewerInvite } };
+    showQuickPick.mockImplementationOnce(items => {
+      expect(items.map((item: { action: string }) => item.action)).toEqual(["collaborate", "reviewer", "share", "share-patches"]);
+      return items[1];
+    });
+    await copyInvite(controller as unknown as MultiCodeController);
+    expect(reviewerInvite).toHaveBeenCalledOnce();
+    expect(viewerInvite).toHaveBeenCalledExactlyOnceWith("status");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("reviewer-code"));
+  });
+
   it("keeps the regular invite available on hosts without viewer support", async () => {
     const viewerInvite = vi.fn(async () => ({ ok: false, reason: "error", message: "Older host" }));
     const controller = { state: { mode: "host", roomCode: "sample", hostControl: {} }, actions: { viewerInvite } };

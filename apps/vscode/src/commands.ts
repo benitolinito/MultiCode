@@ -219,13 +219,14 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   // Older hosts can still share their regular room invite.
   const status = response?.ok ? response.value : undefined;
   const collaborate = { label: "$(organization) Collaborate", detail: "Join in an editor or terminal to prompt, steer and review changes.", action: "collaborate" } as const;
+  const reviewer = { label: "$(shield) Review", detail: "Collaborate, and also approve commands and undo turns. Share only with people you trust.", action: "reviewer" } as const;
   const watch = [
     { label: "$(eye) Watch only", detail: "Read new prompts, replies and activity in a browser for up to one hour.", action: "share" },
     { label: "$(diff) Watch with code", detail: "Also share the latest diff for up to one hour. Earlier edits and secrets may be visible.", action: "share-patches" },
   ] as const;
   const stop = { label: "$(circle-slash) Stop sharing", detail: "Revoke the browser link for everyone.", action: "stop" } as const;
   const expiry = status?.expires ? " until " + new Date(status.expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  const choice = await vscode.window.showQuickPick([collaborate, ...(status ? watch : []), ...(status?.active ? [stop] : [])], {
+  const choice = await vscode.window.showQuickPick([collaborate, ...(c.state.reviewerToken ? [reviewer] : []), ...(status ? watch : []), ...(status?.active ? [stop] : [])], {
     title: "Invite to MultiCode",
     placeHolder: !status ? "Browser sharing is unavailable. Collaborators can prompt the agent."
       : status.active ? "Sharing" + expiry + ". A new browser link revokes the existing link."
@@ -235,6 +236,10 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   if (choice.action === "collaborate") {
     await vscode.env.clipboard.writeText(inviteShareText(roomCode));
     void vscode.window.showInformationMessage("Collaborator invite copied. Anyone with this invite can prompt the agent.");
+    return;
+  }
+  if (choice.action === "reviewer") {
+    await copyReviewerInvite(c);
     return;
   }
   if (!status) return;
