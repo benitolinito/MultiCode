@@ -2603,7 +2603,7 @@ describe("Codex plan approval", () => {
   });
 
   it("ends a held turn as process-exited before Codex's exit", async () => {
-    const { fake, adapter, seen } = await heldPlan();
+    const { fake, seen } = await heldPlan();
     fake.exit(1);
     await vi.waitFor(() => expect(of(seen, "agent.exited")).toHaveLength(1));
     expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "process-exited" }]);

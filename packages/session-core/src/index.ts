@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, rename, writeFile } from 
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
-import { hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type GrantableCapability, type HostCommand, type HostCommandResult, type RoomParticipant } from "@multicode/protocol";
+import { hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type GrantableCapability, type HostCommand, type HostCommandResult } from "@multicode/protocol";
 
 // Host-local session plumbing: where a room's host keeps its session, the room secret on disk, and the token-gated socket the CLI and the
 // VS Code extension use to control a running host. Hosts, the CLI and the VS Code extension all derive the session paths here.

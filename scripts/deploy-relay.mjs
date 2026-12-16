@@ -22,11 +22,12 @@
 // `build` off /health.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 /** Paths whose changes would reach the deployed Worker. */
 export const guardedPaths = ["apps/relay-worker", "packages/protocol", "package.json", "package-lock.json"];
@@ -289,15 +290,6 @@ export async function main(argv, {
   return 0;
 }
 
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2));
 }

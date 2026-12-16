@@ -10,6 +10,9 @@
     "nursery": "off"
   },
   "rules": {
+    "no-unused-vars": "error",
+    "no-duplicate-imports": ["error", { "allowSeparateTypeImports": true }],
+    "no-useless-escape": "error",
     "typescript/no-floating-promises": ["error", { "ignoreVoid": true, "ignoreIIFE": false }]
   },
   "ignorePatterns": ["**/dist/**", "packages/cli/npm/**", "**/out/**", "website/**", "**/*.d.ts", "apps/vscode/e2e/**"]

@@ -23,6 +23,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } from "./client-ip.js";
+import { viewerAsset, type ViewerAssets } from "./viewer-assets.js";
 
 /**
  * The MultiCode relay: a pipe between a host and the people in its room.
@@ -35,7 +36,7 @@ import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } f
  */
 
 export interface RelayServerOptions {
-  viewerAssets?: { html: string; script: string; style: string };
+  viewerAssets?: ViewerAssets;
   maxRooms?: number;
   maxRoomsPerIp?: number;
   /** Connections per room, not counting the host. */
@@ -278,14 +279,16 @@ export class RelayServer {
     const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: maxPipeFrameBytes, perMessageDeflate: false });
     const httpServer = createServer((request, response) => {
       const assets = this.options.viewerAssets;
-      if (assets && request.method === "GET") {
-        const url = request.url;
-        const asset = url === "/watch/" ? ["text/html", assets.html] : url === "/watch/viewer.css" ? ["text/css", assets.style] : url === "/watch/viewer.js" ? ["text/javascript", assets.script] : undefined;
-        if (asset) {
-          response.writeHead(200, { "Content-Type": asset[0] + "; charset=utf-8", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
-          response.end(asset[1]);
-          return;
-        }
+      const asset = assets && request.method === "GET" && viewerAsset(assets, request.url);
+      if (asset) {
+        response.writeHead(200, {
+          "Content-Type": asset.type + "; charset=utf-8",
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        });
+        response.end(asset.body);
+        return;
       }
       if (request.method === "GET" && request.url?.startsWith("/v3/watch/")) {
         const url = new URL(request.url, "http://relay.invalid");

@@ -4,3 +4,4 @@
  */
 export { RelayServer, type RelayServerOptions, type RelayLogger, type RelayLogLevel } from "./server.js";
 export { parseTrustProxy, type TrustProxy } from "./client-ip.js";
+export { loadViewerAssets, type ViewerAssets } from "./viewer-assets.js";

@@ -19,12 +19,13 @@
 //   h. (unpacked VSIX only) the README's repository links were rewritten
 //      against apps/vscode, not the repository root
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 const stepTimeoutMs = 20_000;
 const relayStopTimeoutMs = 5_000;
@@ -340,17 +341,7 @@ export async function smoke(rootArg) {
   console.log("VSIX smoke test passed");
 }
 
-/** Whether this file is the entry point. Node resolves symlinks for the main module, so argv[1] is compared as a real path; a mismatch would skip every step and exit 0. */
-function isMain() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isMain()) {
+if (isEntryPoint(import.meta.url)) {
   const [first, second] = process.argv.slice(2);
   if (first === "--load-extension") {
     loadExtensionWithStubbedVscode(second);

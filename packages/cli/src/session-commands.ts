@@ -2,26 +2,36 @@ import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { sessionEndpoint } from "@multicode/session-core";
 // The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
-import { RelayServer, parseTrustProxy } from "@multicode/relay";
+import { RelayServer, loadViewerAssets, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
 import { err, out } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
 
-export async function serveRelay(options: { viewerDir?: string; host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string; trustProxy?: string }): Promise<void> {
+interface ServeRelayOptions {
+  host: string;
+  port: string;
+  maxRooms: string;
+  roomsPerIp: string;
+  maxParticipantsPerRoom: string;
+  trustProxy?: string;
+  viewerDir?: string;
+}
+
+function parseLimit(raw: string, label: string, minimum = 1): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < minimum) throw new Error(`Invalid ${label} limit: ${raw}`);
+  return value;
+}
+
+export async function serveRelay(options: ServeRelayOptions): Promise<void> {
   const rawTrustProxy = options.trustProxy ?? process.env.MULTICODE_TRUST_PROXY;
-  const trustProxy = parseTrustProxy(rawTrustProxy);
-  const maxRooms = Number(options.maxRooms);
-  if (!Number.isInteger(maxRooms) || maxRooms < 1) throw new Error(`Invalid room limit: ${options.maxRooms}`);
-  const maxRoomsPerIp = Number(options.roomsPerIp);
-  if (!Number.isInteger(maxRoomsPerIp) || maxRoomsPerIp < 1) throw new Error(`Invalid per-IP room limit: ${options.roomsPerIp}`);
-  const maxParticipantsPerRoom = Number(options.maxParticipantsPerRoom);
-  if (!Number.isInteger(maxParticipantsPerRoom) || maxParticipantsPerRoom < 2) throw new Error(`Invalid participant limit: ${options.maxParticipantsPerRoom}`);
-  const viewerAssets = options.viewerDir ? {
-    html: await readFile(path.join(options.viewerDir, "index.html"), "utf8"),
-    script: await readFile(path.join(options.viewerDir, "viewer.js"), "utf8"),
-    style: await readFile(path.join(options.viewerDir, "viewer.css"), "utf8"),
-  } : undefined;
-  const relay = new RelayServer({ ...(viewerAssets ? { viewerAssets } : {}), maxRooms, maxRoomsPerIp, maxParticipantsPerRoom, trustProxy });
+  const relay = new RelayServer({
+    trustProxy: parseTrustProxy(rawTrustProxy),
+    maxRooms: parseLimit(options.maxRooms, "room"),
+    maxRoomsPerIp: parseLimit(options.roomsPerIp, "per-IP room"),
+    maxParticipantsPerRoom: parseLimit(options.maxParticipantsPerRoom, "participant", 2),
+    ...(options.viewerDir ? { viewerAssets: await loadViewerAssets(options.viewerDir) } : {}),
+  });
   const bound = await relay.listen({ host: options.host, port: parsePort(options.port) });
   console.log(out.success(`${out.label("MultiCode relay")} ${out.value(`http://${bound.host}:${bound.port}`)}`));
   console.log(out.success(`${out.label("Health check")} ${out.value(`http://${bound.host}:${bound.port}/health`)}`));
@@ -62,8 +72,13 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
   if (!checkpoint) throw new Error("Could not capture room workspace");
   if (options.format === "commit") { console.log(checkpoint.commit); return; }
   if (options.format === "branch") {
-    const branch = options.branch ?? `multicode/export-${session.roomId}`; await git(marker.repositoryRoot, ["branch", branch, checkpoint.commit]); console.log(out.success(`${out.label("Exported branch")} ${out.value(branch)}`)); return;
+    const branch = options.branch ?? `multicode/export-${session.roomId}`;
+    await git(marker.repositoryRoot, ["branch", branch, checkpoint.commit]);
+    console.log(out.success(`${out.label("Exported branch")} ${out.value(branch)}`));
+    return;
   }
   const patchText = await gitRaw(marker.repositoryRoot, gitDiffArgs(["--binary", marker.baseCommit, checkpoint.commit]), { maxBuffer: 32 * 1024 * 1024 });
-  const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`); await writeFile(output, patchText, "utf8"); console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
+  const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`);
+  await writeFile(output, patchText, "utf8");
+  console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
 }
