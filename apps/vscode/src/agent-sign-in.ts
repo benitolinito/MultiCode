@@ -203,9 +203,9 @@ export class AgentSignIn {
    * ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in those modes too.
    */
   private agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
-    const command = this.cli.command();
-    const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
     return new Promise((resolve, reject) => {
+      const command = this.cli.command();
+      const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
       const child = spawn(command.executable, args, { cwd: this.workspaceDirectory(), env: this.cli.environment({ passThrough: options.passThrough ?? true }) });
       let stdout = "";
       let stderr = "";

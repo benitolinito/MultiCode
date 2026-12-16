@@ -105,6 +105,27 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
   });
 });
 
+describe("RoomProcess.start", () => {
+  it("reports a CLI command that cannot be prepared, such as Windows with no Node.js on PATH, as a failed spawn: an error, then an exit", async () => {
+    const missing = Object.assign(new Error("spawn node ENOENT"), { code: "ENOENT", errno: -4058 });
+    const events: unknown[] = [];
+    let output = "";
+    const room = new RoomProcess(
+      { command: () => { throw missing; }, environment: () => ({ ...process.env }) },
+      { append: (text) => { output += text; } },
+      { onStatus: () => undefined, onExit: (exit) => events.push(exit), onError: (error) => events.push(error) },
+    );
+    room.start("join", ["join"], directory);
+    // After start returns, as spawn reports it, so the caller has finished setting up the room its exit clears.
+    expect(events).toEqual([]);
+    expect(room.running).toBe(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events).toEqual([missing, { code: -4058, signal: null, stopping: false }]);
+    expect(output).toContain("MultiCode join session ended (code -4058).");
+    expect(room.running).toBe(false);
+  });
+});
+
 describe("codexModeArguments", () => {
   const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; enum?: string[] }> } } };
   const setting = manifest.contributes.configuration.properties["multicode.codexMode"];

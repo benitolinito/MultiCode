@@ -23,6 +23,7 @@ import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent } from "@multicode/protocol";
+import { programPath } from "@multicode/protocol/windows-command";
 import { inspectManagedRoomWorktree, inspectRepository } from "@multicode/workspace";
 
 type Connection = { relay: string; token: string; name: string; role: "viewer" | "participant" };
@@ -280,7 +281,8 @@ export class MultiCodeController implements vscode.Disposable {
   private async refreshAuthor(): Promise<void> {
     if (!vscode.workspace.getConfiguration("multicode").get<boolean>("creditInPullRequests", true)) { this.collaboration.setAuthor(undefined); return; }
     const cwd = this.workspaceDirectory(false);
-    const read = (key: string) => new Promise<string>((resolve) => execFile("git", ["config", key], { cwd, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim())));
+    // git from PATH only: the folder may be untrusted, or a room's mirror, and on Windows a git.exe in it would run instead.
+    const read = (key: string) => new Promise<string>((resolve) => execFile(programPath("git"), ["config", key], { cwd, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim()))).catch(() => "");
     const [name, email] = await Promise.all([read("user.name"), read("user.email")]);
     this.collaboration.setAuthor(name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined);
   }
@@ -473,7 +475,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** A CLI run by a Node.js older than it supports exits at once; say that rather than "ended unexpectedly". */
   private async reportUnexpectedExit(): Promise<void> {
-    if (this.cli.command().executable === "node") {
+    if (this.cli.runsNode()) {
       const version = await nodeVersion(this.cli.environment());
       if (version && nodeTooOld(version)) { this.reportNodeNeeded(`Node.js ${version} is on your PATH.`); return; }
     }
@@ -642,7 +644,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   reportLaunchError(error: Error): void {
     this.output.appendLine(`\nUnable to launch MultiCode: ${error.message}`);
-    if (nodeMissing(error, this.cli.command().executable)) {
+    if (nodeMissing(error, this.cli.runsNode())) {
       this.chat.fail(`MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`);
       this.reportNodeNeeded("No node was found on your PATH.");
       return;

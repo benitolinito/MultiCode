@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
+import { type ProgramLookup, programPath, skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 
 /** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
 export interface CliCommand {
@@ -95,23 +96,45 @@ export class MultiCodeCli {
     private readonly extensionPath: string,
     private readonly output: vscode.OutputChannel,
     private readonly hostControlPaths: readonly string[] = [],
+    /** How a program named without a path is found; tests set the platform and files. */
+    private readonly programLookup: ProgramLookup = {},
   ) {}
 
+  /**
+   * The CLI's process. It starts in the workspace, which on Windows is searched for a program named without a path
+   * before PATH, so a bare `node` or `multicode` is found on PATH here (programPath): a node.exe committed to a cloned
+   * repository, or written into a room's mirror, must not run when the person clicks Join. Throws spawn's ENOENT
+   * error when Windows has no such program on PATH.
+   */
   command(): CliCommand {
+    const { program, prefixArgs } = this.launch();
+    return { executable: /[\\/]/.test(program) ? program : programPath(program, this.programLookup), prefixArgs };
+  }
+
+  /**
+   * Whether the CLI runs on the `node` found on PATH (the bundled or development CLI), so a launch that finds no
+   * program means Node.js is missing. Never throws, unlike command(): it is asked while reporting command()'s error.
+   */
+  runsNode(): boolean {
+    return this.launch().program === "node";
+  }
+
+  /** The program to start, as configured or `node`, before it is looked up on PATH, and the arguments that come first. */
+  private launch(): { program: string; prefixArgs: string[] } {
     const configured = executableSetting("executable") || "multicode";
-    if (configured !== "multicode") return { executable: configured, prefixArgs: [] };
+    if (configured !== "multicode") return { program: configured, prefixArgs: [] };
 
     const bundledCli = path.join(this.extensionPath, "dist/multicode-cli.mjs");
-    if (existsSync(bundledCli)) return { executable: "node", prefixArgs: [bundledCli] };
+    if (existsSync(bundledCli)) return { program: "node", prefixArgs: [bundledCli] };
     const developmentCli = path.resolve(this.extensionPath, "../../packages/cli/dist/index.js");
-    if (existsSync(developmentCli)) return { executable: "node", prefixArgs: [developmentCli] };
-    return { executable: configured, prefixArgs: [] };
+    if (existsSync(developmentCli)) return { program: "node", prefixArgs: [developmentCli] };
+    return { program: configured, prefixArgs: [] };
   }
 
   /** Run a short CLI command, echoing its output to the MultiCode channel. Resolves with stdout; rejects with the error text. */
   run(args: string[], cwd: string): Promise<string> {
-    const command = this.command();
     return new Promise((resolve, reject) => {
+      const command = this.command();
       const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.environment() });
       let stdout = ""; let stderr = "";
       child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; this.output.append(text); });
@@ -142,6 +165,10 @@ export class MultiCodeCli {
       const pathKey = Object.keys(env).find((key) => key.toLocaleLowerCase() === "path") ?? "PATH";
       env[pathKey] = [codexDirectory, env[pathKey]].filter(Boolean).join(path.delimiter);
     }
+    // On Windows, so that an older CLI set as multicode.executable, which does not set this itself, never runs a
+    // program from the workspace it starts in. Only in the CLI's environment: process.env here is the extension host
+    // every extension shares, and their language servers and scripts may rely on finding programs in their folder.
+    skipCurrentDirectoryForPrograms(this.programLookup.platform, env);
     return env;
   }
 

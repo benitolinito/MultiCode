@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, git as workspaceGit, hardenedGitEnv } from "@multicode/workspace";
 import type { PullRequestPreview, PullRequestResult } from "@multicode/protocol";
+import { programPath } from "@multicode/protocol/windows-command";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
 
 interface PullRequestOptions {
@@ -14,10 +15,13 @@ interface PullRequestOptions {
   draft?: boolean;
 }
 
-/** Runs the GitHub CLI, passing MultiCode's git overrides to the git it runs. */
+/**
+ * Runs the GitHub CLI, passing MultiCode's git overrides to the git it runs. On Windows it is found on PATH only:
+ * the repository is the working directory, and a gh.exe an agent wrote there must not run.
+ */
 function gh(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("gh", args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv() } }, (error, stdout, stderr) => {
+    execFile(programPath("gh"), args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv() } }, (error, stdout, stderr) => {
       if (error) {
         const detail = stderr.trim() || stdout.trim() || error.message;
         reject(Object.assign(new Error(detail), { code: (error as NodeJS.ErrnoException).code }));

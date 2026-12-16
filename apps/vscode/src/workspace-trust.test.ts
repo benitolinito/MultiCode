@@ -1,19 +1,23 @@
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { trust, showWarningMessage, executeCommand, commands, spawn, execFile } = vi.hoisted(() => ({
+const { trust, showWarningMessage, showErrorMessage, executeCommand, commands, spawn, execFile, lookUp } = vi.hoisted(() => ({
   trust: { isTrusted: false },
   showWarningMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+  showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   executeCommand: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   spawn: vi.fn(),
   execFile: vi.fn(),
+  // Finding a program on PATH, which only does anything on Windows; these tests are about the folder, not the platform.
+  lookUp: vi.fn((name: string) => name),
 }));
 
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>(), spawn, execFile }));
+vi.mock("@multicode/protocol/windows-command", async (original) => ({ ...await original<typeof import("@multicode/protocol/windows-command")>(), programPath: lookUp }));
 
 vi.mock("vscode", () => {
   const disposable = { dispose: () => undefined };
@@ -34,7 +38,7 @@ vi.mock("vscode", () => {
       registerWebviewViewProvider: () => disposable,
       showWarningMessage,
       showInformationMessage: () => Promise.resolve(undefined),
-      showErrorMessage: () => Promise.resolve(undefined),
+      showErrorMessage,
     },
     workspace: {
       get isTrusted() { return trust.isTrusted; },
@@ -53,12 +57,15 @@ vi.mock("vscode", () => {
 
 // Imported after the mocks so they see the stubbed modules.
 import type { ExtensionContext } from "vscode";
+import { programNotFound } from "@multicode/protocol/windows-command";
 import { activate } from "./extension.js";
+import { minimumNodeVersion } from "./node-runtime.js";
 import { controlFileChanges, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths } from "./workspace-trust.js";
 
 afterEach(() => {
   trust.isTrusted = false;
   showWarningMessage.mockClear();
+  showErrorMessage.mockClear();
   executeCommand.mockClear();
   spawn.mockClear();
   execFile.mockClear();
@@ -160,10 +167,10 @@ function memento() {
   return { keys: () => [...values.keys()], get: (key: string, fallback?: unknown) => values.has(key) ? values.get(key) : fallback, update: (key: string, value: unknown) => { values.set(key, value); return Promise.resolve(); }, setKeysForSync: () => undefined };
 }
 
-function activateExtension(): { subscriptions: { dispose(): unknown }[] } {
+function activateExtension(extensionPath = "/extension"): { subscriptions: { dispose(): unknown }[] } {
   const context = {
     subscriptions: [] as { dispose(): unknown }[],
-    extensionPath: "/extension",
+    extensionPath,
     extensionUri: { fsPath: "/extension", path: "/extension", toString: () => "/extension" },
     globalStorageUri: { fsPath: "/nonexistent/multicode-storage" },
     globalState: memento(),
@@ -227,5 +234,23 @@ describe("Check Setup command", () => {
     const { args, cwd } = await runDoctor();
     expect(args).not.toContain("--no-repository");
     expect(cwd).toBe("/repo");
+  });
+
+  it("says Node.js is needed, and starts nothing, when Windows finds no node on PATH for the bundled CLI", async () => {
+    const extension = mkdtempSync(path.join(tmpdir(), "multicode-trust-"));
+    mkdirSync(path.join(extension, "dist"));
+    writeFileSync(path.join(extension, "dist", "multicode-cli.mjs"), "");
+    lookUp.mockImplementation((name: string) => { throw programNotFound(name); });
+    const context = activateExtension(extension);
+    try {
+      spawn.mockClear();
+      await commands.get("multicode.doctor")?.();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(showErrorMessage).toHaveBeenCalledWith(`MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`, "Download Node.js", "Check Setup");
+    } finally {
+      lookUp.mockImplementation((name: string) => name);
+      for (const subscription of context.subscriptions) subscription.dispose();
+      rmSync(extension, { recursive: true, force: true });
+    }
   });
 });

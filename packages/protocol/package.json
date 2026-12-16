@@ -33,6 +33,10 @@
     "./limits": {
       "types": "./dist/limits.d.ts",
       "import": "./dist/limits.js"
+    },
+    "./windows-command": {
+      "types": "./dist/windows-command.d.ts",
+      "import": "./dist/windows-command.js"
     }
   },
   "dependencies": {

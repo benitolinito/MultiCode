@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
+import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
@@ -13,6 +14,10 @@ import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
 import { sanitizeTerminalText } from "./terminal-text.js";
+
+// Before anything is spawned: on Windows, a program named without a path (git, gh, node, an agent) is otherwise looked
+// for first in the folder it runs in, which is the room's workspace or a mirror another person's host writes.
+skipCurrentDirectoryForPrograms();
 
 const program = new Command()
   .name("multicode")
