@@ -17,6 +17,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol/pipe";
+import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 import { HeldBacklogs, type HeldState } from "./held.js";
 
@@ -115,6 +116,13 @@ export default {
     }
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
     if (!isUpgrade && request.method === "GET" && url.pathname === "/" && env.WEBSITE_URL) return Response.redirect(env.WEBSITE_URL, 302);
+    if (!isUpgrade && request.method === "GET") {
+      const watch = watchRoute(url.pathname);
+      if (watch) {
+        const room = env.ROOMS.get(env.ROOMS.idFromName(watch.code));
+        return room.fetch(new Request(url, { method: "GET" }));
+      }
+    }
     const participantCode = roomCodeFromPath(url.pathname);
     const legacy = url.pathname === "/host" || /^\/rooms\/[^/]+$/.test(url.pathname);
     if (!isUpgrade || (url.pathname !== "/v3/host" && !participantCode && !legacy)) return Response.json({ error: "Not found" }, { status: 404 });
@@ -163,6 +171,7 @@ type Attachment =
 /** One room: the host's connection and its participants. */
 export class Room extends DurableObject<Env> {
   private room: RoomState | undefined;
+  private readonly viewers = new ViewerFeed();
   // Token buckets are kept in memory; they reset when an idle room hibernates, which only ever loosens them.
   private readonly participantLimits = new Map<number, { frames: TokenBucket; bytes: TokenBucket }>();
   private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
@@ -187,6 +196,12 @@ export class Room extends DurableObject<Env> {
   private get hostResumeWindowMs(): number { return numberVar(this.env.HOST_RESUME_WINDOW_MS, relayDefaults.hostResumeWindowMs); }
 
   override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const watch = watchRoute(url.pathname);
+    if (watch) {
+      const feed = this.host() && this.viewers.read(watch.id, url.searchParams.get("after"));
+      return new Response(feed?.body ?? null, { status: feed?.status ?? 404, headers: watchHeaders });
+    }
     const route = JSON.parse(request.headers.get(routeHeader) ?? "null") as Route | null;
     if (!route) return new Response("Not found", { status: 404 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -326,8 +341,9 @@ export class Room extends DurableObject<Env> {
     if (socket.readyState !== WebSocket.OPEN) { await network.release(route.code); return; }
     this.room = { code: route.code, resumeToken: randomToken(), ownerIp: route.ip, nextConnection: 1, hostAwayUntil: null };
     await this.ctx.storage.put("room", this.room);
+    this.viewers.clear();
     socket.serializeAttachment({ role: "host" } satisfies Attachment);
-    control(socket, { t: "created", code: this.room.code, resumeToken: this.room.resumeToken });
+    control(socket, { t: "created", watch: 1, code: this.room.code, resumeToken: this.room.resumeToken });
   }
 
   private async resume(socket: WebSocket, route: Route, hello: Extract<HostControl, { t: "resume" }>): Promise<void> {
@@ -380,11 +396,12 @@ export class Room extends DurableObject<Env> {
       try { previous.close(closeCode.hostReplaced, "Host connection replaced"); } catch { /* already closing */ } // FROZEN: matched by deployed clients
       this.chargeBacklog(previous, "host");
     }
+    this.viewers.clear();
     socket.serializeAttachment({ role: "host" } satisfies Attachment);
     room.hostAwayUntil = null;
     await this.ctx.storage.put("room", room);
     const participants = this.participants();
-    control(socket, { t: "resumed", code: room.code, conns: participants.map((participant) => participant.conn) });
+    control(socket, { t: "resumed", watch: 1, code: room.code, conns: participants.map((participant) => participant.conn) });
     for (const participant of participants) control(participant.socket, { t: "host", status: "back" });
   }
 
@@ -426,6 +443,7 @@ export class Room extends DurableObject<Env> {
       let request: HostControl;
       try { request = JSON.parse(message) as HostControl; } catch { return; }
       if (!request || typeof request !== "object") return;
+      if (request.t === "watch") return this.viewers.publish(request);
       if (request.t === "kick" && Number.isInteger(request.conn) && typeof request.reason === "string") {
         const target = this.participants().find((participant) => participant.conn === request.conn);
         if (target) {
@@ -499,6 +517,7 @@ export class Room extends DurableObject<Env> {
   private async hostAway(): Promise<void> {
     const room = this.room;
     if (!room || this.host()) return;
+    this.viewers.clear();
     room.hostAwayUntil = Date.now() + this.hostResumeWindowMs;
     await this.ctx.storage.put("room", room);
     for (const participant of this.participants()) control(participant.socket, { t: "host", status: "away", waitMs: this.hostResumeWindowMs });
@@ -508,6 +527,7 @@ export class Room extends DurableObject<Env> {
   private async closeRoom(reason: string): Promise<void> {
     const room = this.room;
     if (!room) return;
+    this.viewers.clear();
     this.room = undefined;
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as Attachment;

@@ -188,6 +188,10 @@
         "title": "MultiCode: Show Room Usage"
       },
       {
+        "command": "multicode.browserGuests",
+        "title": "MultiCode: Manage Browser Guests"
+      },
+      {
         "command": "multicode.copyReviewerInvite",
         "title": "MultiCode: Copy Reviewer Invite"
       },

@@ -51,7 +51,11 @@ export function closeReason(text: string, maxBytes = maxCloseReasonBytes): strin
   return end === text.length ? text : text.slice(0, end);
 }
 
+/** Viewer frames can only arrive over the existing host connection. Omit data to revoke. */
+export type WatchFrame = { t: "watch"; id: string; data?: string; expires: number };
+
 export type HostControl =
+  | WatchFrame
   | { t: "create" }
   /**
    * `end`: end the room instead of taking it over. The relay ends it without
@@ -73,9 +77,9 @@ export type HostControl =
 type ErrorControl = { t: "error"; message: string; fatal?: boolean; code?: number };
 
 export type RelayControl =
-  | { t: "created"; code: string; resumeToken: string }
+  | { t: "created"; code: string; resumeToken: string; watch?: 1 }
   /** `conns` lists the connections still open, so the host can reconcile after a reconnect. */
-  | { t: "resumed"; code: string; conns: number[] }
+  | { t: "resumed"; code: string; conns: number[]; watch?: 1 }
   | { t: "open"; conn: number }
   | { t: "close"; conn: number }
   | ErrorControl;

@@ -233,6 +233,36 @@ export function relayConformance(start: StartRelay): void {
     }
   }
 
+  it("only serves the active host’s opaque viewer snapshot via GET and revokes it on host replacement", async () => {
+    const { base, host: createHost, resumeHost } = await relay();
+    const { host, created } = await createHost();
+    expect(created.watch).toBe(1);
+    const id = "a".repeat(22);
+    const url = base.replace(/^ws/, "http") + "/v3/watch/" + created.code + "/" + id;
+    const status = async () => (await fetch(url)).status;
+    expect(await status()).toBe(404);
+    const frame = { t: "watch", id, data: "Y".repeat(80), expires: Date.now() + 60_000 };
+    host.send(frame);
+    await expect.poll(status).toBe(200);
+    const response = await fetch(url, { headers: { Origin: "https://multicode.party" } });
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(response.headers.get("access-control-allow-origin")).toBe("https://multicode.party");
+    expect(await response.text()).toBe(frame.data);
+    expect((await fetch(url + "?after=" + frame.data.slice(0, 16))).status).toBe(204);
+    expect((await fetch(url.slice(0, -1) + "b")).status).toBe(404);
+    expect((await fetch(url, { method: "POST", body: JSON.stringify({ type: "prompt", text: "blocked" }) })).ok).toBe(false);
+    host.send({ t: "watch", id, expires: 0 });
+    await expect.poll(status).toBe(410);
+    const freshId = "b".repeat(22);
+    const freshStatus = async () => (await fetch(url.replace(id, freshId))).status;
+    host.send({ ...frame, id: freshId });
+    await expect.poll(freshStatus).toBe(200);
+    expect(await status()).toBe(410);
+    const { resumed } = await resumeHost(created);
+    expect(resumed.conns).toEqual([]);
+    expect(await freshStatus()).toBe(404);
+  });
+
   it("forwards opaque frames between a host and its participants", async () => {
     const { base, open, host: createHost } = await relay();
     expect(await (await fetch(`${base.replace(/^ws/, "http")}/health`)).json()).toMatchObject({ ok: true });
@@ -301,7 +331,7 @@ export function relayConformance(start: StartRelay): void {
 
     const resumed = await resume(created.code);
     resumed.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
-    expect(await resumed.control("resumed")).toEqual({ t: "resumed", code: created.code, conns: [aliceConn] });
+    expect(await resumed.control("resumed")).toEqual({ t: "resumed", watch: 1, code: created.code, conns: [aliceConn] });
     expect(await alice.control("host")).toEqual({ t: "host", status: "back" });
     alice.socket.send(bytes(5));
     expect(decodePipeData(await resumed.binary()).payload).toEqual(bytes(5));
@@ -490,7 +520,7 @@ export function relayConformance(start: StartRelay): void {
     expect((await host.closed).code).toBe(4020);
 
     const { host: resumed, resumed: hello } = await resumeHost(created);
-    expect(hello).toEqual({ t: "resumed", code: created.code, conns: [aliceConn] });
+    expect(hello).toEqual({ t: "resumed", watch: 1, code: created.code, conns: [aliceConn] });
     expect(await alice.control("host")).toEqual({ t: "host", status: "back" });
     expect(errors(alice)).toEqual([]);
     expect(alice.socket.readyState).toBe(WebSocket.OPEN);

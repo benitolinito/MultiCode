@@ -2,6 +2,10 @@
 
 The marketing site is plain HTML, CSS, and JavaScript. The example room plays a scripted session in which Ben and Luis fix duplicate chat messages with Codex. The browser checks each edit against sample messages. The demo never connects to a relay or starts an agent.
 
+## Browser guest page
+
+The standalone `watch/` directory is the read-only client for a live room. The site build copies it unchanged. Keep the page separate from marketing scripts and third-party assets. The browser removes the link fragment before fetching encrypted snapshots. See [browser guest setup](../docs/design/BROWSER-GUEST.md) for the local relay and release order.
+
 ## Production deployment
 
 The site is published to GitHub Pages at <https://multicode.party/> by `.github/workflows/website.yml` whenever `website/` changes on `main`. The workflow runs `node website/build.mjs` and publishes only `website/dist/`. The build uses Node’s standard library. It copies the homepage and assets and generates the join page, guides, sitemap and robots.txt.
@@ -21,13 +25,13 @@ Rebuild after editing. For a new guide, create `pages/<slug>.html` with a plain-
 
 ## Search and discovery
 
-Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage and five guides after deployment.
+Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage, join page and guides after deployment.
 
 Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
 
 ## Visitor counts
 
-Visitors are counted with [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/). Its beacon sets no cookies and collects no personal data. It records page views, referrers, browsers and countries. In the Cloudflare dashboard, add `multicode.party` under **Analytics & Logs → Web Analytics** and choose the JavaScript snippet, since the DNS records are not proxied. Add only the snippet’s token as a GitHub Actions repository variable named `CLOUDFLARE_WEB_ANALYTICS_TOKEN`, then rerun **Publish website**. The build adds the beacon to every page. Without the variable, the site has no analytics. Ad blockers hide some visits, so treat the numbers as a lower bound.
+Visitors are counted with [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/). Its beacon sets no cookies and collects no personal data. It records page views, referrers, browsers and countries. In the Cloudflare dashboard, add `multicode.party` under **Analytics & Logs → Web Analytics** and choose the JavaScript snippet, since the DNS records are not proxied. Add only the snippet’s token as a GitHub Actions repository variable named `CLOUDFLARE_WEB_ANALYTICS_TOKEN`, then rerun **Publish website**. The build adds the beacon to the public marketing pages. The browser guest page stays free of analytics. Without the variable, the site has no analytics. Ad blockers hide some visits, so treat the numbers as a lower bound.
 
 ## Link previews
 
