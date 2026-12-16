@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { plainNotice } from "./notice.js";
 
 // The pattern VS Code's notifications use to find links in a message.
-const notificationLink = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^\)\s]+)(?: (["'])(.+?)(\3))?\)/gi;
+const notificationLink = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^)\s]+)(?: (["'])(.+?)(\3))?\)/gi;
 
 describe("plainNotice", () => {
   it("leaves no link a notification would open", () => {
