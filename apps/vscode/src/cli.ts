@@ -107,15 +107,28 @@ export class MultiCodeCli {
    * error when Windows has no such program on PATH.
    */
   command(): CliCommand {
+    const { program, prefixArgs } = this.launch();
+    return { executable: /[\\/]/.test(program) ? program : programPath(program, this.programLookup), prefixArgs };
+  }
+
+  /**
+   * Whether the CLI runs on the `node` found on PATH (the bundled or development CLI), so a launch that finds no
+   * program means Node.js is missing. Never throws, unlike command(): it is asked while reporting command()'s error.
+   */
+  runsNode(): boolean {
+    return this.launch().program === "node";
+  }
+
+  /** The program to start, as configured or `node`, before it is looked up on PATH, and the arguments that come first. */
+  private launch(): { program: string; prefixArgs: string[] } {
     const configured = executableSetting("executable") || "multicode";
-    const program = (name: string) => /[\\/]/.test(name) ? name : programPath(name, this.programLookup);
-    if (configured !== "multicode") return { executable: program(configured), prefixArgs: [] };
+    if (configured !== "multicode") return { program: configured, prefixArgs: [] };
 
     const bundledCli = path.join(this.extensionPath, "dist/multicode-cli.mjs");
-    if (existsSync(bundledCli)) return { executable: program("node"), prefixArgs: [bundledCli] };
+    if (existsSync(bundledCli)) return { program: "node", prefixArgs: [bundledCli] };
     const developmentCli = path.resolve(this.extensionPath, "../../packages/cli/dist/index.js");
-    if (existsSync(developmentCli)) return { executable: program("node"), prefixArgs: [developmentCli] };
-    return { executable: program(configured), prefixArgs: [] };
+    if (existsSync(developmentCli)) return { program: "node", prefixArgs: [developmentCli] };
+    return { program: configured, prefixArgs: [] };
   }
 
   /** Run a short CLI command, echoing its output to the MultiCode channel. Resolves with stdout; rejects with the error text. */

@@ -15,9 +15,9 @@ export function nodeTooOld(version: string): boolean {
   return major < 22 || (major === 22 && minor < 5);
 }
 
-/** A launch of `executable` that failed because there is no `node` on PATH. */
-export function nodeMissing(error: unknown, executable: string): boolean {
-  return executable === "node" && (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+/** A launch that failed because there is no `node` on PATH: `runsNode` says the CLI runs on node rather than a configured program. */
+export function nodeMissing(error: unknown, runsNode: boolean): boolean {
+  return runsNode && (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
 /** The version of the `node` that `env`'s PATH finds, or undefined when it does not run. */

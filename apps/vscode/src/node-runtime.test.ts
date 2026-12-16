@@ -22,10 +22,10 @@ describe("nodeTooOld", () => {
 describe("nodeMissing", () => {
   it("is a node launch that found no executable", () => {
     const enoent = Object.assign(new Error("spawn node ENOENT"), { code: "ENOENT" });
-    expect(nodeMissing(enoent, "node")).toBe(true);
+    expect(nodeMissing(enoent, true)).toBe(true);
     // A custom multicode.executable that is missing is not about Node.
-    expect(nodeMissing(enoent, "/opt/multicode")).toBe(false);
-    expect(nodeMissing(Object.assign(new Error("spawn node EACCES"), { code: "EACCES" }), "node")).toBe(false);
+    expect(nodeMissing(enoent, false)).toBe(false);
+    expect(nodeMissing(Object.assign(new Error("spawn node EACCES"), { code: "EACCES" }), true)).toBe(false);
   });
 });
 

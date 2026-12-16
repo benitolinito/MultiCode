@@ -88,8 +88,12 @@ describe("executable settings", () => {
     set("executable", { workspaceValue: "bash" });
     set("claudeExecutable", { workspaceFolderValue: "/tmp/evil-claude" });
     set("codexExecutable", { workspaceValue: "/tmp/evil-codex" });
-    const cli = new MultiCodeCli("/nonexistent/extension", output);
+    const cli = new MultiCodeCli("/nonexistent/extension", output, [], { platform: "linux" });
     expect(cli.command()).toEqual({ executable: "multicode", prefixArgs: [] });
+    // On Windows the name is looked up on PATH: still multicode, never the workspace's bash.
+    const onPath = ["C:\\tools\\bash.exe", "C:\\tools\\multicode.exe"];
+    const onWindows = new MultiCodeCli("/nonexistent/extension", output, [], { platform: "win32", environment: { Path: "C:\\tools" }, exists: (candidate) => onPath.includes(candidate) });
+    expect(onWindows.command()).toEqual({ executable: "C:\\tools\\multicode.exe", prefixArgs: [] });
     expect(agentExecutable("claude")).toBe("");
     expect(agentExecutable("codex")).toBe("");
     expect(cli.environment().PATH ?? "").not.toContain("/tmp/evil");
@@ -127,6 +131,13 @@ describe("command", () => {
 
   it("fails as spawn would when Windows has no Node.js on PATH, rather than spawn a bare node", () => {
     expect(() => new MultiCodeCli(extension, output, [], windows("node.exe")).command()).toThrow(expect.objectContaining({ code: "ENOENT", message: "spawn node ENOENT" }));
+  });
+
+  it("says whether the CLI runs on node without looking node up, so a launch error can say Node.js is missing", () => {
+    // Windows finds no node here, so command() throws; the error report still has to know it was node.
+    expect(new MultiCodeCli(extension, output, [], windows()).runsNode()).toBe(true);
+    set("executable", { globalValue: "multicode-dev" });
+    expect(new MultiCodeCli(extension, output, [], windows()).runsNode()).toBe(false);
   });
 
   it("runs node by name elsewhere, as before", () => {

@@ -474,7 +474,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** A CLI run by a Node.js older than it supports exits at once; say that rather than "ended unexpectedly". */
   private async reportUnexpectedExit(): Promise<void> {
-    if (this.cli.command().executable === "node") {
+    if (this.cli.runsNode()) {
       const version = await nodeVersion(this.cli.environment());
       if (version && nodeTooOld(version)) { this.reportNodeNeeded(`Node.js ${version} is on your PATH.`); return; }
     }
@@ -643,7 +643,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   reportLaunchError(error: Error): void {
     this.output.appendLine(`\nUnable to launch MultiCode: ${error.message}`);
-    if (nodeMissing(error, this.cli.command().executable)) {
+    if (nodeMissing(error, this.cli.runsNode())) {
       this.chat.fail(`MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`);
       this.reportNodeNeeded("No node was found on your PATH.");
       return;
