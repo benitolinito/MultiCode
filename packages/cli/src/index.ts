@@ -132,6 +132,16 @@ program.command("pr").description("Push the room’s changes and open a pull req
     for (const line of pullRequestLines(result)) console.log(result.url ? out.success(line) : line);
   });
 program.command("end").description("End the room hosted from this checkout, whether it is running or paused").option("--session <room-id>").action(endRoom);
+program.command("viewer-invite").description("Create a one-hour read-only guest link for new room messages. Replaces the previous link.")
+  .option("--patches", "also share upcoming workspace diffs, which may contain private code")
+  .option("--stop", "revoke the link for all browser guests")
+  .option("--session <room-id>")
+  .action(async (options: { session?: string; patches?: boolean; stop?: boolean }) => {
+    const result = await control(options).request({ type: "viewer-invite", action: options.stop ? "stop" : options.patches ? "share-patches" : "share" });
+    if (!result.url) { console.log("Browser sharing stopped."); return; }
+    console.error("Anyone with this link can read new messages" + (options.patches ? " and workspace diffs" : "") + " for one hour. Run multicode viewer-invite --stop to revoke it.");
+    console.log(result.url);
+  });
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
   const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
   if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
@@ -173,6 +183,7 @@ const relay = program.command("relay", { hidden: true }).description("Run centra
 relay
   .command("serve")
   .description("Serve authenticated rooms for remote hosts and participants")
+  .option("--viewer-dir <directory>", "serve the read-only browser app from the website/watch directory")
   .option("--host <address>", "address to listen on", process.env.MULTICODE_RELAY_HOST ?? "127.0.0.1")
   .option("--port <port>", "port to listen on", process.env.MULTICODE_RELAY_PORT ?? "7337")
   .option("--max-rooms <count>", "maximum concurrent rooms", process.env.MULTICODE_MAX_ROOMS ?? String(relayDefaults.maxRooms))

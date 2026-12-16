@@ -10,7 +10,9 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
-**Got an invite?** You don't need a clone of the repository or an agent account.
+**Got a read-only browser link?** Open it directly in your browser.
+
+**Got a room invite?** You don't need a clone of the repository or an agent account.
 Run `npx @benitolinito/multicode join` and paste the invite when asked. Or
 install the
 [VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode),
@@ -88,12 +90,22 @@ multicode doctor --no-repository   # in a folder you do not trust: skip the repo
 multicode host                     # host a room with Codex
 multicode host --agent claude      # host a room with Claude Code (experimental)
 multicode join <full-room-token>   # join a room
+multicode viewer-invite            # create a one-hour read-only browser link in the hosted checkout
+multicode viewer-invite --patches  # replace the link and include workspace diffs
+multicode viewer-invite --stop     # revoke the link for all guests
 multicode --help                   # every command and option
 ```
 
 Rooms go through the public relay by default. To run your own,
 `multicode relay serve` starts one, and `--relay <url>` points a host or
 participant at it.
+
+A relay with browser support lets the host share new prompts, replies and
+room activity with anyone who has the browser link. Guests need no installation
+and cannot prompt or approve. Treat the link as private. Messages can contain
+secrets, and workspace diffs may include earlier edits. See the
+[browser guest guide](https://github.com/benitolinito/MultiCode/blob/main/docs/design/BROWSER-GUEST.md)
+for local setup.
 
 ## More
 

@@ -28,6 +28,7 @@ export function approvalPatchSource(files: ApprovalFileView[] | undefined): stri
 
 const icons = {
   back: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
+  eye: '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="2"/>',
   invite: '<circle cx="6" cy="5" r="2.65"/><path d="M1.5 13.5c0-5.1 9-5.1 9 0M12.5 4v5m-2.5-2.5h5"/>',
   more: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>',
   down: '<path d="m4 6 4 4 4-4"/>',
@@ -65,6 +66,7 @@ export interface ChatActions {
   setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
   approve(requestId: string | number, decision: ApprovalDecision, options?: ApproveOptions): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
+  browserGuests(): void | Promise<void>;
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
@@ -169,6 +171,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         this.post({ type: "fileResults", ...(message.requestId !== undefined ? { requestId: message.requestId } : {}), files });
         break;
       }
+      case "browserGuests": await this.actions.browserGuests(); break;
       case "copyInvite": await this.actions.copyInvite(); break;
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
@@ -323,6 +326,7 @@ ${chatViewStyles}
         <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
         <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
           <button id="output" class="ghost">${icon("logs")}Open logs</button>
+          <button id="browserGuests" class="ghost" hidden>${icon("eye")}Browser guests…</button>
           <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
         </div>
       </div>
