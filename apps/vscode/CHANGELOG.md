@@ -5,6 +5,12 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - The public relay now disconnects a connection that has stopped keeping up with the room, once about 4 MiB is waiting for it, instead of holding everything sent to it. Before, someone who stopped reading could make the relay keep a growing backlog for every message in the room. A participant cut off this way reconnects by itself and catches up. A host that falls this far behind is disconnected the same way, and the room waits for it to resume, as after a dropped connection; participants see that the host is reconnecting. The self-hosted Node relay already did this. What was waiting for a disconnected connection still takes a place in the room until it has been delivered, that connection has dropped, or 15 minutes have passed, even if the connection closed itself. So joining, stalling and leaving again and again only adds up to about one backlog per place in the room every 15 minutes. While those places are taken, someone joining is told the relay is still clearing old connections and keeps trying, instead of being told the room is full. The relay only notices a delivered backlog while the room is awake, so if the room goes quiet and sleeps first, its place stays taken for the full 15 minutes. A host whose connection was cut off this way can resume its room straight away, even when the room is full. If an earlier connection of that host was also cut off in the last 15 minutes and its backlog still takes a place, a full room refuses the resume as busy until it clears, and the host keeps trying.
+- Follow a shared conversation with named speakers, visible queue controls and a record of who steered the running turn.
+- Copy an invitation directly from the header. Open **Room actions** (…) for logs and to leave or stop a room.
+- Expand a single command to see its output. Open its approval separately to check exactly what was allowed.
+- Paste the whole invite message, a join command, a link or just the token into the sidebar or **MultiCode: Join Room**. The field masks what you paste. The invite you send now says what MultiCode is and how to join.
+- Keep drafting through a temporary disconnect. Failed local sends and queue edits keep their text for manual retry. Leaving the room clears the draft.
+- Open a changed file to bring the patch into view. Code colors adapt to light, dark and high contrast themes.
 
 ## 0.5.7
 

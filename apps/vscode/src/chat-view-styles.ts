@@ -3,13 +3,14 @@ export const chatViewStyles = `
     :root {
       color-scheme: light dark;
       --fg: var(--vscode-foreground);
-      --muted: var(--vscode-descriptionForeground);
+      --muted: color-mix(in srgb, var(--vscode-descriptionForeground) 82%, var(--fg));
       --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
       --line: var(--vscode-widget-border, var(--vscode-panel-border));
       --hc: var(--vscode-contrastBorder, transparent);
       --hover: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
       --surface: color-mix(in srgb, var(--fg) 5%, var(--bg));
-      --bubble: var(--vscode-chat-requestBackground, color-mix(in srgb, var(--fg) 9%, var(--bg)));
+      --accent: var(--vscode-textLink-foreground);
+      --identity: 33px;
       --focus: var(--vscode-focusBorder);
       --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green));
       --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red));
@@ -40,7 +41,7 @@ export const chatViewStyles = `
     svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
     button, textarea, input, select { font: inherit; color: inherit; }
     button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 4px 11px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; white-space: nowrap; transition: background-color var(--fast) ease, color var(--fast) ease, opacity var(--fast) ease; }
-    button:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+    button:where(:hover:not(:disabled)) { background: var(--vscode-button-hoverBackground); }
     button.secondary { color: var(--vscode-button-secondaryForeground, var(--fg)); background: var(--vscode-button-secondaryBackground, transparent); }
     button.secondary:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); }
     button.ghost { color: var(--muted); background: transparent; border-color: transparent; }
@@ -52,26 +53,32 @@ export const chatViewStyles = `
     input:focus, textarea:focus { border-color: var(--focus); }
     input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
 
-    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 0 minmax(0, 1fr) auto; container-type: inline-size; }
+    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; container-type: inline-size; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .progress { position: relative; z-index: 2; height: 2px; overflow: hidden; pointer-events: none; }
-    .progress.active::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--vscode-progressBar-background); animation: progress 1.6s var(--ease) infinite; }
-    @keyframes progress { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 
-    /* Header: room, agent, people, actions on one line */
-    header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 8px 5px var(--gutter); border-bottom: 1px solid var(--line); }
-    .status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--vscode-disabledForeground, var(--muted)); transition: background-color var(--medium) ease; }
+    /* The agent and room code share a column so Invite can keep its label. */
+    header { position: relative; display: flex; align-items: center; gap: 9px; min-height: 50px; padding: 8px 8px 8px var(--gutter); border-bottom: 1px solid var(--line); }
+    .room-mark { position: relative; display: flex; width: 26px; flex: none; }
+    .room-mark svg { width: 100%; }
+    .room-mark:has(.status.idle) { display: none; }
+    .status { position: absolute; bottom: 0; right: 0; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); background: var(--vscode-disabledForeground, var(--muted)); transition: background-color var(--medium) ease; }
     .status.connected { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
-    .status.starting, .status.stopping { background: var(--vscode-charts-yellow); animation: breathe 1.4s ease-in-out infinite; }
+    #reconnecting { grid-row: 2; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
+    #conversation { grid-row: 3; }
+    footer { grid-row: 4; }
+    .status.reconnecting, .status.starting, .status.stopping { background: var(--vscode-charts-yellow); animation: breathe 1.4s ease-in-out infinite; }
     .status.error { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
-    .title { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; }
-    .room { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-    .agent-name { flex: none; color: var(--muted); font-size: 12px; }
-    #people { display: flex; align-items: center; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 14px; }
+    .title { display: grid; gap: 1px; min-width: 0; flex: 1; line-height: 1.35; font-weight: 600; }
+    .room { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .agent-name { min-width: 0; overflow-wrap: anywhere; }
+    .agent-name:empty { display: none; }
+    .agent-name:not(:empty) + .room { color: var(--muted); font: 11px/1.35 var(--mono); }
+    .agent-name span { display: flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 500; }
+    .agent-name span svg.i { width: 13px; height: 13px; }
+    #people { display: flex; align-items: center; gap: 0; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 14px; }
     #people:empty { display: none; }
     #people:hover, #people[aria-expanded="true"] { background: var(--hover); }
-    .people-panel { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-widget-border, var(--line)); border-radius: 8px; font-size: 12.5px; }
-    .people-panel[hidden] { display: none; }
+    .people-panel, #roomActions { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--fg) 12%, var(--line))); border-radius: 8px; font-size: 12.5px; }
     .people-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
     .people-head span { color: var(--muted); font-size: 11.5px; }
     .person { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
@@ -83,33 +90,45 @@ export const chatViewStyles = `
     .person-roles label { display: inline-flex; align-items: center; gap: 5px; color: var(--fg); font-size: 12px; cursor: pointer; }
     .person-roles input { margin: 0; accent-color: var(--focus); }
     .people-foot { margin-top: 6px; color: var(--muted); font-size: 11px; }
-    .tools { display: flex; align-items: center; gap: 1px; }
+    .tools { display: flex; align-items: center; gap: 4px; }
+    #copy { width: auto; min-height: 27px; padding: 2px 9px; gap: 5px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, var(--hc)); border-radius: 6px; font-size: 12px; font-weight: 500; }
+    #copy:hover { background: var(--vscode-button-hoverBackground); }
+    #copy svg.i { width: 15px; height: 15px; }
+    #more[aria-expanded="true"] { background: var(--hover); }
+    #roomActions { display: grid; gap: 2px; width: min(170px, calc(100vw - 16px)); padding: 4px; }
+    #roomActions button { justify-content: flex-start; gap: 9px; padding: 5px 8px; color: var(--fg); }
+    #roomActions #stop:hover { color: var(--vscode-errorForeground); }
 
-    /* Participant identity: an initials disc in a theme chart color */
-    .who { --who: var(--vscode-charts-blue); display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; color: var(--who); background: color-mix(in srgb, var(--who) 22%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--who) 45%, transparent); font-size: 9.5px; font-weight: 700; line-height: 1; letter-spacing: .02em; user-select: none; }
-    #people .who { width: 22px; height: 22px; margin-left: -5px; border: 2px solid var(--bg); box-shadow: none; box-sizing: content-box; }
+    /* Theme chart colors with the sidebar background as the ink. */
+    .who { --who: var(--vscode-charts-blue); display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; color: var(--bg); background: color-mix(in srgb, var(--who) 76%, var(--fg)); font-size: 10.5px; font-weight: 650; line-height: 1; user-select: none; }
+    :is(.vscode-light, .vscode-high-contrast-light) .who { background: color-mix(in srgb, var(--who) 48%, var(--fg)); }
+    #people .who { margin-left: -7px; border: 2px solid var(--bg); box-sizing: content-box; }
     #people .who:first-child { margin-left: 0; }
     #people .who.entering { animation: pop var(--medium) var(--ease-out) both; }
     #people .more { color: var(--muted); background: var(--surface); }
 
     /* Conversation */
     #conversation { overflow-y: auto; overflow-anchor: none; padding: 16px var(--gutter) 24px; -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent); mask-image: linear-gradient(#000 calc(100% - 18px), transparent); }
-    .item { margin: 0 0 18px; }
+    /* All speakers share a left edge. Keep timestamps and the agent's identity
+       out of the text column so a new steering message reads in sequence. */
+    .item { margin: 0 0 17px; min-width: 0; }
+    .item:last-child { margin-bottom: 0; }
     .item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .item.user + .item.activity, .item.user + .item.assistant { margin-top: -4px; }
-
-    .item.user { display: flex; flex-direction: column; align-items: flex-end; margin-top: 26px; }
-    .item.user:first-child { margin-top: 0; }
-    .byline { display: flex; align-items: center; gap: 6px; margin: 0 2px 5px; color: var(--muted); font-size: 11.5px; }
-    .byline .who { width: 16px; height: 16px; font-size: 8px; }
-    .byline strong { color: var(--fg); font-weight: 600; }
-    .byline time { opacity: .8; }
-    .bubble { max-width: min(92%, 560px); padding: 8px 12px; overflow-wrap: anywhere; color: var(--fg); background: var(--bubble); border: 1px solid var(--vscode-chat-requestBorder, var(--hc)); border-radius: 12px 12px 4px 12px; }
-
-    .item.assistant .markdown { color: var(--fg); }
-    /* Claude Code's extension marks each agent message with a dot in the left gutter, in line with the step icons. */
-    .item.assistant { position: relative; padding-left: 23px; }
-    .item.assistant::before { content: ''; position: absolute; top: 8px; left: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .7; }
+    .item.user, .item.assistant { padding-left: var(--identity); }
+    .byline { display: flex; align-items: center; gap: 8px; min-height: 25px; margin: 0 0 2px calc(-1 * var(--identity)); color: var(--muted); }
+    .byline .who, .byline .glyph { width: 25px; height: 25px; }
+    .byline .role { font-size: 11.5px; }
+    .byline .glyph { color: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    .byline .glyph svg.i { width: 16px; height: 16px; stroke-width: 1.55; }
+    .byline strong { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .byline time { flex: none; font-size: 11px; margin-left: auto; }
+    .steered { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--accent); }
+    .steered svg.i { width: 13px; height: 13px; }
+    .item.assistant + .item.continued { margin-top: -10px; }
+    .item.activity, .item.approval:has(.receipt) { margin-block: 7px; }
+    .item.assistant:has(+ .item.activity, + .item.approval) { margin-bottom: 6px; }
+    .item.activity > :is(details.activity, .thought, .working), .receipt { margin-left: var(--identity); }
+    .activity:not(.running, .failed) > summary .glyph { color: var(--add); }
     details.thought > summary, div.thought { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; font-size: 12.5px; user-select: none; }
     details.thought > summary { cursor: pointer; list-style: none; }
     details.thought > summary::-webkit-details-marker { display: none; }
@@ -122,9 +141,6 @@ export const chatViewStyles = `
     details.thought > summary:hover .chev, details.thought > summary:focus-visible .chev, details.thought[open] > summary .chev { opacity: 1; }
     details.thought[open] > summary .chev { transform: rotate(90deg); }
     .thought-body { max-height: 320px; overflow-y: auto; margin: 2px 0 4px 23px; color: var(--muted); font-size: 12.5px; }
-    /* A thought joins the reply it led to with a thin line, as in Claude Code. */
-    .item.thought-item:not(:has(details[open])) + .item.assistant::after { content: ''; position: absolute; top: -26px; left: 7.5px; width: 1px; height: 31px; background: var(--line); }
-
     .item.system { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 11.5px; }
     .item.system::before, .item.system::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }
     .item.system span { max-width: 80%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
@@ -153,14 +169,18 @@ export const chatViewStyles = `
     .markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
     .markdown th, .markdown td { padding: 4px 8px; border: 1px solid var(--line); text-align: left; }
     .markdown th { font-weight: 600; background: var(--surface); }
-    .tok-keyword { color: var(--vscode-symbolIcon-keywordForeground, #c586c0); }
-    .tok-string { color: var(--vscode-symbolIcon-stringForeground, #ce9178); }
-    .tok-number { color: var(--vscode-symbolIcon-numberForeground, #b5cea8); }
+    /* Editor symbol colors can be too pale for text, especially on added lines. */
+    body { --syntax-weight: 76%; }
+    body.vscode-light { --syntax-weight: 34%; }
+    body.vscode-high-contrast, body.vscode-high-contrast-light { --syntax-weight: 20%; }
+    .tok-keyword { color: color-mix(in srgb, var(--vscode-symbolIcon-keywordForeground, var(--vscode-charts-purple, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
+    .tok-string { color: color-mix(in srgb, var(--vscode-symbolIcon-stringForeground, var(--vscode-textPreformat-foreground, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
+    .tok-number { color: color-mix(in srgb, var(--vscode-symbolIcon-numberForeground, var(--vscode-charts-green, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
     .tok-comment { color: var(--muted); font-style: italic; }
-    .tok-function { color: var(--vscode-symbolIcon-functionForeground, #dcdcaa); }
-    .tok-type { color: var(--vscode-symbolIcon-classForeground, #4ec9b0); }
-    .tok-property { color: var(--vscode-symbolIcon-propertyForeground, #9cdcfe); }
-    .tok-constant { color: var(--vscode-symbolIcon-constantForeground, #569cd6); }
+    .tok-function { color: color-mix(in srgb, var(--vscode-symbolIcon-functionForeground, var(--vscode-charts-yellow, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
+    .tok-type { color: color-mix(in srgb, var(--vscode-symbolIcon-classForeground, var(--vscode-charts-green, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
+    .tok-property { color: color-mix(in srgb, var(--vscode-symbolIcon-propertyForeground, var(--vscode-textLink-foreground, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
+    .tok-constant { color: color-mix(in srgb, var(--vscode-symbolIcon-constantForeground, var(--vscode-charts-blue, var(--fg))) var(--syntax-weight), var(--vscode-editor-foreground, var(--fg))); }
     .tok-operator { color: var(--vscode-symbolIcon-operatorForeground, var(--fg)); }
 
     /* Activity: one quiet line per burst of agent work, steps underneath */
@@ -171,10 +191,16 @@ export const chatViewStyles = `
     .changes-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
     .activity.running[open] > summary .when-closed, .activity.running:not([open]) > summary .when-open { display: none; }
     details[open] > summary .chev { transform: rotate(90deg); }
-    details.activity > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; cursor: pointer; user-select: none; font-size: 12.5px; }
-    details.activity > summary:hover { color: var(--fg); background: var(--hover); }
+    details.activity > summary, .receipt > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; cursor: pointer; user-select: none; font-size: 12.5px; }
+    details.activity > summary:hover, .receipt > summary:hover { color: var(--fg); background: var(--hover); }
+    .working { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 12.5px; color: var(--muted); }
+    .working-dots { display: flex; align-items: center; gap: 3px; }
+    .working-dots span { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); animation: breathe 1.2s ease-in-out infinite; }
+    .working-dots span:nth-child(2) { animation-delay: 150ms; }
+    .working-dots span:nth-child(3) { animation-delay: 300ms; }
     .activity-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .activity-time { flex: none; opacity: .8; }
+    .activity-time, .step-time { flex: none; color: var(--muted); font-size: 11.5px; }
+    .activity-time:empty, .step.activity .step-time:empty { display: none; }
     .activity.running > summary { color: var(--fg); }
     .activity.failed > summary .glyph { color: var(--vscode-errorForeground); }
     .glyph { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--muted); }
@@ -182,12 +208,12 @@ export const chatViewStyles = `
     .spinner { animation: spin .9s linear infinite; transform-origin: 50% 50%; }
     .spinner .track { opacity: .25; }
     .steps { position: relative; max-height: min(46vh, 380px); margin: 3px 0 2px 3px; padding: 2px 0 2px 11px; overflow-y: auto; overscroll-behavior: contain; border-left: 1px solid var(--line); }
-    details.step > summary { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 12px; align-items: center; gap: 7px; min-height: 24px; padding: 1px 4px; color: var(--muted); border-radius: 4px; cursor: pointer; user-select: none; font-size: 12px; }
+    details.step:not(.activity) > summary { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 12px; align-items: center; gap: 7px; min-height: 24px; padding: 1px 4px; color: var(--muted); border-radius: 4px; cursor: pointer; user-select: none; font-size: 12px; }
     details.step > summary:hover { color: var(--fg); background: var(--hover); }
-    details.step.entering { animation: rise var(--medium) var(--ease-out) both; }
+    details.step.entering:not(.activity) { animation: rise var(--medium) var(--ease-out) both; }
     .step-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .step-label code { font: 11.5px/1 var(--mono); }
-    .step-time { opacity: .75; font-size: 11px; }
+    .steps .step-time { font-size: 11px; }
     .step.running .step-label { color: var(--fg); }
     .step.failed .step-label, .step.failed .glyph, .step.failed .step-time { color: var(--vscode-errorForeground); }
     .step-output { margin: 2px 0 6px 23px; padding: 7px 9px; max-height: 240px; overflow: auto; color: var(--muted); background: var(--vscode-textCodeBlock-background, var(--surface)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 var(--mono); }
@@ -195,14 +221,14 @@ export const chatViewStyles = `
 
     /* Changes: a slim summary row that opens into per-file diffs */
     .changes { margin-top: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
-    .changes-head { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
+    .changes-head { background: var(--surface); display: flex; align-items: center; gap: 4px; padding-right: 6px; }
     .changes-head:hover { background: var(--hover); }
     button.changes-toggle { flex: 1; min-width: 0; justify-content: flex-start; gap: 8px; min-height: 34px; padding: 4px 4px 4px 10px; color: var(--fg); background: transparent; border: 0; border-radius: 0; font-size: 12.5px; }
     button.changes-toggle:hover:not(:disabled) { background: transparent; }
     button.changes-toggle:focus-visible { outline-offset: -2px; }
     .changes-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-    .add { color: var(--add); }
-    .del { color: var(--del); }
+    .add { color: color-mix(in srgb, var(--add) 80%, var(--fg)); }
+    .del { color: color-mix(in srgb, var(--del) 80%, var(--fg)); }
     .totals { display: flex; gap: 6px; flex: none; font: 12px/1 var(--mono); }
     .changes .spacer { flex: 1; }
     .changes button.review, .changes button.pull-request { min-height: 22px; padding: 2px 8px; font-size: 11.5px; }
@@ -239,15 +265,15 @@ export const chatViewStyles = `
     .diff-file-preview + .diff-file-preview { border-top: 1px solid var(--line); }
     .diff-file-heading { position: sticky; top: 0; z-index: 1; padding: 5px 10px; overflow: hidden; color: var(--muted); background: var(--vscode-editor-background); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
     .diff-lines { min-width: max-content; width: 100%; padding: 3px 0; }
-    .diff-line { display: grid; grid-template-columns: 12px 34px 34px minmax(max-content, 1fr); min-height: 19px; border-left: 2px solid transparent; font: 11.5px/19px var(--mono); }
+    .diff-line { display: grid; grid-template-columns: 16px 30px 30px minmax(max-content, 1fr); min-height: 21px; border-left: 2px solid transparent; font: 12px/21px var(--mono); font-variant-numeric: tabular-nums; }
     .diff-line code { display: block; padding: 0 10px 0 7px; color: var(--vscode-editor-foreground); white-space: pre; }
-    .diff-marker { color: var(--vscode-editorLineNumber-foreground); text-align: center; user-select: none; }
-    .diff-gutter { padding-right: 6px; color: var(--vscode-editorLineNumber-foreground); text-align: right; user-select: none; }
+    .diff-marker { color: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, var(--muted)) 65%, var(--fg)); text-align: center; user-select: none; }
+    .diff-gutter { font-size: 11px; padding-right: 4px; color: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, var(--muted)) 65%, var(--fg)); text-align: right; user-select: none; }
     .diff-add { border-left-color: var(--add); background: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--add) 14%, transparent)); }
     .diff-delete { border-left-color: var(--del); background: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--del) 14%, transparent)); }
-    .diff-add .diff-marker, .diff-add .diff-gutter { color: var(--add); }
-    .diff-delete .diff-marker, .diff-delete .diff-gutter { color: var(--del); }
-    .diff-meta { grid-template-columns: 46px 34px minmax(max-content, 1fr); color: var(--muted); background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, transparent); }
+    .diff-add .diff-marker, .diff-add .diff-gutter { color: color-mix(in srgb, var(--add) 70%, var(--fg)); }
+    .diff-delete .diff-marker, .diff-delete .diff-gutter { color: color-mix(in srgb, var(--del) 70%, var(--fg)); }
+    .diff-meta { grid-template-columns: 46px 30px minmax(max-content, 1fr); color: var(--muted); background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, transparent); }
     .diff-meta code { color: var(--muted); font-style: italic; }
     .diff-preview-truncated { padding: 7px 10px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
     details.plain { border: 1px solid var(--line); border-radius: 8px; }
@@ -256,22 +282,29 @@ export const chatViewStyles = `
 
     /* Decisions: approvals and agent questions */
     .decision { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12.5px; transition: border-color var(--medium) ease, box-shadow var(--medium) ease; }
-    .decision.pending { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+    .decision.pending { border-color: color-mix(in srgb, var(--focus) 75%, var(--line)); }
+    .decision.pending .decision-body { gap: 10px; }
+    .decision.pending:not(.observing) .decision-command { padding: 9px 10px; background: var(--vscode-editor-background); }
+    .decision.pending .decision-actions { padding-top: 2px; }
+    .decision.pending .decision-actions button { min-height: 28px; }
     .decision.pending.flash { animation: flash 900ms var(--ease) 1; }
+    .decision-actions[inert] { opacity: .6; }
     .decision.pending.observing { border-color: var(--line); box-shadow: none; }
     .decision.pending.observing .decision-head svg.i { color: var(--muted); }
     .decision.pending.observing.flash { animation: none; }
     .decision-body { display: grid; gap: 8px; padding: 11px 12px 10px; }
-    .decision-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .decision-head { overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; min-width: 0; }
     .decision-head svg.i { color: var(--muted); }
     .decision.pending .decision-head svg.i { color: var(--focus); }
     .decision-title { min-width: 0; flex: 1; font-size: 13px; font-weight: 600; line-height: 1.35; }
-    .decision-state { flex: none; color: var(--muted); font-size: 11.5px; }
+    .decision-state { max-width: 52%; overflow-wrap: anywhere; color: var(--muted); font-size: 11.5px; }
     .decision-state.approved, .decision-state.answered { color: var(--vscode-testing-iconPassed, var(--muted)); }
     .decision-state.declined, .decision-state.cancelled, .decision-state.expired { color: var(--muted); }
     .decision.settled { background: transparent; }
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }
+    .receipt .decision-state { color: inherit; max-width: none; font-size: 12.5px; }
+    .receipt[open] .decision-command { margin: 3px 0 0 23px; }
     .decision-command { margin: 0; padding: 7px 9px; max-height: 180px; overflow: auto; color: var(--vscode-textPreformat-foreground); background: var(--vscode-textCodeBlock-background, var(--bg)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
     /* A command, cwd and file paths in logical order, so right-to-left letters can't swap the words or path segments between
        them. The cost: Hebrew, Arabic or Persian words in them (a commit message, a folder name) draw letter-reversed. */
@@ -299,15 +332,23 @@ export const chatViewStyles = `
     .option small { display: block; color: var(--muted); font-size: 11.5px; }
     .freeform { width: 100%; min-height: 54px; resize: vertical; }
 
-    /* Empty state */
-    .empty { min-height: 100%; display: grid; align-content: center; justify-items: center; gap: 4px; padding: 24px 8px 48px; text-align: center; animation: rise 260ms var(--ease-out) both; }
-    .empty img { width: 40px; height: 40px; margin-bottom: 10px; }
-    .empty h2 { margin: 0; font-size: 15px; font-weight: 600; }
-    .empty p { max-width: 260px; margin: 0 0 14px; color: var(--muted); }
-    .empty .actions { display: flex; gap: 8px; }
-    .join-form { display: none; width: 100%; max-width: 300px; margin-top: 12px; gap: 6px; }
+    /* Room setup */
+    .empty, .room-guide { width: min(100%, 316px); margin-inline: auto; display: grid; align-content: center; justify-items: start; gap: 6px; }
+    .empty { min-height: 100%; padding: 12px 4px 36px; animation: rise 260ms var(--ease-out) both; }
+    .empty img { width: 42px; height: 42px; margin-bottom: 8px; }
+    .empty h2, .room-guide h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; text-wrap: balance; letter-spacing: -.018em; }
+    .empty h2 { max-width: 23ch; }
+    .empty p, .room-guide p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    .empty .actions { display: grid; width: 100%; gap: 6px; margin-top: 14px; }
+    .empty .actions button { min-height: 34px; font-weight: 500; border-radius: 6px; }
+    .empty .actions .secondary { margin-top: 10px; }
+    .join-form { display: none; width: 100%; margin-top: 4px; gap: 6px; }
     .join-form.visible { display: flex; animation: rise var(--medium) var(--ease-out) both; }
-    .join-form input { min-width: 0; flex: 1; font-family: var(--mono); font-size: 12px; }
+    .join-form input { min-width: 0; flex: 1; font-size: 12.5px; }
+    .room-guide { margin-top: clamp(24px, 10vh, 120px); text-align: center; justify-items: center; max-width: 255px; }
+    .room-guide > svg.i { width: 28px; height: 28px; color: var(--accent); margin-bottom: 5px; }
+    .room-guide h2 { font-size: 15px; }
+    .room-guide button { margin-top: 8px; }
 
     /* Footer: decisions pill, up-next queue, composer */
     footer { padding: 0 10px 10px; }
@@ -343,35 +384,36 @@ export const chatViewStyles = `
     .queue-head { display: flex; align-items: baseline; gap: 6px; padding: 0 4px 4px; color: var(--muted); font-size: 11.5px; }
     .queue-head strong { color: var(--fg); font-weight: 600; }
     .queue-head .spacer { flex: 1; }
-    .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; max-height: 172px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--line); }
+    .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; max-height: min(172px, 27vh); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--line); }
     .queue-item { background: var(--bg); }
     .queue-item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .queue-row { position: relative; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px; }
-    .queue-row .who { width: 18px; height: 18px; font-size: 8.5px; }
-    .queue-editing { color: var(--muted); font-size: 12px; }
-    .queue-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-    /* Like the changed-file actions: they cover the end of the line on hover instead of always reserving its width. */
-    .queue-actions { position: absolute; top: 50%; right: 4px; display: flex; align-items: center; gap: 1px; padding-left: 10px; transform: translateY(-50%); background: linear-gradient(to right, transparent, var(--bg) 10px); opacity: 0; pointer-events: none; transition: opacity var(--fast) ease; }
-    .queue-row:hover .queue-actions, .queue-row:focus-within .queue-actions { opacity: 1; pointer-events: auto; }
-    .queue-actions button.icon { width: 24px; min-height: 24px; color: var(--muted); }
+    .queue-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; min-height: 36px; padding: 6px 8px 8px; }
+    .queue-row .who { width: 20px; height: 20px; font-size: 9.5px; }
+    .queue-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+    .queue-editing { color: var(--muted); }
+    .queue-text { grid-column: 2 / -1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+    .queue-actions { display: flex; align-items: center; gap: 2px; grid-column: 3; grid-row: 1; }
+    .queue-actions button.icon { width: 23px; min-height: 23px; color: var(--muted); }
     .queue-actions button.icon:hover { color: var(--fg); }
-    .queue-actions button.steer { min-height: 22px; padding: 1px 7px; color: var(--vscode-textLink-foreground); background: transparent; border-color: transparent; font-size: 11.5px; }
-    .queue-actions button.steer:hover:not(:disabled) { background: var(--hover); }
+    .queue-actions button.icon svg.i { width: 14px; height: 14px; }
+    .queue-actions button.steer { min-height: 25px; padding: 1px 9px; border-radius: 6px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); font-size: 12px; font-weight: 500; transition: transform var(--fast) var(--ease), background var(--fast) ease; }
+    .queue-actions button.steer:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+    .queue-actions button.steer:active:not(:disabled) { transform: scale(.96); }
     .queue-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0 8px 8px 34px; }
     .queue-editor textarea { width: 100%; min-width: 0; min-height: 54px; resize: vertical; }
     .queue-editor-actions { display: flex; justify-content: flex-end; gap: 6px; }
     .queue-editor-actions button { min-height: 22px; padding: 2px 9px; font-size: 11.5px; }
 
-    .composer { position: relative; border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 10px; background: var(--vscode-input-background); transition: border-color var(--fast) ease; }
-    .composer:focus-within { border-color: var(--focus); }
+    .composer { position: relative; border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--vscode-input-background) 78%, var(--bg)); transition: border-color var(--fast) ease, box-shadow var(--fast) ease; }
+    .composer:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 14%, transparent); }
     .composer.disabled { opacity: .6; }
     .composer.watching textarea { cursor: default; }
     .composer.watching textarea::placeholder { color: var(--muted); }
-    .composer textarea { display: block; width: 100%; min-height: 44px; max-height: 200px; margin: 0; padding: 9px 11px 2px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
+    .composer textarea { display: block; width: 100%; min-height: 48px; max-height: 200px; margin: 0; padding: 10px 12px 2px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
     .composer textarea:focus-visible { outline: none; }
-    .composerbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 4px 5px 5px 6px; }
-    /* Like Claude Code: model and effort share one pill on the left, the approval mode sits by Send. The controls stay visible, like Codex's, because they apply to the whole room. */
-    .model-group { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 24px; margin-left: 2px; border-radius: 12px; background: color-mix(in srgb, var(--fg) 7%, transparent); }
+    .composerbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 4px 7px 7px; }
+    /* Model and effort apply to everyone in this room. */
+    .model-group { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 24px; margin-left: 2px; border-radius: 5px; }
     .model-group.hidden { display: none; }
     .picker { --tint: var(--muted); position: relative; display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 24px; border-radius: 12px; color: var(--muted); transition: background-color var(--fast) ease, color var(--fast) ease; }
     .picker:hover { color: var(--fg); background: var(--hover); }
@@ -380,11 +422,13 @@ export const chatViewStyles = `
     .picker select:disabled { cursor: default; }
     .picker:has(select:disabled) { opacity: .55; }
     .picker:has(select:disabled):hover { background: transparent; color: var(--muted); }
-    .model-group .picker:first-child { color: var(--fg); }
-    .model-group .picker:first-child select { padding-right: 3px; }
-    .model-group .picker.effort select { padding-left: 3px; }
+    .model-group .picker, .model-group select { border-radius: 5px; }
+    .model-group .picker:first-child { color: var(--fg); font-weight: 500; }
+    .model-group select { padding: 0 20px 0 7px; font-size: 12px; }
+    .model-group .picker > svg.i { position: absolute; right: 5px; width: 12px; height: 12px; pointer-events: none; color: var(--muted); }
+    .model-group .picker:has(select:disabled) > svg.i { display: none; }
+    .model-group select:disabled { padding-right: 7px; }
     .model-group .picker:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
-    .model-group .picker.hidden + .picker.effort select, .model-group .picker:first-child:has(+ .picker.hidden) select { padding: 0 9px; }
     .picker-icon { display: inline-flex; flex: none; margin-left: 8px; pointer-events: none; }
     .picker-icon + select { padding-left: 5px; }
     .picker-icon svg.i { width: 12px; height: 12px; }
@@ -447,14 +491,15 @@ export const chatViewStyles = `
     .mention-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mention-dir { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
     .mention-empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
-    button.send { flex: none; width: 26px; min-height: 26px; padding: 0; border-color: transparent; border-radius: 50%; }
+    button.send { flex: none; width: 28px; min-height: 28px; padding: 0; border-color: transparent; border-radius: 50%; }
+    button.send.queueing { width: auto; gap: 4px; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 500; }
     button.send svg.i { width: 15px; height: 15px; stroke-width: 1.8; }
     button.send.stopping { color: var(--bg); background: var(--fg); }
     button.send.stopping:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 82%, var(--bg)); }
     button.send.stopping svg.i { fill: currentColor; stroke: none; }
     button.send:disabled { color: var(--muted); background: color-mix(in srgb, var(--fg) 10%, transparent); opacity: 1; }
 
-    @keyframes rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+    @keyframes rise { from { opacity: .4; transform: translateY(5px); } to { opacity: 1; transform: none; } }
     @keyframes pop { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: none; } }
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes breathe { 50% { opacity: .4; } }
@@ -465,19 +510,38 @@ export const chatViewStyles = `
       .picker.mode .picker-icon { margin: 0; }
       .picker.mode select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
       .context-chip span { display: none; }
-      .model-group .picker:first-child select { padding-left: 8px; }
-      .model-group .picker.effort select { padding-right: 8px; }
+      .model-group select { padding-left: 5px; }
+    }
+    /* In a busy room give usage, permission mode and Queue their own line
+       before a long model name can squeeze the mode or effort off screen. */
+    @container (max-width: 440px) {
+      .composerbar:has(#usageChip:not([hidden]), #contextChip:not([hidden])) { flex-wrap: wrap; }
+      .composerbar:has(#usageChip:not([hidden]), #contextChip:not([hidden])) .model-group { flex: 1 0 calc(100% - 60px); }
+      .picker.mode, .model-group .effort { flex-shrink: 0; }
+      .picker.mode:focus-within { outline: 1px solid var(--focus); }
+    }
+    @container (max-width: 390px) {
+      header { gap: 6px; padding-left: 10px; }
+      .changes-toggle .glyph { display: none; }
     }
     @container (max-width: 340px) {
       .changes .review-label { display: none; }
       .changes button.review { width: 26px; padding: 0; }
-      .agent-name { display: none; }
-      .room { min-width: 10ch; }
-      header { gap: 6px; padding-left: 10px; }
+      .tools { gap: 1px; }
+      #people { padding-inline: 1px; }
+      #people .who { margin-left: -9px; }
+    }
+    @container (max-width: 315px) {
+      #copy span { display: none; }
+      #copy { width: 27px; padding: 0; }
+    }
+    @media (max-height: 540px) {
+      .composer textarea { max-height: 21vh; min-height: 34px; }
+      .plan-list { max-height: 16vh; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .progress.active::before { width: 100%; opacity: .5; }
+      .queue-actions button.steer:active:not(:disabled) { transform: none; }
       *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
     }
-    body.vscode-high-contrast .bubble, body.vscode-high-contrast .decision, body.vscode-high-contrast .changes, body.vscode-high-contrast .queue-list, body.vscode-high-contrast .plan-tray { border-color: var(--vscode-contrastBorder); }
+    body.vscode-high-contrast .decision, body.vscode-high-contrast .changes, body.vscode-high-contrast .queue-list, body.vscode-high-contrast .plan-tray { border-color: var(--vscode-contrastBorder); }
 `;

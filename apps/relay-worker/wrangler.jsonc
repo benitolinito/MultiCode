@@ -18,5 +18,7 @@
     // People who open the relay's address in a browser are sent to the website.
     "WEBSITE_URL": "https://multicode.party/"
   },
-  "observability": { "enabled": true }
+  // The relay logs nothing itself. Invocation logs would keep each request's
+  // URL (the room code) and headers (the client's address), so they are off.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
 }

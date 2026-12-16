@@ -33,6 +33,7 @@ jobs:
       - name: Build landing page, guides and sitemap
         env:
           GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+          CLOUDFLARE_WEB_ANALYTICS_TOKEN: ${{ vars.CLOUDFLARE_WEB_ANALYTICS_TOKEN }}
         run: node website/build.mjs
 
       - name: Configure Pages
