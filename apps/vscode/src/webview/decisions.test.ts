@@ -134,4 +134,12 @@ describe("renderApproval's permission requests", () => {
     expect([...card.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
     expect(renderApproval(item({}), false).querySelector("ul.decision-permissions")).toBeNull();
   });
+
+  it("keeps listing a command's extra access in the receipt once it is allowed", () => {
+    const receipt = renderApproval({ ...item({ command: "sh run.sh", permissions: ["Write: /w/.git/hooks"], actorName: "Ana" }), status: "approved" }, false);
+    expect(receipt.matches("details.receipt")).toBe(true);
+    expect(receipt.querySelector(".decision-command")?.textContent).toBe("sh run.sh");
+    expect([...receipt.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
+    expect(renderApproval({ ...item({ command: "sh run.sh" }), status: "approved" }, false).querySelector("ul.decision-permissions")).toBeNull();
+  });
 });

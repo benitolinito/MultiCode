@@ -40,6 +40,8 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const summary = node('summary');
     summary.append(icon('shield'), node('span', 'decision-state approved', allowedLabel(item)), chevron());
     receipt.append(summary, commandBlock(command));
+    // The extra access allowing granted along with the command (Codex's permissions for that run), so the record still shows it.
+    if (approval.permissions?.length) receipt.append(permissionList(approval.permissions));
     return receipt;
   }
   const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));

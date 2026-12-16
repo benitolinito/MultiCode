@@ -304,7 +304,7 @@ export const chatViewStyles = `
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }
     .receipt .decision-state { color: inherit; max-width: none; font-size: 12.5px; }
-    .receipt[open] .decision-command { margin: 3px 0 0 23px; }
+    .receipt[open] :is(.decision-command, .decision-permissions) { margin: 3px 0 0 23px; }
     .decision-command { margin: 0; padding: 7px 9px; max-height: 180px; overflow: auto; color: var(--vscode-textPreformat-foreground); background: var(--vscode-textCodeBlock-background, var(--bg)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
     /* A command, cwd and file paths in logical order, so right-to-left letters can't swap the words or path segments between
        them. The cost: Hebrew, Arabic or Persian words in them (a commit message, a folder name) draw letter-reversed. */
