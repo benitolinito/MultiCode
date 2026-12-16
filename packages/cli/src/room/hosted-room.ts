@@ -7,7 +7,7 @@ import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnaps
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
-import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinCommandLine, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
+import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
 import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
@@ -314,7 +314,7 @@ export class HostedRoom implements HostEngine {
     await this.saver?.saveNow();
     const { code, listenHost, boundPort: port, publicUrl } = this;
     reporter.ready({
-      hostName: this.options.name, code, token: this.token, reviewerToken: () => this.reviewerToken(), joinCommand: (invite) => this.joinCommand(invite), agentConfig: this.adapter.configuration(),
+      hostName: this.options.name, code, token: this.token, reviewerToken: () => this.reviewerToken(), join: (invite) => this.join(invite), agentConfig: this.adapter.configuration(),
       transport: relay ? { relayUrl: this.relayUrl } : { listenHost, port, ...(publicUrl ? { publicUrl } : {}) },
       ...(saved ? { resumed: { reconnecting: this.reconnecting } } : {}),
     });
@@ -343,7 +343,7 @@ export class HostedRoom implements HostEngine {
   }
 
   /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */
-  reviewerInvite(rotate: boolean): { token: string; command: string } {
+  reviewerInvite(rotate: boolean): { token: string; command: string; invite: string } {
     if (rotate) {
       this.mintReviewerInvite(true);
       this.room.setReviewerInvite(this.reviewerVerifier);
@@ -352,7 +352,7 @@ export class HostedRoom implements HostEngine {
       this.deps.reporter.status({ kind: "reviewer-invite", reviewerToken: this.reviewerToken() });
     }
     const token = this.reviewerToken();
-    return { token, command: this.joinCommand(token) };
+    return { token, ...this.join(token) };
   }
 
   private get reviewerVerifier(): ReviewerVerifier { return { code: this.code, ...this.reviewer }; }
@@ -503,10 +503,10 @@ export class HostedRoom implements HostEngine {
   }
 
   private get token(): string { return `${this.code}.${this.secret}`; }
-  private joinCommand(invite: string): string {
+  private join(token: string): JoinInstructions {
     const { relayUrl, publicUrl } = this;
-    if (!this.relay) return joinCommandLine(inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token: invite }));
-    return joinCommandLine(invite, relayUrl);
+    if (!this.relay) return joinInstructions(inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token }));
+    return joinInstructions(token, relayUrl);
   }
 
   private publishConfig(): void {

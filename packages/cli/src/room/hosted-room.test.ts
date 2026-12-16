@@ -589,6 +589,19 @@ describe("HostedRoom", () => {
     expect(statuses).toContainEqual({ kind: "reviewer-invite", reviewerToken: token });
   });
 
+  it("(loopback) shows invites as a join command with no secret, and the token to paste at its prompt", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    const ready = readies[0] as Parameters<HostReporter["ready"]>[0];
+    const reviewer = room.reviewerInvite(false);
+    for (const [token, join] of [[ready.token, ready.join(ready.token)], [reviewer.token, reviewer]] as const) {
+      expect(join.command).toMatch(/^npx @benitolinito\/multicode join\b/);
+      expect(join.command).not.toContain(token.split(".")[1] as string);
+      expect(join.invite).toBe(token);
+    }
+  });
+
   describe("reviewer invites", () => {
     /** Join with `token` as `name` and wait to be admitted; true when the room made them a reviewer. */
     const joinsAsReviewer = async (room: HostedRoom, token: string, name: string) => {

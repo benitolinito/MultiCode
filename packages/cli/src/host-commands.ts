@@ -1,6 +1,7 @@
 import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
+import { joinInstructionText } from "./room-common.js";
 import { sanitizeTerminalText } from "./terminal-text.js";
 import type { RoomHost } from "./room/room-host.js";
 
@@ -21,7 +22,7 @@ export interface HostEngine {
   /** Drops every session grant, telling the room; returns how many there were. */
   revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
-  reviewerInvite(rotate: boolean): { token: string; command: string };
+  reviewerInvite(rotate: boolean): Required<HostCommandResults["reviewer-invite"]>;
   /** Resolves when the room is ending; see `HostCommandResults["end"]` for `ended`. */
   end(): Promise<HostCommandResults["end"]>;
   previewPullRequest(options: { title?: string; creditMultiCode?: boolean }): Promise<HostCommandResult<"pr-preview">>;
@@ -122,6 +123,11 @@ export function pullRequestLines(result: PullRequestResult): string[] {
   return [`Pushed ${result.branch} (${size}) for a pull request into ${result.base}.`, ...(result.note ? [result.note] : []), ...(result.compareUrl ? [`Open it here: ${result.compareUrl}`] : [])];
 }
 
+/** A reviewer invite's join command, then the invite for its hidden prompt. A host from before `invite` put the token in `command`. */
+export function reviewerInviteLines(result: HostCommandResults["reviewer-invite"]): string[] {
+  return result.invite ? joinInstructionText({ command: result.command, invite: result.invite }) : [out.command(result.command)];
+}
+
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
 export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
   if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
@@ -133,7 +139,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
   if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning(sanitizeTerminalText((result as HostCommandResults["role"]).warning as string))];
-  if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
+  if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), out.label("Reviewer invite"), ...reviewerInviteLines(result as HostCommandResults["reviewer-invite"]).map((line) => `  ${line}`)];
   // The room announces a new limit, which prints it here too.
   return [];
 }

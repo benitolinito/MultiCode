@@ -6,7 +6,7 @@ import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, usageLines } from "./host-commands.js";
+import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -135,7 +135,8 @@ program.command("end").description("End the room hosted from this checkout, whet
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
   const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
   if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
-  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}\n  ${out.command(result.command)}`);
+  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}`);
+  for (const line of reviewerInviteLines(result)) console.log(`  ${line}`);
 });
 program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await control(options).request({ type: "interrupt" }); console.log(out.success("Interrupt requested")); });
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => workspaceAction(options, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));

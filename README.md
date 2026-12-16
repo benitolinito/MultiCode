@@ -14,11 +14,11 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 ## Quick start
 
-**Got an invite?** You don't need a clone of the repository or an agent account. Install the extension, run **MultiCode: Join Room** and paste the invite (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join <token>`. You need Node.js 22.5 or newer. The [join page](https://multicode.party/join/) has the details.
+**Got an invite?** You don't need a clone of the repository or an agent account. Install the extension, run **MultiCode: Join Room** and paste the invite (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked. You need Node.js 22.5 or newer. The [join page](https://multicode.party/join/) has the details.
 
 1. **Install and host.** Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) (or press Ctrl+P, or Cmd+P on Mac, and run `ext install benitolinito.multicode`) or, in Cursor and Windsurf, from [Open VSX](https://open-vsx.org/extension/benitolinito/multicode). Open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `npm i -g @benitolinito/multicode`, then `multicode host` to print the room token (see [CLI setup](#cli-setup)).
 2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
-3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the invite (older versions take only the room token), or run `npx @benitolinito/multicode join <token>` in a terminal.
+3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the invite (older versions take only the room token), or run `npx @benitolinito/multicode join` in a terminal and paste it when asked.
 
 Everyone needs Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
 
@@ -290,21 +290,25 @@ multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain reg
 
 Without `--claude-auth`, MultiCode detects how Claude is signed in, as described above; in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.
 
-The checkout must have no uncommitted changes (commit or stash them first). MultiCode leases it, starts the selected agent there, connects outbound to the untrusted relay, and prints one complete invite token:
+The checkout must have no uncommitted changes (commit or stash them first). MultiCode leases it, starts the selected agent there, connects outbound to the untrusted relay, and prints the command to join and one complete invite token:
 
 ```text
-Room token: K7MNP-4XQ2R.<room-secret>
+npx @benitolinito/multicode join
+Paste this when it asks (keep it private):
+K7MNP-4XQ2R.<room-secret>
 ```
 
 Type prompts into the host terminal at any time.
 
 ### 2. Join the room
 
-The other person pastes the complete token:
+The other person runs `multicode join` (or the `npx` command above) and pastes the complete token when it asks. It stays hidden and out of shell history:
 
 ```bash
-multicode join K7MNP-4XQ2R.<room-secret>
+multicode join
 ```
+
+`multicode join K7MNP-4XQ2R.<room-secret>` works too, but then the token is on the command line, where other users of the same computer can read it while you are in the room.
 
 Participants can submit prompts and follow encrypted agent activity. VS Code opens a separate managed workspace containing the host's latest verified version as the participant window's sole root; the terminal CLI remains conversation-only. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to leave or stop the room.
 
@@ -312,7 +316,7 @@ Use names when desired:
 
 ```bash
 multicode host --name "Ada"
-multicode join K7MNP-4XQ2R.<room-secret> --name "Grace"
+multicode join --name "Grace"
 ```
 
 > [!WARNING]
@@ -447,10 +451,10 @@ Override the public relay:
 
 ```bash
 MULTICODE_RELAY_URL=wss://another-relay.example.com multicode host
-multicode join K7MNP-4XQ2R.<room-secret> --relay wss://another-relay.example.com
+multicode join --relay wss://another-relay.example.com
 ```
 
-End users only need `multicode host` and `multicode join <full-token>`;
+End users only need `multicode host` and `multicode join`;
 `multicode --help` lists the rest.
 
 A program that starts `multicode join` for someone, as the VS Code extension and the terminal UI do, can leave the token out of the command line and set `MULTICODE_JOIN_INVITE` to it instead. Other users of the same computer can read a running process's command line, but not its environment.

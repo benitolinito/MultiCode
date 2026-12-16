@@ -23,7 +23,7 @@ take only the room token). You need Node.js 22.5 or newer.
 npm i -g @benitolinito/multicode
 multicode host                     # in a clean Git repository; prints the room token
 multicode host --agent claude      # same, with Claude Code (experimental)
-multicode join <full-room-token>   # on each teammate's machine
+multicode join                     # on each teammate's machine; paste the token when asked
 ```
 
 Send the complete token, including the secret after the dot, to your
@@ -87,7 +87,7 @@ multicode doctor --agent claude
 multicode doctor --no-repository   # in a folder you do not trust: skip the repository and Codex sandbox checks, run the rest from home
 multicode host                     # host a room with Codex
 multicode host --agent claude      # host a room with Claude Code (experimental)
-multicode join <full-room-token>   # join a room
+multicode join                     # join a room; paste the token when asked
 multicode --help                   # every command and option
 ```
 

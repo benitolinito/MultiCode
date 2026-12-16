@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { createInterface, type Interface } from "node:readline";
@@ -80,15 +81,36 @@ export function inviteUrl(options: { publicUrl?: string; listenHost: string; por
 }
 
 /**
- * The command a guest runs to join: through `npx`, so it needs nothing
- * installed first, and with no `--name`, which defaults to their username.
- * A direct invite URL is quoted for the shell; a relay other than the
- * default is named.
+ * How a guest joins: a command with no secret in it, and the invite they
+ * paste at its hidden prompt. The command runs through `npx`, so it needs
+ * nothing installed first, and has no `--name`, which defaults to their
+ * username; a relay other than the default is named. The invite never goes on
+ * the command line, where other users of the machine, the npm process title
+ * and npm's debug log would all see it.
  */
-export function joinCommandLine(invite: string, relayUrl = defaultRelayUrl): string {
-  const join = `npx ${npmPackageName} join`;
-  if (/^wss?:\/\//i.test(invite)) return `${join} '${invite}'`;
-  return `${join} ${invite}${relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`}`;
+export interface JoinInstructions {
+  command: string;
+  /** The room token, or for a direct room its invite URL (the token is in the fragment). */
+  invite: string;
+}
+
+export function joinInstructions(invite: string, relayUrl = defaultRelayUrl): JoinInstructions {
+  const direct = /^wss?:\/\//i.test(invite);
+  return { command: `npx ${npmPackageName} join${direct || relayUrl === defaultRelayUrl ? "" : ` --relay '${relayUrl}'`}`, invite };
+}
+
+/** Shown between the join command and the invite, which goes on its own line, as in the extension's invite message. */
+export const pasteInviteLabel = "Paste this when it asks (keep it private):";
+
+/** The join command, then the invite on its own line after a line ending in a colon, so the whole text can also be pasted into a join box. */
+export function joinInstructionLines(join: JoinInstructions): [command: string, label: string, invite: string] {
+  return [join.command, pasteInviteLabel, join.invite];
+}
+
+/** The same lines styled for a terminal. */
+export function joinInstructionText(join: JoinInstructions): string[] {
+  const [command, label, invite] = joinInstructionLines(join);
+  return [out.command(command), out.muted(label), chalk.bold.cyan(invite)];
 }
 
 export function remoteUrl(base: string, path: string): URL {

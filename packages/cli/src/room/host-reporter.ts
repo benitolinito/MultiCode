@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import { canonicalRoomCode, describeAgentPolicy, sessionStatusFdEnv, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
+import { joinInstructionText, type JoinInstructions } from "../room-common.js";
 import { sanitizeTerminalText } from "../terminal-text.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled, type ConnectionState } from "../ui-events.js";
 
@@ -14,6 +15,10 @@ export function printPolicyStatement(config: AgentConfig, log: (line: string) =>
   log(`\n${out.label("What the agent may do")}`);
   for (const line of describeAgentPolicy(config.policy, config.displayName)) log(`  ${out.muted(line)}`);
   for (const warning of config.policy.warnings ?? []) warn(err.warning(warning));
+}
+
+function printJoinInstructions(join: JoinInstructions): void {
+  for (const line of joinInstructionText(join)) console.log(`  ${line}`);
 }
 
 /** Where a hosted room's output goes. Tests pass a quiet one. */
@@ -50,13 +55,13 @@ export const hostReporter: HostReporter = {
  * says how participants reach it; `resumed` is set for a resumed room.
  */
 function reportReady(ready: {
-  hostName: string; code: string; token: string; reviewerToken: () => string; joinCommand: (invite: string) => string; agentConfig: AgentConfig;
+  hostName: string; code: string; token: string; reviewerToken: () => string; join: (token: string) => JoinInstructions; agentConfig: AgentConfig;
   transport: { relayUrl: string } | { listenHost: string; port: number; publicUrl?: string }; resumed?: { reconnecting: number };
 }): void {
   const { code, token, transport, resumed } = ready;
   const relayUrl = "relayUrl" in transport ? transport.relayUrl : undefined;
   const localOnly = !("relayUrl" in transport) && !transport.publicUrl && transport.listenHost === "127.0.0.1";
-  const command = ready.joinCommand(token);
+  const join = ready.join(token);
   if (uiEventsEnabled()) {
     emitUiEvent({
       kind: "hosting",
@@ -67,18 +72,16 @@ function reportReady(ready: {
   }
   // Asked for only where it is shown: a resumed room mints a reviewer invite to show (its earlier ones' seeds were never saved).
   if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, ...(process.env[sessionStatusFdEnv] ? { reviewerToken: ready.reviewerToken() } : {}), ...(resumed ? { resumed: true } : {}) });
-  if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, command, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
+  if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, ...join, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
   if (resumed) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalRoomCode(code) ?? code)}`)} ${out.muted(resumed.reconnecting ? `${resumed.reconnecting} ${resumed.reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
   console.log(`\n${out.label("Invite someone with")}`);
-  if (relayUrl) {
-    console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
-    console.log(`\n${out.label("Room token")} ${chalk.bold.cyan(token)}`);
-  } else if ("listenHost" in transport) console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${transport.listenHost}:${transport.port}`)}`));
-  console.log(`  ${out.command(command)}`);
+  if (relayUrl) console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
+  else if ("listenHost" in transport) console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${transport.listenHost}:${transport.port}`)}`));
+  printJoinInstructions(join);
   // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
   if (process.stdout.isTTY) {
     console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
-    console.log(`  ${out.command(ready.joinCommand(ready.reviewerToken()))}`);
+    printJoinInstructions(ready.join(ready.reviewerToken()));
   } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);
   if (localOnly) {
     console.log(`\n${out.warning("Local-only listener.")} ${out.muted("Use")} ${out.command("--listen 0.0.0.0")} ${out.muted("for your local network or")} ${out.command("--public-url")} ${out.muted("with a tunnel.")}`);

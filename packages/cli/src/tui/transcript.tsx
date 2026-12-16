@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
+import { pasteInviteLabel } from "../room-common.js";
 import { roleName } from "@multicode/protocol/room-reducer";
 import type { TranscriptItem } from "../session-model.js";
 import { Gutter, Result } from "./gutter.js";
@@ -41,6 +42,8 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
         <Box borderStyle="round" borderColor="green" paddingX={1} flexDirection="column" marginTop={1}>
           <Text bold>Invite teammates</Text>
           <Text color="cyan">{item.command}</Text>
+          <Text dimColor>{pasteInviteLabel}</Text>
+          <Text bold>{item.invite}</Text>
           <Text dimColor>Or in VS Code, run "MultiCode: Join Room" and paste the token. Share it privately.</Text>
           <Text dimColor>Joining guide: https://multicode.party/join/</Text>
           {item.localOnly ? <Text color="yellow">Only this machine can reach this room. Host without --local to invite people elsewhere.</Text> : null}

@@ -20,7 +20,8 @@ export type UiEvent =
   | { kind: "room"; message: RoomServerMessage }
   | { kind: "connection"; state: ConnectionState }
   | { kind: "hosting"; self: RoomParticipant; roomCode: string; agentConfig?: AgentConfig }
-  | { kind: "invite"; token: string; command: string; relayUrl?: string; localOnly?: boolean };
+  /** `command` holds no secret; `invite` (the token, or a direct room's URL) is pasted when it asks. */
+  | { kind: "invite"; token: string; command: string; invite: string; relayUrl?: string; localOnly?: boolean };
 
 /** Room messages that only matter to the workspace sync machinery, never to the transcript. */
 const unrendered = new Set<RoomServerMessage["type"]>([
