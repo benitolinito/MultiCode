@@ -806,6 +806,23 @@ export function relayConformance(start: StartRelay): void {
     it(`keeps a reader closed for falling behind in the room's participant count until its connection ends${answers ? ", after it answers the close without reading" : ""}`, { timeout: 60_000 }, async () => {
       const { open, host: createHost } = await relay({ maxParticipantsPerRoom: 1 });
       const { host, created } = await createHost();
+      // A join is told apart from a refusal by the host's `open`, not by a wait: `ws` reports a refusal's close only once
+      // the relay ends TCP or `closeTimeout` (1 s) passes, so a 1 s timer took some busy refusals for joins under load,
+      // and the test then waited forever for carol's `open`. Listen before connecting: the room tells the host while it
+      // accepts the connection. The `open` stays queued on the host for `openConn`.
+      const join = async (): Promise<{ peer: Peer; outcome: "joined" | number }> => {
+        let onMessage: ((data: WebSocket.RawData, isBinary: boolean) => void) | undefined;
+        const opened = new Promise<"joined">((resolve) => {
+          onMessage = (data, isBinary) => { if (!isBinary && (JSON.parse(data.toString()) as { t?: string }).t === "open") resolve("joined"); };
+          host.socket.on("message", onMessage);
+        });
+        try {
+          const peer = await open(`/v3/rooms/${created.code}`);
+          return { peer, outcome: await Promise.race([peer.closed.then((closed) => closed.code), opened]) };
+        } finally {
+          if (onMessage) host.socket.off("message", onMessage);
+        }
+      };
       const alice = await open(`/v3/rooms/${created.code}`);
       const aliceConn = await openConn(host);
       let release!: () => void;
@@ -820,8 +837,7 @@ export function relayConformance(start: StartRelay): void {
         (alice.socket as unknown as { _sender: { close(code: number, reason: string, mask: boolean, done: () => void): void } })._sender.close(4000, "bye", true, () => {});
       }
 
-      const bob = await open(`/v3/rooms/${created.code}`);
-      const refusal = await Promise.race([bob.closed.then((closed) => closed.code), new Promise<string>((resolve) => setTimeout(() => resolve("admitted"), 5_000))]);
+      const { outcome: refusal } = await join();
       expect([closeCode.full, closeCode.busy]).toContain(refusal);
 
       // Once alice's connection is gone, so is what the relay held for it, and her place is free again. A Worker is not
@@ -832,11 +848,10 @@ export function relayConformance(start: StartRelay): void {
       expect(await host.control("close")).toEqual({ t: "close", conn: aliceConn });
       let carol: Peer | undefined;
       await expect.poll(async () => {
-        const peer = await open(`/v3/rooms/${created.code}`);
-        const refused = await Promise.race([peer.closed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000))]);
-        if (!refused) carol = peer;
-        return refused;
-      }, { timeout: 20_000, interval: 500 }).toBe(false);
+        const { peer, outcome } = await join();
+        if (outcome === "joined") carol = peer;
+        return outcome;
+      }, { timeout: 20_000, interval: 500 }).toBe("joined");
       const carolConn = await openConn(host);
       host.socket.send(encodePipeData(pipeOp.direct, carolConn, bytes(5)));
       expect(await (carol as Peer).binary()).toEqual(bytes(5));
