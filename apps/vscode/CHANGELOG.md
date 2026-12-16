@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Chat in VS Code and the terminal UI now turns text into a link only when it has a scheme, such as `https://`, or is an email address. Bare names like `example.com` or `README.md` stay plain text; `README.md` used to become a link to `http://README.md`. This comes with markdown-it 15, along with updates to chalk, commander, ink and the Claude Agent SDK.
+
 ## 0.5.8
 
 - The tools that upload MultiCode to the Visual Studio Marketplace and Open VSX now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension. New versions of these tools now normally arrive through an update that waits a week after they come out and passes the same checks as any other change.

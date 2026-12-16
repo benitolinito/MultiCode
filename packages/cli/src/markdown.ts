@@ -60,7 +60,7 @@ export function renderTerminalMarkdown(source: string): string {
     return `${"  ".repeat(Math.max(0, listDepth - 1))}${chalk.cyan(marker)} `;
   };
   parser.renderer.rules.list_item_close = () => "\n";
-  parser.renderer.rules.link_open = (tokens, index) => { links.push(safe(tokens[index]?.attrGet("href") ?? "")); return ""; };
+  parser.renderer.rules.link_open = (tokens, index) => { links.push(safe(String(tokens[index]?.attrGet("href") ?? ""))); return ""; };
   parser.renderer.rules.link_close = () => {
     const href = links.pop();
     return href ? chalk.dim(` <${href}>`) : "";
