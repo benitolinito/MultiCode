@@ -20,6 +20,7 @@ import type {
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
+import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexRoomProfile, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, codexRoomProfile, codexRoomProfileId, expandHome, scanWorkspaceSensitivePaths, tomlString, type WorkspaceScanLimits } from "./policy.js";
 import { compactPreview, mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -116,34 +117,6 @@ interface PendingInput {
   rpcId: string | number;
   turnId: string | undefined;
   questions: AgentQuestion[];
-}
-
-class AsyncEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
-  private closed = false;
-
-  push(value: T): void {
-    const waiter = this.waiters.shift();
-    if (waiter) waiter({ value, done: false });
-    else this.values.push(value);
-  }
-
-  close(): void {
-    this.closed = true;
-    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: async () => {
-        const value = this.values.shift();
-        if (value !== undefined) return { value, done: false };
-        if (this.closed) return { value: undefined, done: true };
-        return new Promise<IteratorResult<T>>((resolve) => this.waiters.push(resolve));
-      },
-    };
-  }
 }
 
 function object(value: unknown): JsonObject | undefined {
@@ -1386,7 +1359,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Recent redacted Codex output, newest last. */
   private readonly outputTail: string[] = [];
   private stopping = false;
-  private readonly eventQueue = new AsyncEventQueue<AgentEvent>();
+  private readonly eventQueue = new AsyncQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
   private readonly pendingApprovals = new Map<string | number, PendingApproval>();
   private readonly pendingInputs = new Map<string, PendingInput>();
