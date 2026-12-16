@@ -22,8 +22,8 @@ import type { AgentProvider } from "@multicode/protocol";
  * `node scripts/codex-types.mjs --probe <version>` passes for that version.
  */
 export const agentVersionContracts = {
-  claude: { builtAgainst: "2.1.340", minimum: "2.1.239", testedThrough: "2.1.341", update: "claude update" },
-  codex: { minimum: "0.157.0", testedThrough: "0.157.0", update: "npm i -g @openai/codex@latest" },
+  claude: { builtAgainst: "2.1.340", minimum: "2.1.239", testedThrough: "2.1.350", update: "claude update" },
+  codex: { minimum: "0.157.0", testedThrough: "0.178.0", update: "npm i -g @openai/codex@latest" },
 } as const;
 
 export type AgentVersionStatus = "ok" | "older" | "newer" | "unknown";

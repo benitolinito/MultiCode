@@ -1,5 +1,5 @@
 // GENERATED CODE! DO NOT MODIFY BY HAND!
-// codex-cli 0.157.0; regenerate with npm run codex:types -w @multicode/agent-adapters
+// codex-cli 0.178.0; regenerate with npm run codex:types -w @multicode/agent-adapters
 // The Codex app-server types MultiCode uses. Import them with `import type` only.
 
 export type { ServerRequest } from "./ServerRequest.js";
