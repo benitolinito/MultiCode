@@ -4,9 +4,11 @@
 
 [Website](https://multicode.party/) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [GitHub](https://github.com/benitolinito/MultiCode) · [Join a room](https://multicode.party/join/)
 
-[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/#product)
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
 Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+[Try in browser](https://multicode.party/demo/) · [Docs](https://multicode.party/docs/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/)
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
@@ -40,15 +42,7 @@ people the host makes reviewers, can approve the agent's commands and edits.
 The agent runs on the host's account, so everyone's prompts count against the
 host's API usage or plan.
 
-## How is this different from Live Share?
-
-Live Share shares your editor: guests open your files, edit alongside you, and
-can use terminals and debug sessions the host shares. MultiCode shares the coding
-agent's session: one prompt queue that everyone can add to and steer, roles the
-host sets for who can prompt and approve, and live diffs everyone can review.
-Microsoft says the Live Share extension for VS Code "remains in maintenance
-mode, with no new features planned"
-([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
+[![Read-only browser demo showing Luis steering Codex, the change to message IDs and the three passing tests.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/assets/browser-session.png)](https://multicode.party/demo/)
 
 ## Preview a pull request
 
