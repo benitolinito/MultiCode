@@ -12,10 +12,11 @@
 // also uses for the npm package (@benitolinito/multicode), so the CLI in the
 // VSIX and the CLI on npm are built the same way.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { isEntryPoint } from "../../../scripts/is-entry-point.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appDir, "../..");
@@ -176,17 +177,7 @@ async function main() {
   writeFileSync(metaPath, `${JSON.stringify(metafiles)}\n`);
 }
 
-/** Whether this file is the entry point; scripts/pack-cli.mjs imports it. */
-function isMain() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isMain()) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     // esbuild already logged build errors (logLevel info); keep the exit status non-zero.
     if (!error?.errors) console.error(error);

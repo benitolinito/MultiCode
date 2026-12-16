@@ -511,7 +511,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           elif git diff --name-only "$base" HEAD -- \
               packages/protocol packages/room-client packages/cli/src/room packages/relay \
-              apps/relay-worker packages/e2e scripts/compat-cross.mjs \
+              apps/relay-worker packages/e2e scripts/compat-cross.mjs scripts/is-entry-point.mjs \
               .github/workflows/build-vscode-extension.yml | grep -q .; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
