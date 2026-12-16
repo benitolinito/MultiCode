@@ -13,6 +13,7 @@ import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-acti
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
+import { BrowserShare } from "./browser-share.js";
 import { CheckpointPublisher } from "./checkpoint-publisher.js";
 import type { HostReporter } from "./host-reporter.js";
 import { MirrorPublisher } from "./mirror-publisher.js";
@@ -109,6 +110,7 @@ export class HostedRoom implements HostEngine {
   private saver: RoomSaver | undefined;
   private release: (keep: boolean) => Promise<void> = async () => undefined;
   private secret!: string;
+  private browserShare: BrowserShare | undefined;
   /** The reviewer invites the room accepts: a v1 secret (saved by an older host, or --legacy-reviewer-invite) and v2 public keys. Saved. */
   private reviewer: { secret?: string; keys: ReviewerPublicKey[] } = { keys: [] };
   /** The v2 invite this process minted. Never saved, so only this process can print it again. */
@@ -214,7 +216,10 @@ export class HostedRoom implements HostEngine {
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
-      onRoomEvent: reporter.roomEvent,
+      onRoomEvent: (message) => {
+        this.browserShare?.observe(message);
+        reporter.roomEvent?.(message);
+      },
       onWarning: reporter.warn,
     }));
     // Announced before `invite`, so the host's UI knows to join here first. Without it the UI joins through the relay, so a failed bind is only a warning.
@@ -259,7 +264,10 @@ export class HostedRoom implements HostEngine {
 
     this.pump().catch((error: unknown) => this.fail(error));
     // A loopback client never lost anything, so only the relay's are asked to catch up.
-    this.relay?.onResumed(() => room.resync((conn) => this.composite?.origin(conn) !== "loopback"));
+    this.relay?.onResumed(() => {
+      room.resync((conn) => this.composite?.origin(conn) !== "loopback");
+      this.browserShare?.flush(true);
+    });
     this.relay?.onConnectionChange((state) => { reporter.status({ kind: "relay", state }); reporter.connection(state); });
     this.relay?.onLost((error) => {
       if (error instanceof RoomSuperseded) {
@@ -342,6 +350,31 @@ export class HostedRoom implements HostEngine {
     return openPullRequest({ cwd: this.workspacePath, prompts: this.room.promptHistory(), ...options });
   }
 
+  viewerInvite(action: Parameters<HostEngine["viewerInvite"]>[0]): HostCommandResults["viewer-invite"] {
+    if (action === "stop") {
+      const wasSharing = this.browserShare?.active;
+      this.browserShare?.stop();
+      this.browserShare = undefined;
+      if (wasSharing && this.state === "running") this.announce("Browser sharing stopped.", "browser-sharing");
+      return { active: false };
+    }
+    if (action === "status") return this.browserShare?.active ? { active: true, expires: this.browserShare.expires } : { active: false };
+    if (this.state !== "running" || !this.relay?.connected) throw new Error("Browser guests need an active room on a relay.");
+    const relay = this.relay;
+    if (!relay.canWatch) throw new Error("This relay does not support read-only browser links. The regular invite allows prompting.");
+    this.browserShare?.stop();
+    const share = this.browserShare = new BrowserShare({
+      code: this.code, relayUrl: this.relayUrl, host: this.options.name,
+      agent: this.adapter.configuration().displayName, patches: action === "share-patches",
+      people: () => [...new Set([this.options.name, ...this.room.participants().map(person => person.name)])],
+      send: frame => relay.publishViewer(frame),
+      onExpire: () => this.announce("The browser link expired. Sharing stopped.", "browser-sharing"),
+    });
+    const scope = action === "share-patches" ? "new messages and code changes" : "new messages";
+    this.announce("The host is sharing " + scope + " with anyone who has the read-only browser link for up to an hour.", "browser-sharing");
+    return { active: true, url: share.url, expires: share.expires };
+  }
+
   /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */
   reviewerInvite(rotate: boolean): { token: string; command: string; invite: string } {
     if (rotate) {
@@ -410,6 +443,7 @@ export class HostedRoom implements HostEngine {
       // Ended (`multicode end`, say) while a resumed room's reopen was still trying: the room is paused on the relay, so end it there too.
       const endPaused = mode === "ended" && !keep && !forget && this.reopening;
       this.state = "stopping";
+      this.viewerInvite("stop");
       const saving = this.saver?.close(keep && !superseded);
       // Before `release` closes the IPC server, so an IPC `end` can answer whether the relay ended the room.
       this.pausedRoomEnd = endPaused ? (async () => {
@@ -514,9 +548,9 @@ export class HostedRoom implements HostEngine {
     this.grants.modeChanged(config.permissionMode);
     this.room.publishAgentConfig(config);
   }
-  /** A session grant made or revoked: a system line for the whole room and the host's terminal. */
-  private announce(text: string): void {
-    const event = agentStatus(this.threadId ?? "", "session-grant", text, { tone: "warning" });
+  /** A change to session grants or browser sharing: a system line for the whole room and the host's terminal. */
+  private announce(text: string, kind = "session-grant"): void {
+    const event = agentStatus(this.threadId ?? "", kind, text, { tone: "warning" });
     this.deps.reporter.agentEvent(event);
     this.room.publishAgentEvent(event);
   }

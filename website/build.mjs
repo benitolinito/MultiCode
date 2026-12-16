@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,7 +8,7 @@ const base = "https://multicode.party/";
 const read = path => readFileSync(join(source, path), "utf8");
 const write = (path, text) => writeFileSync(join(dist, path), text);
 mkdirSync(dist, { recursive: true });
-for (const file of ["multicode.css", "multicode.js", "assets"]) {
+for (const file of ["multicode.css", "multicode.js", "assets", "watch"]) {
   cpSync(join(source, file), join(dist, file), { recursive: true });
 }
 
@@ -18,7 +18,7 @@ if (verification) {
   if (!/^[\w-]+$/.test(verification)) throw new Error("Expected only the Search Console verification token.");
   home = home.replace("</head>", `  <meta name="google-site-verification" content="${verification}" />\n  </head>`);
 }
-// Cloudflare Web Analytics: a cookieless beacon, added to every page only when the token is configured.
+// Cloudflare Web Analytics: only marketing pages get the beacon. Leave the guest client untouched.
 const analyticsToken = process.env.CLOUDFLARE_WEB_ANALYTICS_TOKEN;
 if (analyticsToken && !/^[0-9a-f]{32}$/i.test(analyticsToken)) throw new Error("Expected only the Cloudflare Web Analytics token (32 hex characters).");
 const analytics = analyticsToken ? `    <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${analyticsToken}"}'></script>\n` : "";
@@ -37,6 +37,8 @@ const pages = readdirSync(join(source, "pages")).filter(file => file.endsWith(".
   return { path, content, heading: intro[1], description: intro[2] };
 });
 const mark = home.match(/<symbol id="mark"[^>]*>[\s\S]*?<\/symbol>/)[0];
+// Rebuild the generated guides so removed pages cannot linger in a local preview.
+rmSync(join(dist, "guides"), { recursive: true, force: true });
 for (const { path, content, heading, description } of pages) {
   const root = path === "join/" ? "../" : "../../";
   const title = path === "join/" ? heading : heading + " | MultiCode";

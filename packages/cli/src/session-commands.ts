@@ -7,7 +7,7 @@ import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorksp
 import { err, out } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
 
-export async function serveRelay(options: { host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string; trustProxy?: string }): Promise<void> {
+export async function serveRelay(options: { viewerDir?: string; host: string; port: string; maxRooms: string; roomsPerIp: string; maxParticipantsPerRoom: string; trustProxy?: string }): Promise<void> {
   const rawTrustProxy = options.trustProxy ?? process.env.MULTICODE_TRUST_PROXY;
   const trustProxy = parseTrustProxy(rawTrustProxy);
   const maxRooms = Number(options.maxRooms);
@@ -16,7 +16,12 @@ export async function serveRelay(options: { host: string; port: string; maxRooms
   if (!Number.isInteger(maxRoomsPerIp) || maxRoomsPerIp < 1) throw new Error(`Invalid per-IP room limit: ${options.roomsPerIp}`);
   const maxParticipantsPerRoom = Number(options.maxParticipantsPerRoom);
   if (!Number.isInteger(maxParticipantsPerRoom) || maxParticipantsPerRoom < 2) throw new Error(`Invalid participant limit: ${options.maxParticipantsPerRoom}`);
-  const relay = new RelayServer({ maxRooms, maxRoomsPerIp, maxParticipantsPerRoom, trustProxy });
+  const viewerAssets = options.viewerDir ? {
+    html: await readFile(path.join(options.viewerDir, "index.html"), "utf8"),
+    script: await readFile(path.join(options.viewerDir, "viewer.js"), "utf8"),
+    style: await readFile(path.join(options.viewerDir, "viewer.css"), "utf8"),
+  } : undefined;
+  const relay = new RelayServer({ ...(viewerAssets ? { viewerAssets } : {}), maxRooms, maxRoomsPerIp, maxParticipantsPerRoom, trustProxy });
   const bound = await relay.listen({ host: options.host, port: parsePort(options.port) });
   console.log(out.success(`${out.label("MultiCode relay")} ${out.value(`http://${bound.host}:${bound.port}`)}`));
   console.log(out.success(`${out.label("Health check")} ${out.value(`http://${bound.host}:${bound.port}/health`)}`));

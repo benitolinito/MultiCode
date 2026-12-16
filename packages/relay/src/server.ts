@@ -20,6 +20,7 @@ import {
   type RelayControl,
 } from "@multicode/protocol";
 import WebSocket, { WebSocketServer } from "ws";
+import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { TokenBucket, networkKey, relayDefaults, relayLimits } from "@multicode/protocol/limits";
 import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } from "./client-ip.js";
 
@@ -34,6 +35,7 @@ import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } f
  */
 
 export interface RelayServerOptions {
+  viewerAssets?: { html: string; script: string; style: string };
   maxRooms?: number;
   maxRoomsPerIp?: number;
   /** Connections per room, not counting the host. */
@@ -95,6 +97,7 @@ interface Connection {
 }
 
 class PipeRoom {
+  readonly viewers: ViewerFeed | undefined;
   private readonly connections = new Map<number, Connection>();
   private nextConnection = 1;
   private hostSocket: WebSocket | undefined;
@@ -109,11 +112,13 @@ class PipeRoom {
     /** The network key of the host's latest connection; its rooms count against that network. */
     public ownerIp: string,
     hostSocket: WebSocket,
+    enableViewers: boolean,
     private readonly maxConnections: number,
     private readonly hostResumeWindowMs: number,
     private readonly onClosed: (reason: string) => void,
     private readonly log: RelayLogger,
   ) {
+    if (enableViewers) this.viewers = new ViewerFeed();
     this.attachHost(hostSocket);
   }
 
@@ -122,7 +127,7 @@ class PipeRoom {
   resume(socket: WebSocket): void {
     if (this.hostSocket && this.hostSocket.readyState === WebSocket.OPEN) this.hostSocket.close(closeCode.hostReplaced, "Host connection replaced"); // FROZEN: matched by deployed clients
     this.attachHost(socket);
-    control(socket, { t: "resumed", code: this.code, conns: [...this.connections.keys()] });
+    control(socket, { t: "resumed", ...(this.viewers ? { watch: 1 } : {}), code: this.code, conns: [...this.connections.keys()] });
     for (const connection of this.connections.values()) control(connection.socket, { t: "host", status: "back" });
     this.log("info", "room.host_resumed", { room: this.code, connections: this.connections.size });
   }
@@ -181,6 +186,7 @@ class PipeRoom {
   private attachHost(socket: WebSocket): void {
     if (this.hostAwayTimer) clearTimeout(this.hostAwayTimer);
     this.hostAwayTimer = undefined;
+    this.viewers?.clear();
     this.hostSocket = socket;
     socket.on("message", (data, isBinary) => this.guarded(() => {
       if (this.hostSocket !== socket) return;
@@ -189,6 +195,7 @@ class PipeRoom {
     }));
     const disconnected = (code?: number) => {
       if (this.hostSocket !== socket || this.closed) return;
+      this.viewers?.clear();
       this.hostSocket = undefined;
       if (code === 1000) { this.close("The host ended the room", 1000); return; } // FROZEN: matched by deployed clients
       this.log("warn", "room.host_disconnected", { room: this.code, code, resumeWindowMs: this.hostResumeWindowMs });
@@ -228,6 +235,7 @@ class PipeRoom {
     let message: HostControl;
     try { message = JSON.parse(raw) as HostControl; } catch { return; }
     if (!message || typeof message !== "object") return;
+    if (message.t === "watch") return this.viewers?.publish(message);
     if (message.t === "kick" && Number.isInteger(message.conn) && typeof message.reason === "string") {
       const target = this.connections.get(message.conn);
       const reason = message.reason.slice(0, 200) || "Removed by the host";
@@ -269,6 +277,24 @@ export class RelayServer {
     if (this.httpServer) throw new Error("Relay server is already listening");
     const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: maxPipeFrameBytes, perMessageDeflate: false });
     const httpServer = createServer((request, response) => {
+      const assets = this.options.viewerAssets;
+      if (assets && request.method === "GET") {
+        const url = request.url;
+        const asset = url === "/watch/" ? ["text/html", assets.html] : url === "/watch/viewer.css" ? ["text/css", assets.style] : url === "/watch/viewer.js" ? ["text/javascript", assets.script] : undefined;
+        if (asset) {
+          response.writeHead(200, { "Content-Type": asset[0] + "; charset=utf-8", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
+          response.end(asset[1]);
+          return;
+        }
+      }
+      if (request.method === "GET" && request.url?.startsWith("/v3/watch/")) {
+        const url = new URL(request.url, "http://relay.invalid");
+        const route = watchRoute(url.pathname);
+        const feed = route && this.rooms.get(route.code)?.viewers?.read(route.id, url.searchParams.get("after"));
+        response.writeHead(feed?.status ?? 404, watchHeaders);
+        response.end(feed?.body);
+        return;
+      }
       if (request.method === "GET" && request.url === "/health") {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({
@@ -423,12 +449,12 @@ export class RelayServer {
     }
     let code = generateRoomCode();
     while (this.rooms.has(code)) code = generateRoomCode();
-    const room = new PipeRoom(code, randomBytes(32).toString("base64url"), ownerIp, socket, this.maxParticipantsPerRoom, this.hostResumeWindowMs, (reason) => {
+    const room = new PipeRoom(code, randomBytes(32).toString("base64url"), ownerIp, socket, !!this.options.viewerAssets, this.maxParticipantsPerRoom, this.hostResumeWindowMs, (reason) => {
       this.rooms.delete(code);
       this.log("info", "room.closed", { room: code, reason, rooms: this.rooms.size });
     }, this.log);
     this.rooms.set(code, room);
-    control(socket, { t: "created", code, resumeToken: room.resumeToken });
+    control(socket, { t: "created", ...(room.viewers ? { watch: 1 } : {}), code, resumeToken: room.resumeToken });
     this.log("info", "room.created", { room: code, rooms: this.rooms.size });
   }
 

@@ -40,6 +40,7 @@ export const roomCommands = {
   grant: { role: "host" },
   revoke: { role: "host" },
   "revoke-grants": { role: "host" },
+  "viewer-invite": { role: "host" },
   "reviewer-invite": { role: "host" },
   invite: { role: "host" },
   end: { role: "host" },
