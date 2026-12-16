@@ -547,6 +547,10 @@ jobs:
     needs: [build, test-linux, test-macos, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The `release` environment accepts only the main branch (repository
+    # settings), and its name is in the OIDC token, so a store's trusted
+    # publisher bound to it refuses a token minted on any other branch.
+    environment: release
     # Never cancel a release part-way; a second release run waits for this one.
     concurrency:
       group: vscode-release

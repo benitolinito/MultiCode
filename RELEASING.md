@@ -61,11 +61,11 @@ workflow runs. Its jobs:
   `vitest.config.ts`).
 - **Unit tests (macos-latest, 1/3 to 3/3)** (`test-macos`): the same, in three
   shards.
-- **Publish GitHub Release** (`release`): runs only on a push to `main`, and
-  needs `build`, `test-linux`, `test-macos` and `smoke`. The Windows jobs
-  (**Smoke-test VSIX (windows-latest, Node 22)**, **Unit tests
-  (windows-latest, 1/3 to 3/3)**), **VS Code e2e (1.96.0 / stable)**, which
-  installs the VSIX in real VS Code,
+- **Publish GitHub Release** (`release`): runs only on a push to `main`, in
+  the `release` environment, and needs `build`, `test-linux`, `test-macos` and
+  `smoke`. The Windows jobs (**Smoke-test VSIX (windows-latest, Node 22)**,
+  **Unit tests (windows-latest, 1/3 to 3/3)**), **VS Code e2e (1.96.0 /
+  stable)**, which installs the VSIX in real VS Code,
   **Cross-version compatibility (N-1)**, which runs only when room protocol
   code changed (or there is no earlier commit to compare with), and **Lint
   workflows** run, but do not gate a release.
@@ -76,8 +76,8 @@ Every run keeps the VSIX and its release notes as the Actions artifact
 days.
 
 The release job publishes to the Visual Studio Marketplace first (Trusted
-Publishing, no stored token), then Open VSX (with the `OVSX_PAT` repository
-secret, a token of a member of the `benitolinito` namespace; the step skips
+Publishing, no stored token), then Open VSX (with the `OVSX_PAT` secret of the
+`release` environment, a token of a member of the `benitolinito` namespace; the step skips
 itself if the secret is ever removed), then npm (Trusted Publishing, no stored
 token; see [npm](#npm)), and creates the GitHub Release `vx.y.z` with the VSIX
 last. The Marketplace goes first because it is the store most likely to
@@ -169,15 +169,31 @@ exists, and a release run before then skips npm.
 3. On npmjs.com, open the package's **Settings**, and under **Trusted
    Publisher** choose **GitHub Actions** with owner `benitolinito`,
    repository `MultiCode`, workflow filename `build-vscode-extension.yml`, and
-   no environment.
+   environment `release`.
 4. Optionally, under **Publishing access**, choose **Require two-factor
    authentication and disallow tokens**. Trusted Publishing keeps working, and
    no token can publish the package.
 
 From the next release on, the release job publishes to npm by itself. If it
 fails with a 404 or an authentication error, check the Trusted Publisher
-settings against the workflow (owner, repository, file name); the package
-must exist and the job must run on `main` of `benitolinito/MultiCode`.
+settings against the workflow (owner, repository, file name, environment); the
+package must exist and the job must run on `main` of `benitolinito/MultiCode`.
+
+### The `release` environment
+
+The release job runs in the GitHub environment `release`, whose deployment
+branch policy allows only `main` (**Settings → Environments → release**). The
+environment's name is in the job's OIDC token, so binding a store's trusted
+publisher to it means a token minted by a workflow on any other branch is
+refused, even one that edits `build-vscode-extension.yml`. Keep it bound:
+
+- npm: Trusted Publisher environment `release` (above), or
+  `npm trust github @benitolinito/multicode --repo benitolinito/MultiCode --file build-vscode-extension.yml --env release`.
+- Visual Studio Marketplace: if the publisher's Trusted Publishing policy can
+  name an environment, set it to `release`.
+- Open VSX: keep `OVSX_PAT` as a secret of the `release` environment, not of
+  the repository, so only jobs in that environment, and so only `main`, can
+  read it.
 
 ### Store accounts
 
@@ -203,7 +219,8 @@ Done:
   under the new ID and published this way:
   <https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode>.
 - **Open VSX.** The [verified `benitolinito` namespace](https://github.com/EclipseFdn/open-vsx.org/issues/17169)
-  must match the extension publisher. The release job uses `OVSX_PAT` to
+  must match the extension publisher. The release job uses `OVSX_PAT` (a
+  secret of the `release` environment) to
   publish [MultiCode on Open VSX](https://open-vsx.org/extension/benitolinito/multicode).
 - **The old listing.** `benitolinito1.multicode-vscode` has been removed from
   the Marketplace. Its name stays reserved, which is fine: nothing is
