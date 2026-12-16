@@ -109,7 +109,7 @@
     "@multicode/room-client": "0.1.0",
     "@multicode/session-core": "0.1.0",
     "@multicode/workspace": "0.1.0",
-    "markdown-it": "^14.3.0"
+    "markdown-it": "^15.0.3"
   },
   "activationEvents": [
     "onStartupFinished",
@@ -409,7 +409,6 @@
     "clean": "tsc -b --clean && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {
-    "@types/markdown-it": "^14.2.0",
     "@types/vscode": "1.96.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "^4.1.1",
