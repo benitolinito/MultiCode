@@ -17,9 +17,9 @@ npm run relay:serve -- --host 127.0.0.1 --port 7337 --viewer-dir website/watch
 
 Use a clean test checkout with a signed-in agent. Start a room with the built CLI and `host --relay ws://127.0.0.1:7337`, or set the **MultiCode › Relay Url** setting to that address in a development extension host. A local link works on that computer only. Use a trusted HTTPS site and a WSS relay to share across devices.
 
-1. Choose **Room actions (…) → Browser guests → Copy read-only link**. In a second terminal in the hosted checkout, the equivalent is `multicode viewer-invite`. The host terminal also accepts `/viewer-invite`.
+1. Choose **Invite → Watch only**. In a second terminal in the hosted checkout, the equivalent is `multicode viewer-invite`. The host terminal also accepts `/viewer-invite`.
 2. Open the link in a browser tab. Send a prompt in the room. Check the guest sees the new message and reply. No guest installation or agent account is required.
-3. Choose **Copy link with code changes** or run `multicode viewer-invite --patches`. Open the new link and ask the agent to make an edit. Inspect the shared diff when the turn finishes. Check that the old tab clears the conversation.
+3. Choose **Invite → Watch with code** or run `multicode viewer-invite --patches`. Open the new link and ask the agent to make an edit. Inspect the shared diff when the turn finishes. Check that the old tab clears the conversation.
 4. Use **Stop sharing**, `multicode viewer-invite --stop` or `/viewer-invite stop`. The original link becomes unavailable. The main room stays connected.
 
 ## What guests see

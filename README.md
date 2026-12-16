@@ -6,9 +6,11 @@
 
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) · [Open VSX](https://open-vsx.org/extension/benitolinito/multicode) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Website](https://multicode.party/) · [Join a room](https://multicode.party/join/)
 
-[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/#product)
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
 Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+[Try in browser](https://multicode.party/demo/) · [Docs](https://multicode.party/docs/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/)
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
@@ -28,15 +30,13 @@ Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by d
 
 ## Watch in a browser
 
-On a relay that supports browser guests, the host can open **Room actions (…) → Browser guests → Copy read-only link**. From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
+On a relay that supports browser guests, the host can open **Invite → Watch only** (in 0.5.8, **Room actions → Browser guests → Copy read-only link**). From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
 
-Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Copy link with code changes** or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
+Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** (in 0.5.8, **Copy link with code changes**) or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
 
 Choose **Stop sharing** or run `multicode viewer-invite --stop` to revoke the link for everyone. Creating another link replaces the old one. Browser sharing ends when the host exits. See [browser guest setup and privacy](docs/design/BROWSER-GUEST.md) to run it locally.
 
-## How is this different from Live Share?
-
-Live Share shares your editor: guests open your files, edit alongside you, and can use terminals and debug sessions the host shares. MultiCode shares the coding agent's session: one prompt queue that everyone can add to and steer, roles the host sets for who can prompt and approve, and live diffs everyone can review. Microsoft says the Live Share extension for VS Code "remains in maintenance mode, with no new features planned" ([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
+[![Read-only browser demo showing Luis steering Codex, the change to message IDs and the three passing tests.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/assets/browser-session.png)](https://multicode.party/demo/)
 
 ## How it works
 
@@ -117,7 +117,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Add File to Prompt** and **MultiCode: Add Selection to Prompt** — mention a file or the selected lines in the chat composer (also in the Explorer and editor context menus).
 - **MultiCode: Open Agent Preview (Not Merged)** — open the encrypted read-only preview of the host's workspace.
-- **MultiCode: Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
+- **MultiCode: Invite or Manage Browser Guests** (in 0.5.8, **MultiCode: Manage Browser Guests**) — create or revoke a one-hour read-only link (host only).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only; see **Reviewer invites** under [How it works](#how-it-works)).
 - **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
 - **MultiCode: Limit Prompts per Participant** (host only) and **MultiCode: Show Room Usage** — cap and review what each person's prompts use.

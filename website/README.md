@@ -2,6 +2,18 @@
 
 The marketing site is plain HTML, CSS, and JavaScript. The example room plays a scripted session in which Ben and Luis fix duplicate chat messages with Codex. The browser checks each edit against sample messages. The demo never connects to a relay or starts an agent.
 
+## Interactive sample and docs
+
+After building, open `/demo/` for the local, read-only Ben and Luis example. The build reuses the room markup from `watch/index.html`. Only the sample loads `assets/sample.js`. It shares the homepage's message fixtures, has a no-connections content security policy and never reads a room invitation. Keep a reduced-motion final frame, a skip button and a replay action. The demo should show one failure before Luis steers and three passing checks afterward.
+
+The guide index at `/docs/` filters titles and summaries on the device. Update the release highlights in `pages/changelog.html` with each release. The privacy page explains viewer scope, link revocation, agent providers and what the relay can see.
+
+## Monitoring
+
+The monitor workflow runs every 30 minutes and on manual dispatch. It checks site content, both HTTPS names (including a 14-day renewal warning) and the public relay protocol. A failed check retries after 10 seconds and then fails the job. GitHub Actions notification settings control failure emails. No room, external alert service or credentials are needed. For local diagnostics run `node scripts/monitor.mjs` with one of `site`, `tls` or `relay`.
+
+The status page reads the public workflow results on GitHub. It treats unavailable data, a missing check or runs older than two hours as unknown. If the website itself is down, use the [workflow history](https://github.com/benitolinito/MultiCode/actions/workflows/monitor.yml). These checks observe GitHub's network, so local filtering can still interrupt access elsewhere.
+
 ## Browser guest page
 
 The standalone `watch/` directory is the read-only client for a live room. The site build copies it unchanged. Keep the page separate from marketing scripts and third-party assets. The browser removes the link fragment before fetching encrypted snapshots. See [browser guest setup](../docs/design/BROWSER-GUEST.md) for the local relay and release order.

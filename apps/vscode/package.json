@@ -189,7 +189,7 @@
       },
       {
         "command": "multicode.browserGuests",
-        "title": "MultiCode: Manage Browser Guests"
+        "title": "MultiCode: Invite or Manage Browser Guests"
       },
       {
         "command": "multicode.copyReviewerInvite",

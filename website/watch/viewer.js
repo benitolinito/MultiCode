@@ -1,6 +1,7 @@
 (() => {
   "use strict";
   const byId = id => document.getElementById(id);
+  const sample = document.documentElement.hasAttribute("data-sample");
   const stream = byId("stream");
   const patch = byId("patch");
   const raw = byId("raw");
@@ -83,6 +84,22 @@
     return article;
   }
 
+  // Keep arbitrary workspace text inert. Token spans never interpret markup.
+  function sourceLine(line) {
+    const source = element("span", "", "source");
+    const words = /\b(?:function|return|const|let|var|new|async|await|class|import|from|export|if|else|def|true|false|null)\b|\b[A-Za-z_$][\w$]*\.\w+|\b[A-Za-z_$][\w$]*(?=\()/g;
+    let last = 0;
+    for (const match of line.matchAll(words)) {
+      const word = match[0];
+      source.append(line.slice(last, match.index));
+      last = match.index + word.length;
+      const kind = line[last] === "(" ? "call" : word.includes(".") ? "field" : "keyword";
+      source.append(element("span", word, kind));
+    }
+    source.append(line.slice(last));
+    return source;
+  }
+
   // Keep the original available for filenames, rename metadata and partial hunks.
   // Only interpret +/- as a change inside a unified diff hunk.
   function renderPatch(data) {
@@ -130,7 +147,7 @@
       const numbers = element("span", "", "numbers");
       numbers.setAttribute("aria-hidden", "true");
       numbers.append(element("span", change && !add ? oldLine++ : ""), element("span", change && !del ? newLine++ : ""));
-      entry.append(numbers, element("span", line, "source"));
+      entry.append(numbers, sourceLine(line));
       code.append(entry);
     }
     if (files.length === 1) code.querySelector(".path").remove();
@@ -169,19 +186,20 @@
 
   function render(data) {
     opened = true;
-    live();
+    if (!sample) live();
     byId("notice").hidden = true;
     byId("room").hidden = false;
     if (!previous) {
       byId("changes").hidden = !data.patches;
+      byId("jump").hidden = !data.patches;
       byId("room").classList.toggle("text-only", !data.patches);
       byId("title").textContent = data.host + "’s session";
-      byId("until").textContent = "Link expires at " + new Date(data.expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      if (!sample) byId("until").textContent = "Link expires at " + new Date(data.expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     }
     byId("agent").textContent = data.agent + (data.working ? " is working…" : "");
     byId("queue").hidden = !data.queued.length;
     byId("queue").textContent = "Up next · " + data.queued.join(", ");
-    byId("scope").textContent = data.shortened ? "Showing part of the shared activity." :
+    if (!sample) byId("scope").textContent = data.shortened ? "Showing part of the shared activity." :
       data.patches ? "New messages only. Diffs may include earlier edits." : "Only new messages and activity are shared.";
     if (JSON.stringify(previous?.people) !== JSON.stringify(data.people)) {
       byId("people").replaceChildren(...data.people.map((name, index) => {
@@ -203,7 +221,10 @@
           if (JSON.stringify(previous?.rows[index]) === JSON.stringify(item)) return;
           const entry = row(item, data.agent);
           if (old) old.replaceWith(entry);
-          else stream.append(entry);
+          else {
+            if (!previous || index >= previous.rows.length) entry.classList.add("arriving");
+            stream.append(entry);
+          }
         });
         while (stream.children.length > data.rows.length) stream.lastChild.remove();
       } else {
@@ -215,6 +236,18 @@
       latest.hidden = atBottom();
     }
     previous = data;
+  }
+
+  byId("jump").addEventListener("click", () => {
+    byId("changes").open = true;
+    byId("change-label").focus({ preventScroll: true });
+    byId("changes").scrollIntoView({ block: "start" });
+  });
+
+  // The generated sample page never parses an invitation or connects to a relay.
+  if (sample) {
+    playSample(render);
+    return;
   }
 
   function decode(text) {
@@ -329,7 +362,7 @@
   async function start() {
     const match = /^#v1\/([A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5})\/([\w-]{22})\/([\w-]{43})$/.exec(location.hash);
     history.replaceState(null, "", location.pathname);
-    if (!match) return end("A browser link is required", "Ask your host to open Browser guests in MultiCode and copy a read-only link.");
+    if (!match) return end("A browser link is required", "Ask the host to create a read-only browser link in MultiCode and send it to you.");
     if (!window.isSecureContext || !crypto.subtle || window !== window.top) {
       return end("Open the link in a secure tab", "Use the original HTTPS link in a separate browser tab.");
     }

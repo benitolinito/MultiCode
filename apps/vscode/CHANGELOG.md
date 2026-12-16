@@ -5,6 +5,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - Chat in VS Code and the terminal UI now turns text into a link only when it has a scheme, such as `https://`, or is an email address. Bare names like `example.com` or `README.md` stay plain text; `README.md` used to become a link to `http://README.md`. This comes with markdown-it 15, along with updates to chalk, commander, ink and the Claude Agent SDK.
+- Choose **Invite** to collaborate, copy a reviewer invite, share a read-only browser link with or without code changes, or stop sharing. The menu shows when an active link expires and warns before a new link replaces it. **Browser guests** moved here from **Room actions**.
 
 ## 0.5.8
 

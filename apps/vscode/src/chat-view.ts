@@ -66,7 +66,6 @@ export interface ChatActions {
   setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
   approve(requestId: string | number, decision: ApprovalDecision, options?: ApproveOptions): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
-  browserGuests(): void | Promise<void>;
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
@@ -171,7 +170,6 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         this.post({ type: "fileResults", ...(message.requestId !== undefined ? { requestId: message.requestId } : {}), files });
         break;
       }
-      case "browserGuests": await this.actions.browserGuests(); break;
       case "copyInvite": await this.actions.copyInvite(); break;
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
@@ -322,11 +320,10 @@ ${chatViewStyles}
       <div id="peoplePanel" class="people-panel" role="dialog" aria-label="People in this room" hidden></div>
       <div class="tools">
         <button id="back" class="icon" title="Back to start" aria-label="Back to start">${icon("back")}</button>
-        <button id="copy" class="icon" title="Copy invite" aria-label="Copy invite">${icon("invite")}<span>Invite</span></button>
+        <button id="copy" class="icon" title="Invite a teammate" aria-label="Invite a teammate">${icon("invite")}<span>Invite</span></button>
         <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
         <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
           <button id="output" class="ghost">${icon("logs")}Open logs</button>
-          <button id="browserGuests" class="ghost" hidden>${icon("eye")}Browser guests…</button>
           <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
         </div>
       </div>

@@ -1,0 +1,16 @@
+<h1>Privacy and security</h1>
+<p>Choose what you share before inviting someone into your coding session.</p>
+<h2>Who can see your work?</h2>
+<p><strong>Collaborate</strong> lets a teammate prompt the host’s agent and review its work. Room participants can receive project files in a synchronized workspace. A reviewer can also approve commands and undo turns. Share reviewer invites only with people you trust.</p>
+<p><strong>Watch only</strong> shares new prompts and replies, participant names and activity. Browser guests cannot prompt, approve commands or open a workspace. Messages can still contain private information.</p>
+<p><strong>Watch with code</strong> adds the latest shared diff. It can include edits from before the link was created. Check for secrets before sharing.</p>
+<p>In version 0.5.8, these are <strong>Copy read-only link</strong> and <strong>Copy link with code changes</strong> under <strong>Room actions → Browser guests</strong>.</p>
+<h2>What the relay handles</h2>
+<p>MultiCode encrypts room content between the host and clients. The relay routes encrypted data and sees connection information such as IP addresses, the room code, timing and traffic volume. Browser sharing keeps a short-lived encrypted snapshot on the relay. The browser reads its key from the invitation fragment and removes the fragment from the address bar.</p>
+<p>The agent runs under the host’s account. Prompts and relevant code may reach the host’s configured AI provider. Its data handling policies still apply.</p>
+<h2>End access</h2>
+<p>Anyone who has an invitation can use it. Browser links last up to one hour. Replacing the link, choosing <strong>Stop sharing</strong> or ending the host session revokes it. People may keep copies of content they have already seen.</p>
+<p>If a regular room token leaks, end the room and start a new one. Sharing a different browser link does not revoke a room token.</p>
+<h2>Using this site</h2>
+<p>The public site is hosted on GitHub Pages. Every page except the guest page and the sample session may use Cloudflare Web Analytics. The guest page and <a href="../demo/">sample session</a> contain no analytics beacon. The sample runs on local example data. The <a href="../status/">status page</a> requests public check results from GitHub.</p>
+<p>If you find a security issue, <a href="https://github.com/benitolinito/MultiCode/issues/new?template=private_contact.yml">request a private contact</a>. Leave exploit details and credentials out of the public issue.</p>
