@@ -214,12 +214,14 @@ export function pullRequestPreviewDetail(preview: { title: string; body: string;
 export const outsideSandboxWarning = "Runs outside the sandbox (dangerouslyDisableSandbox): if allowed, it can read and change anything the host's account can.";
 
 /**
- * The request as multi-line text: the title, then the command (or summary), any outside-the-sandbox warning and how the
- * command runs, working directory, reason, files, arguments, and any hidden-character warning.
+ * The request as multi-line text: the title, then the command and each permission asked for (or the summary), any
+ * outside-the-sandbox warning and how the command runs, working directory, reason, files, arguments, and any
+ * hidden-character warning.
  */
 export function approvalText(view: ApprovalView): string {
   const files = (view.files ?? []).map(fileLine);
-  const lines = [view.title, view.command ? `Command: ${view.command}` : view.summary, view.outsideSandbox ? `Warning: ${outsideSandboxWarning}` : undefined, ...(view.runNotes ?? []),
+  const what = view.command ? [`Command: ${view.command}`, ...(view.permissions ?? [])] : view.permissions?.length ? view.permissions : [view.summary];
+  const lines = [view.title, ...what, view.outsideSandbox ? `Warning: ${outsideSandboxWarning}` : undefined, ...(view.runNotes ?? []),
     view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason, ...files,
     view.arguments ? `Arguments: ${view.arguments}` : undefined, view.hiddenCharacters ? hiddenCharactersWarning : undefined];
   return (lines.some(Boolean) ? lines : [view.approvalKind]).filter(Boolean).join("\n");

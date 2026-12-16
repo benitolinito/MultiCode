@@ -304,12 +304,14 @@ export const chatViewStyles = `
     .decision.settled .decision-body { padding-block: 8px; }
     .decision.settled .decision-title { font-weight: 500; color: var(--muted); font-size: 12.5px; }
     .receipt .decision-state { color: inherit; max-width: none; font-size: 12.5px; }
-    .receipt[open] .decision-command { margin: 3px 0 0 23px; }
+    .receipt[open] :is(.decision-command, .decision-permissions) { margin: 3px 0 0 23px; }
     .decision-command { margin: 0; padding: 7px 9px; max-height: 180px; overflow: auto; color: var(--vscode-textPreformat-foreground); background: var(--vscode-textCodeBlock-background, var(--bg)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
     /* A command, cwd and file paths in logical order, so right-to-left letters can't swap the words or path segments between
        them. The cost: Hebrew, Arabic or Persian words in them (a commit message, a folder name) draw letter-reversed. */
     .decision-logical { direction: ltr; unicode-bidi: bidi-override; }
     .decision-meta { overflow: hidden; color: var(--muted); font: 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .decision-permissions { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; font: 11.5px/1.45 var(--mono); }
+    .decision-permissions li { white-space: pre-wrap; overflow-wrap: anywhere; }
     .decision .markdown { max-height: 320px; overflow: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
     .decision-files { display: grid; gap: 8px; min-width: 0; }

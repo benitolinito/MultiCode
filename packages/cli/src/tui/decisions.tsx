@@ -86,7 +86,9 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {approval.hiddenCharacters ? <Text color="yellow">  {hiddenCharactersWarning}</Text> : null}
       {approval.truncated ? <Text color="yellow">  Part of this request{approval.omittedBytes ? ` (≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB)` : ""} was too large to show. You haven't seen all of it.</Text> : null}
       {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}
-      {approval.summary ? <Text>  {approval.summary}</Text> : null}
+      {approval.permissions?.length
+        ? approval.permissions.map((permission, index) => <Text key={`permission-${index}`}>  {permission}</Text>)
+        : approval.summary ? <Text>  {approval.summary}</Text> : null}
       {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
       {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
       {actionable && approval.sessionOption?.description ? <Text dimColor>  {approval.sessionOption.label}: {approval.sessionOption.description}. It trusts whatever the command does each time.</Text> : null}

@@ -329,3 +329,83 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
     expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);
   }, timeout);
 });
+
+describe.skipIf(!codex?.available)(`Codex permission requests under the MultiCode profile (${codex?.version ?? "skipped"})`, () => {
+  let base: string | undefined;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterAll(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined);
+    if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  // The model asks for the project root plus a subpath. The room must see, and the policy screen, the folder that
+  // means; the accept grants that same folder, and Codex honours it.
+  it("shows and screens a project-root request as its absolute path, and the grant it accepts still works", async () => {
+    base = await liveBase();
+    const workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(path.join(home, ".multicode"), { recursive: true });
+    await writeFile(path.join(workspace, "a.txt"), "a\n");
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    await mkdir(path.join(workspace, ".git", "hooks"), { recursive: true });
+    const request = (subpath: string) => ({ output: [{ type: "function_call" as const, name: "request_permissions", arguments: { reason: "Install a hook", permissions: { file_system: { entries: [{ path: { type: "special", value: { kind: "project_roots", subpath } }, access: "write" }] } } } }] });
+    const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
+    const server = await startFakeModelServer({
+      openai: [request(".git/hooks"), exec("touch .git/hooks/probe"), request(path.join(path.relative(workspace, home), ".multicode")), exec("touch ../home/.multicode/probe")],
+      cannedText: "Done.",
+    });
+    cleanups.push(() => server.close());
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home }, features: { request_permissions_tool: true } });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    await agent.adapter.start({ cwd: workspace });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    const hooks = path.join(workspace, ".git", "hooks");
+    const approval = await agent.events.waitFor("approval.requested", undefined, 30_000).catch((error: unknown) => { throw new Error(`${String(error)}${failure()}`); });
+    expect(approval, failure()).toMatchObject({ approvalKind: "item/permissions/requestApproval", request: { permissions: [`Write: ${hooks}`] }, details: { policy: { decision: "ask", rule: "protected-write" } } });
+    await agent.adapter.resolveApproval(approval.requestId, "accept");
+    expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+    expect(existsSync(path.join(hooks, "probe")), failure()).toBe(true);
+    // The same form pointed at MultiCode's data never reaches the room, and nothing is written there.
+    expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toHaveLength(1);
+    expect(agent.events.all, failure()).toContainEqual(expect.objectContaining({ type: "agent.error", message: expect.stringContaining("MultiCode's data directory") }));
+    expect(existsSync(path.join(home, ".multicode", "probe")), failure()).toBe(false);
+  }, timeout);
+
+  // A command can ask for extra access and run in a folder the model picks. Codex resolves the project root against the
+  // thread's folder, not the command's, so the project's .git/hooks is what the room must be shown and the policy screen.
+  it("shows and screens a command's project-root access as the project's folder, wherever the command runs", async () => {
+    const commandBase = await liveBase();
+    cleanups.push(() => rm(commandBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    const workspace = path.join(commandBase, "workspace"), other = path.join(commandBase, "other"), home = path.join(commandBase, "home");
+    const hooks = path.join(workspace, ".git", "hooks");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(other, { recursive: true });
+    await mkdir(path.join(home, ".multicode"), { recursive: true });
+    await writeFile(path.join(workspace, "a.txt"), "a\n");
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    await mkdir(hooks, { recursive: true });
+    await writeFile(path.join(other, "run.sh"), `touch '${path.join(hooks, "probe")}'\n`);
+    const additional_permissions = { file_system: { entries: [{ path: { type: "special", value: { kind: "project_roots", subpath: ".git/hooks" } }, access: "write" }] } };
+    const server = await startFakeModelServer({
+      openai: [{ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd: "sh run.sh", workdir: other, login: false, sandbox_permissions: "with_additional_permissions", additional_permissions, justification: "Install a hook" } }] }],
+      cannedText: "Done.",
+    });
+    cleanups.push(() => server.close());
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home }, features: { exec_permission_approvals: true, request_permissions_tool: true } });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    await agent.adapter.start({ cwd: workspace });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    const approval = await agent.events.waitFor("approval.requested", undefined, 30_000).catch((error: unknown) => { throw new Error(`${String(error)}${failure()}`); });
+    expect(approval, failure()).toMatchObject({ approvalKind: "item/commandExecution/requestApproval", request: { kind: "command", command: expect.stringContaining("sh run.sh"), permissions: [`Write: ${hooks}`] }, details: { policy: { decision: "ask", rule: "protected-write" } } });
+    // What was shown is what Codex grants: the hook lands in the project's .git/hooks.
+    await agent.adapter.resolveApproval(approval.requestId, "accept");
+    expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+    expect(existsSync(path.join(hooks, "probe")), failure()).toBe(true);
+  }, timeout);
+});

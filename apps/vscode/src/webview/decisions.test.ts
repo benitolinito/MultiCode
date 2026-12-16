@@ -109,3 +109,37 @@ describe("renderApproval's command run options", () => {
     expect(renderApproval({ ...item({ outsideSandbox: true, runNotes }), status: "approved" }, false).querySelector(".decision-danger")).toBeNull();
   });
 });
+
+describe("renderApproval's permission requests", () => {
+  it("lists every permission on its own wrapped line, in logical order, instead of one cut summary", async () => {
+    state.canApprove = true;
+    const { chatViewStyles } = await import("../chat-view-styles.js");
+    expect(chatViewStyles).toMatch(/\.decision-permissions li \{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+    const permissions = ["Network access", "Write: /w/.git/hooks", "Read: /w/a very long folder name/".padEnd(300, "x"), "Write: /w/שלום/last"];
+    const card = renderApproval(item({ approvalKind: "item/permissions/requestApproval", kind: "permissions", heading: "Allow Codex more access?", title: "Allow Codex more access?", command: undefined, permissions, summary: permissions.join("; ") }), false);
+    const list = card.querySelector("ul.decision-permissions") as HTMLUListElement;
+    expect([...list.querySelectorAll("li")].map((line) => line.textContent)).toEqual(permissions);
+    expect(list.classList.contains("decision-logical")).toBe(true);
+    // The joined summary is not drawn as well, in the one-line style that cuts it.
+    expect([...card.querySelectorAll(".decision-meta")].map((meta) => meta.textContent)).toEqual(["/w"]);
+    expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow", "Deny", "Stop turn"]);
+    // Still listed once settled, so the record shows what was allowed.
+    expect(renderApproval({ ...item({ kind: "permissions", command: undefined, permissions, summary: permissions.join("; ") }), status: "approved" }, false).querySelectorAll("ul.decision-permissions li")).toHaveLength(4);
+  });
+
+  it("lists the extra access a command asks for under the command", () => {
+    state.canApprove = true;
+    const card = renderApproval(item({ command: "sh run.sh", permissions: ["Write: /w/.git/hooks"] }), false);
+    expect(card.querySelector(".decision-command")?.textContent).toBe("sh run.sh");
+    expect([...card.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
+    expect(renderApproval(item({}), false).querySelector("ul.decision-permissions")).toBeNull();
+  });
+
+  it("keeps listing a command's extra access in the receipt once it is allowed", () => {
+    const receipt = renderApproval({ ...item({ command: "sh run.sh", permissions: ["Write: /w/.git/hooks"], actorName: "Ana" }), status: "approved" }, false);
+    expect(receipt.matches("details.receipt")).toBe(true);
+    expect(receipt.querySelector(".decision-command")?.textContent).toBe("sh run.sh");
+    expect([...receipt.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
+    expect(renderApproval({ ...item({ command: "sh run.sh" }), status: "approved" }, false).querySelector("ul.decision-permissions")).toBeNull();
+  });
+});
