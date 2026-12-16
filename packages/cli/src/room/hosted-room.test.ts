@@ -69,6 +69,7 @@ function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: Age
 
 describe("HostedRoom", () => {
   const home = process.env.HOME;
+  const profile = process.env.USERPROFILE;
   const cwd = process.cwd();
   let repo: string;
   let relay: RelayServer;
@@ -86,9 +87,12 @@ describe("HostedRoom", () => {
   const errors: string[] = [];
   const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: (line) => { errors.push(line); }, status: (event) => { statuses.push(event); order.push(event.kind); }, connection: (state) => { connections.push(state); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
 
-  beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
+  // `multicode end` and the session paths find the room's files under os.homedir(), which reads USERPROFILE on Windows and HOME elsewhere.
+  beforeAll(async () => { process.env.HOME = process.env.USERPROFILE = await temporary("mc-home-"); });
   afterAll(async () => {
     process.env.HOME = home;
+    if (profile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = profile;
     // Windows releases a closed file watcher's handle on the directory asynchronously, so rmdir can briefly see EBUSY.
     await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
   });
