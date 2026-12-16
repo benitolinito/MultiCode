@@ -63,6 +63,7 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("role"), participant: z.string().min(1), capability: grantableCapabilitySchema, grant: z.boolean() }),
   z.object({ type: z.literal("usage") }),
   z.object({ type: z.literal("limit"), limit: z.union([z.string(), z.number(), z.null()]).exactOptional() }),
+  z.object({ type: z.literal("viewer-invite"), action: z.enum(["share", "share-patches", "stop", "status"]) }),
   z.object({ type: z.literal("reviewer-invite"), rotate: z.boolean().exactOptional() }),
   // Use a distinct type. An older host strips unknown fields on "pr" and would push a branch.
   z.object({ type: z.literal("pr-preview"), title: z.string().exactOptional(), creditMultiCode: z.boolean().exactOptional() }),
@@ -127,6 +128,7 @@ export interface HostCommandResults {
   role: { participant: RoomParticipant; warning?: string };
   usage: UsageReport;
   limit: UsageReport;
+  "viewer-invite": { active: boolean; url?: string; expires?: number };
   "reviewer-invite": { token: string; command: string };
   "pr-preview": PullRequestPreview;
   pr: PullRequestResult;
