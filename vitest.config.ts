@@ -31,9 +31,11 @@ class WaitBoundFirst extends BaseSequencer {
     const known = Object.values(durations).sort((a, b) => a - b);
     // A file the table doesn't know yet (a new one) counts as a typical file.
     const fallback = known[Math.floor(known.length / 2)] ?? 1;
+    const relative = (from: string, spec: TestSpecification) => path.relative(from, spec.moduleId).replaceAll("\\", "/");
     const weighed = files.map((spec) => {
-      const file = path.relative(root, spec.moduleId).replaceAll("\\", "/");
-      return { spec, file, duration: durations[file] ?? fallback };
+      // The table's keys are the paths vitest prints: relative to the file's project, so packages/e2e files are src/….
+      const duration = durations[relative(spec.project.config.root, spec)] ?? fallback;
+      return { spec, file: relative(root, spec), duration };
     }).sort((a, b) => b.duration - a.duration || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
     const loads = Array.from({ length: shard.count }, () => 0);
     const mine: TestSpecification[] = [];

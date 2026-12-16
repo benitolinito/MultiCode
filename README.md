@@ -494,9 +494,9 @@ npm run clean      # Remove TypeScript build outputs
 Run a single test file with `npx vitest run <file>` after a build. `npm test`
 also runs the process-level end-to-end tests in `packages/e2e` (skipped on
 Windows); run only those with `npx vitest run packages/e2e`. CI runs
-`npm run typecheck` and `npm run lint`, then packages the VSIX, while
-`npm test` runs in a job of its own; macOS and Windows run the suite in three
-shards each, balanced by `scripts/test-durations.json`. Refresh that file with
+`npm run typecheck` and `npm run lint`, then packages the VSIX, while the
+suite runs in jobs of its own: two shards on Linux and three each on macOS and
+Windows, balanced by `scripts/test-durations.json`. Refresh that file with
 `node scripts/test-durations.mjs` after adding or splitting a slow test file.
 
 The packages import each other through their compiled `dist/` output, so an

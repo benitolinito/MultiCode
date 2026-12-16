@@ -354,12 +354,17 @@ jobs:
         run: xvfb-run -a node apps/vscode/e2e/run.mjs "$VSCODE_VERSION" artifact/*.vsix
 
   # The full suite, including the e2e package and the relay-worker (wrangler
-  # dev) suite. Linux runs it whole: at about two minutes it already finishes
-  # with the sharded legs below.
+  # dev) suite, in shards that vitest.config.ts balances by
+  # scripts/test-durations.json. Linux needs two to finish with the three of the
+  # slower macOS and Windows runners below.
   test-linux:
-    name: Unit tests (ubuntu-latest)
+    name: Unit tests (ubuntu-latest, ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - name: Check out repository
@@ -376,13 +381,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build
+        run: npm run build
+
       - name: Run tests
-        run: npm test
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npx vitest run --shard="$SHARD/2"
 
   # The same suite as test-linux, the relay-worker suite included, whose harness
   # launches wrangler portably. Process-heavy tests run several times slower on
-  # macOS and Windows runners, so each runs in three shards that vitest.config.ts
-  # balances by scripts/test-durations.json.
+  # macOS and Windows runners, so each runs in three shards.
   test-macos:
     name: Unit tests (macos-latest, ${{ matrix.shard }}/3)
     runs-on: macos-latest
@@ -428,16 +437,6 @@ jobs:
         shard: [1, 2, 3]
 
     steps:
-      # Defender scans every file npm and the tests' git processes write, which
-      # is most of what these jobs do; the runner is thrown away after the job.
-      # Never fails the job: a runner without Defender just keeps going.
-      - name: Turn off Defender real-time scanning
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Set-MpPreference -DisableRealtimeMonitoring $true
-          "Real-time protection on: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
-
       # Before checkout, so fixtures keep their LF line endings.
       - name: Keep LF line endings
         run: git config --global core.autocrlf false

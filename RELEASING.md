@@ -56,9 +56,11 @@ workflow runs. Its jobs:
   macOS across several Node versions, then installs the npm tarball with
   `npm i -g` into a temporary prefix and runs `multicode --version`, `--help`
   and `doctor` (`scripts/smoke-npm.mjs`). The Windows job does the same.
-- **Unit tests (ubuntu-latest)** (`test-linux`): `npm test`, the whole suite.
-- **Unit tests (macos-latest, 1/3 to 3/3)** (`test-macos`): the suite in three
-  shards, split by `scripts/test-durations.json` (see `vitest.config.ts`).
+- **Unit tests (ubuntu-latest, 1/2 and 2/2)** (`test-linux`): the whole suite
+  in two shards, split by `scripts/test-durations.json` (see
+  `vitest.config.ts`).
+- **Unit tests (macos-latest, 1/3 to 3/3)** (`test-macos`): the same, in three
+  shards.
 - **Publish GitHub Release** (`release`): runs only on a push to `main`, and
   needs `build`, `test-linux`, `test-macos` and `smoke`. The Windows jobs
   (**Smoke-test VSIX (windows-latest, Node 22)**, **Unit tests
