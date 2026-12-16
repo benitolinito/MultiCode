@@ -1065,7 +1065,8 @@ function resolvedEntry(raw: unknown, context: CodexPathContext): JsonObject[] | 
     // Where a pattern that starts with a wildcard, or climbs with "..", can reach isn't its literal prefix.
     if (!pattern || /^[*?[{]/.test(pattern)) return "a pattern that doesn't start with a folder";
     if (pattern.includes("..")) return 'a pattern with ".." in it';
-    const absolute = path.isAbsolute(pattern) ? pattern : context.cwd ? path.join(context.cwd, pattern) : undefined;
+    // Normalized like a relative one joined to the cwd, so a `~/` pattern on Windows reads D:\h\docs, not D:\h/docs.
+    const absolute = path.isAbsolute(pattern) ? path.normalize(pattern) : context.cwd ? path.join(context.cwd, pattern) : undefined;
     return absolute ? [{ path: { type: "glob_pattern", pattern: absolute }, access }] : "a relative pattern";
   }
   const special = type === "special" ? object(target?.value) : undefined, kind = string(special?.kind);

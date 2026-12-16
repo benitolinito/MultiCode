@@ -2083,6 +2083,7 @@ describe("Codex tool items", () => {
       at("~/notes", "read"),
       entry({ type: "glob_pattern", pattern: "src/**/*.ts" }, "read"),
       entry({ type: "glob_pattern", pattern: "~/docs/*.md" }, "read"),
+      entry({ type: "glob_pattern", pattern: `${path.resolve("/h")}/docs//*.txt` }, "read"),
       // A deny entry only takes access away, so it goes back as sent.
       entry({ type: "glob_pattern", pattern: "**/*.env" }, "deny"),
       special({ kind: "minimal" }, "deny"),
@@ -2097,6 +2098,7 @@ describe("Codex tool items", () => {
       at(path.resolve("/h/notes"), "read"),
       entry({ type: "glob_pattern", pattern: path.join(path.resolve("/w"), "src/**/*.ts") }, "read"),
       entry({ type: "glob_pattern", pattern: path.join(path.resolve("/h"), "docs/*.md") }, "read"),
+      entry({ type: "glob_pattern", pattern: path.join(path.resolve("/h"), "docs/*.txt") }, "read"),
       entry({ type: "glob_pattern", pattern: "**/*.env" }, "deny"),
       special({ kind: "minimal" }, "deny"),
     ] } });
