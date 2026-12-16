@@ -362,7 +362,7 @@
   async function start() {
     const match = /^#v1\/([A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5})\/([\w-]{22})\/([\w-]{43})$/.exec(location.hash);
     history.replaceState(null, "", location.pathname);
-    if (!match) return end("A browser link is required", "Ask the host to choose Invite → Watch only in MultiCode and send the link.");
+    if (!match) return end("A browser link is required", "Ask the host to create a read-only browser link in MultiCode and send it to you.");
     if (!window.isSecureContext || !crypto.subtle || window !== window.top) {
       return end("Open the link in a secure tab", "Use the original HTTPS link in a separate browser tab.");
     }

@@ -30,7 +30,7 @@ Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by d
 
 ## Watch in a browser
 
-On a relay that supports browser guests, the host can open **Invite → Watch only**. From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
+On a relay that supports browser guests, the host can open **Invite → Watch only** (in 0.5.8, **Room actions → Browser guests → Copy read-only link**). From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
 
 Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
 

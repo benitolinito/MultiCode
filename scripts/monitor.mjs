@@ -47,7 +47,8 @@ const checks = {
   },
   async relay() {
     const health = await (await read(relay)).json();
-    if (health.ok !== true || health.protocol !== 3) throw new Error("Unexpected relay health or protocol");
+    // A newer protocol is fine; an older one means a stale or rolled-back deploy.
+    if (health.ok !== true || !Number.isInteger(health.protocol) || health.protocol < 3) throw new Error("Unexpected relay health or protocol");
     console.log("Protocol", health.protocol, "build", health.build ?? "unknown");
   },
 };
