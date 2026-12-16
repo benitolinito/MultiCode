@@ -1,12 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, relayReaderInFlightBudgetBytes, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { relayReaderInFlightBudgetBytes } from "@multicode/protocol";
 import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";

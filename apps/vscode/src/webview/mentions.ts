@@ -8,7 +8,7 @@ const mention = { open: false, start: -1, query: '', files: [] as string[], acti
 function mentionAtCaret() {
   const caret = elements.prompt.selectionStart;
   if (caret !== elements.prompt.selectionEnd) return undefined;
-  const match = /(^|\s)@([\w.\-\/]*)$/.exec(elements.prompt.value.slice(0, caret));
+  const match = /(^|\s)@([\w./-]*)$/.exec(elements.prompt.value.slice(0, caret));
   const query = match?.[2];
   return query === undefined ? undefined : { start: caret - query.length - 1, query };
 }

@@ -1,9 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
+import { fileURLToPath } from "node:url";
 import { closeCode, type RelayControl } from "@multicode/protocol";
 import { afterAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer, relayConformance } from "./conformance.js";
 import { RelayServer, type RelayLogger } from "./server.js";
+import { loadViewerAssets } from "./viewer-assets.js";
 
 describe("Node relay", () => {
   const servers: RelayServer[] = [];
@@ -17,6 +20,25 @@ describe("Node relay", () => {
   }
 
   relayConformance((options) => start({ ...options, viewerAssets: { html: "viewer", script: "code", style: "theme" } }));
+
+  it("serves only the browser guest files when the viewer is enabled", async () => {
+    const directory = new URL("../../../website/watch/", import.meta.url);
+    const { port } = await start({ viewerAssets: await loadViewerAssets(fileURLToPath(directory)) });
+    const root = `http://127.0.0.1:${port}/watch/`;
+    for (const [path, type] of [["", "text/html"], ["viewer.js", "text/javascript"], ["viewer.css", "text/css"]] as const) {
+      const response = await fetch(root + path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe(type + "; charset=utf-8");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(await response.text()).toBe(await readFile(new URL(path || "index.html", directory), "utf8"));
+    }
+    expect((await fetch(root + "unknown.js")).status).toBe(404);
+    expect((await fetch(root, { method: "POST" })).status).toBe(404);
+    const disabled = await start();
+    expect((await fetch(`http://127.0.0.1:${disabled.port}/watch/`)).status).toBe(404);
+  });
 
   it("reports rooms and connections on its health endpoint", async () => {
     const { base, port } = await start();

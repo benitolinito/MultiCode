@@ -40,6 +40,7 @@ import type {
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, isGitMetadataPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
+import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -501,40 +502,6 @@ async function projectSkillShellSetting(cwd: string): Promise<"off" | "unset" | 
     return "unreadable";
   }
 }
-
-class AsyncPushQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
-  private closed = false;
-
-  get isClosed(): boolean { return this.closed; }
-
-  push(value: T): void {
-    if (this.closed) throw new Error("Claude input stream is closed");
-    const waiter = this.waiters.shift();
-    if (waiter) waiter({ value, done: false });
-    else this.values.push(value);
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: async () => {
-        const value = this.values.shift();
-        if (value !== undefined) return { value, done: false };
-        if (this.closed) return { value: undefined, done: true };
-        return new Promise<IteratorResult<T>>((resolve) => this.waiters.push(resolve));
-      },
-    };
-  }
-}
-
-class AgentEventQueue extends AsyncPushQueue<AgentEvent> {}
 
 function object(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : undefined;
@@ -1096,8 +1063,8 @@ interface PendingInput {
 
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly provider = "claude" as const;
-  private readonly eventQueue = new AgentEventQueue();
-  private readonly inputQueue = new AsyncPushQueue<SDKUserMessage>();
+  private readonly eventQueue = new AsyncQueue<AgentEvent>("Claude input stream is closed");
+  private readonly inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
   private readonly normalizer = createClaudeNormalizationState();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private readonly pendingInputs = new Map<string, PendingInput>();

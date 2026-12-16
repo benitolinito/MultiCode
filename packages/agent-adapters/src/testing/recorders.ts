@@ -1,5 +1,4 @@
-import type { Readable } from "node:stream";
-import { Writable } from "node:stream";
+import { Writable, type Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { CanUseTool, HookCallback, HookCallbackMatcher, HookEvent, Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQuery, ClaudeQueryFactory } from "../claude.js";

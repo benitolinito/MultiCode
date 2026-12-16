@@ -8,13 +8,12 @@
  * (under RUNNER_TEMP in CI, else ~/.cache): Codex's workspace profile makes
  * the temp directories writable roots, which would hide a broken write rule.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
 import { AgentPolicy, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";

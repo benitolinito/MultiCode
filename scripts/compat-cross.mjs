@@ -22,6 +22,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const testFile = "packages/e2e/src/compat/cross-version.test.ts";
@@ -68,7 +69,7 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+if (isEntryPoint(import.meta.url)) {
   try {
     main(process.argv.slice(2));
   } catch (error) {

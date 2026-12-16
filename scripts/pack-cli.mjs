@@ -16,9 +16,10 @@
 //   --no-tsc   skip `tsc -b` (the @multicode/* packages resolve through their dist/ exports)
 //   --no-pack  write the package folder only
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 export const packageName = "@benitolinito/multicode";
 export const binName = "multicode";
@@ -156,15 +157,6 @@ export function removeOldTarballs(out) {
   return old;
 }
 
-function isMain() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
 async function main(argv) {
   const unknown = argv.filter((arg) => arg !== "--no-tsc" && arg !== "--no-pack");
   if (unknown.length) {
@@ -181,7 +173,7 @@ async function main(argv) {
   return 0;
 }
 
-if (isMain()) {
+if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (error) => {
     console.error(`pack-cli: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

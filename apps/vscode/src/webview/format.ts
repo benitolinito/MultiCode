@@ -77,11 +77,11 @@ const commandPresentation = (command: string | undefined, running: boolean): Ste
   const lower = compact.toLowerCase();
   const isRead = ['cat ', 'sed ', 'head ', 'tail ', 'bat ', 'nl '].some(prefix => lower.startsWith(prefix) || lower.includes(' ' + prefix));
   const pathToken = compact.split(' ').find(token => token.includes('/') || /\.[a-z0-9]+$/i.test(token));
-  const cleanPath = pathToken?.replace(/^['\"]+|['\",;:)]+$/g, '');
+  const cleanPath = pathToken?.replace(/^['"]+|['",;:)]+$/g, '');
   if (isRead && cleanPath && !cleanPath.startsWith('-')) return { glyph: 'read', category: 'read', label: (running ? 'Reading ' : 'Read ') + baseName(cleanPath), detail: compact };
   const searchMatch = /(?:^|\s|&&\s*|\|\s*)(rg|grep|git grep|fd|find)\s+(.*)$/.exec(compact);
   if (searchMatch) {
-    const query = searchMatch[2]!.split(' ').find(token => token && !token.startsWith('-'))?.replace(/^['\"]+|['\",;]+$/g, '');
+    const query = searchMatch[2]!.split(' ').find(token => token && !token.startsWith('-'))?.replace(/^['"]+|['",;]+$/g, '');
     return { glyph: 'search', category: 'search', label: (running ? 'Searching for ' : 'Searched for ') + (query || 'matches'), detail: compact };
   }
   return { glyph: 'terminal', category: 'command', label: (running ? 'Running ' : 'Ran ') + compact, detail: compact };

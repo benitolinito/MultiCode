@@ -13,8 +13,9 @@
 // no unit test job for keeps its entries.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 const output = fileURLToPath(new URL("./test-durations.json", import.meta.url));
 
@@ -89,18 +90,6 @@ export function main(args, io = { out: process.stdout, err: process.stderr }) {
   return 0;
 }
 
-// Compare real paths: Node resolves symlinks for the ESM entry's
-// import.meta.url but not for argv[1], so a plain comparison would make the
-// CLI silently do nothing when run through a symlinked path.
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

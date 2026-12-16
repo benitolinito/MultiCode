@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
-import { DisplayNameError } from "./session.js";
+import { DisplayNameError, HostChannel } from "./session.js";
 import {
   canonicalRoomCode,
   closeCode,
@@ -26,7 +26,6 @@ import {
   roomCodeAlphabet,
   roomCodeFromBytes,
 } from "./pipe.js";
-import { HostChannel } from "./session.js";
 
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 

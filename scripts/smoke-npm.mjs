@@ -17,10 +17,10 @@
 //   e. `relay serve --port 0` answers /health and stops on SIGTERM
 //   f. `room create --dry-run` accepts a fresh git repository
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isEntryPoint } from "./is-entry-point.mjs";
 import { SmokeFailure, describeExit, run, stepDryRun, stepRelay } from "./smoke-vsix.mjs";
 
 const packageName = "@benitolinito/multicode";
@@ -131,16 +131,7 @@ export async function smokeNpm(tarballArg, expectedArg) {
   }
 }
 
-function isMain() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isMain()) {
+if (isEntryPoint(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length < 1 || args.length > 2) {
     console.error("Usage: node scripts/smoke-npm.mjs <tarball | folder with one .tgz> [expected-version]");

@@ -8,8 +8,8 @@
 // Prints the section to stdout, or exits 1 if the changelog has no non-empty
 // section for that version. `file` defaults to apps/vscode/CHANGELOG.md.
 
-import { readFileSync, realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { isEntryPoint } from "./is-entry-point.mjs";
 
 /**
  * Returns the trimmed body of the `## <version>` section, or null when the
@@ -62,18 +62,6 @@ export function main(argv, io = { out: process.stdout, err: process.stderr }) {
   return 0;
 }
 
-// Compare real paths: Node resolves symlinks for the ESM entry's
-// import.meta.url but not for argv[1], so a plain comparison would make the
-// CLI silently print nothing and exit 0 when run through a symlinked path.
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }
