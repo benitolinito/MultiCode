@@ -78,7 +78,7 @@ describe("Cloudflare Worker relay after hibernation", { timeout: 45_000 }, () =>
     const resumed = await open(`/v3/host?room=${created.code}`);
     resumed.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
     const hello = await resumed.control<Extract<RelayControl, { t: "resumed" }>>("resumed");
-    expect({ ...hello, conns: [...hello.conns].sort((a, b) => a - b) }).toEqual({ t: "resumed", code: created.code, conns: [aliceConn, bobConn] });
+    expect({ ...hello, conns: [...hello.conns].sort((a, b) => a - b) }).toEqual({ t: "resumed", watch: 1, code: created.code, conns: [aliceConn, bobConn] });
     expect(await alice.control("host")).toEqual({ t: "host", status: "back" });
 
     resumed.send({ t: "kick", conn: bobConn, reason: "Kicked for the test" });

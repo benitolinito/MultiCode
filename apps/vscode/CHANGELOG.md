@@ -5,8 +5,10 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - The tools that upload MultiCode to the Visual Studio Marketplace and Open VSX now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension. New versions of these tools now normally arrive through an update that waits a week after they come out and passes the same checks as any other change.
+- Hosts on a supported relay can open **Room actions → Browser guests** to share a one-hour read-only link. Guests can follow the conversation in a browser. Sharing code changes is optional.
+
 - Follow a shared conversation with named speakers, visible queue controls and a record of who steered the running turn.
-- Copy an invitation directly from the header. Open **Room actions** (…) for logs and to leave or stop a room.
+- Copy an invitation directly from the header. Open **Room actions** (…) to manage browser guests, view logs, leave or stop a room.
 - Expand a single command to see its output. Open its approval separately to check exactly what was allowed.
 - Paste the whole invite message, a join command, a link or just the token into the sidebar or **MultiCode: Join Room**. The field masks what you paste. The invite you send now says what MultiCode is and how to join.
 - Keep drafting through a temporary disconnect. Failed local sends and queue edits keep their text for manual retry. Leaving the room clears the draft.

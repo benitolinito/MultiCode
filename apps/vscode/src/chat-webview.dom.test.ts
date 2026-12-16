@@ -188,6 +188,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     setRole: () => undefined,
     approve: () => undefined,
     answer: () => undefined,
+    browserGuests: () => undefined,
     copyInvite: () => undefined,
     openOutput: () => undefined,
     reviewChanges: () => undefined,
@@ -466,6 +467,21 @@ describe("connected room", () => {
     expect(byId("people").getAttribute("aria-label")).toBe("3 people in this room: Ada (host), Grace, Linus. Show people and roles");
     expect($$(".who", byId("people")).map(text)).toEqual(["A", "G", "L"]);
     expect(m.fakeView.badge).toEqual({ value: 3, tooltip: "3 collaborators" });
+  });
+
+  it("lets a connected host manage browser guests from room actions", async () => {
+    const m = await mountRoom();
+    await click(byId("more"));
+    expect(byId("browserGuests").hidden).toBe(false);
+    await click(byId("browserGuests"));
+    expect(m.actions.browserGuests).toHaveBeenCalledOnce();
+    expect(byId("roomActions").hidden).toBe(true);
+  });
+
+  it("hides sharing controls from participants", async () => {
+    await mountRoom({ self: prompterPerson });
+    await click(byId("more"));
+    expect(byId("browserGuests").hidden).toBe(true);
   });
 
   it("keeps Invite direct and scopes room actions to a dismissible popover", async () => {
