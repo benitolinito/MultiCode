@@ -21,6 +21,7 @@ export interface HostEngine {
   /** Drops every session grant, telling the room; returns how many there were. */
   revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
+  viewerInvite(action: Extract<HostCommand, { type: "viewer-invite" }>["action"]): HostCommandResult<"viewer-invite">;
   reviewerInvite(rotate: boolean): { token: string; command: string };
   /** Resolves when the room is ending; see `HostCommandResults["end"]` for `ended`. */
   end(): Promise<HostCommandResults["end"]>;
@@ -49,6 +50,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     }
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
+    case "viewer-invite": return engine.viewerInvite(command.action);
     case "reviewer-invite": return engine.reviewerInvite(Boolean(command.rotate));
     case "pr-preview": {
       const { type: _, ...options } = command;
@@ -78,6 +80,9 @@ export function parseSlashCommand(text: string): SlashCommand {
   // `/undo <turnId>` (the TUI's) undoes the turn the person saw; a bare /undo takes the latest turn.
   let match = /^\/undo(?:\s+(\S+))?$/.exec(text);
   if (match) return { command: { type: "workspace.action", action: { action: "undo-turn", ...(match[1] ? { turnId: match[1] } : {}) } } };
+  match = /^\/viewer-invite(?:\s+(patches|stop))?$/.exec(text);
+  if (match) return { command: { type: "viewer-invite", action: match[1] === "stop" ? "stop" : match[1] === "patches" ? "share-patches" : "share" } };
+  if (/^\/viewer-invite\s/.test(text)) return { error: "Usage: /viewer-invite [patches|stop]" };
   match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
   if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
   if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
@@ -133,6 +138,10 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
   if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning(sanitizeTerminalText((result as HostCommandResults["role"]).warning as string))];
+  if (command.type === "viewer-invite") {
+    const { url } = result as HostCommandResult<"viewer-invite">;
+    return url ? [err.warning("Read-only browser link. Use /viewer-invite stop to revoke it."), out.command(url)] : ["Browser sharing stopped."];
+  }
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), `${out.label("Reviewer invite")} ${out.command((result as { command: string }).command)}`];
   // The room announces a new limit, which prints it here too.
   return [];

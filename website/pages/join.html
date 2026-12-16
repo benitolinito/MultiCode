@@ -1,14 +1,14 @@
 <h1>Join a MultiCode room</h1>
-<p>MultiCode lets a team share one Codex or Claude Code session and steer it together. It’s free and open source. To join, paste your invite into MultiCode.</p>
-<p>You don’t need a repo clone or an agent account. You need Node.js 22.5 or newer and MultiCode 0.5.0 or newer. Your version doesn’t have to match your host’s. <a href="https://github.com/benitolinito/MultiCode">Source on GitHub · MIT</a></p>
-<p>Keep the invite private. Paste it only into MultiCode on your machine, never into a website. Anyone with it can join and see the conversation.</p>
+<p>Open a browser link to watch, or use a room invite to steer Codex or Claude Code with your team.</p>
+<p><strong>Watching?</strong> Open the private link your host sent you. There’s nothing to install. The link lasts up to an hour. If you reload the page, open the original link again.</p>
 
 <h2>Join from your editor</h2>
-<p>Install the extension for your editor. Look for <code>benitolinito.multicode</code>.</p>
+<p>To prompt and steer, you need a regular invite, Node.js 22.5 or newer and MultiCode 0.5.0 or newer. You can join without a repo clone or an agent account.</p>
 <div class="install-links">
   <a class="button primary" href="https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode">Install for VS Code</a>
   <a class="button secondary" href="https://open-vsx.org/extension/benitolinito/multicode">Cursor &amp; Windsurf</a>
 </div>
+<p>Look for <code>benitolinito.multicode</code>. Keep the token in your invite private. Paste it only into MultiCode on your machine.</p>
 <ol>
   <li>Open the Command Palette with <kbd>⌘ ⇧ P</kbd> on Mac or <kbd>Ctrl Shift P</kbd> on Windows and Linux.</li>
   <li>Run <strong>MultiCode: Join Room</strong>.</li>
@@ -23,4 +23,7 @@
 <h2>Once you’re in</h2>
 <p>Read the latest messages and diff. If you have prompt access, try asking what changed and which tests cover it. Prompts use the host’s agent account.</p>
 <p>Can’t connect? Check that the host’s room is still running, that you both have MultiCode 0.5.0 or newer, and ask for a fresh invite privately. Run <strong>MultiCode: Check Setup</strong> or <code>multicode doctor</code> to check your installation.</p>
-<p>Want to host the next session? <a href="../#workflow">Start your own room</a>.</p>
+<h2>Invite a browser guest</h2>
+<p><a href="../#workflow">Start your own room</a> on a supported relay. Choose <strong>Room actions (…) → Browser guests → Copy read-only link</strong> or run <code>multicode viewer-invite</code> in the hosted checkout. Guests can follow new prompts and replies. Include code changes only if you’re comfortable sharing earlier edits too.</p>
+<p>Anyone with the link can watch. Choose <strong>Stop sharing</strong> or run <code>multicode viewer-invite --stop</code> to revoke it for everyone.</p>
+<p><a href="https://github.com/benitolinito/MultiCode">Source on GitHub · MIT</a></p>
