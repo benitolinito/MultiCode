@@ -1,0 +1,32 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "design-system-font",
+        "value": "sans\",sans-serif",
+        "createdAt": "2026-12-16T22:52:04.065Z",
+        "reason": "Claude triage 2026-12-16: the skip link inherits the body font, DM Sans; the static scan mis-parses the \"DM Sans\", sans-serif stack"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "website/index.html"
+        ],
+        "createdAt": "2026-12-16T22:52:04.080Z",
+        "reason": "Claude triage 2026-12-16: static scan misreads inset that comes from the centered .wrap column (security and closing bands), each summary own 1.35rem padding (FAQ rows) and the editor gutter (diff row); rendered scans at 320, 390, 768, 1280 and 1440 px are clean"
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "website/index.html"
+        ],
+        "createdAt": "2026-12-16T22:52:04.095Z",
+        "reason": "Claude triage 2026-12-16: the only bordered, rounded box inside another card is .report, the test-report popover that floats over the demo room when opened; it is a popover, not a nested card"
+      }
+    ]
+  }
+}

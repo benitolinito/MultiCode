@@ -159,6 +159,8 @@ nav { font-weight: 560; font-size: .925rem; }
   border: 1px solid #0b50dd;
 }
 .primary:hover { background: #0d49c7; }
+/* On dark paper a blue-tinted shadow reads as a glow; keep the lift neutral. */
+[data-theme="dark"] .primary { box-shadow: inset 0 1px 0 #ffffff40, 0 1px 3px #0000004d, 0 6px 16px -6px #00000080; }
 .secondary {
   background: color-mix(in srgb, var(--paper), var(--ink) 3%);
   border: 1px solid color-mix(in srgb, var(--ink) 18%, var(--paper));
@@ -605,7 +607,7 @@ h1 span { color: var(--blue); }
   .report { padding-inline: .76rem; }
   .report li { line-height: 1.68; }
   .report li,
-  .report li span { font-size: .72rem; }
+  .report li span { font-size: .75rem; }
 }
 
 .try-session { display: flex; align-items: center; justify-content: center; gap: 0 1.1rem; flex-wrap: wrap; padding-top: 1.25rem; text-align: center; }
@@ -752,6 +754,8 @@ h1 span { color: var(--blue); }
   box-shadow: 0 12px 32px -12px #0b348326;
   overflow: clip;
 }
+/* The border carries the card on dark paper, where the soft blue shadow only tinted the background. */
+[data-theme="dark"] .permissions { box-shadow: none; }
 .panel-title {
   display: flex;
   align-items: center;
