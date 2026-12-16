@@ -188,7 +188,6 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     setRole: () => undefined,
     approve: () => undefined,
     answer: () => undefined,
-    browserGuests: () => undefined,
     copyInvite: () => undefined,
     openOutput: () => undefined,
     reviewChanges: () => undefined,
@@ -417,7 +416,7 @@ describe("start screen", () => {
 
   it("offers an invite to a solo host until the first prompt", async () => {
     const m = await mountRoom();
-    await click(buttonByText("Copy invite"));
+    await click(buttonByText("Choose invite"));
     expect(m.actions.copyInvite).toHaveBeenCalledTimes(1);
     await m.room(promptStarted(queuedPrompt("one", "Start")));
     expect($$(".room-guide")).toHaveLength(0);
@@ -469,19 +468,9 @@ describe("connected room", () => {
     expect(m.fakeView.badge).toEqual({ value: 3, tooltip: "3 collaborators" });
   });
 
-  it("lets a connected host manage browser guests from room actions", async () => {
-    const m = await mountRoom();
-    await click(byId("more"));
-    expect(byId("browserGuests").hidden).toBe(false);
-    await click(byId("browserGuests"));
-    expect(m.actions.browserGuests).toHaveBeenCalledOnce();
-    expect(byId("roomActions").hidden).toBe(true);
-  });
-
-  it("hides sharing controls from participants", async () => {
+  it("hides the invitation menu from participants", async () => {
     await mountRoom({ self: prompterPerson });
-    await click(byId("more"));
-    expect(byId("browserGuests").hidden).toBe(true);
+    expect(byId("copy").hidden).toBe(true);
   });
 
   it("keeps Invite direct and scopes room actions to a dismissible popover", async () => {
@@ -1025,7 +1014,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Copy invite", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Invite", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");

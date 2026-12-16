@@ -1,6 +1,6 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
-import { describe, expect, it, vi } from "vitest";
-import { browserGuests, openPullRequest } from "./commands.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { copyInvite, openPullRequest } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
@@ -12,26 +12,61 @@ vi.mock("vscode", () => ({
   window: { showQuickPick, showInformationMessage: vi.fn(), showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined) },
 }));
 
-describe("browserGuests", () => {
+describe("copyInvite", () => {
+  beforeEach(() => { showQuickPick.mockReset(); writeText.mockReset(); });
+
+  it("shows the three access levels and copies a regular invite without starting a feed", async () => {
+    const viewerInvite = vi.fn(async () => ({ ok: true, value: { active: false } }));
+    const controller = { state: { mode: "host", roomCode: "sample", hostControl: {} }, actions: { viewerInvite } };
+    showQuickPick.mockImplementationOnce(items => {
+      expect(items.map((item: { action: string }) => item.action)).toEqual(["collaborate", "share", "share-patches"]);
+      expect(writeText).not.toHaveBeenCalled();
+      return items[0];
+    });
+    await copyInvite(controller as unknown as MultiCodeController);
+    expect(viewerInvite).toHaveBeenCalledExactlyOnceWith("status");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("sample"));
+  });
+
+  it("keeps the regular invite available on hosts without viewer support", async () => {
+    const viewerInvite = vi.fn(async () => ({ ok: false, reason: "error", message: "Older host" }));
+    const controller = { state: { mode: "host", roomCode: "sample", hostControl: {} }, actions: { viewerInvite } };
+    await copyInvite(controller as unknown as MultiCodeController);
+    expect(showQuickPick.mock.calls[0]![0]).toHaveLength(1);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("does not copy the result of a late request from the previous room", async () => {
+    const state = { mode: "host", roomCode: "sample", hostControl: {} };
+    const viewerInvite = vi.fn(async (action: string) => {
+      if (action === "share") state.hostControl = {};
+      return { ok: true, value: { active: true, url: "https://example.test/" } };
+    });
+    showQuickPick.mockResolvedValueOnce({ action: "share" });
+    await copyInvite({ state, actions: { viewerInvite } } as unknown as MultiCodeController);
+    expect(viewerInvite.mock.calls.flat()).toEqual(["status", "share"]);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("copies only the explicitly chosen link and leaves the clipboard alone on stop or cancel", async () => {
     const url = "https://example.test/watch/#sample";
     const viewerInvite = vi.fn((action: string) => Promise.resolve({
       ok: true, value: action === "status" ? { active: true } : action === "stop" ? { active: false } : { url, active: true },
     }));
-    const controller = { state: { hostControl: {} }, actions: { viewerInvite } } as unknown as MultiCodeController;
+    const controller = { state: { mode: "host", roomCode: "sample", hostControl: {} }, actions: { viewerInvite } } as unknown as MultiCodeController;
     showQuickPick.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ action: "share-patches" }).mockResolvedValueOnce({ action: "stop" });
-    await browserGuests(controller);
-    await browserGuests(controller);
-    await browserGuests(controller);
+    await copyInvite(controller);
+    await copyInvite(controller);
+    await copyInvite(controller);
     expect(viewerInvite.mock.calls.flat()).toEqual(["status", "status", "share-patches", "status", "stop"]);
     expect(writeText).toHaveBeenCalledExactlyOnceWith(url);
   });
 
   it("ignores a choice if a different room took over while the picker was open", async () => {
-    const state = { hostControl: {} };
+    const state = { mode: "host", roomCode: "sample", hostControl: {} };
     const viewerInvite = vi.fn(() => Promise.resolve({ ok: true, value: { active: false } }));
     showQuickPick.mockImplementationOnce(() => { state.hostControl = {}; return { action: "share" }; });
-    await browserGuests({ state, actions: { viewerInvite } } as unknown as MultiCodeController);
+    await copyInvite({ state, actions: { viewerInvite } } as unknown as MultiCodeController);
     expect(viewerInvite).toHaveBeenCalledExactlyOnceWith("status");
   });
 });

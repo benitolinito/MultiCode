@@ -43,7 +43,6 @@ const actions: ChatActions = {
   setRole: () => undefined,
   approve: () => undefined,
   answer: () => undefined,
-  browserGuests: () => undefined,
   copyInvite: () => undefined,
   openOutput: () => undefined,
   reviewChanges: () => undefined,

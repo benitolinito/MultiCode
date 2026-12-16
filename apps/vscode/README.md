@@ -2,11 +2,13 @@
 
 **Multiplayer Codex and Claude Code in VS Code.** Invite your team into the agent session running on your machine. Everyone sees the same prompts, can follow the agent’s work live, and can review the diff. A teammate can steer an active turn without a repo clone or an agent account.
 
-[Documentation](https://github.com/benitolinito/MultiCode) · [Website](https://multicode.party/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://multicode.party/join/)
+[Documentation](https://multicode.party/docs/) · [Website](https://multicode.party/) · [CLI on npm](https://www.npmjs.com/package/@benitolinito/multicode) · [Report an issue](https://github.com/benitolinito/MultiCode/issues) · [Join a room](https://multicode.party/join/)
 
-[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/#product)
+[![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
 Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+
+[Try in browser](https://multicode.party/demo/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/)
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
@@ -17,7 +19,7 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 ## Get started
 
 1. **Host.** Open a Git repository with no uncommitted changes, run **MultiCode: Host Room** from the Command Palette, and choose Codex or Claude (experimental). The invite is copied to your clipboard.
-2. **Invite.** Send the invite to your teammates. Select **Invite** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
+2. **Invite.** Send the invite to your teammates. Select **Invite → Collaborate** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the invite (older versions take only the room token). From a terminal, `npx @benitolinito/multicode join` works too.
 
 Extension and CLI users need Node.js 22.5 or newer on their `PATH`. The host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
@@ -38,13 +40,11 @@ Open **Room actions** (…) in the sidebar to view logs or leave a room. Hosts c
 
 ## Browser guests
 
-Hosting on a supported relay? Choose **Room actions (…) → Browser guests → Copy read-only link**. Anyone with this link can watch new prompts, replies and room activity for up to one hour. They can open it on a phone or desktop without installing MultiCode. They cannot prompt or approve actions.
+Hosting on a supported relay? Choose **Invite → Watch only**. Anyone with this link can watch new prompts, replies and room activity for up to one hour. They can open it on a phone or desktop without installing MultiCode. They cannot prompt or approve actions.
 
-Choose **Copy link with code changes** to also share the latest diff. It may include earlier edits. Treat the link as private because prompts, replies and code can contain secrets. **Stop sharing** revokes it for everyone. Creating a new link also revokes the previous one.
+Choose **Invite → Watch with code** to also share the latest diff. It may include earlier edits. Treat the link as private because prompts, replies and code can contain secrets. **Stop sharing** revokes it for everyone. Creating a new link also revokes the previous one.
 
-## How is this different from Live Share?
-
-Live Share shares your editor: guests open your files, edit alongside you, and can use terminals and debug sessions the host shares. MultiCode shares the coding agent's session: one prompt queue that everyone can add to and steer, roles the host sets for who can prompt and approve, and live diffs everyone can review. Microsoft says the Live Share extension for VS Code "remains in maintenance mode, with no new features planned" ([Live Share docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/)).
+[![Read-only browser demo showing Luis steering Codex, the change to message IDs and the three passing tests.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/assets/browser-session.png)](https://multicode.party/demo/)
 
 ## How it works
 
@@ -90,7 +90,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan (see the `multicode.claudeAuthentication` setting's note on plan use).
 - **MultiCode: Configure Claude API Key** and **MultiCode: Forget Claude API Key** — store or remove an Anthropic API key in VS Code SecretStorage.
 - **MultiCode: Select Agent Approval Mode** — Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default).
-- **MultiCode: Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
+- **MultiCode: Invite or Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only).
 - **MultiCode: Open Pull Request** — preview the title, description and commit message. Check prompt excerpts and co-author information before confirming the push and draft (host only).
 - **MultiCode: Limit Prompts per Participant** — cap how many prompts each participant may run (host only; the host and reviewers are exempt).

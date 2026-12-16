@@ -26,7 +26,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     // The command's name before Codex had modes, kept for keybindings: Claude's modes, as it always offered.
     "multicode.selectClaudeMode": () => selectAgentMode(c, "claude"),
     "multicode.stop": () => c.stop(),
-    "multicode.browserGuests": () => browserGuests(c),
+    "multicode.browserGuests": () => copyInvite(c),
     "multicode.copyReviewerInvite": () => copyReviewerInvite(c),
     "multicode.openPullRequest": () => openPullRequest(c),
     "multicode.setPromptLimit": () => setPromptLimit(c),
@@ -206,38 +206,49 @@ async function selectAgentMode(c: MultiCodeController, provider?: AgentProvider)
   else await config.update(agent === "claude" ? "claudeMode" : "codexMode", selected.value, vscode.ConfigurationTarget.Global);
 }
 
+/** One explicit choice before anything is copied or a current browser link is replaced. */
 export async function copyInvite(c: MultiCodeController): Promise<void> {
-  const { roomCode, mode, reviewerToken } = c.state;
-  if (!roomCode) return;
-  await vscode.env.clipboard.writeText(inviteShareText(roomCode));
-  if (mode !== "host" || !reviewerToken) { void vscode.window.showInformationMessage("MultiCode invite instructions copied."); return; }
-  if (await vscode.window.showInformationMessage("MultiCode invite instructions copied. People who join with it can prompt.", "Copy Reviewer Invite Instead")) await copyReviewerInvite(c);
-}
-
-export async function browserGuests(c: MultiCodeController): Promise<void> {
-  const room = c.state.hostControl;
-  const status = report(await c.actions.viewerInvite("status"));
-  if (!status || !room || room !== c.state.hostControl) return;
-  const items = [
-    { label: "$(link) Copy read-only link", detail: "Anyone with the link can read new prompts, replies and activity for one hour.", action: "share" },
-    { label: "$(diff) Copy link with code changes", detail: "Also shares workspace diffs, which may include earlier edits and secrets.", action: "share-patches" },
+  const { roomCode, hostControl: room } = c.state;
+  if (c.state.mode !== "host" || !roomCode) {
+    void vscode.window.showInformationMessage("Host a room to invite someone.");
+    return;
+  }
+  const current = () => c.state.mode === "host" && room === c.state.hostControl && roomCode === c.state.roomCode;
+  const response = room ? await c.actions.viewerInvite("status") : undefined;
+  if (!current()) return;
+  // Older hosts can still share their regular room invite.
+  const status = response?.ok ? response.value : undefined;
+  const collaborate = { label: "$(organization) Collaborate", detail: "Join in an editor or terminal to prompt, steer and review changes.", action: "collaborate" } as const;
+  const watch = [
+    { label: "$(eye) Watch only", detail: "Read new prompts, replies and activity in a browser for up to one hour.", action: "share" },
+    { label: "$(diff) Watch with code", detail: "Also share the latest diff for up to one hour. Earlier edits and secrets may be visible.", action: "share-patches" },
   ] as const;
-  const stop = { label: "$(circle-slash) Stop sharing", detail: "Revoke the current link for everyone.", action: "stop" } as const;
-  const choice = await vscode.window.showQuickPick(status.active ? [stop, ...items] : [...items], {
-    title: "Browser guests",
-    placeHolder: status.active ? "Sharing is on. Copying a new link revokes the current one." : "Guests can watch without installing MultiCode.",
+  const stop = { label: "$(circle-slash) Stop sharing", detail: "Revoke the browser link for everyone.", action: "stop" } as const;
+  const expiry = status?.expires ? " until " + new Date(status.expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  const choice = await vscode.window.showQuickPick([collaborate, ...(status ? watch : []), ...(status?.active ? [stop] : [])], {
+    title: "Invite to MultiCode",
+    placeHolder: !status ? "Browser sharing is unavailable. Collaborators can prompt the agent."
+      : status.active ? "Sharing" + expiry + ". A new browser link revokes the existing link."
+      : "Choose what your teammate can do. Keep the invitation private.",
   });
-  if (!choice || room !== c.state.hostControl) return;
+  if (!choice || !current()) return;
+  if (choice.action === "collaborate") {
+    await vscode.env.clipboard.writeText(inviteShareText(roomCode));
+    void vscode.window.showInformationMessage("Collaborator invite copied. Anyone with this invite can prompt the agent.");
+    return;
+  }
+  if (!status) return;
   const result = report(await c.actions.viewerInvite(choice.action));
-  if (!result) return;
+  if (!result || !current()) return;
   if (!result.active) {
     void vscode.window.showInformationMessage("Browser sharing stopped.");
   } else if (result.url) {
     try {
       await vscode.env.clipboard.writeText(result.url);
-      void vscode.window.showInformationMessage("Read-only link copied. Use Browser guests to stop sharing before the hour is up.");
+      const scope = choice.action === "share-patches" ? "Browser link with code copied." : "Read-only browser link copied.";
+      void vscode.window.showInformationMessage(scope + " To revoke it, choose Invite → Stop sharing.");
     } catch {
-      void vscode.window.showErrorMessage("Could not copy the link. Open Browser guests to revoke it or create another.");
+      void vscode.window.showErrorMessage("Could not copy the link. Choose Invite → Stop sharing to revoke it.");
     }
   }
 }
