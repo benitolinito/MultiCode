@@ -71,7 +71,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
     - [Codex CLI](https://github.com/openai/codex) 0.157.0 or newer, signed in with `codex login`. In VS Code, MultiCode can also use the Codex that comes with OpenAI's ChatGPT extension.
     - Or [Claude Code](https://code.claude.com/docs/en/overview) 2.1.239 or newer (experimental), with an Anthropic API key (`ANTHROPIC_API_KEY`, or in VS Code **MultiCode: Configure Claude API Key**), `claude auth login`, a cloud provider, or a company gateway. A Claude.ai plan also works after a one-time confirmation; see the table under [VS Code extension](#vs-code-extension).
 
-    An older agent gets a warning, not a refusal. MultiCode has been tested through Claude Code 2.1.341 and Codex 0.157.0. `multicode doctor` (or **MultiCode: Check Setup**) shows what you have.
+    An older agent gets a warning, not a refusal. MultiCode has been tested through Claude Code 2.1.350 and Codex 0.178.0. `multicode doctor` (or **MultiCode: Check Setup**) shows what you have.
 - Joining: no clone of the host's repository and no agent installation.
 - Everyone in a room needs MultiCode 0.5.0 or newer. Versions don't have to match: releases since 0.5.0 work with each other. MultiCode 0.4.17 and older cannot join rooms hosted with 0.5.0 or newer.
 

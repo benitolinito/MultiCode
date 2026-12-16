@@ -221,7 +221,6 @@ export const serverRequestRoute = {
   "item/tool/call": "unsupported",
   "account/chatgptAuthTokens/refresh": "unsupported",
   "attestation/generate": "unsupported",
-  "currentTime/read": "unsupported",
   // Deprecated v1 approvals; Codex sends the v2 item/*/requestApproval forms to v2 clients.
   "applyPatchApproval": "unsupported",
   "execCommandApproval": "unsupported",
