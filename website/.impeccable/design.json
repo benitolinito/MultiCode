@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-16T21:41:49.154Z",
+  "generatedAt": "2026-12-16T22:51:07.184Z",
   "title": "Design System: MultiCode",
   "extensions": {
     "colorMeta": {
@@ -309,6 +309,10 @@
       "code": {
         "displayName": "Code",
         "purpose": "Commands and inline examples"
+      },
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The MultiCode name beside the mark"
       }
     },
     "shadows": [
@@ -320,7 +324,7 @@
       {
         "name": "action",
         "value": "inset 0 1px 0 #ffffff40, 0 1px 3px #0b34832d, 0 5px 15px #155eef20",
-        "purpose": "Give the filled blue action a slight lift."
+        "purpose": "Give the filled blue action a slight lift on light paper. Dark paper uses a neutral shadow (inset 0 1px 0 #ffffff40, 0 1px 3px #0000004d, 0 6px 16px -6px #00000080)."
       },
       {
         "name": "outline-action",

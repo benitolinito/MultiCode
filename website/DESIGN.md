@@ -52,6 +52,12 @@ typography:
     fontWeight: 680
     lineHeight: 1.3
     letterSpacing: "-0.015em"
+  wordmark:
+    fontFamily: "Bricolage Grotesque, DM Sans, sans-serif"
+    fontSize: "1.55rem"
+    fontWeight: 770
+    lineHeight: 1
+    letterSpacing: "-0.04em"
   code:
     fontFamily: "SFMono-Regular, Menlo, Consolas, Liberation Mono, monospace"
     fontSize: "0.9em"
@@ -140,7 +146,7 @@ Reading pages (docs, guides, status, changelog and privacy) use a single 43rem c
 
 ## Elevation & Depth
 
-Thin rules separate rows on the page. A keyline and a soft shadow frame the room. The blue dots in the opening and the white dots behind “Code together” share a 24-second wave cycle. Foreground dots rise farther than distant ones, and nearby dots ease away from the pointer.
+Thin rules separate rows on the page. A keyline and a soft shadow frame the room. On dark paper, shadows stay neutral so nothing glows blue: the filled action keeps a black lift and the permissions card relies on its border. The blue dots in the opening and the white dots behind “Code together” share a 24-second wave cycle. Foreground dots rise farther than distant ones, and nearby dots ease away from the pointer.
 
 ## Shapes
 
