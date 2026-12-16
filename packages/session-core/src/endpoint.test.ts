@@ -25,7 +25,7 @@ describe("session endpoints", () => {
     expect(sessionEndpoint("hh5u4ljm3n", { root, platform: "linux" }).socketPath).toBe(path.join(root, "hh5u4ljm3n", "daemon.sock"));
   });
 
-  it("names the Windows pipe the old helpers used", () => {
+  it("starts the Windows pipe's name with the name the old helpers used, which the host finishes with a suffix from its token", () => {
     const endpoint = sessionEndpoint("HH5U4LJM3N", { root: "C:/Users/ada/.multicode/sessions", platform: "win32" });
     expect(endpoint.socketPath).toBe("\\\\.\\pipe\\multicode-hh5u4ljm3n");
     expect(endpoint.tokenPath).toBe(path.join("C:/Users/ada/.multicode/sessions", "hh5u4ljm3n", "token"));

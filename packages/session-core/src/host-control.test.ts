@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken, type SessionEndpoint } from "./index.js";
+import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken, type SessionEndpoint } from "./index.js";
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -26,14 +26,17 @@ const participant = (id: string, name: string, capabilities: RoomParticipant["ca
 const status = (participants: RoomParticipant[]) => ({ roomId: "R", mode: "local", workspacePath: "/w", participants });
 
 describe("HostControlClient", () => {
-  it("sends typed commands with the session token, and surfaces a wrong token", async () => {
+  it("sends typed commands with the session token, and refuses a host that can't prove it holds the token", async () => {
     const at = await endpoint();
     const { commands } = await host(at, () => status([]));
     const client = new HostControlClient(at);
     await expect(client.request({ type: "status" })).resolves.toEqual(status([]));
     expect(commands).toEqual([{ type: "status" }]);
     await writeSessionToken(at.tokenPath, "not-the-token");
-    await expect(client.request({ type: "status" })).rejects.toThrow("Unauthorized local IPC request");
+    // On Windows the other token names another pipe, which nothing holds.
+    if (process.platform === "win32") await expect(client.request({ type: "status" })).rejects.toMatchObject({ code: "ENOENT" });
+    else await expect(client.request({ type: "status" })).rejects.toThrow("The process on this room's control socket could not prove it is the room's host");
+    expect(commands).toEqual([{ type: "status" }]);
   });
 
   it("re-reads the token file, so a restarted host's new token is used", async () => {
@@ -54,9 +57,9 @@ describe("HostControlClient", () => {
 
   it("rejects at once when the host closes the connection without replying", async () => {
     const at = await endpoint();
-    await mkdir(at.directory, { recursive: true }); await writeSessionToken(at.tokenPath);
+    await mkdir(at.directory, { recursive: true }); const token = await writeSessionToken(at.tokenPath);
     const server = createServer((socket) => socket.once("data", () => socket.end()));
-    await new Promise<void>((resolve) => server.listen(at.socketPath, resolve)); cleanups.push(() => new Promise((resolve) => server.close(resolve)));
+    await new Promise<void>((resolve) => server.listen(controlAddress(at.socketPath, token), resolve)); cleanups.push(() => new Promise((resolve) => server.close(resolve)));
     const started = Date.now();
     await expect(new HostControlClient(at).request({ type: "status" }, 5_000)).rejects.toThrow("The room's host closed the connection");
     expect(Date.now() - started).toBeLessThan(2_000);

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
-import { HostControlClient } from "@multicode/session-core";
+import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
@@ -69,6 +69,7 @@ function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: Age
 
 describe("HostedRoom", () => {
   const home = process.env.HOME;
+  const profile = process.env.USERPROFILE;
   const cwd = process.cwd();
   let repo: string;
   let relay: RelayServer;
@@ -86,9 +87,12 @@ describe("HostedRoom", () => {
   const errors: string[] = [];
   const reporter: HostReporter = { info: () => undefined, warn: () => undefined, error: (line) => { errors.push(line); }, status: (event) => { statuses.push(event); order.push(event.kind); }, connection: (state) => { connections.push(state); }, agentEvent: () => undefined, roomEvent: () => undefined, ready: (details) => { readies.push(details); order.push("ready"); } };
 
-  beforeAll(async () => { process.env.HOME = await temporary("mc-home-"); });
+  // `multicode end` and the session paths find the room's files under os.homedir(), which reads USERPROFILE on Windows and HOME elsewhere.
+  beforeAll(async () => { process.env.HOME = process.env.USERPROFILE = await temporary("mc-home-"); });
   afterAll(async () => {
     process.env.HOME = home;
+    if (profile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = profile;
     // Windows releases a closed file watcher's handle on the directory asynchronously, so rmdir can briefly see EBUSY.
     await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
   });
@@ -379,6 +383,55 @@ describe("HostedRoom", () => {
     } finally {
       vi.restoreAllMocks();
       await relayed.close();
+    }
+  });
+
+  it("(c5) `multicode end` takes no answer from a process that can't prove it is the room's host, and ends the paused room itself", async () => {
+    await freshRepo();
+    const paused = await open(scriptedAgent());
+    await paused.start();
+    await paused.pause();
+    // As a host that has since exited left it.
+    const { pid: _pid, ...saved } = await savedRoom();
+    await store.save(saved);
+    // Another process holds the room's control socket (on Windows, the pipe name the exited host held) and answers everything as the
+    // room's host would.
+    const at = sessionEndpoint(saved.roomId);
+    const token = (await readFile(at.tokenPath, "utf8")).trim();
+    const received: string[] = [];
+    const stranger = createServer((socket) => socket.on("data", (data) => { received.push(String(data)); socket.write(`${JSON.stringify({ ok: true, result: { roomId: saved.roomId, ending: true } })}\n`); }));
+    await new Promise<void>((resolve) => stranger.listen(controlAddress(at.socketPath, token), resolve));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await endRoom({});
+      expect(log.mock.calls.flat().join("\n")).toContain(`Ended paused room ${saved.code}`);
+      expect((await store.load(repo)).status).toBe("none");
+      expect(received.join("")).not.toContain(token);
+      expect(received.join("")).not.toContain('"end"');
+    } finally {
+      vi.restoreAllMocks();
+      await new Promise((resolve) => stranger.close(resolve));
+    }
+  });
+
+  it("(c6) `multicode end` takes only an answer that says the room is ending for one, and otherwise ends the paused room itself", async () => {
+    await freshRepo();
+    const paused = await open(scriptedAgent());
+    await paused.start();
+    await paused.pause();
+    const { pid: _pid, ...saved } = await savedRoom();
+    await store.save(saved);
+    const at = sessionEndpoint(saved.roomId);
+    const host = new LocalIpcServer(await writeSessionToken(at.tokenPath), async (payload) => (payload as { type: string }).type === "status" ? { roomId: saved.roomId } : {});
+    await host.listen(at.socketPath);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await endRoom({});
+      expect(log.mock.calls.flat().join("\n")).toContain(`Ended paused room ${saved.code}`);
+      expect((await store.load(repo)).status).toBe("none");
+    } finally {
+      vi.restoreAllMocks();
+      await host.close();
     }
   });
 
