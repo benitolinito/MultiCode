@@ -22,8 +22,12 @@ async function refresh() {
   }
   try {
     const data = await read("workflows/monitor.yml/runs?branch=main&status=completed&per_page=1");
+    if (Array.isArray(data.workflow_runs) && data.workflow_runs.length === 0) {
+      notice.textContent = "Waiting for the first completed check. Checks are scheduled every 30 minutes.";
+      return;
+    }
     const run = data.workflow_runs[0];
-    if (!run || !Number.isSafeInteger(run.id)) throw new Error("No completed checks");
+    if (!run || !Number.isSafeInteger(run.id)) throw new Error("Invalid check result");
     const time = Date.parse(run.run_started_at);
     if (!Number.isFinite(time) || time > Date.now()) throw new Error("Unknown check time");
     const stamp = new Date(time).toLocaleString();

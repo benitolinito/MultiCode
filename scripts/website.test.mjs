@@ -24,7 +24,9 @@ afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 it("keeps the sample and the private viewer separate even with analytics enabled", () => {
   const sample = read("demo/index.html");
   const guest = read("watch/index.html");
-  expect(read("index.html")).toContain("cloudflareinsights.com");
+  const home = read("index.html");
+  expect(home).toContain("cloudflareinsights.com");
+  expect(home).toContain("Sample room");
   expect(sample).toContain("connect-src 'none'");
   expect(sample).toContain("data-sample");
   expect(guest).not.toMatch(/data-sample|sample\.js|message-checks/);
@@ -77,4 +79,44 @@ it("warns of certificate expiry and rejects missing dates", () => {
   expect(() => checkLifetime("2026-01-15T00:00:00Z", now)).not.toThrow();
   expect(() => checkLifetime("2026-01-14T23:59:59Z", now)).toThrow();
   expect(() => checkLifetime("invalid", now)).toThrow();
+});
+
+it("clears old service results when a refresh returns stale or missing checks", async () => {
+  const page = new Window({ url: "https://multicode.party/status/" });
+  try {
+    const { document } = page;
+    document.body.innerHTML = read("status/index.html").split("<body>")[1].split("</body>")[0];
+    const runs = age => Response.json({
+      workflow_runs: [{ id: 123, run_started_at: new Date(Date.now() - age).toISOString() }],
+    });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(runs(60_000))
+      .mockResolvedValueOnce(Response.json({ jobs: [
+        { name: "site", conclusion: "success" },
+        { name: "tls", conclusion: "failure" },
+        { name: "relay", conclusion: "cancelled" },
+      ] }))
+      .mockResolvedValueOnce(runs(3 * 60 * 60_000))
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const refresh = document.getElementById("refresh");
+    const notice = document.getElementById("checked");
+    const results = () => Array.from(document.querySelectorAll("#health dd"), field => field.textContent);
+    runInNewContext(read("assets/status.js"), { document, fetch, AbortSignal });
+    await vi.waitFor(() => expect(refresh.disabled).toBe(false));
+    expect(results()).toEqual(["Passed", "Check failed", "Unknown"]);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/runs/123/jobs"),
+      expect.objectContaining({ credentials: "omit", referrerPolicy: "no-referrer" }));
+    refresh.click();
+    await vi.waitFor(() => expect(notice.textContent).toContain("Results are stale"));
+    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
+    expect(document.querySelector("#health [data-state]")).toBeNull();
+    refresh.click();
+    await vi.waitFor(() => expect(notice.textContent).toContain("Waiting for the first completed check"));
+    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
+    refresh.click();
+    await vi.waitFor(() => expect(notice.textContent).toContain("Results unavailable"));
+    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
+    expect(fetch).toHaveBeenCalledTimes(5);
+  } finally { await page.happyDOM.close(); }
 });
