@@ -80,7 +80,7 @@ describe("relayReaderInFlightBudgetBytes", () => {
     const frameBytes = channel.seal(message).byteLength + pipeDataHeaderBytes;
     expect(frameBytes).toBeGreaterThan(checkpointChunkBytes);
     expect(checkpointWindowChunks * frameBytes).toBeLessThanOrEqual(relayReaderInFlightBudgetBytes);
-    // And leaves room for broadcasts under the Node relay's 4 MiB reader backlog.
+    // And leaves room for broadcasts under the relays' 4 MiB reader backlog.
     expect(relayReaderInFlightBudgetBytes).toBeLessThan(4 * 1024 * 1024);
   });
 });
