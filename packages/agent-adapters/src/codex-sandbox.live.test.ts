@@ -238,11 +238,14 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
   }, timeout);
 });
 
-describe.skipIf(!codex?.available)(`Codex sandbox with a nested repository at launch (${codex?.version ?? "skipped"})`, () => {
+describe.skipIf(!codex?.available)(`Codex sandbox with nested repositories at launch (${codex?.version ?? "skipped"})`, () => {
   let base: string;
   let workspace: string;
   let server: ReturnType<typeof appServer>;
-  let warnings: string[] = [];
+  let unguarded: string[] = [];
+  /** Only on macOS does the profile except the existing copies from its globs (nestedExceptGlobs). */
+  const excepted = process.platform === "darwin";
+  const exists = (file: string) => lstat(path.join(workspace, file)).then(() => true, () => false);
 
   const exec = async (command: string[]): Promise<ExecResult> => {
     const result = await server.request("command/exec", { command, cwd: workspace, timeoutMs: 20_000, permissionProfile: codexRoomProfileId });
@@ -254,17 +257,23 @@ describe.skipIf(!codex?.available)(`Codex sandbox with a nested repository at la
     workspace = path.join(base, "workspace");
     const home = path.join(base, "home");
     const codexHome = path.join(base, "codex-home");
-    await mkdir(path.join(workspace, "vendor", "lib"), { recursive: true });
     await mkdir(path.join(home, ".multicode"), { recursive: true });
     await mkdir(codexHome, { recursive: true });
+    await mkdir(path.join(workspace, "dist"), { recursive: true });
+    await mkdir(path.join(workspace, "pkg", ".vscode"), { recursive: true });
     await writeFile(path.join(workspace, "a.txt"), "a\n");
     execFileSync("git", ["init", "-q"], { cwd: workspace });
-    execFileSync("git", ["init", "-q"], { cwd: path.join(workspace, "vendor", "lib") });
+    // Names with the characters the profile's classes have to handle: neighbours (a-b, a_c) and a space.
+    for (const repository of ["vendor/lib", "packages/a-b", "packages/A_c", "third party/x"]) {
+      await mkdir(path.join(workspace, repository), { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: path.join(workspace, repository) });
+    }
+    await writeFile(path.join(workspace, "dist", ".git"), "gitdir: ../.git/worktrees/dist\n");
     const environment = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir(), LANG: "C.UTF-8", CODEX_HOME: codexHome };
     const policy = await AgentPolicy.create({ workspace, dataDirectory: path.join(home, ".multicode"), home });
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const profile = await codexRoomProfile({ policy, sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
-    warnings = profile.nestedUnguarded;
+    unguarded = profile.nestedUnguarded;
     server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...profile.flags], workspace, environment);
     await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
     server.notify("initialized", {});
@@ -275,14 +284,82 @@ describe.skipIf(!codex?.available)(`Codex sandbox with a nested repository at la
     if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  it("leaves the existing repository usable and read-only, and still blocks other new protected names", async () => {
-    expect(warnings).toEqual([".git"]);
+  it("leaves the existing repositories usable and read-only", async () => {
+    expect(unguarded).toEqual(excepted ? [] : [".git", ".vscode"]);
     const status = await exec(["git", "status", "--porcelain"]);
     expect(status.exitCode, status.stderr).toBe(0);
-    expect((await exec(["cat", "vendor/lib/.git/HEAD"])).exitCode).toBe(0);
-    expect((await exec(["sh", "-c", "echo x > vendor/lib/.git/x"])).exitCode).not.toBe(0);
-    expect((await exec(["sh", "-c", "mkdir -p sub/.vscode"])).exitCode).not.toBe(0);
-    expect(await lstat(path.join(workspace, "sub", ".vscode")).then(() => true, () => false)).toBe(false);
+    for (const repository of ["vendor/lib", "packages/a-b", "packages/A_c", "third party/x"]) {
+      const nested = await exec(["git", "-C", repository, "status", "--porcelain"]);
+      expect(nested.exitCode, `${repository}: ${nested.stderr}`).toBe(0);
+      expect((await exec(["sh", "-c", "echo x > \"$1/.git/x\"", "sh", repository])).exitCode, repository).not.toBe(0);
+    }
+    expect((await exec(["cat", "dist/.git"])).stdout).toContain("gitdir:");
+    expect((await exec(["ls", "pkg/.vscode"])).exitCode).toBe(0);
+    expect((await exec(["sh", "-c", "mkdir -p sub/.claude"])).exitCode).not.toBe(0);
+    expect(await exists("sub/.claude")).toBe(false);
+  }, timeout);
+
+  // Beside, inside, above and around the existing copies, in other cases, and with the characters next to theirs.
+  it.runIf(excepted).each([
+    "sub", "vendor", "vendor/li", "vendor/lib2", "vendor/lib/inner", "Vendor/Lib/deep", "vendor/x", "packages", "packages/a", "packages/a-c",
+    "packages/a.b", "packages/A-b2", "packages/a_b", "PACKAGES/new", "third party", "third party/y", "dist/x", "distx",
+  ])("denies creating a .git in %s beside the existing ones", async (folder) => {
+    await exec(["sh", "-c", "mkdir -p \"$1\" && git init -q \"$1\"", "sh", folder]);
+    expect(await exists(path.join(folder, ".git"))).toBe(false);
+  }, timeout);
+
+  it.runIf(excepted).each(["sub/.vscode", "pkg/sub/.vscode", "pkg2/.vscode", "pk/.vscode"])("denies creating %s beside an existing nested .vscode", async (file) => {
+    await exec(["mkdir", "-p", file]);
+    expect(await exists(file)).toBe(false);
+  }, timeout);
+});
+
+describe.skipIf(!codex?.available)(`Codex sandbox in a turn, with a nested repository at launch (${codex?.version ?? "skipped"})`, () => {
+  let base: string | undefined;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterAll(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined);
+    if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  // The profile's globs are relative to the turn's project root, not to a command's workdir, so a command run from
+  // the folder above an existing repository still reads it and still cannot create another.
+  it("keeps the existing repository usable from a subfolder's command and refuses new ones", async () => {
+    base = await liveBase();
+    const workspace = path.join(base, "workspace");
+    const home = path.join(base, "home");
+    await mkdir(path.join(workspace, "vendor", "lib"), { recursive: true });
+    await mkdir(path.join(home, ".multicode"), { recursive: true });
+    await writeFile(path.join(workspace, "a.txt"), "a\n");
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    execFileSync("git", ["init", "-q"], { cwd: path.join(workspace, "vendor", "lib") });
+    const call = (cmd: string, workdir?: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false, ...workdir ? { workdir } : {} } }] });
+    const server = await startFakeModelServer({
+      openai: [
+        call("git -C lib status --porcelain && echo nested-status-ok", "vendor"),
+        call("git status --porcelain >/dev/null && echo root-status-ok", "vendor"),
+        call("git init -q made; mkdir -p ../other/.git; true", "vendor"),
+        call("git init -q top; true"),
+      ],
+      cannedText: "Done.",
+    });
+    cleanups.push(() => server.close());
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home } });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    await agent.adapter.start({ cwd: workspace });
+    const expected = process.platform === "darwin" ? [] : [expect.stringContaining(".git in subfolders")];
+    expect(agent.adapter.sandboxStatus().warnings, failure()).toEqual(expected);
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+    const output = agent.events.all.flatMap((event) => event.type === "command.exited" ? [event.output ?? ""] : event.type === "command.output" ? [event.text] : []).join("\n");
+    expect(output, failure()).toContain("nested-status-ok");
+    expect(output, failure()).toContain("root-status-ok");
+    if (process.platform === "darwin") {
+      for (const made of ["vendor/made/.git", "other/.git", "top/.git"]) expect(existsSync(path.join(workspace, made)), `${made}${failure()}`).toBe(false);
+    }
+    expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);
   }, timeout);
 });
 
@@ -296,36 +373,52 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
   });
 
   // The profile checks a rename's source and destination, not what the moved folder holds, so a command can bring a
-  // protected name in this way; the adapter finds it after the command and tells the room.
-  it("tells the room about protected names a sandboxed command moved into a subfolder", async () => {
+  // protected name in this way; the adapter finds it after the command, renames it and tells the room.
+  it("renames protected names a sandboxed command moved into a subfolder, and leaves the ones from launch", async () => {
     base = await liveBase();
     const workspace = path.join(base, "workspace");
     const home = path.join(base, "home");
-    await mkdir(workspace, { recursive: true });
+    await mkdir(path.join(workspace, "vendor", "lib"), { recursive: true });
     await mkdir(path.join(home, ".multicode"), { recursive: true });
     await writeFile(path.join(workspace, "a.txt"), "a\n");
     execFileSync("git", ["init", "-q"], { cwd: workspace });
+    execFileSync("git", ["init", "-q"], { cwd: path.join(workspace, "vendor", "lib") });
     const built = `multicode-live-moved-${Date.now()}`;
     const temp = await realpath(process.env.TMPDIR ?? tmpdir());
     cleanups.push(() => rm(path.join(temp, built), { recursive: true, force: true }));
     cleanups.push(() => rm(path.join(temp, `${built}-repo`), { recursive: true, force: true }));
-    const cmd = `mkdir -p "$TMPDIR/${built}/.vscode" && echo {} > "$TMPDIR/${built}/.vscode/settings.json" && mv "$TMPDIR/${built}" moved; git init -q "$TMPDIR/${built}-repo" && mv "$TMPDIR/${built}-repo" nestedrepo; mkdir sub; mkdir sub/.vscode; true`;
+    // The repository's config names a program, as one that VS Code would run when it next opens the folder.
+    const cmd = `mkdir -p "$TMPDIR/${built}/.vscode" && echo {} > "$TMPDIR/${built}/.vscode/settings.json" && mv "$TMPDIR/${built}" moved; git init -q "$TMPDIR/${built}-repo" && git -C "$TMPDIR/${built}-repo" config core.fsmonitor ./fsmonitor && mv "$TMPDIR/${built}-repo" nestedrepo; mkdir sub; mkdir sub/.vscode; git init -q --bare bare && git -C bare config core.bare false && git -C bare config core.worktree "$PWD/bare" && git -C bare config core.fsmonitor ./fsmonitor; true`;
     const server = await startFakeModelServer({ openai: [{ output: [{ type: "function_call", name: "exec_command", arguments: { cmd, login: false } }] }], cannedText: "Done." });
     cleanups.push(() => server.close());
     const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", policy: { dataDirectory: path.join(home, ".multicode"), home } });
     cleanups.push(agent.cleanup);
     const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
     await agent.adapter.start({ cwd: workspace });
-    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    const launchWarnings = process.platform === "darwin" ? [] : [expect.stringContaining(".git in subfolders")];
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: launchWarnings });
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
-    const warning = await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("moves in a folder"), 10_000);
-    const named = warning.text.split(": ").at(-1)?.split(", ").sort();
-    // Whatever arrived is named; `mkdir sub/.vscode`, made directly, is still refused.
-    const arrived = [path.join("moved", ".vscode"), path.join("nestedrepo", ".git")].filter((file) => existsSync(path.join(workspace, file)));
-    expect(arrived.length, failure()).toBeGreaterThan(0);
-    expect(named, failure()).toEqual(arrived);
+    const warning = await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("MultiCode renamed them"), 10_000);
+    // Both arrived and both were renamed in place, with what they hold; `mkdir sub/.vscode`, made directly, is still refused.
+    for (const [folder, name] of [["moved", ".vscode"], ["nestedrepo", ".git"]] as const) {
+      expect(existsSync(path.join(workspace, folder, name)), `${folder}/${name}${failure()}`).toBe(false);
+      const renamed = (await readdir(path.join(workspace, folder))).filter((entry) => entry.startsWith(`${name}.multicode-quarantined-`));
+      expect(renamed, failure()).toHaveLength(1);
+      expect(warning.text, failure()).toContain(`${path.join(folder, name)} (now ${renamed[0]})`);
+    }
+    expect(execFileSync("git", ["config", "--file", path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!, "config"), "core.fsmonitor"], { encoding: "utf8" }).trim()).toBe("./fsmonitor");
     expect(existsSync(path.join(workspace, "sub", ".vscode")), failure()).toBe(false);
+    // A repository needs no .git: `bare` was one until its HEAD was renamed, and neither it nor the renamed .git is one now.
+    const head = (await readdir(path.join(workspace, "bare"))).filter((entry) => entry.startsWith("HEAD"));
+    expect(head, failure()).toEqual([expect.stringMatching(/^HEAD\.multicode-quarantined-[0-9a-f]{8}$/)]);
+    expect(warning.text, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
+    const renamedGit = path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!);
+    for (const folder of [path.join(workspace, "bare"), renamedGit]) {
+      expect(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" }).trim(), failure()).toBe(await realpath(workspace));
+    }
+    // The repository that was there at launch is left as it was.
+    expect(existsSync(path.join(workspace, "vendor", "lib", ".git", "HEAD")), failure()).toBe(true);
     expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);
   }, timeout);
 });

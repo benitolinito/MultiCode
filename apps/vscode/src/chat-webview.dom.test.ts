@@ -804,6 +804,23 @@ describe("timeline", () => {
     await m.room(welcome(), promptStarted(prompt));
     expect(article("prompt:p1").classList.contains("entering")).toBe(true);
   });
+
+  it("lets a long warning notice wrap and keeps every notice's full text on hover", async () => {
+    const m = await mountRoom();
+    const long = "New protected names such as .git, or folders git takes for a repository, appeared in subfolders and were renamed: src/vendor/.git to src/vendor/.git.multicode-quarantined-ab12. Check them before renaming them back.";
+    await m.room(
+      { type: "agent.event", event: { type: "agent.status", threadId: "thread-1", kind: "warning", text: long, tone: "warning" } },
+      { type: "agent.event", event: { type: "agent.status", threadId: "thread-1", kind: "notice", text: "Model switched" } },
+    );
+    const [warning, notice] = $$("#conversation > article.item.system");
+    expect(warning!.classList.contains("warning")).toBe(true);
+    const warningText = $("span", warning);
+    expect(warningText.title).toBe(long);
+    expect(getComputedStyle(warningText).whiteSpace).toBe("normal");
+    const noticeText = $("span", notice);
+    expect(noticeText.title).toBe("Model switched");
+    expect(getComputedStyle(noticeText).whiteSpace).toBe("nowrap");
+  });
 });
 
 describe("decisions", () => {

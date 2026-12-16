@@ -145,6 +145,7 @@ export const chatViewStyles = `
     .item.system::before, .item.system::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }
     .item.system span { max-width: 80%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
     .item.system.warning, .activity.warning .activity-label { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+    .item.system.warning span { white-space: normal; overflow-wrap: anywhere; }
     .item.error { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--vscode-errorForeground) 9%, var(--bg))); border: 1px solid var(--vscode-inputValidation-errorBorder, color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent)); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
     .item.error svg.i { margin-top: 1px; }
     .item.error .error-text { color: var(--fg); }

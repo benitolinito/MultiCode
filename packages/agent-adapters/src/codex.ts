@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -972,11 +972,14 @@ const scanUnfinished = "MultiCode could not finish checking the workspace (too m
 
 const scanTruncatedWarning = `${scanUnfinished}, so some credential-like files may not be protected from Codex's commands, and it won't look for protected names such as .git that Codex's commands move into subfolders. Check new folders before you open them or run git there`;
 
-const nestedUnguardedWarning = (names: readonly string[]) =>
-  `The workspace already has ${names.join(", ")} in subfolders, so Codex's sandboxed commands can create new ones in other folders without asking; the existing ones stay read-only`;
+/** What a notice adds when MultiCode will rename new protected names it finds after commands (checkNestedArrivals). */
+const quarantineClause = (watching: boolean) => watching ? "; MultiCode renames any new one it finds after each command, and the existing ones stay read-only" : "; the existing ones stay read-only";
 
-const nestedUncheckedWarning = (detail: string) =>
-  `Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (${detail}), so sandboxed commands may create them without asking; existing ones stay read-only`;
+const nestedUnguardedWarning = (names: readonly string[], watching: boolean) =>
+  `The workspace already has ${names.join(", ")} in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking${quarantineClause(watching)}`;
+
+const nestedUncheckedWarning = (detail: string, watching: boolean) =>
+  `Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (${detail}), so sandboxed commands may create them without asking${quarantineClause(watching)}`;
 
 /**
  * A workspace path a command chose, as a notice shows it: control characters escaped, so the name can't move the
@@ -987,12 +990,67 @@ const noticePath = (file: string) => {
   return capped.replace(/[\u0000-\u001f\u007f-\u009f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 };
 
-const nestedArrivedWarning = (files: readonly string[]) => {
-  const shown = files.slice(0, 5).map(noticePath).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
-  return `Codex's commands added protected names in subfolders, which its sandbox can't stop when a command moves in a folder that contains one. Check them before you open those folders or run git there: ${shown}`;
-};
+const shownPaths = (files: readonly string[]) => files.slice(0, 5).map(noticePath).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
 
-const nestedUncheckableWarning = `${scanUnfinished}, so it has stopped looking for protected names such as .git that Codex's commands move into subfolders. Check new folders before you open them or run git there`;
+// Neutral about who made them: the walk can't tell a command's copy from one the host made meanwhile, such as a `git clone` in a terminal.
+const nestedArrivedWarning = (files: readonly string[]) =>
+  `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in), and MultiCode could not rename them. Check them before you open those folders or run git there: ${shownPaths(files)}`;
+
+const nestedQuarantinedWarning = (moves: ReadonlyArray<readonly [from: string, to: string]>) =>
+  `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in). MultiCode renamed them so that git and VS Code don't use them; check what one holds before you rename it back: ${shownPaths(moves.map(([from, to]) => `${from} (now ${path.basename(to)})`))}`;
+
+/** What MultiCode adds to a name it renames: random, so a command can't make the rename fail by taking the name first. */
+const quarantineSuffix = () => `.multicode-quarantined-${randomBytes(4).toString("hex")}`;
+
+/**
+ * Renames the `HEAD` of a folder git takes for a repository's own directory (isGitDirectory in policy.ts), the one
+ * entry git can't do without, so that git, and VS Code through it, no longer take the folder for a repository and
+ * what its config names never runs. Returns the workspace-relative renames (none when the HEAD is already gone), or
+ * undefined when one failed or the folder is no longer where the walk saw it: a command still running could have
+ * swapped a folder on the way for a symlink since, and a HEAD outside the workspace must never be renamed instead.
+ */
+async function quarantineHead(workspace: string, folder: string): Promise<Array<[from: string, to: string]> | undefined> {
+  if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
+  // A case-insensitive volume opens `head` as `HEAD`.
+  const heads = (await readdir(folder).catch(() => undefined))?.filter((entry) => entry.toLowerCase() === "head");
+  if (!heads) return undefined;
+  const moves: Array<[from: string, to: string]> = [];
+  for (const head of heads) {
+    const from = path.join(folder, head);
+    const to = `${from}${quarantineSuffix()}`;
+    try { await rename(from, to); } catch { return undefined; }
+    moves.push([path.relative(workspace, from), path.relative(workspace, to)]);
+  }
+  return moves;
+}
+
+/**
+ * Renames a protected name that arrived in a subfolder during the room (checkNestedArrivals), such as `sub/.git` to
+ * `sub/.git.multicode-quarantined-1a2b3c4d`: git and VS Code look for the name itself, and VS Code opens a nested
+ * repository it finds the next time the folder is opened, running that repository's config (core.fsmonitor and the
+ * like) as the host user. Only names the launch walk did not find are passed here, so nothing that was there when the
+ * room started is touched. Returns the new workspace-relative path, or undefined when the name could not be renamed.
+ */
+async function quarantineArrival(workspace: string, file: string): Promise<string | undefined> {
+  const target = path.join(workspace, file);
+  const folder = path.dirname(target);
+  // The walk follows no symlinks, but a command still running could have swapped a folder on the way for one since:
+  // rename only where the path still leads, so a `.git` outside the workspace is never renamed instead.
+  if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
+  const renamed = `${target}${quarantineSuffix()}`;
+  try {
+    await rename(target, renamed);
+  } catch {
+    return undefined;
+  }
+  // Under its new name a `.git` folder is still a repository to git run inside it, as VS Code does in a folder it scans
+  // deeper than its default, so its HEAD is renamed too. Should that fail, the next walk finds it as a repository.
+  if ((await lstat(renamed).catch(() => undefined))?.isDirectory()) await quarantineHead(workspace, renamed);
+  return path.relative(workspace, renamed);
+}
+
+const nestedUncheckableWarning = (heldBack: boolean) =>
+  `${scanUnfinished}, so it has stopped looking for protected names such as .git, and for repositories, that Codex's commands move into subfolders${heldBack ? ". So that this can't be used to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file" : ""}. Check new folders before you open them or run git there${heldBack ? ", and before you change the mode back" : ""}`;
 
 /**
  * Codex's questions as the room asks them: at most 10, each with a short
@@ -1255,6 +1313,11 @@ export interface CodexAppServerAdapterOptions {
    */
   nestedInSensitive?: string[];
   /**
+   * Folders git takes for a repository though they are not named `.git`, from the same scan; without it start()
+   * still scans, so ones already there are not later renamed as new.
+   */
+  gitDirectories?: string[];
+  /**
    * Checks after start that the profile really denies reads and protects `.git`. On by default except on
    * Windows (policy.platform, else process.platform), where its POSIX commands (`cat`, `sh`) do not run: there
    * the profile is still applied, but enforcement is reported partial (cause `unverified`), since nothing shows
@@ -1313,7 +1376,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Whether threads open under MultiCode's permission profile. */
   private profileActive = false;
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
-  private nestedWatch: { names: Set<string>; known: Set<string> } | undefined;
+  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string> } | undefined;
   /**
    * The running checkNestedArrivals walk; `again` asks it for one more, and `done` settles after the last.
    * `last` is set once stop() has asked for its final walk, after which no more are added.
@@ -1421,32 +1484,46 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.normalization.cwd = cwd;
     if (!this.options.policy) return undefined;
     // Codex runs with this environment, so a credential store it moves (such as $CODEX_HOME/auth.json) is denied too.
-    const policy = await AgentPolicy.create({ environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd });
+    const policyOptions = { environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd };
+    let policy = await AgentPolicy.create(policyOptions);
     this.policy = policy;
-    let { sensitiveFiles, nestedProtected, nestedInSensitive } = this.options;
+    let { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories } = this.options;
     let truncated = false;
-    if (!sensitiveFiles || !nestedProtected || !nestedInSensitive) {
-      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], truncated: true }));
+    if (!sensitiveFiles || !nestedProtected || !nestedInSensitive || !gitDirectories) {
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], truncated: true }));
       sensitiveFiles ??= scan.sensitiveFiles;
       nestedProtected ??= scan.nestedProtected;
       nestedInSensitive ??= scan.nestedInSensitive;
+      gitDirectories ??= scan.gitDirectories;
       truncated = scan.truncated;
       if (scan.truncated) {
         this.sandbox.warnings.push(scanTruncatedWarning);
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
       }
     }
+    // A repository folder not named `.git`, such as a bare one, is protected as a nested `.git` is, since its config
+    // runs too: read-only in the profile (gitDirectoryPaths), and a write to it asks the room with gitDirectoryWhy
+    // in the approval screens (screenPath, evaluate, evaluateCommand), which go by the policy's git directories.
+    // Not the root, which would take the whole workspace with it; it is still watched below.
+    const workspace = policy.workspace;
+    const repositories = gitDirectories.map((folder) => path.resolve(workspace, folder)).filter((folder) => folder !== workspace);
+    if (repositories.length) {
+      policy = await AgentPolicy.create({ ...policyOptions, gitDirectories: [...(policyOptions.gitDirectories ?? []), ...repositories] });
+      this.policy = policy;
+    }
     const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected });
     if (profile.nestedUnguarded.length) {
-      const warning = nestedUnguardedWarning(profile.nestedUnguarded);
+      const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
       this.sandbox.warnings.push(warning);
       this.diagnose({ level: "notice", text: `${warning}.` });
     }
     // A walk that stopped early has no complete list to compare later walks with; scanTruncatedWarning says so.
     if (!truncated) {
+      const relative = (file: string) => path.relative(policy.workspace, path.resolve(policy.workspace, file));
       this.nestedWatch = {
         names: new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]),
-        known: new Set([...nestedProtected, ...nestedInSensitive].map((file) => path.relative(policy.workspace, path.resolve(policy.workspace, file)))),
+        known: new Set([...nestedProtected, ...nestedInSensitive].map(relative)),
+        repositories: new Set(gitDirectories.map(relative)),
       };
     }
     return profile;
@@ -1454,14 +1531,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /**
    * After a command ends, when a turn ends and once Codex is stopped, looks for nested protected names
-   * (nestedGlobbedNames) that were not in the workspace before and tells the room and the host about each
-   * once. The profile keeps a command from creating one directly, but not from moving in a folder built
-   * elsewhere (in its writable temp directory) that contains one. A folder a background process moves in
-   * after the room's last such check is not seen. One walk at a time; checks asked for meanwhile get one
-   * more walk after it. stop()'s check (`last`) is the final one: it waits for at most the running walk and
-   * one more, and the commands Codex reports meanwhile add none. A walk that stops early (too many files,
-   * too slow) or fails can't show what is missing, so the room and the host are told once that checking has
-   * stopped, with whatever that walk did find, and nothing is checked after it.
+   * (nestedGlobbedNames) and folders git takes for a repository that were not in the workspace before, renames
+   * each out of the way (quarantineArrival, quarantineHead) and tells the room and the host. The profile keeps a
+   * command from creating a name directly, but not from moving in a folder built elsewhere (in its writable temp
+   * directory) that contains one, nor, for a name it can't tell the existing copies of apart (nestedUnguarded),
+   * from creating one, nor from making any folder a repository (`git init --bare sub`). The host's own new
+   * copies are renamed too, since the walk can't tell who made them. One that can't be renamed is reported once
+   * and left. A folder a background process moves in after the room's last such check is not seen. One walk at
+   * a time; checks asked for meanwhile get one more walk after it. stop()'s check (`last`) is the final one: it
+   * waits for at most the running walk and one more, and the commands Codex reports meanwhile add none. A walk
+   * that stops early (too many files, too slow) or fails can't show what is missing, so the room and the host
+   * are told once that checking has stopped, with whatever that walk did find, nothing is checked after it, and
+   * a sandboxed or auto-edit room stops its turn and switches to ask mode.
    */
   private checkNestedArrivals(turnId: string | undefined, last = false): Promise<void> {
     const watch = this.nestedWatch;
@@ -1482,10 +1563,47 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const scan = await scanWorkspaceSensitivePaths(workspace, this.options.workspaceScanLimits).catch(() => undefined);
         const arrived = [...scan?.nestedProtected ?? [], ...scan?.nestedInSensitive ?? []].map((file) => path.relative(workspace, file))
           .filter((file) => watch.names.has(normalizePolicySegment(path.basename(file))) && !watch.known.has(file));
-        for (const file of arrived) watch.known.add(file);
+        const quarantined: Array<[from: string, to: string]> = [];
+        const left: string[] = [];
+        for (const file of arrived) {
+          const renamed = await quarantineArrival(workspace, file);
+          // A renamed one stays unknown, so the same path arriving again is renamed again.
+          if (renamed) quarantined.push([file, renamed]);
+          else {
+            left.push(file);
+            watch.known.add(file);
+          }
+        }
+        // A repository needs no `.git` (`git init --bare sub` with `core.worktree` set), so new ones are looked for apart.
+        // One that was a name just renamed has lost its HEAD with it; one inside such a name has moved.
+        const moved = (folder: string) => quarantined.reduce((current, [from, to]) => current.startsWith(`${from}${path.sep}`) ? `${to}${current.slice(from.length)}` : current, folder);
+        const repositories = (scan?.gitDirectories ?? []).map((folder) => path.relative(workspace, folder))
+          .filter((folder) => !watch.repositories.has(folder) && !arrived.includes(folder));
+        for (const folder of repositories) {
+          const heads = await quarantineHead(workspace, path.join(workspace, moved(folder)));
+          if (heads) quarantined.push(...heads);
+          else {
+            left.push(folder);
+            watch.repositories.add(folder);
+          }
+        }
         const complete = scan !== undefined && !scan.truncated;
         if (!complete) this.nestedWatch = undefined;
-        const warnings = [...arrived.length ? [nestedArrivedWarning(arrived)] : [], ...complete ? [] : [nestedUncheckableWarning]];
+        // Unchecked, sandboxed commands and auto-edit's patches (which may write a HEAD, objects and refs anywhere) could
+        // bring a repository in unseen for the rest of the room, and a command or patch can stop the walk on purpose (by
+        // making 50,000 files first): so the room fails closed, to asking before each command and file change, and the
+        // turn that may be doing it stops. Ask asks already, plan allows nothing; once Codex is stopped nothing runs.
+        const heldBack = !complete && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
+        if (heldBack) {
+          // Set before the notice below, an agent.status, which is when the host republishes the agent's mode.
+          this.permissionMode = "ask";
+          void this.interrupt().catch(() => undefined);
+        }
+        const warnings = [
+          ...quarantined.length ? [nestedQuarantinedWarning(quarantined)] : [],
+          ...left.length ? [nestedArrivedWarning(left)] : [],
+          ...complete ? [] : [nestedUncheckableWarning(heldBack)],
+        ];
         for (const text of warnings) {
           this.diagnose({ level: "notice", text });
           this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
@@ -1655,7 +1773,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const nested = await this.nestedProtectionFailure(profile);
     // Reads and the root's protected paths are enforced, so this is a gap of the kind nestedUnguardedWarning names, not partial enforcement.
     if (nested) {
-      const warning = nestedUncheckedWarning(nested);
+      const warning = nestedUncheckedWarning(nested, this.nestedWatch !== undefined);
       this.sandbox.warnings.push(warning);
       this.diagnose({ level: "notice", text: `${warning}.` });
     }
@@ -1673,7 +1791,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let directory: string | undefined;
     try {
       directory = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-sandbox-probe-")));
-      const target = path.join(directory, "sub", name);
+      // Not a folder the workspace could have a copy in already, which the profile's globs leave out (nestedExceptGlobs).
+      const target = path.join(directory, `multicode-probe-${randomBytes(6).toString("hex")}`, name);
       await mkdir(path.dirname(target));
       const created = await this.exec(["mkdir", target], directory);
       const exists = await lstat(target).then(() => true, () => false);

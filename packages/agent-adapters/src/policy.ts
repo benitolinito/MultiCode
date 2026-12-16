@@ -757,11 +757,110 @@ const nestedGlobbedNames: readonly string[] = [".git", ".codex", ".agents", ".cl
  * glob that names a path denies that path alone, not what is inside it: so
  * a new `sub/.git` cannot be made (by mkdir, rename or symlink), while an
  * existing one would become unreadable to commands (git then refuses the
- * repository). Only names with no copy below the root at launch get one.
- * A folder moved in whole can still bring one, since only the rename's own
- * paths are checked; the Codex adapter looks for those after each command.
+ * repository, and `git status` at the root fails), and an exact `read` entry
+ * does not win over the glob. So a name with copies below the root at launch
+ * gets nestedExceptGlobs instead. A folder moved in whole can still bring
+ * one, since only the rename's own paths are checked; the Codex adapter
+ * looks for those after each command.
  */
 const nestedProtectedGlob = (name: string) => `*/**/${name}`;
+
+/** The characters a folder holding an existing copy may have for nestedExceptGlobs to spell it without escaping. */
+const exceptableFolder = /^[a-z0-9 ._/-]+$/;
+
+/**
+ * A glob class (after `[!`) that leaves out `next`, or undefined when Seatbelt can't read it. Codex turns globs into
+ * Seatbelt regexes on macOS, which match regardless of case, and Seatbelt gets a negated class wrong when two members
+ * are neighbouring characters (`[!ab]` and `[!aB]` match everything, so they would hide the existing copies too):
+ * so letters go in both cases, and neighbours as a range (`[!A-Ba-b]`). A `-` reads as itself only first and
+ * before single characters, and nothing can put it beside `.`.
+ */
+function negatedClass(next: ReadonlySet<string>): string | undefined {
+  const codes = new Set<number>();
+  for (const character of next) {
+    codes.add(character.charCodeAt(0));
+    if (/[a-z]/.test(character)) codes.add(character.toUpperCase().charCodeAt(0));
+  }
+  const hyphen = codes.delete(0x2d);
+  const sorted = [...codes].sort((a, b) => a - b);
+  const items: string[] = [];
+  for (let start = 0; start < sorted.length;) {
+    let end = start;
+    while (end + 1 < sorted.length && sorted[end + 1] === (sorted[end] as number) + 1) end += 1;
+    const first = String.fromCharCode(sorted[start] as number);
+    items.push(end === start ? first : `${first}-${String.fromCharCode(sorted[end] as number)}`);
+    start = end + 1;
+  }
+  if (!hyphen) return items.join("");
+  if (codes.has(0x2e) || items.some((item) => item.length > 1)) return undefined;
+  return `-${items.join("")}`;
+}
+
+/**
+ * Seatbelt can't read a string in a policy longer than about this (measured with Codex 0.177), and Codex makes each
+ * glob a regex string that starts with the project root.
+ */
+const seatbeltStringLimit = 1024;
+
+/**
+ * At most how many globs nestedExceptGlobs makes for one name. Each is a regex near seatbeltStringLimit, which adds
+ * tens of milliseconds to every command (16 cover about 80 nested repositories); past that, a name is left to the
+ * Codex adapter's look after each command, as one moved in is.
+ */
+const maxExceptGlobs = 16;
+
+/** At most how long Codex's Seatbelt regex for `glob` is: each character escaped, `?` as `[^/]`, `*` as `[^/]*`. */
+const codexGlobRegexLength = (glob: string) => [...glob].reduce((total, character) => total + (character === "?" ? 4 : character === "*" ? 5 : 2), 0);
+
+/**
+ * The `:project_roots` globs that deny `name` in every subfolder but `parents`, the workspace-relative folders
+ * (`/`-separated) that held one at launch, so those stay readable while new copies elsewhere still cannot be made.
+ * A trie of the parents: below each prefix, a folder that is the prefix itself, or that leaves it with a character
+ * no parent goes on with, is denied. Only for macOS, where it was checked against Codex: its globs match there
+ * regardless of case, so the parents are compared in lower case. Each glob is a `{a,b}` list as long as `budget`
+ * (codexGlobRegexLength) allows: Codex makes every glob a Seatbelt regex of its own, or, without wildcards, an exact
+ * path under each readable root, and a few hundred of either add seconds to every command; the class in `[.]git`
+ * keeps the first kind a regex. Undefined when a parent can't be spelled (exceptableFolder, negatedClass), is too
+ * long for `budget`, or there are too many (maxExceptGlobs).
+ */
+export function nestedExceptGlobs(name: string, parents: readonly string[], budget: number): string[] | undefined {
+  const folders = [...new Set(parents.map((parent) => parent.toLowerCase()))];
+  if (!folders.length || folders.some((folder) => !exceptableFolder.test(folder) || folder.startsWith("/") || folder.endsWith("/") || folder.split("/").some((segment) => segment === "" || segment === "." || segment === ".."))) return undefined;
+  /** Folders that are a prefix of a parent but not one. */
+  const exact: string[] = [];
+  /** What a folder starts with when it leaves every parent's path, each followed by `*` and the rest of the path. */
+  const leaving: string[] = [];
+  const visit = (prefix: string, below: string[]): boolean => {
+    const next = new Set(below.flatMap((folder) => folder.length > prefix.length ? [folder.charAt(prefix.length)] : []));
+    if (prefix && !below.includes(prefix) && !prefix.endsWith("/")) exact.push(prefix);
+    if (!next.size) {
+      // `?` is any character but `/`.
+      leaving.push(`${prefix}?`, `${prefix}/`);
+      return true;
+    }
+    const excluded = negatedClass(next);
+    if (excluded === undefined) return false;
+    leaving.push(`${prefix}[!${excluded}]`);
+    return [...next].every((character) => visit(prefix + character, below.filter((folder) => folder.startsWith(prefix + character))));
+  };
+  if (!visit("", folders)) return undefined;
+  const globs: string[] = [];
+  const lists = (items: string[], suffix: string): boolean => {
+    let chunk: string[] = [];
+    const glob = (list: string[]) => `${list.length === 1 ? list[0] as string : `{${list.join(",")}}`}${suffix}`;
+    for (const item of items) {
+      if (codexGlobRegexLength(glob([item])) > budget) return false;
+      if (chunk.length && codexGlobRegexLength(glob([...chunk, item])) > budget) {
+        globs.push(glob(chunk));
+        chunk = [];
+      }
+      chunk.push(item);
+    }
+    if (chunk.length) globs.push(glob(chunk));
+    return true;
+  };
+  return lists(exact, `/[${name.charAt(0)}]${name.slice(1)}`) && lists(leaving, `*/**/${name}`) && globs.length <= maxExceptGlobs ? globs : undefined;
+}
 
 /**
  * Credential-like names that are never templates, denied under every project
@@ -820,9 +919,10 @@ export interface CodexRoomProfile {
   /** Protected names a command cannot create in a subfolder, through the profile's globs (from nestedGlobbedNames). */
   nestedGuarded: string[];
   /**
-   * Protected names that already exist below the workspace root, so the
-   * profile has no glob for them: commands cannot change the existing ones,
-   * but could create another copy elsewhere.
+   * Protected names that already exist below the workspace root where the
+   * profile can't except them from a glob (nestedExceptGlobs), so it has none
+   * for them: commands cannot change the existing ones, but could create
+   * another copy elsewhere.
    */
   nestedUnguarded: string[];
   /** `-c` overrides for `codex app-server`; they touch only that process, never config.toml. */
@@ -869,10 +969,22 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   const id = codexRoomProfileId;
   const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";
   const filesystem = [...entries];
-  const existingNested = new Set((input.nestedProtected ?? []).map((file) => normalizePolicySegment(path.basename(file))));
-  const nestedGuarded = nestedGlobbedNames.filter((name) => !existingNested.has(name));
-  const nestedUnguarded = nestedGlobbedNames.filter((name) => existingNested.has(name));
-  const globs = [...codexSensitiveGlobs, ...nestedGuarded.map(nestedProtectedGlob)];
+  const nestedGuarded: string[] = [];
+  const nestedUnguarded: string[] = [];
+  // The regex Codex makes of a glob starts with `^`, the project root and `/`, and ends with `$`.
+  const exceptBudget = seatbeltStringLimit - codexGlobRegexLength(workspace) - 8;
+  const globs = [...codexSensitiveGlobs];
+  for (const name of nestedGlobbedNames) {
+    const parents = (input.nestedProtected ?? []).filter((file) => normalizePolicySegment(path.basename(file)) === name)
+      .map((file) => path.relative(workspace, path.dirname(path.resolve(workspace, file))).split(path.sep).join("/"));
+    const except = !parents.length ? [nestedProtectedGlob(name)] : policy.platform === "darwin" ? nestedExceptGlobs(name, parents, exceptBudget) : undefined;
+    if (except) {
+      nestedGuarded.push(name);
+      globs.push(...except);
+    } else {
+      nestedUnguarded.push(name);
+    }
+  }
   const table = [
     ...filesystem.map(([target, access]) => `${tomlString(target)} = ${tomlString(access)}`),
     `${tomlString(":project_roots")} = { ${globs.map((glob) => `${tomlString(glob)} = "none"`).join(", ")} }`,
@@ -902,6 +1014,12 @@ interface WorkspaceSensitiveScan {
    * denies that folder whole, so these are not for codexRoomProfile: only for comparing later walks with.
    */
   nestedInSensitive: string[];
+  /**
+   * Absolute folders, the root included, that git takes for a repository's own directory though they are not named
+   * `.git` (isGitDirectory), such as one `git init --bare` made. With `core.worktree` set in its config such a
+   * folder is a working repository too, which VS Code's Git extension opens as it does a nested `.git`.
+   */
+  gitDirectories: string[];
   /** True when the walk stopped at a cap, so some files may be missing. */
   truncated: boolean;
 }
@@ -917,8 +1035,16 @@ export interface WorkspaceScanLimits {
 const unscannedDirectories = new Set([".git", "node_modules", "dist"]);
 
 /**
- * A bounded walk of the workspace for credential-like files and nested
- * protected paths. A filesystem walk, not `git ls-files`, which collapses
+ * Whether a folder holding these entries (lower-cased) is a git directory as git's is_git_directory decides it: a
+ * `HEAD` beside `objects` and `refs`, or beside a `commondir` file naming where those are, as a linked worktree's
+ * has. Lower-cased because a case-insensitive volume opens `head` as `HEAD`; types are not checked, since git only
+ * asks whether it can open each one.
+ */
+const isGitDirectory = (entries: ReadonlySet<string>) => entries.has("head") && (entries.has("commondir") || (entries.has("objects") && entries.has("refs")));
+
+/**
+ * A bounded walk of the workspace for credential-like files, nested
+ * protected paths and folders git takes for a repository. A filesystem walk, not `git ls-files`, which collapses
  * ignored directories and so misses `config/.env.production` inside one.
  * Symlinks are reported by name and never followed. Stops at 50k entries,
  * 2 s or 512 results, and says so.
@@ -932,6 +1058,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
   const sensitiveFiles: string[] = [];
   const nestedProtected: string[] = [];
   const nestedInSensitive: string[] = [];
+  const gitDirectories: string[] = [];
   const queue: string[] = [root];
   /** Unscanned directories, whose entries are only checked for nested protected names, such as a worktree's `dist/.git`. */
   const shallow = new Set<string>();
@@ -939,12 +1066,13 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
   const sensitiveDirectories = new Set<string>();
   let seen = 0;
   let truncated = false;
-  const full = () => sensitiveFiles.length + nestedProtected.length + nestedInSensitive.length >= maxResults;
+  const full = () => sensitiveFiles.length + nestedProtected.length + nestedInSensitive.length + gitDirectories.length >= maxResults;
   while (queue.length && !truncated) {
     if (now() > deadline) { truncated = true; break; }
     const directory = queue.shift() as string;
     let children: Dirent[];
     try { children = await readdir(directory, { withFileTypes: true }); } catch { continue; }
+    if (isGitDirectory(new Set(children.map((child) => child.name.toLowerCase())))) gitDirectories.push(directory);
     for (const child of children) {
       seen += 1;
       if (seen > maxEntries || full()) { truncated = true; break; }
@@ -964,5 +1092,5 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
       queue.push(absolute);
     }
   }
-  return { sensitiveFiles, nestedProtected, nestedInSensitive, truncated };
+  return { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories, truncated };
 }

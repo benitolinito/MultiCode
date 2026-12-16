@@ -189,7 +189,10 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
     wrap.append(icon('alert'), text);
     return wrap;
   }
-  wrap.append(node('span', '', (item.title ? item.title + ': ' : '') + item.text));
+  const notice = node('span', '', (item.title ? item.title + ': ' : '') + item.text);
+  // A plain notice is cut to one line; the full text stays on hover.
+  notice.title = notice.textContent ?? '';
+  wrap.append(notice);
   return wrap;
 }
 function renderEmpty() {
