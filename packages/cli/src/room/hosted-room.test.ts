@@ -98,7 +98,7 @@ describe("HostedRoom", () => {
   });
 
   beforeAll(async () => {
-    relay = new RelayServer({ logger: () => undefined });
+    relay = new RelayServer({ logger: () => undefined, viewerAssets: { html: "viewer", script: "code", style: "theme" } });
     relayUrl = `ws://127.0.0.1:${(await relay.listen({ host: "127.0.0.1", port: 0 })).port}`;
   });
   afterAll(async () => { await relay.close(); });
@@ -140,6 +140,29 @@ describe("HostedRoom", () => {
     if (loaded.status !== "ok") throw new Error(`No saved room: ${loaded.status}`);
     return loaded.room;
   }
+
+  it("creates a dedicated browser link over host IPC, rotates it and revokes it", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    const control = HostControlClient.forSession(room.status().roomId);
+    const invite = await control.request({ type: "viewer-invite", action: "share" });
+    const page = new URL(invite.url!);
+    expect(page.pathname).toBe("/watch/");
+    expect(await (await fetch(page)).text()).toBe("viewer");
+    expect(invite.url).not.toContain(readies[0]!.token);
+    const [, code, id] = page.hash.split("/");
+    const feed = page.origin + "/v3/watch/" + code + "/" + id;
+    await expect.poll(async () => (await fetch(feed)).status).toBe(200);
+    expect(room.viewerInvite("status")).toEqual({ active: true, expires: invite.expires });
+    const replacement = room.viewerInvite("share-patches");
+    expect(replacement.url).not.toBe(invite.url);
+    await expect.poll(async () => (await fetch(feed)).status).toBe(410);
+    const current = feed.slice(0, -22) + new URL(replacement.url!).hash.split("/")[2];
+    await expect.poll(async () => (await fetch(current)).status).toBe(200);
+    expect(await control.request({ type: "viewer-invite", action: "stop" })).toEqual({ active: false });
+    await expect.poll(async () => (await fetch(current)).status).toBe(410);
+  });
 
   it("(a) holds a prompt sent over IPC during start until the agent has started", async () => {
     await freshRepo();

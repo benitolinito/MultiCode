@@ -162,3 +162,11 @@ Use rounded rectangles for actions, commands and the room. Place teammate initia
 - **Do** keep keyboard focus visible against paper, blue and editor backgrounds.
 - **Don't** recolor the editor when the page theme changes.
 - **Don't** animate the wave, cursors or code reveals when reduced motion is requested.
+
+## Browser guest view
+
+The standalone `watch/` page is a working session. Preserve the graphite editor palette, MultiCode mark, compact system type, blue speaker initials and green live status. Keep code in a monospace face. The guest client serves only its own HTML, CSS and JavaScript. Keep it independent of marketing fonts, scripts and analytics.
+
+- Show the host’s session and connection state together, with participants alongside on wide screens. Stack conversation and changes below 870px. Center the conversation when no patch is shared.
+- Keep the filename, changed lines, line numbers and plus or minus signs visible. Wrap lines initially. Preserve raw diff access and the guest’s scroll position while messages arrive.
+- Show the invitation recovery step for missing, expired and unavailable links. Keep the setup link off the live view. Clear all shared content before offering it on exit.

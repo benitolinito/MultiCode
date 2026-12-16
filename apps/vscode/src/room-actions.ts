@@ -59,6 +59,10 @@ export class RoomActions {
   pr(title: string, previewId: string): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", previewId, ...(title ? { title } : {}), draft: true }, "Could not open a pull request: "); }
   usage(): Promise<ActionResult<HostCommandResult<"usage">>> { return this.hostOnly({ type: "usage" }, "Could not read room usage: ", "Room usage is shown while a room is running."); }
 
+  viewerInvite(action: Extract<HostCommand, { type: "viewer-invite" }>["action"]): Promise<ActionResult<HostCommandResult<"viewer-invite">>> {
+    return this.hostOnly({ type: "viewer-invite", action }, "Could not update browser sharing: ");
+  }
+
   async reviewerInvite(): Promise<ActionResult<string>> {
     const result = await this.hostOnly({ type: "reviewer-invite" }, "", "Reviewer invites come from the room's host. Start a room to get one.");
     return result.ok ? { ok: true, value: result.value.token } : result;

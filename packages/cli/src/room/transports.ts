@@ -14,6 +14,7 @@ import {
   relayHostUrl,
   roomCodeFromPath,
   type HostControl,
+  type WatchFrame,
   type KickKind,
   type ParticipantControl,
   type RelayControl,
@@ -144,12 +145,21 @@ export class RelayTransport implements RoomTransport {
     private readonly resumeWindowMs = relayDefaults.hostResumeWindowMs,
   ) {}
 
+  private watchSupported = false;
   get connected(): boolean { return this.socket?.readyState === WebSocket.OPEN; }
+  get canWatch(): boolean { return this.watchSupported && this.connected; }
+
+  // Never queue viewer frames through an outage. Send a fresh snapshot on resume.
+  publishViewer(frame: WatchFrame): void {
+    if (!this.canWatch || (frame.data && this.bufferedAmount() > maxBufferedBytes / 2)) return;
+    this.write(JSON.stringify(frame));
+  }
 
   /** Create the room. Waits for the relay to come back if it is briefly unavailable, calling `waiting` when it starts to. */
   async open(waiting?: () => void): Promise<{ code: string }> {
     const socket = await this.connectWithRetry(waiting);
     const { reply: created, backlog } = await this.request(socket, { t: "create" }, "created");
+    this.watchSupported = created.watch === 1;
     this.code = created.code;
     this.resumeToken = created.resumeToken;
     this.adopt(socket, backlog);
@@ -173,6 +183,7 @@ export class RelayTransport implements RoomTransport {
       await closeAndWait(socket, ...this.stoppedWith);
       throw new Error("The host stopped before the room was resumed");
     }
+    this.watchSupported = resumed.watch === 1;
     this.code = resumed.code;
     this.resumeToken = resumeToken;
     for (const conn of resumed.conns) socket.send(JSON.stringify(kickControl(conn, "The host reconnected after a restart; catching you up", "catch-up")));
@@ -303,6 +314,7 @@ export class RelayTransport implements RoomTransport {
         const socket = await this.connectOnce(this.code);
         const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code: this.code, resumeToken: this.resumeToken }, "resumed");
         // Reconcile before replaying frames that arrived with the reply, so their connections are known.
+        this.watchSupported = resumed.watch === 1;
         this.reconcile(resumed.conns);
         this.adopt(socket, backlog);
         // Frames written while the connection was dying never arrived, and the backlog may have

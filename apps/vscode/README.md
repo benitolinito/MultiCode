@@ -10,7 +10,9 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 **Guides** · [Share Codex](https://multicode.party/guides/share-codex-session/) · [Use Claude Code together](https://multicode.party/guides/share-claude-code-session/) · [Pair in VS Code](https://multicode.party/guides/pair-programming-vs-code/) · [Review AI-generated code](https://multicode.party/guides/review-ai-code/)
 
-**Got an invite?** You don't need a clone of the repository or an agent account. Install this extension, run **MultiCode: Join Room** from the Command Palette and paste the whole invite message (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked. You need Node.js 22.5 or newer.
+**Got a read-only browser link?** Open it directly in your browser.
+
+**Got a room invite?** You don't need a clone of the repository or an agent account. Install this extension, run **MultiCode: Join Room** from the Command Palette and paste the whole invite message (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked. You need Node.js 22.5 or newer.
 
 ## Get started
 
@@ -18,13 +20,13 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 2. **Invite.** Send the invite to your teammates. Select **Invite** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the invite (older versions take only the room token). From a terminal, `npx @benitolinito/multicode join` works too.
 
-Everyone needs Node.js 22.5 or newer on their `PATH`; the host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
+Extension and CLI users need Node.js 22.5 or newer on their `PATH`. The host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
 
 In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolinito.multicode` in **Extensions** and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode). If it doesn't appear, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...** in the Command Palette.
 
 **Moving from the old extension.** MultiCode used to be `benitolinito1.multicode-vscode`, which no longer gets updates. While it is still installed, this extension stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in the old extension does not, so enter it again with **MultiCode: Configure Claude API Key**.
 
-Open **Room actions** (…) in the sidebar to view logs, leave a room or stop a room you host.
+Open **Room actions** (…) in the sidebar to view logs or leave a room. Hosts can also manage browser guests and stop the room.
 
 ## What your team gets
 
@@ -33,6 +35,12 @@ Open **Room actions** (…) in the sidebar to view logs, leave a room or stop a 
 - **Live agent activity.** Everyone sees streaming reasoning, responses, commands, tool activity, questions, approvals, the agent's task list, and who is in the room.
 - **Changes everyone can review.** Everyone sees the diffs. VS Code participants also get an encrypted, read-only preview of the host's workspace in a separate managed folder; their existing folders are never overwritten.
 - **Roles the host controls.** The host gives each person viewer, prompter, or reviewer rights. Everyone sees approval requests; only the host and reviewers can answer them.
+
+## Browser guests
+
+Hosting on a supported relay? Choose **Room actions (…) → Browser guests → Copy read-only link**. Anyone with this link can watch new prompts, replies and room activity for up to one hour. They can open it on a phone or desktop without installing MultiCode. They cannot prompt or approve actions.
+
+Choose **Copy link with code changes** to also share the latest diff. It may include earlier edits. Treat the link as private because prompts, replies and code can contain secrets. **Stop sharing** revokes it for everyone. Creating a new link also revokes the previous one.
 
 ## How is this different from Live Share?
 
@@ -82,6 +90,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan (see the `multicode.claudeAuthentication` setting's note on plan use).
 - **MultiCode: Configure Claude API Key** and **MultiCode: Forget Claude API Key** — store or remove an Anthropic API key in VS Code SecretStorage.
 - **MultiCode: Select Agent Approval Mode** — Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default).
+- **MultiCode: Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only).
 - **MultiCode: Open Pull Request** — preview the title, description and commit message. Check prompt excerpts and co-author information before confirming the push and draft (host only).
 - **MultiCode: Limit Prompts per Participant** — cap how many prompts each participant may run (host only; the host and reviewers are exempt).

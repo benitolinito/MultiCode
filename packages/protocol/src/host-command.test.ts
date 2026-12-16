@@ -30,9 +30,19 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
+  });
+
+  it("requires an explicit action for browser links and accepts no guest controls", () => {
+    for (const action of ["share", "share-patches", "status", "stop"]) {
+      const command = { type: "viewer-invite", action };
+      expect(parseHostCommand(command)).toEqual({ ok: true, command });
+    }
+    for (const action of [undefined, "prompt", "approve", "steer"]) {
+      expect(parseHostCommand({ type: "viewer-invite", action }).ok).toBe(false);
+    }
   });
 
   it("keeps preview distinct from publishing and validates opt-in credit", () => {
