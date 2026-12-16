@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostSession, productVersion, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { createMirrorBundle, createMirrorCommit, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
-import { startTestHost, testRoomCode as code } from "../../../packages/room-client/src/test-host.js";
+import { startTestHost, testRoomCode as code, testWelcome } from "../../../packages/room-client/src/test-host.js";
 
 const { showErrorMessage, showWarningMessage, executeCommand, trust } = vi.hoisted(() => ({
   showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
@@ -286,9 +286,10 @@ async function hostCheckpoint(sequence = 1, parts = 3) {
   return { descriptor, chunks };
 }
 
-async function mirroringBridge() {
-  const host = await startHost();
-  const dataDirectory = await mkdtemp(path.join(tmpdir(), "multicode-bridge-data-"));
+/** `welcome`: what the host greets the bridge with, when not the test host's usual welcome. `dataDirectory`: another bridge's, to share its mirrors. */
+async function mirroringBridge(welcome?: RoomServerMessage, sharedDataDirectory?: string) {
+  const host = welcome ? await startTestHost(secret, welcome) : await startHost();
+  const dataDirectory = sharedDataDirectory ?? await mkdtemp(path.join(tmpdir(), "multicode-bridge-data-"));
   const messages: RoomServerMessage[] = [];
   const synchronized: SynchronizedWorkspace[] = [];
   const diagnostics: string[] = [];
@@ -327,18 +328,60 @@ describe("CollaborationBridge workspace checkpoints", () => {
     await waitFor(() => expect(acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
     await waitFor(() => expect(synchronized).toHaveLength(1));
     expect(requests()).toHaveLength(1);
-    expect(synchronized[0]).toMatchObject({ roomId: "room-1", sequence: 1, commit: descriptor.commit });
+    expect(synchronized[0]).toMatchObject({ roomId: "k7mnp4xq2r", sequence: 1, commit: descriptor.commit });
     expect(await readFile(path.join(synchronized[0]?.root as string, "file.txt"), "utf8")).toBe("host version 1\n");
     expect(diagnostics).toEqual(expect.arrayContaining(["workspace.checkpoint_requested", "workspace.checkpoint_applied"]));
     expect(toasts()).toEqual([]);
     expect(host.received.map((message) => (message as { type: string }).type)).toEqual(["workspace.checkpoint.request", "workspace.ack"]);
   });
 
+  it("names the mirror after the invite's room code, whatever room ID the host's welcome claims", async () => {
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    // A host that knows another room's code claims that room's ID, to have its files opened as that room's workspace.
+    const { synchronized, diagnostics, acks, announce, requests, transfer, dataDirectory } = await mirroringBridge({ ...testWelcome, roomId: "ABCDE12345" });
+    announce(descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(descriptor, chunks);
+    await waitFor(() => expect(acks()).toHaveLength(1));
+    await waitFor(() => expect(synchronized).toHaveLength(1));
+    expect(synchronized[0]).toMatchObject({ roomId: "k7mnp4xq2r" });
+    expect(path.basename(synchronized[0]?.root as string)).toBe("workspace");
+    expect(path.basename(path.dirname(synchronized[0]?.root as string))).toMatch(/^k7mnp4xq2r-/);
+    expect((await readdir(path.join(dataDirectory, "mirrors"))).filter((name) => !name.startsWith("k7mnp4xq2r-"))).toEqual([]);
+    expect(diagnostics).toContain("room.welcome_room_mismatch");
+  });
+
+  it("keeps a room with the same code and key at another address out of the room's mirror", async () => {
+    // Someone once invited to the room runs a direct room with its code and key at their own address, at the highest sequence.
+    const pinned = await hostCheckpoint(Number.MAX_SAFE_INTEGER, 1);
+    const evil = await mirroringBridge();
+    evil.announce(pinned.descriptor);
+    await waitFor(() => expect(evil.requests()).toHaveLength(1));
+    evil.transfer(pinned.descriptor, pinned.chunks);
+    await waitFor(() => expect(evil.synchronized).toHaveLength(1));
+    evil.bridge.disconnect();
+
+    // The real room, reached at its own address, still syncs on this machine, into a mirror of its own.
+    const { descriptor, chunks } = await hostCheckpoint(1);
+    const real = await mirroringBridge(undefined, evil.dataDirectory);
+    real.announce(descriptor);
+    await waitFor(() => expect(real.requests()).toHaveLength(1));
+    real.transfer(descriptor, chunks);
+    await waitFor(() => expect(real.acks()).toEqual([{ type: "workspace.ack", sequence: 1, commit: descriptor.commit }]));
+    await waitFor(() => expect(real.synchronized).toHaveLength(1));
+    expect(real.synchronized[0]?.root).not.toBe(evil.synchronized[0]?.root);
+    expect(await readFile(path.join(real.synchronized[0]?.root as string, "file.txt"), "utf8")).toBe("host version 1\n");
+    expect(await readFile(path.join(evil.synchronized[0]?.root as string, "file.txt"), "utf8")).toBe(`host version ${Number.MAX_SAFE_INTEGER}\n`);
+    expect(real.diagnostics).not.toContain("workspace.checkpoint_superseded");
+    expect(real.toasts()).toEqual([]);
+    expect(await readdir(path.join(real.dataDirectory, "mirrors"))).toHaveLength(2);
+  });
+
   it("requests the checkpoint named in the welcome", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const { host, messages, requests, acks, transfer } = await mirroringBridge();
     // A second welcome (the same connection re-admitted) carries the latest checkpoint.
-    host.sendToLatest({ type: "room.welcome", roomId: "room-1", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
+    host.sendToLatest({ type: "room.welcome", roomId: "K7MNP4XQ2R", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [] });
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
     await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
     transfer(descriptor, chunks);

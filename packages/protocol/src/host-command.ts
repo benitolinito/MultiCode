@@ -129,7 +129,8 @@ export interface HostCommandResults {
   usage: UsageReport;
   limit: UsageReport;
   "viewer-invite": { active: boolean; url?: string; expires?: number };
-  "reviewer-invite": { token: string; command: string };
+  /** `command` joins with no secret on its command line; `invite` is what to paste when it asks (the token, or a direct room's URL). Hosts before it omit `invite` and put the token in `command`. */
+  "reviewer-invite": { token: string; command: string; invite?: string };
   "pr-preview": PullRequestPreview;
   pr: PullRequestResult;
   /** `ended`: set when the host was still taking a resumed room back on the relay, so it ended the room there before answering; false if the relay could not, and its saved state is kept. Hosts before it omit it. */

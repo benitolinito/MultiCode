@@ -16,9 +16,9 @@
 </ol>
 
 <h2>Or join from a terminal</h2>
-<p>Replace <code>&lt;token&gt;</code> with the room token from your invite. If your host sent a custom join command, use that command instead.</p>
-<pre><code>npx @benitolinito/multicode join &lt;token&gt;</code></pre>
-<p>Terminal history can save the token. To keep it out, leave off <code>&lt;token&gt;</code>: recent versions then ask for the invite at a hidden prompt. If yours says the token is missing, pass it as above or use the extension. To install the CLI for good, run <code>npm i -g @benitolinito/multicode</code>.</p>
+<p>Run this, then paste the whole invite message or the room token when it asks. What you paste stays hidden and out of your terminal history. If your host sent a join command with <code>--relay</code>, run that command instead.</p>
+<pre><code>npx @benitolinito/multicode join</code></pre>
+<p>If an older version says the token is missing, run <code>npx @benitolinito/multicode join &lt;token&gt;</code> with the room token from your invite, or use the extension. To install the CLI for good, run <code>npm i -g @benitolinito/multicode</code>.</p>
 
 <h2>Once you’re in</h2>
 <p>Read the latest messages and diff. If you have prompt access, try asking what changed and which tests cover it. Prompts use the host’s agent account.</p>

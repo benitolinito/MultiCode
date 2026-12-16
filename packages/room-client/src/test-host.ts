@@ -11,7 +11,8 @@ export const testRoomCode = "K7MNP-4XQ2R";
 
 export const testWelcome: Extract<RoomServerMessage, { type: "room.welcome" }> = {
   type: "room.welcome",
-  roomId: "room-1",
+  // As hosts send it: the room code without its dash.
+  roomId: "K7MNP4XQ2R",
   selfId: "self",
   participants: [],
   activePrompt: null,

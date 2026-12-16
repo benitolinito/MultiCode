@@ -54,7 +54,12 @@ export class CollaborationBridge implements vscode.Disposable {
   private welcomed = false;
   private latestPreviewRevision = 0;
   private latestPreviewTurn = "";
+  /** The room's mirror ID, set on the welcome; empty until then. */
   private roomId = "";
+  /** The ID the invite's room code gives (as hosts derive it), which names the mirror. */
+  private inviteRoomId = "";
+  /** The relay or direct host address the invite reaches the room at, which also names the mirror. */
+  private inviteOrigin = "";
   /** Whether this client keeps a local mirror of the host workspace (participants); the host's own extension does not. */
   private mirrorWorkspace = true;
   /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
@@ -76,6 +81,7 @@ export class CollaborationBridge implements vscode.Disposable {
         dataDirectory: workspaceDataDirectory,
         roomId: () => this.roomId || undefined,
         checkpointKey: () => this.room?.contentKeys.checkpoint,
+        origin: () => this.inviteOrigin || undefined,
         send: (message) => this.send(message),
         onApplied: (workspace) => this.mirrorApplied(workspace),
         onDiagnostic: (event, details) => this.diagnostic(event, details),
@@ -127,6 +133,8 @@ export class CollaborationBridge implements vscode.Disposable {
     this.latestPreviewTurn = "";
     this.welcomed = false;
     this.roomId = "";
+    this.inviteRoomId = invite.code.replace("-", "");
+    this.inviteOrigin = invite.baseUrl;
     this.resetCheckpointTransfer();
     this.diagnostic("connection.requested", { relay: this.safeRelayLabel(invite.baseUrl), room: invite.code, role: requestedRole, mirrorWorkspace });
     this.room = new RoomClient({
@@ -297,7 +305,10 @@ export class CollaborationBridge implements vscode.Disposable {
     this.notifyRoomMessage(message);
     if (message.type === "room.welcome") {
       this.welcomed = true;
-      this.roomId = message.roomId;
+      // The mirror is named after the room this person was invited to, never the ID the host sends: another host
+      // could send the ID of a room it knows the code of, and have this mirror opened as that room's workspace.
+      this.roomId = this.inviteRoomId;
+      if (message.roomId.toLowerCase() !== this.inviteRoomId.toLowerCase()) this.diagnostic("room.welcome_room_mismatch", { roomId: message.roomId, invited: this.inviteRoomId });
       this.diagnostic("room.welcomed", { roomId: message.roomId, selfId: message.selfId, participants: message.participants.length, queuedPrompts: message.queue.length, hasActivePrompt: Boolean(message.activePrompt), checkpointSequence: message.latestCheckpoint?.sequence });
       for (const event of message.collabHistory) await this.applyReadOnlyEvent(event, false);
       if (message.latestCheckpoint && this.mirrorWorkspace) await this.mirror?.announced(message.latestCheckpoint);
@@ -318,8 +329,9 @@ export class CollaborationBridge implements vscode.Disposable {
     if (message.type === "workspace.checkpoint.complete") {
       const receiver = this.checkpointReceiver();
       // The commit the mirror held, from its marker, so a window reloaded into the mirror still compares against it.
-      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId
-        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId }))?.commit
+      const checkpointKey = this.room?.contentKeys.checkpoint;
+      this.previousMirrorCommit = this.workspaceDataDirectory && this.roomId && checkpointKey && this.inviteOrigin
+        ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, checkpointKey, origin: this.inviteOrigin }))?.commit
         : undefined;
       await receiver.complete(message.sequence);
       return;

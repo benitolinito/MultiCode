@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, displayNameRule, extractInvite, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, displayNameRule, extractInvite, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -41,6 +41,16 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * The invite a program that starts `multicode join` passed in `joinInviteEnv`,
+ * taken out of `env` so nothing this process starts inherits it.
+ */
+export function takeEnvironmentInvite(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const invite = env[joinInviteEnv];
+  delete env[joinInviteEnv];
+  return invite?.trim() || undefined;
 }
 
 /**
@@ -94,12 +104,19 @@ export function promptForInvite(options: { input?: NodeJS.ReadableStream & { isT
   });
 }
 
-/** Join a room from the terminal: follow the shared agent session and add prompts to its queue. Without an invite, ask for it. */
-export async function joinRoom(pasted: string | undefined, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
+/**
+ * Join a room from the terminal: follow the shared agent session and add prompts to its queue.
+ * The invite comes from `inviteArgument`, else from `joinInviteEnv` (how a program that starts join keeps it
+ * off the command line), else from a hidden prompt.
+ */
+export async function joinRoom(inviteArgument: string | undefined, options: { name: string; relay?: string; viewer?: boolean; bootstrapOnly?: boolean; credit?: boolean }): Promise<void> {
+  // Taken out of the environment either way; an invite typed on the command line wins.
+  const fromEnvironment = takeEnvironmentInvite();
+  const given = inviteArgument ?? fromEnvironment;
   // The host would refuse the hello; say why before connecting or asking for the invite.
   if (!validDisplayName(options.name.trim())) throw new Error(`Invalid --name: ${displayNameRule}.`);
-  if (pasted === undefined && !process.stdin.isTTY) throw new Error("Pass the room token: multicode join <token>. Or run multicode join in a terminal to paste it at a hidden prompt.");
-  const inviteOrCode = pasted === undefined ? await promptForInvite() : extractInvite(pasted);
+  if (given === undefined && !process.stdin.isTTY) throw new Error("Pass the room token: multicode join <token>. Or run multicode join in a terminal to paste it at a hidden prompt.");
+  const inviteOrCode = given === undefined ? await promptForInvite() : extractInvite(given);
   const invite = parseInvite(inviteOrCode, options.relay ?? defaultRelayUrl);
   // Room content is end-to-end encrypted either way; TLS still hides the room code and traffic from the network.
   if (!/^wss?:\/\//i.test(inviteOrCode)) remoteUrl(invite.baseUrl, "");

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, parseApprovalRequestId, productVersion } from "@multicode/protocol";
+import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, usageLines } from "./host-commands.js";
+import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -79,7 +79,7 @@ hostOptions(program
 program
   .command("join")
   .description(`Join a shared room through ${defaultRelayUrl}`)
-  .argument("[invite]", "room token or invite link from the host; leave it out to paste it (or the whole invite message) at a hidden prompt")
+  .argument("[invite]", `room token or invite link from the host; leave it out to paste it (or the whole invite message) at a hidden prompt (a program starting join can set ${joinInviteEnv} instead)`)
   .option("--name <name>", "participant display name", defaultName)
   .option("--relay <url>", "override the central relay URL")
   .option("--viewer", "follow the agent without prompt permissions")
@@ -150,7 +150,8 @@ program.command("viewer-invite").description("Create a one-hour read-only guest 
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
   const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
   if (options.new) console.log(out.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers."));
-  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}\n  ${out.command(result.command)}`);
+  console.log(`${out.label("Reviewer invite")} ${out.muted("(can approve commands and undo turns; share it only with people you trust)")}`);
+  for (const line of reviewerInviteLines(result)) console.log(`  ${line}`);
 });
 program.command("interrupt").description("Interrupt the active agent turn").option("--session <room-id>").action(async (options: { session?: string }) => { await control(options).request({ type: "interrupt" }); console.log(out.success("Interrupt requested")); });
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => workspaceAction(options, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));

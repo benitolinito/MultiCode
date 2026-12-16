@@ -31,7 +31,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     revokeGrants: record("revokeGrants", 2),
     resolveInput: record("resolveInput", Promise.resolve()),
     viewerInvite: record("viewerInvite", { active: false }),
-    reviewerInvite: record("reviewerInvite", { token: "t", command: "multicode join t" }),
+    reviewerInvite: record("reviewerInvite", { token: "t", command: "npx @benitolinito/multicode join", invite: "t" }),
     end: record("end", Promise.resolve({ ending: true as const })),
     previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
@@ -172,8 +172,15 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "usage" }, usage, "limit")).toEqual(["No prompt limit. Set one with /limit <number>."]);
     expect(renderForTerminal({ type: "usage" }, { usage: [], promptLimit: 3 }, "limit")).toEqual(["Limit: 3 prompts per participant"]);
     expect(renderForTerminal({ type: "usage" }, usage)).toEqual(["No prompts have run yet."]);
-    expect(renderForTerminal({ type: "reviewer-invite", rotate: true }, { token: "t", command: "multicode join t" })).toHaveLength(2);
-    expect(renderForTerminal({ type: "reviewer-invite", rotate: false }, { token: "t", command: "multicode join t" })[0]).toContain("multicode join t");
+    const invite = { token: "t", command: "npx @benitolinito/multicode join", invite: "K7MNP-4XQ2R.secret.reviewer" };
+    expect(renderForTerminal({ type: "reviewer-invite", rotate: true }, invite)).toHaveLength(5);
+    const lines = renderForTerminal({ type: "reviewer-invite", rotate: false }, invite);
+    // The command holds no secret; the invite goes on its own line for the hidden prompt.
+    expect(lines[1]).toContain("npx @benitolinito/multicode join");
+    expect(lines[1]).not.toContain("K7MNP-4XQ2R");
+    expect(lines[3]).toContain("K7MNP-4XQ2R.secret.reviewer");
+    // A host from before `invite` put the token in the command.
+    expect(renderForTerminal({ type: "reviewer-invite", rotate: false }, { token: "t", command: "multicode join t" })[1]).toContain("multicode join t");
     expect(renderForTerminal({ type: "pr" }, { branch: "b", base: "main", files: 1, additions: 2, deletions: 0, url: "https://x/pr/1" })[0]).toContain("Opened a draft pull request (1 file, +2 −0): https://x/pr/1");
     expect(renderForTerminal({ type: "limit", limit: "3" }, usage)).toEqual([]);
   });

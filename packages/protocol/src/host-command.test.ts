@@ -111,7 +111,7 @@ describe("host commands", () => {
     expectTypeOf<HostCommandResult<"limit">>().toEqualTypeOf<UsageReport>();
     expectTypeOf<HostCommandResult<"pr">>().toEqualTypeOf<PullRequestResult>();
     expectTypeOf<HostCommandResult<"workspace.action">>().toEqualTypeOf<WorkspaceActionAppliedEvent>();
-    expectTypeOf<HostCommandResult<"reviewer-invite">>().toEqualTypeOf<{ token: string; command: string }>();
+    expectTypeOf<HostCommandResult<"reviewer-invite">>().toEqualTypeOf<{ token: string; command: string; invite?: string }>();
     expectTypeOf<Extract<HostCommand, { type: "role" }>["capability"]>().toEqualTypeOf<"viewer" | "prompter" | "reviewer">();
     expectTypeOf<Extract<HostCommand, { type: "workspace.action" }>["action"]>().toEqualTypeOf<{ action: "undo-turn"; turnId?: string } | { action: "revert-file"; path: string } | { action: "accept-file"; path: string }>();
   });

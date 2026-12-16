@@ -50,6 +50,46 @@ describe("joinRoom", () => {
     expect(host.hellos[0]).toMatchObject({ rejoin: expect.any(Object), history: {}, client: { version: productVersion, features: ["decision-digest-v1", "approval-view-v2"] } });
   });
 
+  it("takes the invite from MULTICODE_JOIN_INVITE when none is given, and removes it from the environment", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close, () => { delete process.env.MULTICODE_JOIN_INVITE; });
+
+    process.env.MULTICODE_JOIN_INVITE = directInvite(host.url);
+    await joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false });
+    expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
+    // Nothing this process starts inherits it.
+    expect(process.env.MULTICODE_JOIN_INVITE).toBeUndefined();
+
+    // With it gone and no terminal to ask at, there is no invite.
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    try {
+      await expect(joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false })).rejects.toThrow(/Pass the room token/);
+    } finally {
+      if (tty) Object.defineProperty(process.stdin, "isTTY", tty); else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
+
+  it("finds the invite in a whole invite message passed in MULTICODE_JOIN_INVITE, never asking at a prompt, and removes it even when the command line has one", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close, () => { delete process.env.MULTICODE_JOIN_INVITE; });
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    cleanups.push(() => { if (tty) Object.defineProperty(process.stdin, "isTTY", tty); else delete (process.stdin as { isTTY?: boolean }).isTTY; });
+
+    process.env.MULTICODE_JOIN_INVITE = `Join my MultiCode room.\nmulticode join '${directInvite(host.url)}'\n`;
+    await joinRoom(undefined, { name: "Grace", bootstrapOnly: true, credit: false });
+    expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
+    expect(process.env.MULTICODE_JOIN_INVITE).toBeUndefined();
+
+    process.env.MULTICODE_JOIN_INVITE = "not-an-invite";
+    await joinRoom(directInvite(host.url), { name: "Grace", bootstrapOnly: true, credit: false });
+    expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`, `/v3/rooms/${testRoomCode}`]);
+    expect(process.env.MULTICODE_JOIN_INVITE).toBeUndefined();
+  });
+
   it("never reads or sends the git identity on a bootstrap connection, which hands off before it could prompt", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const host = await startTestHost(secret);

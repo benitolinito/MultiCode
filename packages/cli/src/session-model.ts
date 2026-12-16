@@ -25,7 +25,7 @@ type Distribute<T> = T extends unknown ? T & { id: number } : never;
 export type TranscriptItem = Distribute<
   | { kind: "banner"; title: string; cwd?: string }
   | { kind: "log"; level: LogLevel; text: string }
-  | { kind: "invite"; token: string; command: string; localOnly?: boolean }
+  | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean }
   | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
@@ -58,7 +58,7 @@ export interface SessionState {
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   connection: Connection;
-  invite?: { token: string; command: string; localOnly?: boolean };
+  invite?: { token: string; command: string; invite: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
 }
@@ -162,7 +162,7 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       // Events written just before the process exited can arrive after it was marked ended.
       return state.connection === "ended" || state.connection === event.state ? state : { ...state, connection: event.state };
     case "invite": {
-      const invite = { token: event.token, command: event.command, ...(event.localOnly ? { localOnly: true } : {}) };
+      const invite = { token: event.token, command: event.command, invite: event.invite, ...(event.localOnly ? { localOnly: true } : {}) };
       return append({ ...state, invite }, { kind: "invite", ...invite });
     }
     case "room": {

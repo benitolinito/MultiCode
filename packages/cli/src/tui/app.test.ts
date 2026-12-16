@@ -53,7 +53,7 @@ async function startHost() {
   instance.stdin.write("2");
   await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
-  child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "npx @benitolinito/multicode join TEST1-ROOM2.secret", relayUrl: "wss://relay" });
+  child.emitUi({ kind: "invite", token: "TEST1-ROOM2.secret", command: "npx @benitolinito/multicode join", invite: "TEST1-ROOM2.secret", relayUrl: "wss://relay" });
   await waitFor(() => expect(instance.lastFrame()).toContain("connected"));
   return { child, instance, lines, alerts, clock };
 }
@@ -75,7 +75,12 @@ describe("InteractiveCli", () => {
   it("hosts a room, shows the invite and agent status, and sends prompts as JSON lines", async () => {
     const { child, instance, lines } = await startHost();
     const frame = instance.lastFrame() ?? "";
-    expect(frame).toContain("npx @benitolinito/multicode join TEST1-ROOM2.secret");
+    // The command holds no secret; the token is on its own line, for the command's hidden prompt.
+    const rows = frame.split("\n");
+    const command = rows.findIndex((row) => row.includes("npx @benitolinito/multicode join"));
+    expect(rows[command]).toMatch(/multicode join +│/);
+    expect(rows[command + 1]).toContain("Paste this when it asks (keep it private):");
+    expect(rows[command + 2]).toMatch(/│ TEST1-ROOM2\.secret +│/);
     expect(frame).toContain("https://multicode.party/join/");
     expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
     expect(frame).toContain("TEST1-ROOM2");
@@ -667,7 +672,7 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
-  it("masks a pasted join token and passes the complete token to the session", async () => {
+  it("masks a pasted join token and passes the complete token to the session in its environment, not its command line", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
     const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
@@ -677,7 +682,8 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
     expect(instance.lastFrame()).not.toContain("super-secret-room-key");
     instance.stdin.write("\r");
-    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", "ABCDE-FGHIJ.super-secret-room-key"]));
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join"], { MULTICODE_JOIN_INVITE: "ABCDE-FGHIJ.super-secret-room-key" }));
+    expect(JSON.stringify((spawnSession.mock.calls as unknown[][])[0]?.[0])).not.toContain("super-secret-room-key");
     instance.cleanup();
   });
 
@@ -692,7 +698,8 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("K7MNP-4XQ2R."));
     expect(instance.lastFrame()).not.toContain("s".repeat(43));
     instance.stdin.write("\r");
-    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join", token]));
+    // Only the token, and in the session's environment: never its command line.
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["join"], { MULTICODE_JOIN_INVITE: token }));
     instance.cleanup();
   });
 
