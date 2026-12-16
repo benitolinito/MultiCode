@@ -1086,7 +1086,10 @@ export type CodexSpawn = (command: string, args: readonly string[], options: { c
  * Starts Codex. On Windows it finds `codex.cmd` (npm's shim) as well as `codex.exe` and starts the shim's target
  * without cmd.exe where it can (see windowsLaunch, which throws WindowsCommandLineTooLong for a line Windows would
  * refuse), hides the console window a GUI host would otherwise flash, and stops the whole process tree: killing
- * only cmd.exe or npm's node wrapper would leave Codex running.
+ * only cmd.exe or npm's node wrapper would leave Codex running. Elsewhere Codex leads a process group of its own,
+ * and kill() signals the whole group, so a process Codex started that stays in it is stopped with Codex, and once
+ * Codex has exited whatever is left in the group is killed. A command that leaves the group (setsid, a daemon) is
+ * out of reach.
  */
 export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
   const windows = process.platform === "win32";
@@ -1096,13 +1099,26 @@ export const defaultCodexSpawn: CodexSpawn = (command, args, options) => {
     ...(options.env ? { env: options.env } : {}),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    // Its own group (and session) on POSIX. That also keeps a terminal's Ctrl+C from reaching Codex before the
+    // host has stopped the room.
+    ...(windows ? {} : { detached: true }),
     ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
+  const signalGroup = (signal: NodeJS.Signals): boolean => {
+    if (windows || child.pid === undefined) return false;
+    try {
+      process.kill(-child.pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!windows) child.once("exit", () => { signalGroup("SIGKILL"); });
   return {
     stdin: child.stdin,
     stdout: child.stdout,
     stderr: child.stderr,
-    kill: (signal) => { killProcessTree(child, signal); },
+    kill: (signal = "SIGTERM") => { if (!signalGroup(signal)) killProcessTree(child, signal); },
     onExit: (listener) => { child.on("exit", listener); },
     onError: (listener) => { child.on("error", listener); },
   };
@@ -1165,6 +1181,18 @@ const defaultSandboxProbeTimeoutMs = 20_000;
 const diagnosticTailLength = 50;
 /** How long an exit waits for stderr to drain; a grandchild can hold the pipe open forever. */
 const stderrDrainMs = 200;
+/** How long stop() waits for Codex to exit after SIGTERM, and again after SIGKILL. */
+const stopGraceMs = 2_000;
+
+/** Whether `promise` settles within `ms`. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise.then(() => true, () => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /**
  * How long a stdin error waits for Codex to exit. EPIPE usually means Codex
  * is exiting, and its exit (with what it printed) explains the failure better.
@@ -1174,6 +1202,10 @@ const stdinErrorGraceMs = 1_000;
 export class CodexAppServerAdapter implements AgentAdapter {
   readonly provider = "codex" as const;
   private process: CodexProcess | undefined;
+  /** Settles when each process has exited (or failed: see launch). */
+  private readonly exits = new WeakMap<CodexProcess, Promise<void>>();
+  /** Settles once stop() has seen Codex exit and taken its last look for nested arrivals. */
+  private stopped: Promise<void> | undefined;
   /** Processes replaced by a retry: their exit and output no longer concern the room. */
   private readonly superseded = new WeakSet<CodexProcess>();
   /** The process whose exit before initialize answers start() retries without the profile. */
@@ -1424,6 +1456,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       ...(this.options.environment ? { env: this.options.environment } : {}),
     });
     this.process = child;
+    // An error is a Codex that never started, or one that cannot be signalled, so stop() has nothing to wait for.
+    this.exits.set(child, new Promise((resolve) => { child.onExit(() => resolve()); child.onError(() => resolve()); }));
     const current = () => !this.superseded.has(child);
 
     child.onError((error) => { if (current()) this.fail(error); });
@@ -1957,14 +1991,28 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async stop(): Promise<void> {
-    if (!this.process) return;
+    const child = this.process;
+    if (!child) return;
     const turnId = this.activeTurnId && (this.turnAlias.get(this.activeTurnId) ?? this.activeTurnId);
     this.stopping = true;
-    this.process.kill("SIGTERM");
     this.process = undefined;
-    // Once Codex is stopped, one last look for a folder a background command moved in after the last
-    // check; none when no thread ran (`multicode doctor`'s checkSandbox).
-    if (this.threadId) await this.checkNestedArrivals(turnId, true);
+    let settle = () => undefined as void;
+    this.stopped = new Promise((resolve) => { settle = resolve; });
+    try {
+      // Waits for Codex to exit, so the room is not released, nor the workspace looked at a last time, while it
+      // still runs commands. One that ignores SIGTERM is killed.
+      const exited = this.exits.get(child) ?? Promise.resolve();
+      child.kill("SIGTERM");
+      if (!await settlesWithin(exited, stopGraceMs)) {
+        child.kill("SIGKILL");
+        await settlesWithin(exited, stopGraceMs);
+      }
+      // Once Codex is stopped, one last look for a folder a background command moved in after the last
+      // check; none when no thread ran (`multicode doctor`'s checkSandbox).
+      if (this.threadId) await this.checkNestedArrivals(turnId, true);
+    } finally {
+      settle();
+    }
   }
 
   private async handleExit(child: CodexProcess, exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
@@ -1973,8 +2021,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
     clearTimeout(timer);
-    // stop()'s last look (checkNestedArrivals) may still be walking; its warning goes out before the stream ends.
-    if (this.stopping) await this.nestedCheck?.done;
+    // stop()'s last look (checkNestedArrivals) comes after this exit; its warning goes out before the stream ends.
+    if (this.stopping) await this.stopped;
     if (this.superseded.has(child)) return;
     const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
     if (this.retryable === child) {

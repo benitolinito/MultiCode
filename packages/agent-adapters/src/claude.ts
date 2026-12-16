@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { access, open, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -39,7 +39,7 @@ import type {
   ApprovalRequest,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, formatTokens, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
+import { agentStatus, formatTokens, isGitMetadataPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
@@ -448,12 +448,39 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Largest CLAUDE.md MultiCode appends to the system prompt. */
 const maximumProjectInstructionsBytes = 64 * 1024;
 
-async function projectInstructions(cwd: string): Promise<string | undefined> {
+/** `cwd` is the workspace's real path; `policy` is the room's AgentPolicy for it. */
+async function projectInstructions(cwd: string, policy: AgentPolicy): Promise<string | undefined> {
   try {
-    const contents = await readFile(path.join(cwd, "CLAUDE.md"), "utf8");
-    if (!contents.trim()) return undefined;
-    const truncated = Buffer.byteLength(contents) > maximumProjectInstructionsBytes;
-    const body = truncated ? Buffer.from(contents).subarray(0, maximumProjectInstructionsBytes).toString("utf8") : contents;
+    // CLAUDE.md can be a link, often to AGENTS.md, but an agent in another room on this checkout can also leave a
+    // FIFO, a device or a link there without asking: out of the workspace, or to a file in it that the room's policy
+    // refuses or asks before reading, such as `.env`, a private key, or a credential store an environment variable
+    // keeps in the repository (KUBECONFIG, say). Sandboxed Codex cannot read those, but it can link to them. Only a
+    // regular file the policy lets Claude read without asking is read, opened without waiting for a writer, and no
+    // further than the limit, so none of them can hold the room's start or put a file the room was never asked about
+    // into the room's instructions. Files in a git directory are left out as a precaution too, though the policy
+    // lets Claude, and sandboxed Codex, read most of them.
+    const target = await realpath(path.join(cwd, "CLAUDE.md"));
+    const relative = path.relative(cwd, target);
+    if ((await policy.evaluate({ operation: "read", path: target })).decision !== "allow") return undefined;
+    if (isGitMetadataPath(relative) || policy.gitDirectoryPaths().some((directory) => policy.isWithin(directory, target))) return undefined;
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    let bytes: Buffer;
+    try {
+      if (!(await handle.stat()).isFile()) return undefined;
+      const buffer = Buffer.alloc(maximumProjectInstructionsBytes + 1);
+      let length = 0;
+      while (length < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      bytes = buffer.subarray(0, length);
+    } finally {
+      await handle.close();
+    }
+    const truncated = bytes.length > maximumProjectInstructionsBytes;
+    const body = bytes.subarray(0, maximumProjectInstructionsBytes).toString("utf8");
+    if (!body.trim()) return undefined;
     return `Project instructions from CLAUDE.md in the workspace root${truncated ? " (truncated)" : ""}:\n\n${body}`;
   } catch {
     return undefined;
@@ -1200,7 +1227,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       }
     };
     const loadProjectSettings = this.options.loadProjectSettings === true;
-    const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd);
+    const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd, policy);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and
     // gives the same UUID to Claude as its session ID so the conversation can
     // be resumed by a later host process.
@@ -1214,6 +1241,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // would add it to the room's context. settings.autoMemoryEnabled below turns it off too; each alone does on
       // 2.1.337 and 2.1.347.
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      // The older switch for the host's claude.ai connectors, for a Claude Code that predates the
+      // disableClaudeAiConnectors setting below.
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       // The SDK sets sdk-ts only when the variable is unset, so a host started from another Claude Code's shell would
       // pass that one's entrypoint on, and Claude Code changes some behaviour by entrypoint.
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
@@ -1234,8 +1264,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       },
       // Off until Claude Code shows it will run the hook above (enableSkillShell), so no version or failure can run
       // these commands unchecked. Auto-memory stays off (see CLAUDE_CODE_DISABLE_AUTO_MEMORY above). Flag settings
-      // outrank project settings, so a project cannot turn either back on.
-      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false },
+      // outrank project settings, so a project cannot turn either back on. The host's claude.ai connectors stay out
+      // too: settingSources below does not cover them, and on a Claude.ai plan Claude Code would otherwise connect
+      // them, signed in as the host, and read their resources without asking the room.
+      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],

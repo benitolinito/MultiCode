@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -268,6 +269,24 @@ describe("expandFileMentions", () => {
       expect(notes.map((line) => /@(\S+):/.exec(line)?.[1]).sort()).toEqual(["config-link", "link", "notes.txt"]);
     } finally {
       logged.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a FIFO in the workspace unattached instead of waiting for a writer", async () => {
+    const root = await repository();
+    await run("mkfifo", [path.join(root, "notes")]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const expanded = await Promise.race([
+        expandFileMentions(root, "Read @notes and @a.txt"),
+        new Promise<string>((resolve) => { timer = setTimeout(() => resolve("still waiting"), 1_000); }),
+      ]);
+      expect(expanded).toContain('<file path="a.txt">\na1\n</file>');
+      expect(expanded).not.toContain('<file path="notes"');
+    } finally {
+      clearTimeout(timer);
+      // A read still blocked in open() holds a pool thread, so the writer that lets it go opens synchronously.
+      try { closeSync(openSync(path.join(root, "notes"), constants.O_WRONLY | constants.O_NONBLOCK)); } catch { /* No reader waiting. */ }
     }
   });
 

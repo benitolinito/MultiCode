@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { decisionDigest, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
+  type ClaudeAgentAdapterOptions,
   claudeApprovalRequest,
   claudeClientComposedSince,
   claudeToolArguments,
@@ -320,6 +323,66 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it.skipIf(process.platform === "win32")("appends only a regular CLAUDE.md inside the workspace, without waiting on a FIFO", async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-claude-md-outside-"));
+    await writeFile(path.join(outside, "secret.txt"), "HOST_SECRET=1");
+    const appended = async (setup: (cwd: string) => Promise<void>, options: (cwd: string) => Partial<ClaudeAgentAdapterOptions> = () => ({})) => {
+      const fake = fakeQueryFactory();
+      const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-md-")));
+      const adapter = new ClaudeAgentAdapter({ ...options(cwd), queryFactory: fake.factory });
+      await setup(cwd);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const started = await Promise.race([adapter.start({ cwd }), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 2_000); })]);
+        expect(started, "still waiting on CLAUDE.md").toBeDefined();
+        return (fake.options().systemPrompt as { append?: string }).append;
+      } finally {
+        clearTimeout(timer);
+        // Without the fix, a read of a FIFO is still blocked here: open a writer so it returns.
+        const fifo = lstatSync(path.join(cwd, "CLAUDE.md")).isFIFO();
+        for (let idle = 0; fifo && idle < 5; idle += 1) {
+          try { closeSync(openSync(path.join(cwd, "CLAUDE.md"), constants.O_WRONLY | constants.O_NONBLOCK)); idle = 0; } catch { /* no reader */ }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await adapter.stop();
+      }
+    };
+    // An agent in another room on this checkout can make any of these without asking.
+    expect(await appended(async (cwd) => { execFileSync("mkfifo", [path.join(cwd, "CLAUDE.md")]); })).toBeUndefined();
+    expect(await appended((cwd) => symlink(path.join(outside, "secret.txt"), path.join(cwd, "CLAUDE.md")))).toBeUndefined();
+    expect(await appended((cwd) => symlink("/dev/zero", path.join(cwd, "CLAUDE.md")))).toBeUndefined();
+    const linked = (file: string, contents: string) => async (cwd: string) => {
+      await mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+      await writeFile(path.join(cwd, file), contents);
+      await symlink(file, path.join(cwd, "CLAUDE.md"));
+    };
+    // Sandboxed Codex can't read .env or a private key, but it can link CLAUDE.md to one without asking. Files in
+    // .git are left out as a precaution, though sandboxed Codex can read them.
+    for (const [file, contents] of [[".env", "AWS_SECRET_ACCESS_KEY=canary"], ["config/.ENV.local", "TOKEN=canary"], ["deploy/id_ed25519", "canary"], [".git/config", "url = https://canary@example.com"], [".git/HEAD", "canary"]] as const) {
+      expect(await appended(linked(file, contents)), file).toBeUndefined();
+    }
+    expect(await appended(async (cwd) => {
+      await writeFile(path.join(cwd, ".env"), "AWS_SECRET_ACCESS_KEY=canary");
+      await symlink(".env", path.join(cwd, "AGENTS.md"));
+      await symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
+    }), "through another link").toBeUndefined();
+    // The policy refuses a credential store an environment variable keeps in the repository, though its name looks
+    // harmless, and sandboxed Codex can't read it either.
+    expect(await appended(linked("kubeconfig", "token: canary"), (cwd) => ({ environment: { ...process.env, KUBECONFIG: path.join(cwd, "kubeconfig") } })), "KUBECONFIG").toBeUndefined();
+    expect(await appended(linked("secrets/aws", "aws_secret_access_key = canary"), (cwd) => ({ environment: { ...process.env, AWS_SHARED_CREDENTIALS_FILE: path.join(cwd, "secrets", "aws") } })), "AWS_SHARED_CREDENTIALS_FILE").toBeUndefined();
+    // So is MultiCode's data directory, and a file in a git directory not named .git.
+    expect(await appended(linked("room-data/secret.json", "canary"), (cwd) => ({ policy: { dataDirectory: path.join(cwd, "room-data") } })), "data directory").toBeUndefined();
+    expect(await appended(linked("repo.git/HEAD", "canary"), (cwd) => ({ policy: { gitDirectories: [path.join(cwd, "repo.git")] } })), "git directory").toBeUndefined();
+    // A link to a file in the workspace is still read, and a large file is cut at the limit.
+    expect(await appended(async (cwd) => {
+      await writeFile(path.join(cwd, "AGENTS.md"), "Use tabs.");
+      await symlink("AGENTS.md", path.join(cwd, "CLAUDE.md"));
+    })).toContain("Use tabs.");
+    const large = await appended((cwd) => writeFile(path.join(cwd, "CLAUDE.md"), "x".repeat(200 * 1024)));
+    expect(large).toMatch(/^Project instructions from CLAUDE\.md in the workspace root \(truncated\):/);
+    expect(large?.match(/x/g)?.length).toBe(64 * 1024);
+  });
+
   it("resumes a previous Claude session and opts into project settings only when asked", async () => {
     const fake = fakeQueryFactory();
     const resumeSessionId = "00000000-0000-4000-8000-0000000000aa";
@@ -435,6 +498,20 @@ describe("ClaudeAgentAdapter", () => {
     expect(fake.options().env).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
     expect(fake.options().settings).toMatchObject({ autoMemoryEnabled: false });
     await adapter.stop();
+  });
+
+  it("keeps the host's claude.ai connectors out of the room, with or without project settings", async () => {
+    for (const loadProjectSettings of [false, true]) {
+      const fake = fakeQueryFactory();
+      // A Claude.ai sign-in (no API key) is where Claude Code would connect them.
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { PATH: process.env.PATH, ENABLE_CLAUDEAI_MCP_SERVERS: "true" }, loadProjectSettings });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-connectors-")) });
+      // A flag setting, which a project's own disableClaudeAiConnectors: false cannot override, and the variable an
+      // older Claude Code reads instead, whatever the host's environment says.
+      expect(fake.options().settings, String(loadProjectSettings)).toMatchObject({ disableClaudeAiConnectors: true });
+      expect(fake.options().env?.ENABLE_CLAUDEAI_MCP_SERVERS, String(loadProjectSettings)).toBe("false");
+      await adapter.stop();
+    }
   });
 
   it("refuses new prompts once the Claude process has exited on its own", async () => {
@@ -2037,7 +2114,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
     const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
-    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
     // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
     expect(matcher?.timeout).toBe(24 * 60 * 60);
     expect(matcher?.onFailure).toBeUndefined();
@@ -2060,7 +2137,7 @@ describe("Claude skill and slash-command shell", () => {
       const query = new FakeQuery();
       setup(query);
       const { fake, diagnostics, finish } = await skillShell("off", query);
-      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false });
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
       expect(fake.query.flagChanges, label).toEqual([]);
       expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
       expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);
