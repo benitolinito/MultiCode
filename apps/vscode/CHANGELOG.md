@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.5.8
 
 - The tools that upload MultiCode to the Visual Studio Marketplace and Open VSX now install from a list of exact versions kept in the repository, for every package they use. Before, each release fetched the newest versions of the packages those tools depend on, so a bad version published to npm that day could have run during a release and published a tampered extension. New versions of these tools now normally arrive through an update that waits a week after they come out and passes the same checks as any other change.
 - **On Windows, MultiCode no longer runs a `git.exe`, `gh.exe` or `node.exe` it finds in the folder it works in.** Windows looks in the current folder for a program before it looks on your `PATH`, so one committed to a repository you opened in Restricted Mode, or written into a room's mirror by its host, could run when you joined a room, when a checkpoint arrived, or when the host opened a pull request. MultiCode now runs Git, the GitHub CLI and Node.js from your `PATH` only, and tells Windows not to look in the current folder for any other program it runs by name. If Codex or another program MultiCode needs isn't on your `PATH`, MultiCode now says it can't find it instead of looking in the workspace.
