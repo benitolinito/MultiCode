@@ -45,6 +45,25 @@ updates:
           - version-update:semver-minor
           - version-update:semver-major
 
+  # vsce and ovsx, which the release job installs from this directory's
+  # lockfile instead of with npx, so they get the same cooldown as everything
+  # else. One pull request for both, since ovsx depends on vsce.
+  - package-ecosystem: npm
+    directory: "/.github/release-tools"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      release-tools:
+        patterns:
+          - "*"
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
