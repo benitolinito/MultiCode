@@ -1,103 +1,288 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-14T02:29:03.733Z",
+  "generatedAt": "2026-12-16T21:41:49.154Z",
   "title": "Design System: MultiCode",
   "extensions": {
     "colorMeta": {
       "brand": {
         "role": "primary",
         "displayName": "MultiCode blue",
-        "tonalRamp": ["oklch(15% 0.055 262)", "oklch(26% 0.103 262)", "oklch(38% 0.16 262)", "oklch(49% 0.201 262)", "oklch(61% 0.229 262)", "oklch(72% 0.174 262)", "oklch(84% 0.096 262)", "oklch(95% 0.025 262)"]
+        "tonalRamp": [
+          "oklch(15% 0.055 262)",
+          "oklch(26% 0.103 262)",
+          "oklch(38% 0.16 262)",
+          "oklch(49% 0.201 262)",
+          "oklch(61% 0.229 262)",
+          "oklch(72% 0.174 262)",
+          "oklch(84% 0.096 262)",
+          "oklch(95% 0.025 262)"
+        ]
       },
       "brand-hover": {
         "role": "primary",
         "displayName": "Hover blue",
-        "tonalRamp": ["oklch(15% 0.049 263)", "oklch(26% 0.092 263)", "oklch(38% 0.143 263)", "oklch(49% 0.18 263)", "oklch(61% 0.204 263)", "oklch(72% 0.155 263)", "oklch(84% 0.086 263)", "oklch(95% 0.022 263)"]
+        "tonalRamp": [
+          "oklch(15% 0.049 263)",
+          "oklch(26% 0.092 263)",
+          "oklch(38% 0.143 263)",
+          "oklch(49% 0.18 263)",
+          "oklch(61% 0.204 263)",
+          "oklch(72% 0.155 263)",
+          "oklch(84% 0.086 263)",
+          "oklch(95% 0.022 263)"
+        ]
       },
       "paper": {
         "role": "neutral",
         "displayName": "Cool paper",
-        "tonalRamp": ["oklch(15% 0.003 260)", "oklch(26% 0.005 260)", "oklch(38% 0.008 260)", "oklch(49% 0.01 260)", "oklch(61% 0.011 260)", "oklch(72% 0.008 260)", "oklch(84% 0.005 260)", "oklch(95% 0.001 260)"]
+        "tonalRamp": [
+          "oklch(15% 0.003 260)",
+          "oklch(26% 0.005 260)",
+          "oklch(38% 0.008 260)",
+          "oklch(49% 0.01 260)",
+          "oklch(61% 0.011 260)",
+          "oklch(72% 0.008 260)",
+          "oklch(84% 0.005 260)",
+          "oklch(95% 0.001 260)"
+        ]
       },
       "ink": {
         "role": "neutral",
         "displayName": "Ink",
-        "tonalRamp": ["oklch(15% 0.008 265)", "oklch(26% 0.014 265)", "oklch(38% 0.022 265)", "oklch(49% 0.028 265)", "oklch(61% 0.032 265)", "oklch(72% 0.024 265)", "oklch(84% 0.013 265)", "oklch(95% 0.003 265)"]
+        "tonalRamp": [
+          "oklch(15% 0.008 265)",
+          "oklch(26% 0.014 265)",
+          "oklch(38% 0.022 265)",
+          "oklch(49% 0.028 265)",
+          "oklch(61% 0.032 265)",
+          "oklch(72% 0.024 265)",
+          "oklch(84% 0.013 265)",
+          "oklch(95% 0.003 265)"
+        ]
       },
       "text": {
         "role": "neutral",
         "displayName": "Body text",
-        "tonalRamp": ["oklch(15% 0.006 263)", "oklch(26% 0.012 263)", "oklch(38% 0.019 263)", "oklch(49% 0.024 263)", "oklch(61% 0.027 263)", "oklch(72% 0.02 263)", "oklch(84% 0.011 263)", "oklch(95% 0.003 263)"]
+        "tonalRamp": [
+          "oklch(15% 0.006 263)",
+          "oklch(26% 0.012 263)",
+          "oklch(38% 0.019 263)",
+          "oklch(49% 0.024 263)",
+          "oklch(61% 0.027 263)",
+          "oklch(72% 0.02 263)",
+          "oklch(84% 0.011 263)",
+          "oklch(95% 0.003 263)"
+        ]
       },
       "rule": {
         "role": "neutral",
         "displayName": "Paper rule",
-        "tonalRamp": ["oklch(15% 0.002 260)", "oklch(26% 0.004 260)", "oklch(38% 0.006 260)", "oklch(49% 0.007 260)", "oklch(61% 0.008 260)", "oklch(72% 0.006 260)", "oklch(84% 0.003 260)", "oklch(95% 0.001 260)"]
+        "tonalRamp": [
+          "oklch(15% 0.002 260)",
+          "oklch(26% 0.004 260)",
+          "oklch(38% 0.006 260)",
+          "oklch(49% 0.007 260)",
+          "oklch(61% 0.008 260)",
+          "oklch(72% 0.006 260)",
+          "oklch(84% 0.003 260)",
+          "oklch(95% 0.001 260)"
+        ]
       },
       "wash": {
         "role": "secondary",
         "displayName": "Blue wash",
-        "tonalRamp": ["oklch(15% 0.007 266)", "oklch(26% 0.013 266)", "oklch(38% 0.02 266)", "oklch(49% 0.025 266)", "oklch(61% 0.029 266)", "oklch(72% 0.022 266)", "oklch(84% 0.012 266)", "oklch(95% 0.003 266)"]
+        "tonalRamp": [
+          "oklch(15% 0.007 266)",
+          "oklch(26% 0.013 266)",
+          "oklch(38% 0.02 266)",
+          "oklch(49% 0.025 266)",
+          "oklch(61% 0.029 266)",
+          "oklch(72% 0.022 266)",
+          "oklch(84% 0.012 266)",
+          "oklch(95% 0.003 266)"
+        ]
       },
       "white": {
         "role": "neutral",
         "displayName": "White",
-        "tonalRamp": ["oklch(15% 0 0)", "oklch(26% 0 0)", "oklch(38% 0 0)", "oklch(49% 0 0)", "oklch(61% 0 0)", "oklch(72% 0 0)", "oklch(84% 0 0)", "oklch(95% 0 0)"]
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(26% 0 0)",
+          "oklch(38% 0 0)",
+          "oklch(49% 0 0)",
+          "oklch(61% 0 0)",
+          "oklch(72% 0 0)",
+          "oklch(84% 0 0)",
+          "oklch(95% 0 0)"
+        ]
       },
       "dark-paper": {
         "role": "neutral",
         "displayName": "Night paper",
-        "tonalRamp": ["oklch(15% 0.003 268)", "oklch(26% 0.005 268)", "oklch(38% 0.008 268)", "oklch(49% 0.01 268)", "oklch(61% 0.011 268)", "oklch(72% 0.008 268)", "oklch(84% 0.005 268)", "oklch(95% 0.001 268)"]
+        "tonalRamp": [
+          "oklch(15% 0.003 268)",
+          "oklch(26% 0.005 268)",
+          "oklch(38% 0.008 268)",
+          "oklch(49% 0.01 268)",
+          "oklch(61% 0.011 268)",
+          "oklch(72% 0.008 268)",
+          "oklch(84% 0.005 268)",
+          "oklch(95% 0.001 268)"
+        ]
       },
       "dark-ink": {
         "role": "neutral",
         "displayName": "Light ink",
-        "tonalRamp": ["oklch(15% 0.001 265)", "oklch(26% 0.003 265)", "oklch(38% 0.004 265)", "oklch(49% 0.005 265)", "oklch(61% 0.006 265)", "oklch(72% 0.004 265)", "oklch(84% 0.002 265)", "oklch(95% 0.001 265)"]
+        "tonalRamp": [
+          "oklch(15% 0.001 265)",
+          "oklch(26% 0.003 265)",
+          "oklch(38% 0.004 265)",
+          "oklch(49% 0.005 265)",
+          "oklch(61% 0.006 265)",
+          "oklch(72% 0.004 265)",
+          "oklch(84% 0.002 265)",
+          "oklch(95% 0.001 265)"
+        ]
       },
       "dark-text": {
         "role": "neutral",
         "displayName": "Night text",
-        "tonalRamp": ["oklch(15% 0.003 262)", "oklch(26% 0.006 262)", "oklch(38% 0.01 262)", "oklch(49% 0.012 262)", "oklch(61% 0.014 262)", "oklch(72% 0.011 262)", "oklch(84% 0.006 262)", "oklch(95% 0.002 262)"]
+        "tonalRamp": [
+          "oklch(15% 0.003 262)",
+          "oklch(26% 0.006 262)",
+          "oklch(38% 0.01 262)",
+          "oklch(49% 0.012 262)",
+          "oklch(61% 0.014 262)",
+          "oklch(72% 0.011 262)",
+          "oklch(84% 0.006 262)",
+          "oklch(95% 0.002 262)"
+        ]
       },
       "dark-rule": {
         "role": "neutral",
         "displayName": "Night rule",
-        "tonalRamp": ["oklch(15% 0.004 268)", "oklch(26% 0.008 268)", "oklch(38% 0.013 268)", "oklch(49% 0.016 268)", "oklch(61% 0.019 268)", "oklch(72% 0.014 268)", "oklch(84% 0.008 268)", "oklch(95% 0.002 268)"]
+        "tonalRamp": [
+          "oklch(15% 0.004 268)",
+          "oklch(26% 0.008 268)",
+          "oklch(38% 0.013 268)",
+          "oklch(49% 0.016 268)",
+          "oklch(61% 0.019 268)",
+          "oklch(72% 0.014 268)",
+          "oklch(84% 0.008 268)",
+          "oklch(95% 0.002 268)"
+        ]
       },
       "dark-wash": {
         "role": "secondary",
         "displayName": "Navy wash",
-        "tonalRamp": ["oklch(15% 0.013 263)", "oklch(26% 0.025 263)", "oklch(38% 0.039 263)", "oklch(49% 0.048 263)", "oklch(61% 0.055 263)", "oklch(72% 0.042 263)", "oklch(84% 0.023 263)", "oklch(95% 0.006 263)"]
+        "tonalRamp": [
+          "oklch(15% 0.013 263)",
+          "oklch(26% 0.025 263)",
+          "oklch(38% 0.039 263)",
+          "oklch(49% 0.048 263)",
+          "oklch(61% 0.055 263)",
+          "oklch(72% 0.042 263)",
+          "oklch(84% 0.023 263)",
+          "oklch(95% 0.006 263)"
+        ]
       },
       "dark-blue": {
         "role": "primary",
         "displayName": "Light blue",
-        "tonalRamp": ["oklch(15% 0.035 264)", "oklch(26% 0.065 264)", "oklch(38% 0.101 264)", "oklch(49% 0.127 264)", "oklch(61% 0.145 264)", "oklch(72% 0.11 264)", "oklch(84% 0.061 264)", "oklch(95% 0.016 264)"]
+        "tonalRamp": [
+          "oklch(15% 0.035 264)",
+          "oklch(26% 0.065 264)",
+          "oklch(38% 0.101 264)",
+          "oklch(49% 0.127 264)",
+          "oklch(61% 0.145 264)",
+          "oklch(72% 0.11 264)",
+          "oklch(84% 0.061 264)",
+          "oklch(95% 0.016 264)"
+        ]
       },
       "dark-focus": {
         "role": "primary",
         "displayName": "Night focus",
-        "tonalRamp": ["oklch(15% 0.026 262)", "oklch(26% 0.049 262)", "oklch(38% 0.076 262)", "oklch(49% 0.096 262)", "oklch(61% 0.109 262)", "oklch(72% 0.083 262)", "oklch(84% 0.046 262)", "oklch(95% 0.012 262)"]
+        "tonalRamp": [
+          "oklch(15% 0.026 262)",
+          "oklch(26% 0.049 262)",
+          "oklch(38% 0.076 262)",
+          "oklch(49% 0.096 262)",
+          "oklch(61% 0.109 262)",
+          "oklch(72% 0.083 262)",
+          "oklch(84% 0.046 262)",
+          "oklch(95% 0.012 262)"
+        ]
       },
       "editor": {
         "role": "neutral",
         "displayName": "Editor navy",
-        "tonalRamp": ["oklch(15% 0.006 265)", "oklch(26% 0.011 265)", "oklch(38% 0.017 265)", "oklch(49% 0.021 265)", "oklch(61% 0.024 265)", "oklch(72% 0.018 265)", "oklch(84% 0.01 265)", "oklch(95% 0.003 265)"]
+        "tonalRamp": [
+          "oklch(15% 0.006 265)",
+          "oklch(26% 0.011 265)",
+          "oklch(38% 0.017 265)",
+          "oklch(49% 0.021 265)",
+          "oklch(61% 0.024 265)",
+          "oklch(72% 0.018 265)",
+          "oklch(84% 0.01 265)",
+          "oklch(95% 0.003 265)"
+        ]
       },
       "panel": {
         "role": "neutral",
         "displayName": "Queue navy",
-        "tonalRamp": ["oklch(15% 0.006 264)", "oklch(26% 0.011 264)", "oklch(38% 0.018 264)", "oklch(49% 0.022 264)", "oklch(61% 0.025 264)", "oklch(72% 0.019 264)", "oklch(84% 0.011 264)", "oklch(95% 0.003 264)"]
+        "tonalRamp": [
+          "oklch(15% 0.006 264)",
+          "oklch(26% 0.011 264)",
+          "oklch(38% 0.018 264)",
+          "oklch(49% 0.022 264)",
+          "oklch(61% 0.025 264)",
+          "oklch(72% 0.019 264)",
+          "oklch(84% 0.011 264)",
+          "oklch(95% 0.003 264)"
+        ]
       },
       "console-text": {
         "role": "neutral",
         "displayName": "Console text",
-        "tonalRamp": ["oklch(15% 0.001 248)", "oklch(26% 0.002 248)", "oklch(38% 0.002 248)", "oklch(49% 0.003 248)", "oklch(61% 0.003 248)", "oklch(72% 0.003 248)", "oklch(84% 0.001 248)", "oklch(95% 0 248)"]
+        "tonalRamp": [
+          "oklch(15% 0.001 248)",
+          "oklch(26% 0.002 248)",
+          "oklch(38% 0.002 248)",
+          "oklch(49% 0.003 248)",
+          "oklch(61% 0.003 248)",
+          "oklch(72% 0.003 248)",
+          "oklch(84% 0.001 248)",
+          "oklch(95% 0 248)"
+        ]
       },
       "green": {
         "role": "secondary",
-        "displayName": "Diff mint",
-        "tonalRamp": ["oklch(15% 0.026 160)", "oklch(26% 0.049 160)", "oklch(38% 0.076 160)", "oklch(49% 0.096 160)", "oklch(61% 0.109 160)", "oklch(72% 0.083 160)", "oklch(84% 0.046 160)", "oklch(95% 0.012 160)"]
+        "displayName": "Check mint",
+        "tonalRamp": [
+          "oklch(15% 0.026 160)",
+          "oklch(26% 0.049 160)",
+          "oklch(38% 0.076 160)",
+          "oklch(49% 0.096 160)",
+          "oklch(61% 0.109 160)",
+          "oklch(72% 0.083 160)",
+          "oklch(84% 0.046 160)",
+          "oklch(95% 0.012 160)"
+        ]
+      },
+      "fail": {
+        "role": "neutral",
+        "displayName": "Check rose",
+        "tonalRamp": [
+          "oklch(15% 0.03 14)",
+          "oklch(26% 0.054 14)",
+          "oklch(38% 0.084 14)",
+          "oklch(49% 0.108 14)",
+          "oklch(61% 0.12 14)",
+          "oklch(72% 0.09 14)",
+          "oklch(84% 0.05 14)",
+          "oklch(95% 0.012 14)"
+        ]
       }
     },
     "typographyMeta": {
@@ -111,11 +296,11 @@
       },
       "title": {
         "displayName": "Title",
-        "purpose": "Steps and security topics"
+        "purpose": "Card titles, setup steps and smaller headings"
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Reading text"
+        "purpose": "Reading text; reading pages raise it to 1.075rem with 1.7 leading"
       },
       "action": {
         "displayName": "Action",
@@ -129,20 +314,30 @@
     "shadows": [
       {
         "name": "room",
-        "value": "0 0 0 6px #537ab51a, 0 20px 55px -17px #1b397d42, 0 5px 10px #0b122012",
-        "purpose": "Lift the shared room off the page."
+        "value": "0 0 0 5px #8fafd814, 0 20px 50px -22px #01071155",
+        "purpose": "Frame the sample room with a keyline halo and a soft drop below."
+      },
+      {
+        "name": "action",
+        "value": "inset 0 1px 0 #ffffff40, 0 1px 3px #0b34832d, 0 5px 15px #155eef20",
+        "purpose": "Give the filled blue action a slight lift."
+      },
+      {
+        "name": "outline-action",
+        "value": "0 2px 3px #0b122008",
+        "purpose": "Seat the outlined action on the page."
       }
     ],
     "motion": [
       {
         "name": "ease",
         "value": "cubic-bezier(.16, 1, .3, 1)",
-        "purpose": "Button lift, cursor movement and code reveals."
+        "purpose": "Button lift, cursor movement, room controls and code reveals."
       },
       {
-        "name": "demo-duration",
-        "value": "14000ms",
-        "purpose": "Keep the shared room, code edits, tests and progress bar in sync throughout the demo loop."
+        "name": "steer-fade",
+        "value": "350ms",
+        "purpose": "Fade in “Steered Codex” beside Luis’s name."
       },
       {
         "name": "wave-cycle",
@@ -151,6 +346,10 @@
       }
     ],
     "breakpoints": [
+      {
+        "name": "wide",
+        "value": "68rem"
+      },
       {
         "name": "compact",
         "value": "64rem"
@@ -162,6 +361,10 @@
       {
         "name": "phone",
         "value": "43rem"
+      },
+      {
+        "name": "small",
+        "value": "30rem"
       },
       {
         "name": "narrow",
@@ -176,7 +379,7 @@
       "refersTo": "button-primary",
       "description": "Primary installation action.",
       "html": "<button type=\"button\" class=\"ds-primary\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" stroke=\"none\" fill-rule=\"evenodd\" d=\"M17.2.5 23 3.3c.6.3 1 .9 1 1.6v14.2c0 .7-.4 1.3-1 1.6l-5.8 2.8c-.7.3-1.4.2-2-.3L6.4 15l-4 3.1c-.4.3-.9.3-1.2 0L.3 17c-.4-.4-.4-.9 0-1.3l4-3.7-4-3.7a.9.9 0 0 1 0-1.3l.9-1.1c.3-.3.8-.3 1.2 0l4 3.1L15.2.8c.6-.5 1.3-.6 2-.3ZM17 6.7 10 12l7 5.3z\"/></svg>Install for VS Code</button>",
-      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--brand,#155eef);color:white;border:0}.ds-primary svg{width:1.32em;height:1.32em}.ds-primary:hover{transform:translateY(-2px);background:#0d49c7}.ds-primary:active{transform:translateY(0)}.ds-primary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
+      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--brand,#155eef);color:white;border:1px solid #0b50dd;box-shadow:inset 0 1px 0 #ffffff40,0 1px 3px #0b34832d,0 5px 15px #155eef20}.ds-primary svg{width:1.32em;height:1.32em}.ds-primary:hover{transform:translateY(-2px);background:#0d49c7}.ds-primary:active{transform:translateY(0)}.ds-primary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
     },
     {
       "name": "Use the CLI",
@@ -184,7 +387,7 @@
       "refersTo": "button-secondary",
       "description": "Outlined link to the terminal guide.",
       "html": "<button type=\"button\" class=\"ds-secondary\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m4 5 7 7-7 7m9-1h7\"/></svg>Use the CLI</button>",
-      "css": ".ds-secondary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:var(--paper,#fff);color:var(--ink,#111827);border:1px solid var(--rule,#dfe5ef)}.ds-secondary svg{width:1.32em;height:1.32em;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.ds-secondary:hover{transform:translateY(-2px);background:var(--ink,#111827);color:var(--paper,#f9fbff);border-color:var(--ink,#111827)}.ds-secondary:active{transform:translateY(0)}.ds-secondary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
+      "css": ".ds-secondary{display:inline-flex;align-items:center;justify-content:center;gap:.62rem;min-height:3.15rem;padding:.7rem 1.35rem;font:680 1rem/1.3 'DM Sans',sans-serif;letter-spacing:-.015em;border-radius:.65rem;cursor:pointer;transition:background .18s,color .18s,border-color .18s,transform .25s var(--ease,cubic-bezier(.16,1,.3,1));background:color-mix(in srgb,var(--paper,#f9fbff),var(--ink,#111827) 3%);color:var(--ink,#111827);border:1px solid color-mix(in srgb,var(--ink,#111827) 18%,var(--paper,#f9fbff));box-shadow:0 2px 3px #0b122008}.ds-secondary svg{width:1.32em;height:1.32em;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.ds-secondary:hover{transform:translateY(-2px);background:var(--ink,#111827);color:var(--paper,#f9fbff);border-color:var(--ink,#111827)}.ds-secondary:active{transform:translateY(0)}.ds-secondary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
     },
     {
       "name": "GitHub",
@@ -206,9 +409,9 @@
       "name": "Room title bar",
       "kind": "custom",
       "refersTo": "room",
-      "description": "Locked room name and playback control.",
-      "html": "<div class=\"ds-room\"><span><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"10\" width=\"16\" height=\"11\" rx=\"2\"/><path d=\"M7 10V7a5 5 0 0 1 10 0v3m-5 5v2\"/></svg>team-chat / Demo room</span><button type=\"button\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M6 4h4v16H6zm8 0h4v16h-4z\"/></svg>Pause</button></div>",
-      "css": ".ds-room{display:flex;align-items:center;justify-content:space-between;gap:.6rem;min-height:3.55rem;padding:0 1.25rem;border-radius:1rem 1rem 0 0;background:#1a2130;border-bottom:1px solid #2b3445;color:#e2e8f0;font:580 .9rem/1.55 'DM Sans',sans-serif}.ds-room span,.ds-room button{display:flex;align-items:center;gap:.4rem}.ds-room svg{width:1em;height:1em;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linejoin:round}.ds-room button{justify-content:center;color:#f8fafc;background:#263246;border:1px solid #425069;border-radius:.45rem;min-height:2.2rem;min-width:5.65rem;font:630 .84rem/1.55 'DM Sans',sans-serif;cursor:pointer}.ds-room button:hover{background:#3b4d6c}.ds-room button:focus-visible{outline:3px solid #75a2ff;outline-offset:4px}"
+      "description": "Dark title bar of the homepage demo: the mark, “Sample room”, a connected count and a play control that appears on hover or focus.",
+      "html": "<div class=\"ds-room\"><svg viewBox=\"0 0 128 128\" aria-hidden=\"true\"><g stroke-width=\"15\"><path stroke=\"#649bff\" d=\"M52 23 17 58a8 8 0 0 0 0 12l35 35 25-25\"/><path stroke=\"currentColor\" d=\"m76 23 35 35a8 8 0 0 1 0 12l-35 35\"/></g></svg>Sample room<span class=\"ds-online\">2 connected</span><button type=\"button\" aria-label=\"Play demo\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M8 5v14l11-7z\"/></svg></button></div>",
+      "css": ".ds-room{display:flex;align-items:center;gap:.65rem;min-height:3.4rem;padding-inline:1.25rem;background:#151c2a;border:1px solid #34425a;border-radius:1rem 1rem 0 0;color:#f2f6ff;font:640 .99rem/1.4 'DM Sans',sans-serif;letter-spacing:-.015em}.ds-room>svg{width:1.52rem;height:1.52rem;fill:none;stroke-linecap:round;stroke-linejoin:round}.ds-online{display:flex;align-items:center;gap:.45rem;margin-left:auto;font-weight:500;font-size:.82rem;color:#bfccdf;letter-spacing:0}.ds-online::before{content:'';width:.46rem;height:.46rem;border-radius:50%;background:#63d394}.ds-room button{display:grid;place-items:center;width:2.75rem;height:2.75rem;border:0;border-radius:.7rem;background:none;color:inherit;cursor:pointer;opacity:0;transition:opacity .16s ease,background-color .16s ease}.ds-room button svg{width:1.05rem;height:1.05rem}.ds-room:hover button,.ds-room button:focus-visible{opacity:1}.ds-room button:hover{background:#253147}.ds-room button:focus-visible{outline:2px solid #93b9ff;outline-offset:-5px}"
     },
     {
       "name": "Terminal command",
@@ -225,6 +428,27 @@
       "description": "Expandable question with a rotating plus.",
       "html": "<details class=\"ds-faq\"><summary>Do guests need a repo or an agent?</summary>No. Guests need MultiCode, Node.js 22.5 or later, and the host’s invite. They can join without cloning the repository or signing in to an agent.</details>",
       "css": ".ds-faq{color:var(--text,#4c5463);background:var(--paper,#f9fbff);border-block:1px solid var(--rule,#dfe5ef);font:450 1rem/1.65 'DM Sans',sans-serif}.ds-faq summary{display:flex;justify-content:space-between;align-items:center;gap:1.5rem;padding-block:1.35rem;font:640 1.125rem/1.45 'DM Sans',sans-serif;letter-spacing:-.017em;list-style:none;color:var(--ink,#111827);cursor:pointer}.ds-faq summary::-webkit-details-marker{display:none}.ds-faq summary:after{content:'';width:1.05rem;height:1.05rem;flex:none;background:linear-gradient(currentColor 0 0) center/100% 2px no-repeat,linear-gradient(currentColor 0 0) center/2px 100% no-repeat;transition:transform .2s var(--ease,cubic-bezier(.16,1,.3,1))}.ds-faq summary:hover:after,.ds-faq[open] summary:after{color:var(--blue,var(--brand,#155eef))}.ds-faq[open] summary:after{transform:rotate(45deg)}.ds-faq[open] summary{padding-bottom:.9rem}.ds-faq[open]{padding-bottom:1.4rem}.ds-faq summary:focus-visible{outline:3px solid var(--focus,var(--brand,#155eef));outline-offset:4px}@media(prefers-reduced-motion:reduce){.ds-faq summary:after{transition:none}}"
+    },
+    {
+      "name": "Setup tabs",
+      "kind": "nav",
+      "description": "Editor guide tabs; a 3px blue rule marks the selected tab.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button role=\"tab\" aria-selected=\"true\">VS Code</button><button role=\"tab\" aria-selected=\"false\">Cursor &amp; Windsurf</button><button role=\"tab\" aria-selected=\"false\">CLI</button></div>",
+      "css": ".ds-tabs{display:flex;gap:clamp(.6rem,2vw,1.75rem);border-bottom:1px solid var(--rule,#dfe5ef);font:650 1rem/1.3 'DM Sans',sans-serif}.ds-tabs button{padding:.7rem .45rem .95rem;margin-bottom:-1px;background:none;border:0;border-bottom:3px solid transparent;color:var(--text,#4c5463);font:inherit;cursor:pointer}.ds-tabs button:hover{color:var(--ink,#111827)}.ds-tabs button[aria-selected=true]{color:var(--ink,#111827);border-color:var(--blue,#155eef)}.ds-tabs button:focus-visible{outline:3px solid var(--focus,#155eef);outline-offset:2px}"
+    },
+    {
+      "name": "Docs directory row",
+      "kind": "card",
+      "description": "One guide in the docs directory: blue title over a one-line summary, ruled below.",
+      "html": "<a class=\"ds-guide\" href=\"#\"><strong>How to share a Codex session with a teammate</strong><span>Start a MultiCode room in your Git checkout. A teammate can join from VS Code or a terminal, see Codex work, and steer the same turn without cloning the repo.</span></a>",
+      "css": ".ds-guide{display:grid;gap:.25rem;padding:1rem 0;border-bottom:1px solid #242c3c;background:#090d15;font:450 1rem/1.5 'DM Sans',sans-serif;text-decoration:none}.ds-guide strong{font-size:1.1rem;color:#75a2ff}.ds-guide span{color:#b6bbc4}.ds-guide:hover strong{text-decoration:underline}.ds-guide:focus-visible{outline:3px solid #93b9ff;outline-offset:2px}"
+    },
+    {
+      "name": "Status row",
+      "kind": "custom",
+      "description": "One monitored service with a written result; color only on a definite result.",
+      "html": "<dl class=\"ds-health\"><div><dt>Public relay</dt><dd data-state=\"success\">Passed</dd></div><div><dt>HTTPS certificates</dt><dd data-state=\"failure\">Check failed</dd></div><div><dt>Website and browser guest page</dt><dd>Unknown</dd></div></dl>",
+      "css": ".ds-health{margin:0;background:#090d15;color:#b6bbc4;font:450 1.075rem/1.7 'DM Sans',sans-serif}.ds-health div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem 1rem;padding-block:1rem;border-bottom:1px solid #242c3c}.ds-health dt{color:#f2f4f8}.ds-health dd{margin:0;font-weight:600}.ds-health [data-state=success]{color:#66dfab}.ds-health [data-state=failure]{color:#ff9fa7}"
     }
   ],
   "narrative": {
@@ -233,7 +457,7 @@
     "keyCharacteristics": [
       "Interlocking brackets in blue and ink",
       "Two named cursors and a field of blue dots",
-      "Ruled lists and one dark editor window"
+      "A dark editor, a compact row of supported tools and a keyboard illustration"
     ],
     "rules": [
       {
@@ -248,7 +472,7 @@
     ],
     "donts": [
       "Don't recolor the editor when the page theme changes.",
-      "Don't animate the wave, cursors, code reveals or progress bars when reduced motion is requested."
+      "Don't animate the wave, cursors or code reveals when reduced motion is requested."
     ]
   }
 }
