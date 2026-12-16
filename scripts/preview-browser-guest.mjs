@@ -1,13 +1,12 @@
 // Run after npm run build. A real loopback feed with scripted events and no workspace.
-import { readFileSync } from "node:fs";
-import { RelayServer } from "@multicode/relay";
+import { fileURLToPath } from "node:url";
+import { RelayServer, loadViewerAssets } from "@multicode/relay";
 import { BrowserShare } from "../packages/cli/dist/room/browser-share.js";
 import { RelayTransport } from "../packages/cli/dist/room/transports.js";
 
-const read = file => readFileSync(new URL("../website/watch/" + file, import.meta.url), "utf8");
 const server = new RelayServer({
   logger: () => undefined,
-  viewerAssets: { html: read("index.html"), style: read("viewer.css"), script: read("viewer.js") },
+  viewerAssets: await loadViewerAssets(fileURLToPath(new URL("../website/watch/", import.meta.url))),
 });
 const { port } = await server.listen({ host: "127.0.0.1", port: 0 });
 const relayUrl = "ws://127.0.0.1:" + port;
