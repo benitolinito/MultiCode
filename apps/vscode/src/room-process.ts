@@ -65,9 +65,16 @@ export class RoomProcess {
     let command: CliCommand;
     try {
       command = this.cli.command();
-    } catch (error) {
-      // No Node.js on PATH (Windows): reported as a failed spawn would be.
-      this.events.onError(error instanceof Error ? error : new Error(String(error)));
+    } catch (caught) {
+      // No Node.js on PATH (Windows): reported as a failed spawn is, an error and then an exit, both after start
+      // returns, so the caller's exit handling clears the room it has just set up.
+      const error: NodeJS.ErrnoException = caught instanceof Error ? caught : new Error(String(caught));
+      const code = typeof error.errno === "number" ? error.errno : null;
+      process.nextTick(() => {
+        this.events.onError(error);
+        this.output.append(`\nMultiCode ${mode} session ended (code ${code ?? "unknown"}).\n`);
+        this.events.onExit({ code, signal: null, stopping: false });
+      });
       return;
     }
     this.stopping = false;
