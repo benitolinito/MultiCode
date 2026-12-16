@@ -263,6 +263,36 @@ export function relayConformance(start: StartRelay): void {
     expect(await freshStatus()).toBe(404);
   });
 
+  // A viewer is a plain HTTP read of the host's one snapshot, not a room connection: the relay keeps nothing per viewer,
+  // so one that stops reading leaves no backlog in the room, and viewers neither take participant places nor are kept
+  // out by a full room.
+  it("keeps browser viewers out of the room's participant places, even ones that stop reading", async () => {
+    const { base, open, host: createHost } = await relay({ maxParticipantsPerRoom: 1 });
+    const { host, created } = await createHost();
+    const url = `${base.replace(/^ws/, "http")}/v3/watch/${created.code}/${"c".repeat(22)}`;
+    host.send({ t: "watch", id: "c".repeat(22), data: "Z".repeat(60_000), expires: Date.now() + 60_000 });
+    await expect.poll(async () => (await fetch(url)).status).toBe(200);
+    // Viewers that take the headers and never read the body.
+    for (let index = 0; index < 8; index += 1) {
+      const abort = new AbortController();
+      const response = await fetch(url, { signal: abort.signal });
+      expect(response.status).toBe(200);
+      abort.abort();
+    }
+    expect(host.texts()).toEqual([]);
+
+    // The room's one place is still free, and a full room still serves its viewers.
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = await openConn(host);
+    const bob = await open(`/v3/rooms/${created.code}`);
+    expect((await bob.closed).code).toBe(closeCode.full);
+    const response = await fetch(url, { headers: { Origin: "https://multicode.party" } });
+    expect(response.status).toBe(200);
+    expect((await response.text()).length).toBe(60_000);
+    host.socket.send(encodePipeData(pipeOp.direct, aliceConn, bytes(7)));
+    expect(await alice.binary()).toEqual(bytes(7));
+  });
+
   it("forwards opaque frames between a host and its participants", async () => {
     const { base, open, host: createHost } = await relay();
     expect(await (await fetch(`${base.replace(/^ws/, "http")}/health`)).json()).toMatchObject({ ok: true });
@@ -803,8 +833,13 @@ export function relayConformance(start: StartRelay): void {
   });
 
   it("closes a host that falls far behind its participants, and keeps the room for it to resume", { timeout: 60_000 }, async () => {
-    const { open, host: createHost, resumeHost } = await relay();
+    const { base, open, host: createHost, resumeHost } = await relay();
     const { host, created } = await createHost();
+    // Its viewers' snapshot goes with the connection that published it, as when a host drops.
+    const viewer = `${base.replace(/^ws/, "http")}/v3/watch/${created.code}/${"d".repeat(22)}`;
+    const viewerStatus = async () => (await fetch(viewer)).status;
+    host.send({ t: "watch", id: "d".repeat(22), data: "Y".repeat(80), expires: Date.now() + 60_000 });
+    await expect.poll(viewerStatus).toBe(200);
     const participants: Array<{ participant: Peer; conn: number }> = [];
     for (let index = 0; index < 16; index += 1) {
       const participant = await open(`/v3/rooms/${created.code}`);
@@ -818,8 +853,10 @@ export function relayConformance(start: StartRelay): void {
 
     expect(await host.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
     for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
+    await expect.poll(viewerStatus).toBe(404);
     // A close the host's client reconnects on: the room waits for it, with everyone still in it.
     const { host: resumed, resumed: confirmation } = await resumeHost(created);
+    expect(await viewerStatus()).toBe(404);
     expect([...confirmation.conns].sort((a, b) => a - b)).toEqual(participants.map(({ conn }) => conn));
     for (const { participant } of participants) expect(await participant.control("host")).toEqual({ t: "host", status: "back" });
     const first = participants[0]!;
@@ -946,6 +983,14 @@ export function relayConformance(start: StartRelay): void {
       });
       expect(status, path).toBe(403);
     }
+    // Browser viewers read over plain HTTP; their route takes no upgrade from anyone.
+    const watch = new WebSocket(`${base}/v3/watch/${created.code}/${"e".repeat(22)}`, { origin: "https://multicode.party", maxPayload: maxPipeFrameBytes });
+    const watchStatus = await new Promise<number | undefined>((resolve) => {
+      watch.once("unexpected-response", (_request, response) => { resolve(response.statusCode); watch.terminate(); });
+      watch.once("open", () => { resolve(undefined); watch.terminate(); });
+      watch.once("error", () => resolve(undefined));
+    });
+    expect([403, 404]).toContain(watchStatus);
     // The refused participant never reached the room.
     expect(host.texts()).toEqual([]);
   });
