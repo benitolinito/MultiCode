@@ -103,6 +103,8 @@ export class MultiCodeController implements vscode.Disposable {
       copyInvite: () => copyInvite(this),
       openOutput: () => this.output.show(true),
       reviewChanges: () => this.reviewChanges(),
+      resumeQueue: () => { void vscode.commands.executeCommand("multicode.resumeQueue"); },
+      revokeGrants: () => { void vscode.commands.executeCommand("multicode.revokeSessionGrants"); },
       openChangedFile: (file) => this.openChangedFile(file),
       openWorkspaceFile: (reference) => this.openWorkspaceFile(reference),
     });
@@ -453,6 +455,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.openChat();
     this.setStatus(`$(sync~spin) MultiCode: ${mode === "host" ? "hosting" : "joining"}`, launch.tooltip ?? "Open MultiCode output", "multicode.sendPrompt");
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
+    void vscode.commands.executeCommand("setContext", "multicode.hosting", true);
     this.process.start(mode, args, cwd, { credentials: launch.credentials, ...(launch.env ? { env: launch.env } : {}) });
   }
 
@@ -674,6 +677,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.state = idleState();
     this.setIdle();
     void vscode.commands.executeCommand("setContext", "multicode.connected", false);
+    void vscode.commands.executeCommand("setContext", "multicode.hosting", false);
   }
 
   private async ensureDirectWorkspace(directory: string): Promise<string | undefined> {

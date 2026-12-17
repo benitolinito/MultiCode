@@ -46,6 +46,7 @@ const iconPaths: Record<string, string> = {
   question: '<circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.7.6c0 1.3-1.9 1.6-1.9 2.8M8 11.6v.1"/>',
   alert: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75M8 11.1v.1"/>',
   check: '<path d="m3.5 8.5 3 3 6-7"/>',
+  play: '<path d="M5.25 3.5v9l7-4.5z"/>',
   x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
   pencil: '<path d="m2.75 11.25-.5 2.5 2.5-.5 7.9-7.9-2-2zM9.6 4.4l2 2"/>',
   steer: '<path d="M3 3v4.5a2.5 2.5 0 0 0 2.5 2.5H13M10 7l3 3-3 3"/>',

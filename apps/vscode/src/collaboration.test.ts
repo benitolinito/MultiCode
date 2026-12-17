@@ -602,3 +602,19 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     expect(synchronized[1]?.controlFilesNote).toContain(".vscode/settings.json");
   });
 });
+
+describe("agent preview between rooms", () => {
+  it("forgets the last room's preview when the window leaves it", () => {
+    const bridge = new CollaborationBridge();
+    const internals = bridge as unknown as { previewText: string; latestPreviewRevision: number; latestPreviewTurn: string };
+    internals.previewText = "# Preview — host workspace not modified\n# Turn t1 · revision 3\n\nsecret diff";
+    internals.latestPreviewRevision = 3;
+    internals.latestPreviewTurn = "t1";
+    executeCommand.mockClear();
+    bridge.disconnect();
+    expect(internals.previewText).toBe("The agent has not produced a preview yet.");
+    expect(internals.latestPreviewRevision).toBe(0);
+    expect(executeCommand).toHaveBeenCalledWith("setContext", "multicode.hasPreview", false);
+    bridge.dispose();
+  });
+});

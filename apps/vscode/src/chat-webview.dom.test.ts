@@ -171,6 +171,8 @@ function deliver(message: unknown): Promise<void> {
 function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
   const defaults: ChatActions = {
     back: () => undefined,
+    resumeQueue: () => undefined,
+    revokeGrants: () => undefined,
     host: () => undefined,
     join: () => undefined,
     stop: () => undefined,
@@ -465,7 +467,10 @@ describe("connected room", () => {
     expect(byId("composer").hidden).toBe(false);
     expect(byId("people").getAttribute("aria-label")).toBe("3 people in this room: Ada (host), Grace, Linus. Show people and roles");
     expect($$(".who", byId("people")).map(text)).toEqual(["A", "G", "L"]);
-    expect(m.fakeView.badge).toEqual({ value: 3, tooltip: "3 collaborators" });
+    // The badge is for what needs this person, not who is here.
+    expect(m.fakeView.badge).toBeUndefined();
+    await m.room(turnStarted("t1"), approvalRequested(7, { command: "npm test" }));
+    expect(m.fakeView.badge).toEqual({ value: 1, tooltip: "1 request waits for a decision" });
   });
 
   it("hides the invitation menu from participants", async () => {
@@ -512,6 +517,16 @@ describe("connected room", () => {
     expect(m.actions.setRole).toHaveBeenCalledWith(["grace"], "reviewer", true);
     await key(document, "Escape");
     expect(panel.hidden).toBe(true);
+  });
+
+  it("puts a role checkbox back when the change fails", async () => {
+    await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] }, actions: { setRole: () => { throw new Error("Grace left the room"); } } });
+    await click(byId("people"));
+    const reviewBox = () => $<HTMLInputElement>("input", $$<HTMLLabelElement>("label", $$(".person", byId("peoplePanel"))[1]!).find((label) => text(label) === "Can review")!);
+    reviewBox().checked = true;
+    reviewBox().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(reviewBox().checked).toBe(false);
   });
 
   it("shows a joiner the host's roles without controls", async () => {
@@ -1014,7 +1029,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Invite", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Invite", "Revoke session approvals", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");
@@ -1024,6 +1039,21 @@ describe("slash menu", () => {
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     expect(byId<HTMLTextAreaElement>("prompt").value).toBe("");
     expect(m.actions.submit).not.toHaveBeenCalled();
+  });
+
+  it("offers the host Resume queue only while the queue is paused", async () => {
+    const m = await mountRoom();
+    const status = (kind: string, text: string) => ({ type: "agent.event", event: { type: "agent.status", threadId: "t", kind, text, tone: "warning" } }) as const;
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Resume queue");
+    await m.room(status("queue-paused", "The host's usage limit was reached, so the queue is paused."));
+    await type("/resume");
+    expect(menuLabels("commands")).toEqual(["Resume queue"]);
+    await key(byId("prompt"), "Enter");
+    expect(postedOf(m, "resumeQueue")).toHaveLength(1);
+    await m.room(status("queue-resumed", "Ada resumed the queue."));
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Resume queue");
   });
 
   it("shows a viewer no host commands", async () => {

@@ -28,6 +28,9 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.stop": () => c.stop(),
     "multicode.browserGuests": () => copyInvite(c),
     "multicode.copyReviewerInvite": () => copyReviewerInvite(c),
+    "multicode.replaceReviewerInvite": () => replaceReviewerInvite(c),
+    "multicode.revokeSessionGrants": () => revokeSessionGrants(c),
+    "multicode.resumeQueue": () => resumeQueue(c),
     "multicode.openPullRequest": () => openPullRequest(c),
     "multicode.setPromptLimit": () => setPromptLimit(c),
     "multicode.showUsage": () => showUsage(c),
@@ -225,8 +228,9 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
     { label: "$(diff) Watch with code", detail: "Also share the latest diff for up to one hour. Earlier edits and secrets may be visible.", action: "share-patches" },
   ] as const;
   const stop = { label: "$(circle-slash) Stop sharing", detail: "Revoke the browser link for everyone.", action: "stop" } as const;
+  const replaceReviewer = { label: "$(refresh) Replace reviewer invite", detail: "The current reviewer invite stops working, and people who joined with it lose review rights.", action: "replace-reviewer" } as const;
   const expiry = status?.expires ? " until " + new Date(status.expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  const choice = await vscode.window.showQuickPick([collaborate, ...(c.state.reviewerToken ? [reviewer] : []), ...(status ? watch : []), ...(status?.active ? [stop] : [])], {
+  const choice = await vscode.window.showQuickPick([collaborate, ...(c.state.reviewerToken ? [reviewer] : []), ...(status ? watch : []), ...(status?.active ? [stop] : []), ...(c.state.reviewerToken ? [replaceReviewer] : [])], {
     title: "Invite to MultiCode",
     placeHolder: !status ? "Browser sharing is unavailable. Collaborators can prompt the agent."
       : status.active ? "Sharing" + expiry + ". A new browser link revokes the existing link."
@@ -240,6 +244,10 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   }
   if (choice.action === "reviewer") {
     await copyReviewerInvite(c);
+    return;
+  }
+  if (choice.action === "replace-reviewer") {
+    await replaceReviewerInvite(c);
     return;
   }
   if (!status) return;
@@ -264,6 +272,29 @@ async function copyReviewerInvite(c: MultiCodeController): Promise<void> {
   if (!invite) return;
   await vscode.env.clipboard.writeText(inviteShareText(invite));
   void vscode.window.showWarningMessage("Reviewer invite copied. Whoever joins with it can approve commands and undo turns, so share it only with people you trust.");
+}
+
+/** A new reviewer invite, after a confirmation: whoever joined with the old one stops being a reviewer when they next connect. */
+async function replaceReviewerInvite(c: MultiCodeController): Promise<void> {
+  const replace = "Replace Invite";
+  const choice = await vscode.window.showWarningMessage("Replace the reviewer invite?", { modal: true, detail: "People who joined with the current reviewer invite lose their review rights, and it no longer works. The new invite is copied for you to share." }, replace);
+  if (choice !== replace) return;
+  const invite = report(await c.actions.reviewerInvite(true));
+  if (!invite) return;
+  await vscode.env.clipboard.writeText(inviteShareText(invite));
+  void vscode.window.showWarningMessage("Replaced the reviewer invite and copied the new one. Share it only with people you trust to approve commands.");
+}
+
+/** Drop every command someone allowed "for this session", so each asks again. */
+async function revokeSessionGrants(c: MultiCodeController): Promise<void> {
+  const result = report(await c.actions.revokeGrants());
+  if (result && !result.revoked) void vscode.window.showInformationMessage("No commands are allowed for this session.");
+}
+
+/** Start queued prompts again after the agent's usage limit paused the queue. */
+async function resumeQueue(c: MultiCodeController): Promise<void> {
+  const result = report(await c.actions.resumeQueue());
+  if (result && !result.resumed && result.reason) void vscode.window.showInformationMessage(result.reason);
 }
 
 /**

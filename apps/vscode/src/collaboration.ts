@@ -35,13 +35,15 @@ const hostAwayMessage = (waitMs?: number) => waitMs
  * `RoomClient`; this bridge adds what VS Code needs on top of it: agent
  * previews, the participant's workspace mirror, and editor notifications.
  */
+const noPreviewText = "The agent has not produced a preview yet.";
+
 export class CollaborationBridge implements vscode.Disposable {
   private readonly statusChanged = new vscode.EventEmitter<"connecting" | "connected" | "reconnecting" | "disconnected">();
   readonly onDidChangeStatus = this.statusChanged.event;
 
   private readonly previewChanged = new vscode.EventEmitter<vscode.Uri>();
   private readonly previewUri = vscode.Uri.parse("multicode-preview:/Agent changes.patch");
-  private previewText = "The agent has not produced a preview yet.";
+  private previewText = noPreviewText;
   private readonly disposables: vscode.Disposable[];
 
   private room: RoomClient | undefined;
@@ -170,6 +172,14 @@ export class CollaborationBridge implements vscode.Disposable {
     const room = this.room;
     this.room = undefined;
     room?.close();
+    // The last room's preview belongs to it: the next room starts with none.
+    if (this.previewText !== noPreviewText) {
+      this.previewText = noPreviewText;
+      this.latestPreviewRevision = 0;
+      this.latestPreviewTurn = "";
+      this.previewChanged.fire(this.previewUri);
+      void vscode.commands.executeCommand("setContext", "multicode.hasPreview", false);
+    }
     this.statusChanged.fire("disconnected");
   }
 
