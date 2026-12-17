@@ -3,7 +3,7 @@ import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Ke
 import { agentModesOf, canRun, extractInvite, joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
-import { append, availableCommands, initialSession, latestThinking, liveThinking, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { append, availableCommands, findInTranscript, initialSession, latestThinking, liveThinking, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
@@ -240,6 +240,13 @@ export function InteractiveCli({
       case "/thinking": {
         const thought = latestThinking(session);
         if (thought) local({ ...thought, full: true }); else setNotice("The agent hasn't thought out loud yet.");
+        return;
+      }
+      case "/find": {
+        const query = text.slice(name.length).trim();
+        if (!query) { setDraft({ text: "/find ", cursor: 6 }); return; }
+        const found = findInTranscript(session.transcript, query, session.room.agentConfig?.displayName ?? "Agent", Math.max(30, width - 24));
+        local({ kind: "found", query, ...found });
         return;
       }
       case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit }); return;

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
-import { applyLogLine, applyUiEvent, availableCommands, initialSession, latestThinking, liveThinking, policyNotice, undoRequest, type SessionState } from "./session-model.js";
+import { append, applyLogLine, applyUiEvent, availableCommands, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -318,9 +318,9 @@ describe("session model", () => {
 
   it("offers each participant the commands the room-command table gives their roles", () => {
     const names = (capabilities: RoomParticipant["capabilities"]) => availableCommands(room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [] })).map((command) => command.name);
-    expect(names(["viewer"])).toEqual(["/help", "/participants", "/thinking", "/usage", "/quit"]);
-    expect(names(["viewer", "prompter"])).toEqual(["/help", "/stop", "/participants", "/thinking", "/usage", "/quit"]);
-    expect(names(["viewer", "prompter", "reviewer"])).toEqual(["/help", "/stop", "/undo", "/participants", "/thinking", "/usage", "/quit"]);
+    expect(names(["viewer"])).toEqual(["/help", "/participants", "/thinking", "/find", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter"])).toEqual(["/help", "/stop", "/participants", "/thinking", "/find", "/usage", "/quit"]);
+    expect(names(["viewer", "prompter", "reviewer"])).toEqual(["/help", "/stop", "/undo", "/participants", "/thinking", "/find", "/usage", "/quit"]);
   });
 
   it("follows room usage and announces prompt limit changes", () => {
@@ -480,5 +480,40 @@ describe("agent policy statement", () => {
     const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "e", agentConfig: claude("ask") } as RoomServerMessage;
     const state = room(initialSession(), welcome);
     expect(events(state, "muted").some((text) => text.startsWith("Claude runs without approval"))).toBe(true);
+  });
+});
+
+describe("findInTranscript", () => {
+  const state = append(initialSession(),
+    { kind: "prompt", author: "Ada", self: false, text: "Why does the Lease expire early?" },
+    { kind: "message", text: "The lease is released on SIGHUP.\nNothing else touches it." },
+    { kind: "tool", name: "Bash", detail: "grep -rn lease src", status: "completed", output: "src/a.ts:3 lease()\nsrc/b.ts:9 noLease" },
+    { kind: "prompt", author: "Me", self: true, text: "thanks" },
+    { kind: "log", level: "info", text: "lease is not searched in logs" },
+  );
+
+  it("lists each matching line of prompts, replies and commands, case ignored, with who said it", () => {
+    const { hits, total } = findInTranscript(state.transcript, "LEASE", "Codex");
+    expect(total).toBe(5);
+    expect(hits.map((hit) => [hit.source, hit.before + hit.match + hit.after])).toEqual([
+      ["Ada", "Why does the Lease expire early?"],
+      ["Codex", "The lease is released on SIGHUP."],
+      ["Bash", "grep -rn lease src"],
+      ["Bash", "src/a.ts:3 lease()"],
+      ["Bash", "src/b.ts:9 noLease"],
+    ]);
+    expect(hits[0]?.match).toBe("Lease");
+    expect(findInTranscript(state.transcript, "thanks", "Codex").hits[0]?.source).toBe("You");
+  });
+
+  it("cuts long lines around the match and caps the list, counting the rest", () => {
+    const long = append(initialSession(), { kind: "message", text: `${"a".repeat(100)} needle ${"b".repeat(100)}` });
+    const [hit] = findInTranscript(long.transcript, "needle", "Codex", 40).hits;
+    expect(hit?.before.startsWith("…")).toBe(true);
+    expect(hit?.after.endsWith("…")).toBe(true);
+    expect((hit?.before.length ?? 0) + (hit?.after.length ?? 0)).toBeLessThan(50);
+    const many = append(initialSession(), ...Array.from({ length: 25 }, () => ({ kind: "message" as const, text: "needle" })));
+    expect(findInTranscript(many.transcript, "needle", "Codex")).toMatchObject({ total: 25, hits: { length: 20 } });
+    expect(findInTranscript(many.transcript, "  ", "Codex")).toEqual({ hits: [], total: 0 });
   });
 });

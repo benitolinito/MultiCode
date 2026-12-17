@@ -155,6 +155,22 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
           <Result>{item.participants.map((participant) => <ParticipantLine key={participant.id} participant={participant} self={participant.id === item.selfId} />)}</Result>
         </Box>
       );
+    case "found": {
+      const more = item.total - item.hits.length;
+      return (
+        <Box marginTop={1} flexDirection="column">
+          <Box><Gutter symbol={mark} color={accent} /><Text>{item.total ? <Text bold>{item.total === 1 ? "1 match" : `${item.total} matches`}</Text> : <Text bold>No matches</Text>}<Text dimColor> for “{item.query}”</Text></Text></Box>
+          {item.hits.length ? (
+            <Result>
+              {item.hits.map((hit, index) => (
+                <Text key={index} wrap="truncate-end"><Text color={colorFor(hit.source)}>{hit.source}</Text><Text dimColor>  {hit.before}</Text><Text bold color={accent}>{hit.match}</Text><Text dimColor>{hit.after}</Text></Text>
+              ))}
+              {more > 0 ? <Text dimColor>and {more} more · search your terminal's scrollback (often Cmd+F) for all of them</Text> : null}
+            </Result>
+          ) : null}
+        </Box>
+      );
+    }
     case "usage": {
       if (!item.usage.length) return <Box marginTop={1}><Gutter symbol={mark} color={accent} /><Text>No prompts have run yet.</Text></Box>;
       const width = Math.max(...item.usage.map((entry) => entry.name.length));

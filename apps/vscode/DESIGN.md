@@ -375,6 +375,9 @@ The input uses a 12px radius and grows up to 200px. Give each editable model and
 ### Prompt box and agent reply
 A prompt is a full-width box: `{colors.prompt-fill}`, no border (the contrast border in high contrast) and a 12px radius. Its byline is an 18px initials disc, the semibold name, a muted 11px “You” or “Host”, and a right-aligned time that shows on hover or focus. For a confirmed steer, place the bent arrow and “Steered Codex” or “Steered Claude” next to the author. The agent's reply follows unboxed, with no avatar or name row; its name stays in a screen-reader-only label.
 
+### Find bar
+Ctrl/Cmd+F, or **Find in conversation** in the room menu, opens a field under the header. Matches are painted with the CSS Custom Highlight API in the editor's own find colours (`editor.findMatchHighlightBackground`, `editor.findMatchBackground`), so the conversation's DOM is never rewritten. Enter and Shift+Enter step through them, opening a folded step to show one; Escape closes the bar and returns to the composer.
+
 ### Status row
 While a turn runs, a 26px row above the queue and composer speaks for the turn ("Working on Grace’s prompt…", "Writing…", or a retry or limit with its countdown). The step that is running, and every time, are in the timeline, never repeated here; Stop lives on the send button. Its dots sit in the timeline's dot column and its label on the text column, as do the queue's discs and text. The label is plain fg at 500; the breathing dots and the live time show it is working. It steps aside while a decision is pending.
 

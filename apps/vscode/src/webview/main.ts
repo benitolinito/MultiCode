@@ -10,6 +10,7 @@ import { installComposerListeners, refreshModelControls, renderComposer, renderM
 import { installConversationListeners, renderConversation, resetActivityToggles, resetConversationSeen, setJoinVisible } from "./conversation.js";
 import { chevron, elements, icon, node, renderSignature, setColorScope, warningColor } from "./dom.js";
 import { agentStatusLabel, clock, plural, policyLines } from "./format.js";
+import { closeFind, installFindListeners, openFind, refreshFind } from "./find.js";
 import { insertMention, installMentionListeners, receiveFileResults } from "./mentions.js";
 import { installPeopleListeners, renderPeople, resetPeopleSeen, resetPeopleSignature } from "./people.js";
 import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
@@ -47,6 +48,7 @@ function renderHeader() {
   elements.agentName.title = policy ? [...warnings, ...policyLines(policy, agentName())].join('\n') : '';
   elements.back.hidden = !state.canReturnToStart;
   elements.copy.hidden = !(state.mode === 'host' && state.connection === 'connected');
+  elements.find.hidden = state.connection === 'idle';
   elements.stop.hidden = !['starting', 'connected', 'reconnecting', 'stopping', 'error'].includes(state.connection);
   const stopLabel = state.mode === 'host' ? 'Stop room' : 'Leave room';
   if (elements.stopLabel.textContent !== stopLabel) elements.stopLabel.textContent = stopLabel;
@@ -104,6 +106,7 @@ function render() {
   // Assign the same colors to people, queued prompts and the conversation on the first frame.
   if (setColorScope(state.roomId || state.roomLabel || state.connection)) { resetPeopleSignature(); resetQueueSignature(); }
   renderHeader(); renderModelControls(); renderPeople(); renderPlan(); renderQueue(); renderComposer(); renderConversation();
+  refreshFind();
   announce();
 }
 installPeopleListeners();
@@ -135,6 +138,8 @@ for (const [button, action] of [[elements.stop, 'stop'], [elements.output, 'open
   });
 }
 installConversationListeners();
+installFindListeners();
+elements.find.addEventListener('click', () => { closeRoomActions(); openFind(); });
 setInterval(() => {
   for (const time of document.querySelectorAll<HTMLElement>('[data-since]')) {
     const elapsed = Date.now() - Number(time.dataset.since);
@@ -163,6 +168,7 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
           (state.roomId && message.state.roomId && state.roomId !== message.state.roomId)) {
         resetPrompt();
         resetActivityToggles();
+        closeFind();
       }
       if (message.state.connection !== 'idle') setJoinVisible(false);
       if (replaceState(message.state)) { resetConversationSeen(); resetQueueSeen(); resetPeopleSeen(); }

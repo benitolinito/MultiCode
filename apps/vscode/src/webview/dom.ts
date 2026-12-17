@@ -15,6 +15,8 @@ export const elements = {
   commands: byId('commands'), commandsButton: byId<HTMLButtonElement>('commandsButton'),
   usagePanel: byId('usagePanel'), usageChip: byId<HTMLButtonElement>('usageChip'), usageText: byId('usageText'),
   contextChip: byId('contextChip'), modelGroup: byId('modelGroup'),
+  find: byId<HTMLButtonElement>('find'), findbar: byId('findbar'), findInput: byId<HTMLInputElement>('findInput'), findCount: byId('findCount'),
+  findPrevious: byId<HTMLButtonElement>('findPrevious'), findNext: byId<HTMLButtonElement>('findNext'), findClose: byId<HTMLButtonElement>('findClose'),
 };
 /** The stylesheet's warning tone, for the few warnings the view colours from script. */
 export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';

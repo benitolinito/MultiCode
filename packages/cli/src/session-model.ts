@@ -42,7 +42,12 @@ export type TranscriptItem = Distribute<
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
   | { kind: "usage"; usage: ParticipantUsage[]; promptLimit: number | null }
+  /** What /find found: who or what said it, and the line around each match. `total` counts matches past the ones shown. */
+  | { kind: "found"; query: string; hits: FoundHit[]; total: number }
 >;
+
+/** One /find match: `before` + `match` + `after` is one line of the item around it. */
+export interface FoundHit { source: string; before: string; match: string; after: string }
 
 export type LogLevel = "info" | "success" | "warning" | "error";
 export type ToolStatus = "completed" | "failed" | "interrupted";
@@ -74,6 +79,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", command: "mode" },
   { name: "/participants", description: "List who is in the room and what they can do", command: "participants" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
+  { name: "/find", args: "<text>", description: "List the prompts, replies and commands that mention some text" },
   { name: "/compact", description: "Summarize the conversation so far to free context", command: "compact" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used", command: "usage" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", command: "limit" },
@@ -86,6 +92,49 @@ const slashCommands: SlashCommand[] = [
   { name: "/viewer-invite", args: "[patches|stop]", description: "Share a one-hour read-only browser link", command: "viewer-invite" },
   { name: "/quit", description: "Leave the room" },
 ];
+
+/** The most /find lists; it says how many more there were. */
+const maxFoundHits = 20;
+
+/**
+ * The transcript's prompts, replies, thoughts and commands that mention `query`, case ignored, newest last, each as
+ * the line around the match cut to about `width` characters.
+ */
+export function findInTranscript(transcript: readonly TranscriptItem[], query: string, agentName: string, width = 72): { hits: FoundHit[]; total: number } {
+  const needle = query.trim().toLocaleLowerCase();
+  const hits: FoundHit[] = [];
+  let total = 0;
+  if (!needle) return { hits, total };
+  const searched = (item: TranscriptItem): Array<[source: string, text: string]> => {
+    switch (item.kind) {
+      case "prompt": return [[item.self ? "You" : item.author, item.text]];
+      case "message": return [[agentName, item.text]];
+      case "thinking": return [[`${agentName} (thinking)`, item.text]];
+      case "tool": return [[item.name, `${item.detail}\n${item.output}`]];
+      default: return [];
+    }
+  };
+  for (const item of transcript) {
+    for (const [source, text] of searched(item)) {
+      for (const line of text.split("\n")) {
+        const at = line.toLocaleLowerCase().indexOf(needle);
+        if (at === -1) continue;
+        total += 1;
+        if (hits.length >= maxFoundHits) continue;
+        const match = line.slice(at, at + needle.length);
+        const room = Math.max(8, Math.floor((width - match.length) / 2));
+        const start = Math.max(0, at - room), end = Math.min(line.length, at + needle.length + room);
+        hits.push({
+          source,
+          before: (start > 0 ? "…" : "") + line.slice(start, at).trimStart(),
+          match,
+          after: line.slice(at + needle.length, end).trimEnd() + (end < line.length ? "…" : ""),
+        });
+      }
+    }
+  }
+  return { hits, total };
+}
 
 /** What /quit does for the host, which owns the room: it ends it for everyone. */
 const hostQuit: SlashCommand = { name: "/quit", description: "End the room for everyone" };

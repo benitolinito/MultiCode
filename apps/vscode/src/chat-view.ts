@@ -32,6 +32,9 @@ const icons = {
   invite: '<circle cx="6" cy="5" r="2.65"/><path d="M1.5 13.5c0-5.1 9-5.1 9 0M12.5 4v5m-2.5-2.5h5"/>',
   more: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>',
   down: '<path d="m4 6 4 4 4-4"/>',
+  up: '<path d="m4 10 4-4 4 4"/>',
+  x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
+  search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/>',
   logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
   send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
@@ -329,11 +332,20 @@ ${chatViewStyles}
         <button id="copy" class="icon" title="Invite a teammate" aria-label="Invite a teammate">${icon("invite")}<span>Invite</span></button>
         <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
         <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
+          <button id="find" class="ghost">${icon("search")}Find in conversation</button>
           <button id="output" class="ghost">${icon("logs")}Open logs</button>
           <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
         </div>
       </div>
     </header>
+    <div id="findbar" class="findbar" role="search" hidden>
+      <span class="findbar-icon" aria-hidden="true">${icon("search")}</span>
+      <input id="findInput" type="text" placeholder="Find in conversation" aria-label="Find in conversation" spellcheck="false" autocomplete="off">
+      <span id="findCount" class="find-count num" role="status" aria-live="polite"></span>
+      <button id="findPrevious" class="icon" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">${icon("up")}</button>
+      <button id="findNext" class="icon" type="button" title="Next match (Enter)" aria-label="Next match">${icon("down")}</button>
+      <button id="findClose" class="icon" type="button" title="Close (Escape)" aria-label="Close find">${icon("x")}</button>
+    </div>
     <div id="reconnecting" role="status" hidden>Reconnecting… Your draft stays here.</div>
     <main id="conversation" aria-label="Conversation"></main>
     <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>

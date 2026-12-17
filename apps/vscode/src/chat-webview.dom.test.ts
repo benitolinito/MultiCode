@@ -376,7 +376,7 @@ describe("chat webview harness", () => {
       return counts;
     };
     expect(count(window)).toEqual({ message: 1, resize: 1 });
-    expect(count(document)).toEqual({ mousedown: 3, keydown: 4 });
+    expect(count(document)).toEqual({ mousedown: 3, keydown: 5 });
   });
 
   it("finds every element the webview looks up by id", async () => {
@@ -717,6 +717,34 @@ describe("timeline", () => {
     expect(status.hidden).toBe(true);
     await m.room({ type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "accept", actorName: "Ada" } }, commandExited("t1", "c1", 0, "ok"), turnCompleted("t1"));
     expect(status.hidden).toBe(true);
+  });
+
+  it("finds text in the conversation, steps through matches and opens a folded step to show one", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "The needle is in the first reply."), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "found a needle in the output"), turnCompleted("t1"));
+    const bar = byId("findbar");
+    expect(bar.hidden).toBe(true);
+    await key(document.body, "f", { ctrlKey: true });
+    expect(bar.hidden).toBe(false);
+    const input = byId<HTMLInputElement>("findInput");
+    expect(document.activeElement).toBe(input);
+    await type("NEEDLE", input);
+    expect(text(byId("findCount"))).toBe("1 of 2");
+    const folded = $<HTMLDetailsElement>("details.activity");
+    expect(folded.open).toBe(false);
+    await key(input, "Enter");
+    expect(text(byId("findCount"))).toBe("2 of 2");
+    expect(folded.open).toBe(true);
+    await key(input, "Enter", { shiftKey: true });
+    expect(text(byId("findCount"))).toBe("1 of 2");
+    await type("haystack", input);
+    expect(text(byId("findCount"))).toBe("No results");
+    expect(bar.classList.contains("empty")).toBe(true);
+    await key(input, "Escape");
+    expect(bar.hidden).toBe(true);
+    expect(document.activeElement).toBe(byId("prompt"));
+    await click(byId("find"));
+    expect(bar.hidden).toBe(false);
   });
 
   it("opens a running command once it has output, and folds it when it finishes", async () => {

@@ -65,7 +65,7 @@ export const chatViewStyles = `
     input:focus, textarea:focus { border-color: var(--focus); }
     input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
 
-    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; container-type: inline-size; }
+    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; container-type: inline-size; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
     /* The agent and room code share a column so Invite can keep its label. */
@@ -75,9 +75,23 @@ export const chatViewStyles = `
     .room-mark:has(.status.idle) { display: none; }
     .status { position: absolute; bottom: 0; right: 0; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); background: var(--vscode-disabledForeground, var(--muted)); transition: background-color var(--medium) ease; }
     .status.connected { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
-    #reconnecting { grid-row: 2; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
-    #conversation { grid-row: 3; }
-    footer { grid-row: 4; }
+    #reconnecting { grid-row: 3; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
+    #conversation { grid-row: 4; }
+    footer { grid-row: 5; }
+    /* Find in the conversation: a field under the header, like the editor's find widget, with its theme colours. */
+    .findbar { grid-row: 2; display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px var(--gutter); border-bottom: 1px solid var(--line); }
+    .findbar[hidden] { display: none; }
+    .findbar-icon { display: flex; color: var(--muted); margin-right: 4px; }
+    .findbar input { flex: 1; min-width: 0; height: 24px; padding: 0 6px; font: inherit; font-size: 12px; color: var(--vscode-input-foreground, var(--fg)); background: var(--vscode-input-background, transparent); border: 1px solid var(--vscode-input-border, var(--hairline-strong)); border-radius: 4px; }
+    .findbar input:focus { outline: 1px solid var(--focus); outline-offset: -1px; border-color: var(--focus); }
+    .findbar.empty input { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+    .find-count { min-width: 64px; padding: 0 6px; font-size: 11px; color: var(--muted); text-align: right; white-space: nowrap; }
+    .findbar.empty .find-count { color: var(--vscode-errorForeground); }
+    .findbar button.icon { width: 24px; min-height: 24px; color: var(--muted); }
+    .findbar button.icon:hover:not(:disabled) { color: var(--fg); background: var(--fill-hover); }
+    .findbar button.icon:disabled { opacity: .4; }
+    ::highlight(multicode-find) { background-color: var(--vscode-editor-findMatchHighlightBackground); }
+    ::highlight(multicode-find-current) { background-color: var(--vscode-editor-findMatchBackground); color: var(--vscode-editor-foreground); }
     .status.reconnecting, .status.starting, .status.stopping { background: var(--vscode-charts-yellow); animation: breathe 1.4s ease-in-out infinite; }
     .status.error { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
     .title { display: grid; gap: 1px; min-width: 0; flex: 1; line-height: 1.35; font-weight: 600; }
