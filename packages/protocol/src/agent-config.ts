@@ -65,4 +65,9 @@ export interface AgentConfig {
    * then show no statement), and older clients ignore it.
    */
   policy?: AgentPolicySummary;
+  /**
+   * The host's MCP servers the agent may use, by name; each call to one asks the room. Additive: absent when the host
+   * shares none, and from older hosts.
+   */
+  mcpServers?: string[];
 }

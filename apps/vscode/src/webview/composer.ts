@@ -1,10 +1,11 @@
 // The composer: model, effort and approval-mode pickers, the prompt's state, and sending.
+import { attachedImages, attachmentCount, hasAttachments, installAttachmentListeners } from "./attachments.js";
 import { commandKeydown, updateTypedCommand } from "./command-menu.js";
 import { elements, icon, node, renderSignature } from "./dom.js";
 import { effortLabel, modeOptions, modeTitle } from "./format.js";
 import { mentionKeydown, updateMentions } from "./mentions.js";
 import { closePopover, panelOpen } from "./popovers.js";
-import { beginSubmit, currentSendMode, updateSendButton } from "./prompt.js";
+import { beginSubmit, currentSendMode, finishSubmit, updateSendButton } from "./prompt.js";
 import { agentName, canInterrupt, state } from "./state.js";
 import { renderUsage } from "./usage.js";
 import { loadComposer, post, saveComposer } from "./vscode-api.js";
@@ -91,13 +92,20 @@ export function renderComposer() {
   renderUsage();
   updateSendButton();
 }
-function submitPrompt() {
-  const text = elements.prompt.value.trim();
-  if (!text || state.connection !== 'connected' || elements.prompt.disabled) return;
+async function submitPrompt() {
+  const typed = elements.prompt.value.trim();
+  const attaching = hasAttachments();
+  if ((!typed && !attaching) || state.connection !== 'connected' || elements.prompt.disabled) return;
   const requestId = beginSubmit();
   if (requestId === undefined) return;
-  post('submit', { requestId, text, model: selectedModel || undefined, effort: selectedEffort || undefined });
   closePopover('mentions', 'commands');
+  // Images still being shrunk are waited for; a prompt that is only images says so in words, since every prompt has text.
+  const attached = attachmentCount();
+  const images = attaching ? await attachedImages() : [];
+  // An image couldn't be shrunk or read and was dropped, with a note under the prompt: the person decides what to send.
+  if (images.length < attached) { finishSubmit(requestId, false); return; }
+  const text = typed || (images.length > 1 ? 'See the attached images.' : 'See the attached image.');
+  post('submit', { requestId, text, model: selectedModel || undefined, effort: selectedEffort || undefined, ...(images.length ? { images } : {}) });
 }
 const publishAgentSettings = () => {
   rememberComposer();
@@ -115,12 +123,13 @@ export function installComposerListeners() {
   elements.prompt.addEventListener('keydown', event => {
     if (mentionKeydown(event) || commandKeydown(event)) return;
     // Enter while an input method is composing confirms the composition, not the prompt.
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submitPrompt(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submitPrompt(); }
     // An open panel takes Escape (popovers.ts closes it); only with none open does it stop the turn, as in Claude Code.
     else if (event.key === 'Escape' && !elements.prompt.value && canInterrupt() && !panelOpen()) { event.preventDefault(); post('interrupt'); }
   });
   elements.model.addEventListener('change', () => { selectedModel = elements.model.value; selectedEffort = ''; refreshModelControls(); publishAgentSettings(); });
   elements.effort.addEventListener('change', () => { selectedEffort = elements.effort.value; refreshModelControls(); publishAgentSettings(); });
   elements.agentMode.addEventListener('change', () => post('agentMode', { mode: elements.agentMode.value }));
-  elements.send.addEventListener('click', () => { if (currentSendMode() === 'stop') post('interrupt'); else submitPrompt(); });
+  elements.send.addEventListener('click', () => { if (currentSendMode() === 'stop') post('interrupt'); else void submitPrompt(); });
+  installAttachmentListeners(updateSendButton);
 }

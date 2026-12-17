@@ -2,14 +2,15 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import { workspaceActionText } from "@multicode/protocol/room-reducer";
+import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
-import { TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
+import { PartialRewindError, TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
@@ -119,6 +120,8 @@ export class HostedRoom implements HostEngine {
   /** Held in memory only: a resumed room, like a restarted agent, starts with none. */
   private grants!: SessionGrants;
   private turns!: TurnHistory;
+  /** What room members did to the files since the agent's last prompt, told to it with the next one. */
+  private workspaceChanges: string[] = [];
   private checkpoints!: CheckpointPublisher;
   private mirror: MirrorPublisher | undefined;
   private previewWatcher!: AgentPreviewWatcher;
@@ -197,13 +200,16 @@ export class HostedRoom implements HostEngine {
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
       onChange: (message) => saver.saveSoon(message),
-      onPrompt: async (prompt) => {
+      onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined));
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
         await turns.beforePrompt(prompt.participantName);
-        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}) });
+        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
       },
-      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)) }); },
+      onSteer: async (prompt, images) => {
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
+      },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, participant.name); } catch (error) {
@@ -568,16 +574,58 @@ export class HostedRoom implements HostEngine {
   private publishUnlessPaused(force = false): Promise<void> {
     return this.checkpoints.publish(force).catch((error: unknown) => { if (!this.safety?.pausedBy(error)) throw error; });
   }
+  private withWorkspaceNote(text: string): string {
+    const noted = withWorkspaceChanges(text, this.workspaceChanges);
+    this.workspaceChanges = [];
+    return noted;
+  }
   private publishUndoTarget(): void {
     const target = this.turns.undoTarget();
     this.room.publishAgentEvent({ type: "workspace.undoable", turnId: target?.turnId ?? null, ...(target?.author ? { author: target.author } : {}) });
   }
   private async applyAction(action: unknown, actorName: string): ReturnType<HostEngine["applyWorkspaceAction"]> {
-    const event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
+    let event: WorkspaceActionAppliedEvent;
+    try {
+      event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
+    } catch (error) {
+      // A rewind that stopped partway: the turns it did undo are reported, so everyone's undo state stays true.
+      if (error instanceof PartialRewindError) this.applied(error.applied);
+      throw error;
+    }
+    this.applied(event);
+    return event;
+  }
+  private applied(event: WorkspaceActionAppliedEvent): void {
     this.room.publishAgentEvent(event);
+    // Staging changes no file's contents; the rest change files under the agent, which may hold the old text in mind.
+    if (event.action !== "accept-file" && (event.paths.length || event.skipped.length)) this.workspaceChanges = [...this.workspaceChanges, workspaceChangeNote(event)].slice(-10);
     if (event.action === "undo-turn") this.publishUndoTarget();
     this.deps.reporter.agentEvent(event);
     void this.checkpoints.publish().catch(() => undefined);
-    return event;
   }
+}
+
+/**
+ * One applied action for the agent's note. The names and paths are quoted as JSON strings, so neither a participant's
+ * name nor a path (which may hold a line break) can read as instructions of its own.
+ */
+export function workspaceChangeNote(event: WorkspaceActionAppliedEvent): string {
+  const quote = (value: string) => JSON.stringify(value.slice(0, 256));
+  return workspaceActionText({ ...event, actorName: quote(event.actorName), paths: event.paths.map(quote), skipped: event.skipped.map(quote) });
+}
+
+/** `text` with a note of the file changes room members made since the agent's last prompt, which it is told once. */
+export function withWorkspaceChanges(text: string, changes: readonly string[]): string {
+  if (!changes.length) return text;
+  return `(Since your last turn, room members changed files in the workspace: ${changes.join("; ")}. Read a file again before you edit it.)\n\n${text}`;
+}
+
+/**
+ * The prompt text, with a note for the agent when the prompt came with images the host no longer has (they are kept
+ * in memory only, so a host restart loses them), so the agent doesn't answer as if it could see them.
+ */
+export function withImageNote(text: string, prompt: Pick<QueuedPrompt, "attachments">, images: readonly PromptImage[] | undefined): string {
+  const missing = (prompt.attachments?.length ?? 0) - (images?.length ?? 0);
+  if (missing <= 0) return text;
+  return `${text}\n\n(${missing === 1 ? "An image" : `${missing} images`} attached to this prompt could not be passed on: the MultiCode host restarted after it was sent. Ask for ${missing === 1 ? "it" : "them"} again if you need ${missing === 1 ? "it" : "them"}.)`;
 }

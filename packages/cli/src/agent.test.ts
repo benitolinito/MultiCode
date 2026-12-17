@@ -177,6 +177,12 @@ describe("resolveAgentMode", () => {
     expect(resolveAgentMode({ agent: "codex" })).toBeUndefined();
   });
 
+  it("shares MCP servers only in Claude rooms, by plain names", () => {
+    expect(resolveAgentMode({ agent: "claude", mcpServer: ["docs"] })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "codex", mcpServer: ["docs"] })).toThrow(/--mcp-server requires --agent claude/);
+    expect(() => resolveAgentMode({ agent: "claude", mcpServer: ["not a name"] })).toThrow(/isn't an MCP server name/);
+  });
+
   it("rejects conflicting, unknown and unsupported modes", () => {
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");

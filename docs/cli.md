@@ -57,6 +57,14 @@ connected. Type `/` for commands, press Esc to stop the agent, and press Ctrl+C
 twice to leave. The existing subcommands remain available for scripts and direct
 invocation.
 
+The prompt box edits like a shell or Claude Code's: Option+← and Option+→ (or Ctrl
+with an arrow) move by word, Option+Backspace and Ctrl+W delete the word before the
+cursor, Option+D the word after, Ctrl+U and Ctrl+K delete to the start or end of the
+line (Cmd+Backspace sends Ctrl+U in most macOS terminals), and Ctrl+A and Ctrl+E (or
+Home and End) jump there. Hold Shift with any of those movements to select text;
+Backspace, typing or pasting then replaces the selection. Shift+Enter, or a `\`
+before Enter, starts a new line.
+
 ```bash
 multicode
 ```
@@ -74,6 +82,7 @@ multicode host --agent claude --agent-mode plan     # start read-only until a pl
 multicode host --agent-mode ask                     # Codex, asking before every edit and command
 multicode host --agent claude --resume              # continue this workspace's previous Claude or Codex conversation
 multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain registry.npmjs.org   # sandboxed shell commands that can reach only npm
+multicode host --agent claude --mcp-server docs   # let the room use your Claude Code MCP server "docs"; each call asks the room
 ```
 
 Without `--claude-auth`, MultiCode detects how Claude is signed in, as described in [Signing in and who pays](agents-and-approvals.md#signing-in-and-who-pays); in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.
@@ -114,7 +123,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 ## Room commands
 
-Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 

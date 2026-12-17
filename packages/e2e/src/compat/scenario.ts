@@ -431,7 +431,9 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
     onSteer: async () => undefined,
     onInterrupt: async () => { host.publishAgentEvent({ type: "turn.completed", threadId: base.threadId, turnId: `turn-${turn}`, status: "interrupted" }); },
     onWorkspaceAction: async (participant, action) => {
-      host.publishAgentEvent({ type: "workspace.action.applied", action: action.action, actorName: participant.name, ...(action.action === "undo-turn" ? { turnId: action.turnId } : {}), paths: "path" in action ? [action.path] : ["notes.md"], skipped: [] });
+      // As TurnHistory reports them: a rewind as an undo, a discarded hunk as a revert with `hunk`.
+      const applied = action.action === "rewind" ? "undo-turn" : action.action === "revert-hunk" ? "revert-file" : action.action;
+      host.publishAgentEvent({ type: "workspace.action.applied", action: applied, actorName: participant.name, ...(action.action === "revert-hunk" ? { hunk: true as const } : {}), ...("turnId" in action ? { turnId: action.turnId } : {}), paths: "path" in action ? [action.path] : ["notes.md"], skipped: [] });
     },
     onApproval: async (_participant, requestId, decision) => { host.publishAgentEvent({ type: "approval.resolved", requestId, decision }); },
     onInput: async (_participant, requestId, answers) => {

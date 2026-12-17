@@ -227,7 +227,7 @@ export function permissionResult(requestId: string, outcome: PermissionResult): 
 
 export function claudeTimeline(scenario: string, entries: ClaudeEntry[]): ClaudeTimeline {
   return {
-    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.340", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
+    meta: { k: "meta", provider: "claude", agentVersion: "synthetic", sdkVersion: "0.3.345", scenario, recordedAt: "2026-01-01T00:00:00.000Z", model: syntheticClaudeModel, scrubbed: true },
     entries,
   };
 }

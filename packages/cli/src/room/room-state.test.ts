@@ -62,7 +62,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
         ],
       },
       returning: [["rejoin-key", { id: "u1", capabilities: ["viewer", "prompter", "reviewer"], reviewerByInvite: true, reviewerRevoked: false }]],
-      queue: [{ promptId: "p2", participantId: "u1", participantName: "Grace", text: "next", model: "sonnet", effort: "low", submittedAt: "2026-01-01T00:00:01.000Z" }],
+      queue: [{ promptId: "p2", participantId: "u1", participantName: "Grace", text: "next", model: "sonnet", effort: "low", submittedAt: "2026-01-01T00:00:01.000Z", attachments: [{ kind: "image", mediaType: "image/png", bytes: 1234 }] }],
       usage: [{ name: "Grace", prompts: 2, tokens: 1234, costUsd: 0.5 }],
       promptRecords: [{ name: "Grace", text: "hi", author: { name: "Grace", email: "grace@example.com" } }],
       promptLimit: 5,

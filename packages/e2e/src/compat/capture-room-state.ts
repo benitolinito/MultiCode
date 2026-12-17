@@ -380,7 +380,8 @@ async function maximal(): Promise<Captured> {
   await bob.send({ type: "prompt.submit", promptId: "prompt-2", text: "Edit the notes" });
   const running = { ...thread, turnId: "turn-3" };
   await publish({ type: "turn.started", ...running }, { type: "approval.requested", requestId: "approval-1", approvalKind: "commandExecution", details: { command: "echo approved", cwd: workspace, reason: "fixture approval" } });
-  await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high" });
+  // A one-pixel GIF: the queue keeps what is attached, never its bytes.
+  await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" }] });
   host.setPromptLimit(5);
   host.publishWorkspaceDiff({ revision: "rev-1", text: "diff --git a/notes.md b/notes.md\n+In progress.\n", truncated: false, createdAt: new Date().toISOString(), additions: 1, deletions: 0, files: [{ path: "notes.md", additions: 1, deletions: 0 }] });
   await tick();

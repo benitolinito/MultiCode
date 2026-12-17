@@ -28,7 +28,7 @@
  */
 import { z } from "zod";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
-import { canonicalRoomCode, type RoomServerMessage } from "@multicode/protocol";
+import { canonicalRoomCode, promptImageMediaTypes, type RoomServerMessage } from "@multicode/protocol";
 import type { TurnHistorySnapshot, TurnRecord } from "../workspace-actions.js";
 import type { PromptRecord, Remembered, RoomHostSnapshot } from "./room-host.js";
 import type { SavedRoom } from "./room-state.js";
@@ -164,6 +164,7 @@ function savedRoomSchema(warnings: string[]) {
     model: optional(z.string()),
     effort: optional(z.string()),
     submittedAt: z.string(),
+    attachments: optional(z.array(z.object({ kind: z.literal("image"), mediaType: z.enum(promptImageMediaTypes), bytes: z.number().int().nonnegative() }))),
   });
   const usage = z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: optional(z.number()) });
   const promptRecord = z.object({ name: z.string(), text: z.string(), author: optional(z.object({ name: z.string(), email: z.string() })) });

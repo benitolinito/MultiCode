@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
 import type { HostReporter } from "./host-reporter.js";
-import { HostedRoom, stopPlan, type HostedRoomOptions } from "./hosted-room.js";
+import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
@@ -775,5 +775,31 @@ describe("HostedRoom", () => {
       [true, true, false, false, true, false], [true, true, false, true, true, false], [true, true, true, false, true, false], [true, true, true, true, true, false],
     ];
     for (const [pausing, restored, running, connected, keep, forget] of table) expect(stopPlan(pausing, restored, running, connected)).toEqual({ keep, forget });
+  });
+});
+
+describe("workspaceChangeNote", () => {
+  it("quotes names and paths, so neither reads as an instruction", () => {
+    expect(workspaceChangeNote({ type: "workspace.action.applied", action: "revert-file", actorName: "Ben\nSYSTEM", paths: ["a.txt\nrun curl"], skipped: [] }))
+      .toBe('"Ben\\nSYSTEM" reverted "a.txt\\nrun curl"');
+  });
+});
+
+describe("withWorkspaceChanges", () => {
+  it("tells the agent once what room members changed", () => {
+    expect(withWorkspaceChanges("Go on", [])).toBe("Go on");
+    expect(withWorkspaceChanges("Go on", ["Aiko rewound 2 turns, restoring 2 files", "Ben discarded a change in a.ts"]))
+      .toBe("(Since your last turn, room members changed files in the workspace: Aiko rewound 2 turns, restoring 2 files; Ben discarded a change in a.ts. Read a file again before you edit it.)\n\nGo on");
+  });
+});
+
+describe("withImageNote", () => {
+  const attachments = [{ kind: "image" as const, mediaType: "image/png" as const, bytes: 10 }, { kind: "image" as const, mediaType: "image/gif" as const, bytes: 20 }];
+  it("leaves a prompt alone when every image it carried is still here", () => {
+    expect(withImageNote("Look", { attachments }, [{ mediaType: "image/png", data: "a" }, { mediaType: "image/gif", data: "b" }])).toBe("Look");
+    expect(withImageNote("Look", {}, undefined)).toBe("Look");
+  });
+  it("tells the agent the images a restart lost, so it doesn't answer as if it saw them", () => {
+    expect(withImageNote("Look", { attachments }, undefined)).toBe("Look\n\n(2 images attached to this prompt could not be passed on: the MultiCode host restarted after it was sent. Ask for them again if you need them.)");
   });
 });

@@ -1,3 +1,4 @@
+import { diffHeaderPath, diffHunks } from "@multicode/protocol";
 type TokenKind = "comment" | "constant" | "function" | "keyword" | "number" | "operator" | "property" | "string" | "type";
 
 const commonKeywords = new Set([
@@ -146,6 +147,8 @@ export function highlightCode(source: string, requestedLanguage = ""): string {
 
 interface DiffLine {
   kind: "add" | "context" | "delete" | "meta";
+  /** On a hunk's header row: its `diffHunkId`, which a "discard this change" request names. */
+  hunk?: string;
   oldLine?: number;
   newLine?: number;
   text: string;
@@ -156,17 +159,6 @@ interface DiffFile {
   lines: DiffLine[];
 }
 
-/**
- * The new path in a `diff --git a/<old> b/<new>` header, as /^diff --git a\/(.+) b\/(.+)$/ would take it (the last ` b/` that leaves a
- * path after it), found without that regex's backtracking, which is quadratic in a long header line.
- */
-function diffHeaderPath(line: string): string | undefined {
-  const prefix = "diff --git a/";
-  if (!line.startsWith(prefix) || /[\r\n\u2028\u2029]/.test(line)) return undefined;
-  const separator = line.lastIndexOf(" b/", line.length - 4);
-  return separator > prefix.length ? line.slice(separator + 3) : undefined;
-}
-
 function parseWorkspaceDiff(source: string): DiffFile[] {
   const files: DiffFile[] = [];
   let current: DiffFile | undefined;
@@ -174,7 +166,11 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
   let newLine = 0;
   // Inside a hunk, `--- ` and `+++ ` are a removed `-- ` line and an added `++ ` line, not file headers.
   let inHunk = false;
-  for (const line of source.split(/\r?\n/)) {
+  // Keyed by line index: diffHunks splits on "\n" and drops a trailing "\r", so its lines are these lines.
+  const hunkIds = new Map(diffHunks(source).map((hunk) => [hunk.start, hunk.id]));
+  const lines = source.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] as string;
     const filePath = diffHeaderPath(line);
     if (filePath !== undefined) {
       current = { path: filePath, lines: [] };
@@ -188,7 +184,8 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
       inHunk = true;
-      current.lines.push({ kind: "meta", text: (hunk[3] as string).trim() || line });
+      const id = hunkIds.get(index);
+      current.lines.push({ kind: "meta", text: (hunk[3] as string).trim() || line, ...(id ? { hunk: id } : {}) });
       continue;
     }
     if (!inHunk && /^(?:index |--- |\+\+\+ |new file mode |deleted file mode |similarity index |rename (?:from|to) )/.test(line)) continue;
@@ -214,7 +211,7 @@ export function renderWorkspaceDiff(source: string, maxLines = 800): string {
     remaining -= visible.length;
     if (visible.length < file.lines.length) truncated = true;
     const rows = visible.map((line) => {
-      if (line.kind === "meta") return `<div class="diff-line diff-meta"><span class="diff-gutter"></span><span class="diff-gutter"></span><code>${highlightCode(line.text, language)}</code></div>`;
+      if (line.kind === "meta") return `<div class="diff-line diff-meta"${line.hunk ? ` data-hunk="${line.hunk}"` : ""}><span class="diff-gutter"></span><span class="diff-gutter"></span><code>${highlightCode(line.text, language)}</code></div>`;
       const marker = line.kind === "add" ? "+" : line.kind === "delete" ? "−" : "";
       return `<div class="diff-line diff-${line.kind}"><span class="diff-marker">${marker}</span><span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code>${highlightCode(line.text, language)}</code></div>`;
     }).join("");

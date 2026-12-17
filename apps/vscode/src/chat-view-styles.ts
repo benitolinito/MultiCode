@@ -65,7 +65,7 @@ export const chatViewStyles = `
     input:focus, textarea:focus { border-color: var(--focus); }
     input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
 
-    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; container-type: inline-size; }
+    #app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; container-type: inline-size; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
     /* The agent and room code share a column so Invite can keep its label. */
@@ -75,9 +75,37 @@ export const chatViewStyles = `
     .room-mark:has(.status.idle) { display: none; }
     .status { position: absolute; bottom: 0; right: 0; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); background: var(--vscode-disabledForeground, var(--muted)); transition: background-color var(--medium) ease; }
     .status.connected { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
-    #reconnecting { grid-row: 2; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
-    #conversation { grid-row: 3; }
-    footer { grid-row: 4; }
+    #reconnecting { grid-row: 3; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
+    #conversation { grid-row: 4; }
+    footer { grid-row: 5; }
+    /* Images attached to the prompt being written, above the text; a prompt that carried some says how many. */
+    .attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; }
+    .attachments[hidden] { display: none; }
+    .attachment { position: relative; display: flex; width: 48px; height: 48px; border: 1px solid var(--hairline-strong); border-radius: 6px; overflow: hidden; background: var(--well); }
+    .attachment img { width: 100%; height: 100%; object-fit: cover; }
+    .attachment-placeholder { margin: auto; color: var(--muted); }
+    .attachment-remove { position: absolute; top: 2px; right: 2px; width: 18px; min-height: 18px; border-radius: 50%; color: var(--fg); background: var(--raised); box-shadow: 0 0 0 1px var(--hairline-strong); opacity: 0; }
+    .attachment:hover .attachment-remove, .attachment-remove:focus-visible { opacity: 1; }
+    .attachment-remove svg { width: 10px; height: 10px; }
+    .attachment-note { font-size: 11px; color: var(--muted); }
+    .composer.dropping { outline: 1px dashed var(--focus); outline-offset: -1px; }
+    .prompt-attachments { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+    .prompt-attachments svg { width: 13px; height: 13px; }
+    @media (hover: none) { .attachment-remove { opacity: 1; } }
+    /* Find in the conversation: a field under the header, like the editor's find widget, with its theme colours. */
+    .findbar { grid-row: 2; display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px var(--gutter); border-bottom: 1px solid var(--line); }
+    .findbar[hidden] { display: none; }
+    .findbar-icon { display: flex; color: var(--muted); margin-right: 4px; }
+    .findbar input { flex: 1; min-width: 0; height: 24px; padding: 0 6px; font: inherit; font-size: 12px; color: var(--vscode-input-foreground, var(--fg)); background: var(--vscode-input-background, transparent); border: 1px solid var(--vscode-input-border, var(--hairline-strong)); border-radius: 4px; }
+    .findbar input:focus { outline: 1px solid var(--focus); outline-offset: -1px; border-color: var(--focus); }
+    .findbar.empty input { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+    .find-count { min-width: 64px; padding: 0 6px; font-size: 11px; color: var(--muted); text-align: right; white-space: nowrap; }
+    .findbar.empty .find-count { color: var(--vscode-errorForeground); }
+    .findbar button.icon { width: 24px; min-height: 24px; color: var(--muted); }
+    .findbar button.icon:hover:not(:disabled) { color: var(--fg); background: var(--fill-hover); }
+    .findbar button.icon:disabled { opacity: .4; }
+    ::highlight(multicode-find) { background-color: var(--vscode-editor-findMatchHighlightBackground); }
+    ::highlight(multicode-find-current) { background-color: var(--vscode-editor-findMatchBackground); color: var(--vscode-editor-foreground); }
     .status.reconnecting, .status.starting, .status.stopping { background: var(--vscode-charts-yellow); animation: breathe 1.4s ease-in-out infinite; }
     .status.error { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
     .title { display: grid; gap: 1px; min-width: 0; flex: 1; line-height: 1.35; font-weight: 600; }
@@ -309,6 +337,11 @@ export const chatViewStyles = `
     .diff-delete .diff-marker, .diff-delete .diff-gutter { color: color-mix(in srgb, var(--del) 70%, var(--fg)); }
     .diff-meta { grid-template-columns: 46px 30px minmax(max-content, 1fr); color: var(--muted); background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, transparent); }
     .diff-meta code { color: var(--muted); font-style: italic; }
+    .diff-meta:has(.hunk-discard) { grid-template-columns: 46px 30px minmax(max-content, 1fr) auto; }
+    .diff-meta button.hunk-discard { position: sticky; right: 4px; align-self: center; width: 20px; min-height: 20px; color: var(--muted); background: var(--vscode-editor-background); border-radius: 4px; opacity: 0; pointer-events: none; transition: opacity var(--fast) ease; }
+    .diff-meta:hover button.hunk-discard, .diff-meta button.hunk-discard:focus-visible { opacity: 1; pointer-events: auto; }
+    .diff-meta button.hunk-discard:hover { color: var(--del); }
+    .diff-meta button.hunk-discard svg.i { width: 12px; height: 12px; }
     .diff-preview-truncated { padding: 7px 10px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
     details.plain { border: 1px solid var(--line); border-radius: 8px; }
     details.plain > summary { padding: 6px 10px; color: var(--muted); cursor: pointer; font-size: 12px; }

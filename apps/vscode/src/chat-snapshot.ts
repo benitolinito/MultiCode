@@ -25,6 +25,8 @@ export interface TimelineItem {
   /** For thinking: a short headline, such as "Planning the fix". */
   headline?: string;
   authorId?: string;
+  /** For a prompt: how many images came with it (only the host and the agent see them). */
+  images?: number;
   approval?: ApprovalView;
   input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
   changes?: {
@@ -69,6 +71,12 @@ export interface ChatSnapshot {
   timeline: TimelineItem[];
   canApprove: boolean;
   canManageQueue: boolean;
+  /** You may prompt and the host takes images with a prompt (`hostFeature.promptImages`). */
+  canAttachImages: boolean;
+  /** You may review and the host can discard one hunk of a file (`hostFeature.revertHunk`). */
+  canRevertHunks: boolean;
+  /** You may review and the host can undo a turn and every later one at once (`hostFeature.rewind`). */
+  canRewind: boolean;
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
   canCompact: boolean;
   canReturnToStart: boolean;

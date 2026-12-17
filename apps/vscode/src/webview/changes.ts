@@ -32,6 +32,9 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
     head.append(node('span', 'undone-label', 'Undone'));
   } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove && state.connection === 'connected') {
     head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed', () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
+  } else if (item.turnId && state.undoableTurnId && state.canRewind && state.connection === 'connected') {
+    // An older turn: going back to it undoes every later turn too. Offered only while nothing runs (undoableTurnId is set).
+    head.append(actionButton('secondary undo rewind', 'undo', 'Rewind', 'Restore the files to before this turn, undoing it and every later turn', () => post('rewindTurn', { turnId: item.turnId }), 'Rewind'));
   }
   head.append(review);
   if (pullRequest) head.append(pullRequest);
@@ -74,6 +77,13 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
       const previewKey = key + ':' + file.path;
       const preview = node('div', 'diff-preview');
       preview.append(section.cloneNode(true));
+      // Each hunk of the newest card can be discarded on its own; the host undoes only the hunk with this ID.
+      if (fileActions && state.canRevertHunks) {
+        for (const meta of preview.querySelectorAll<HTMLElement>('.diff-meta[data-hunk]')) {
+          const hunk = meta.dataset.hunk || '';
+          meta.append(actionButton('icon hunk-discard danger', 'discard', 'Discard this change to ' + file.path, 'Discard this change', () => post('revertHunk', { file: file.path, hunk })));
+        }
+      }
       const isOpen = expandedDiffFiles.has(previewKey);
       preview.hidden = !isOpen;
       row.setAttribute('aria-expanded', String(isOpen));

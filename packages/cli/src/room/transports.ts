@@ -301,7 +301,8 @@ export class RelayTransport implements RoomTransport {
       if (code === closeCode.hostReplaced) { this.superseded = true; lost(new RoomSuperseded()); return; }
       this.onStatus("Relay connection interrupted; resuming the room…");
       this.connectionChanged("reconnecting");
-      void this.resume().catch(lost);
+      // A resume the host's own stop cut short is not a lost room: the host is leaving, and says so itself.
+      void this.resume().catch((error: unknown) => { if (!this.stopping) lost(error); });
     });
   }
 
@@ -313,6 +314,12 @@ export class RelayTransport implements RoomTransport {
       try {
         const socket = await this.connectOnce(this.code);
         const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code: this.code, resumeToken: this.resumeToken }, "resumed");
+        // Stopped while the relay answered: close the room as the stop asked (ending or pausing it), rather than keep it.
+        if (this.stopping) {
+          backlog.release();
+          await closeAndWait(socket, ...this.stoppedWith);
+          return;
+        }
         // Reconcile before replaying frames that arrived with the reply, so their connections are known.
         this.watchSupported = resumed.watch === 1;
         this.reconcile(resumed.conns);
@@ -339,7 +346,11 @@ export class RelayTransport implements RoomTransport {
           reported = error.message;
           this.onStatus(busyStatus(error.message));
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 1_000 * 2 ** attempt)));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, Math.min(15_000, 1_000 * 2 ** attempt));
+          this.wakeRetry = () => { clearTimeout(timer); resolve(); };
+        });
+        this.wakeRetry = undefined;
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Could not resume the room");

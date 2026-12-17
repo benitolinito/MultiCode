@@ -1,4 +1,4 @@
-import type { AgentInputAnswers, AgentPermissionMode, ApprovalDecision, ApprovalScope, GrantableCapability, HostCommand, HostCommandResult, WorkspaceAction } from "@multicode/protocol";
+import type { AgentInputAnswers, AgentPermissionMode, ApprovalDecision, ApprovalScope, GrantableCapability, HostCommand, PromptImage, HostCommandResult, WorkspaceAction } from "@multicode/protocol";
 import type { CollaborationBridge } from "./collaboration.js";
 import type { HostControl } from "./host-control.js";
 
@@ -26,11 +26,13 @@ const onlyHost = "Only the host can do that, while their room is running.";
 export class RoomActions {
   constructor(private readonly getSession: () => RoomSessionView) {}
 
-  async prompt(text: string, settings: Settings = {}): Promise<ActionResult> {
+  async prompt(text: string, settings: Settings = {}, images?: PromptImage[]): Promise<ActionResult> {
     const prompt = text.trim();
     if (!prompt) return done;
     const { mode, hostControl, bridge } = this.getSession();
-    if (bridge.sendPrompt(prompt, settings)) return done;
+    if (bridge.sendPrompt(prompt, settings, images)) return done;
+    // The control socket takes text only: a prompt with images waits for the room connection instead.
+    if (images?.length) return reconnecting("the prompt and its images were not sent");
     // Never write the prompt to the child's stdin, where it would be split into lines and read as host slash commands.
     if (mode !== "host" || !hostControl) return reconnecting("the prompt was not sent");
     const command = { type: "prompt", text: prompt, ...(settings.model ? { model: settings.model } : {}), ...(settings.effort ? { effort: settings.effort } : {}) } as const;

@@ -1,6 +1,7 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiffFile } from "../index.js";
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
+import { hostFeatures } from "../features.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
 import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
@@ -129,7 +130,8 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
   const participants = message.participants ?? [];
   const activePrompt = message.activePrompt ?? null;
   emit({ kind: "joined", roomCode, selfId: message.selfId, others: participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name), reconnect: view.selfId !== undefined });
-  const { activePromptStartedAt: previousStart, replay: _replay, ...rest } = view;
+  const { activePromptStartedAt: previousStart, replay: _replay, hostFeatures: _previousFeatures, ...rest } = view;
+  const features = [...hostFeatures(message)].sort();
   // A reconnect to the same running prompt keeps when it started.
   const startedAt = activePrompt ? (view.activePrompt?.promptId === activePrompt.promptId ? previousStart : undefined) ?? at : undefined;
   let next: RoomView = {
@@ -137,6 +139,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
     // The VS Code host UI joins its own room through the relay; its welcome must not demote it.
     localRole: view.localRole ?? "participant",
     selfId: message.selfId, roomId: message.roomId, roomCode, ...(message.epoch ? { epoch: message.epoch } : {}),
+    ...(features.length ? { hostFeatures: features } : {}),
     participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null,
     queue: message.queue ?? [], activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
     replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },
@@ -241,7 +244,12 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     case "workspace.action.applied": {
       emit({ kind: "workspaceAction", event });
       const paths = event.paths ?? [], others = view.acceptedFiles.filter((file) => !paths.includes(file));
-      if (event.action === "undo-turn") return event.turnId && !view.undoneTurnIds.includes(event.turnId) ? { ...view, undoneTurnIds: [...view.undoneTurnIds, event.turnId].slice(-200) } : view;
+      if (event.action === "undo-turn") {
+        const undone = (Array.isArray(event.turnIds) ? event.turnIds : [event.turnId]).filter((turnId): turnId is string => typeof turnId === "string" && !view.undoneTurnIds.includes(turnId));
+        return undone.length ? { ...view, undoneTurnIds: [...view.undoneTurnIds, ...new Set(undone)].slice(-200) } : view;
+      }
+      // A staged file keeps its stage when one hunk goes: the host takes the hunk out of the index too.
+      if (event.action === "revert-file" && event.hunk) return view;
       return { ...view, acceptedFiles: event.action === "revert-file" ? others : [...others, ...paths] };
     }
     default:
@@ -361,14 +369,16 @@ export function undoableTurnId(view: RoomView): string | undefined {
 /** Who prompted the turn an undo would revert, when the host says. */
 export const undoAuthor = (view: RoomView, turnId: string): string | undefined => view.undoTarget?.turnId === turnId ? view.undoTarget.author : undefined;
 /** What an applied workspace action did, without who did it. */
-export function workspaceActionSummary(event: { action: string; paths: string[]; skipped: string[] }): string {
+export function workspaceActionSummary(event: { action: string; paths: string[]; skipped: string[]; turnIds?: string[]; hunk?: true }): string {
   const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+  if (event.action === "undo-turn" && (event.turnIds?.length ?? 0) > 1) return `rewound ${event.turnIds!.length} turns, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
   if (event.action === "undo-turn") return `undid the last turn, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
+  if (event.action === "revert-file" && event.hunk) return `discarded a change in ${event.paths.join(", ")}`;
   if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
   return `accepted ${event.paths.join(", ")} (staged)`;
 }
 /** One line for an applied workspace action, as both clients show it. */
-export const workspaceActionText = (event: { actorName: string; action: string; paths: string[]; skipped: string[] }): string => `${event.actorName} ${workspaceActionSummary(event)}`;
+export const workspaceActionText = (event: { actorName: string; action: string; paths: string[]; skipped: string[]; turnIds?: string[]; hunk?: true }): string => `${event.actorName} ${workspaceActionSummary(event)}`;
 /** Count changed lines per file from a unified diff, for hosts that send no per-file totals. */
 export function filesFromPatch(text: string): WorkspaceDiffFile[] {
   const files: WorkspaceDiffFile[] = [];

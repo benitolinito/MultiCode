@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope, type WorkspaceAction } from "./host-command.js";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
 import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
@@ -25,11 +25,52 @@ export function describeAgentPolicy(policy: AgentPolicySummary, agentName: strin
   ];
 }
 
+/**
+ * The host's MCP servers the room's agent may use, as one line for the room; undefined when the host shares none.
+ * Names that aren't plain server names are left out, as are any past the 16 a host can share.
+ */
+export function describeMcpServers(config: { mcpServers?: unknown } | undefined, agentName: string): string | undefined {
+  const names = Array.isArray(config?.mcpServers) ? config.mcpServers.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name)).slice(0, 16) : [];
+  return names.length ? `${agentName} can use the host's MCP servers ${names.join(", ")}, which act with the host's access; every call asks the room first.` : undefined;
+}
+
+/** The image formats a prompt may carry: what both agents take. */
+export const promptImageMediaTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export type PromptImageMediaType = (typeof promptImageMediaTypes)[number];
+/** At most this many images go with one prompt. */
+export const maxPromptImages = 4;
+/**
+ * An image a participant attached to a prompt, base64 in `data`. The whole prompt must fit one sealed frame
+ * (`maxSealedPayloadBytes`), so clients shrink images to fit `promptImageBudgetBytes` between them.
+ */
+export interface PromptImage { mediaType: PromptImageMediaType; data: string }
+/** What a prompt's images may take of its frame, as base64 characters; the rest is the text and the envelope. */
+export const promptImageBudgetBytes = 180_000;
+/** What everyone else learns about an attachment: its kind, format and size, never its bytes. */
+export interface PromptAttachment { kind: "image"; mediaType: PromptImageMediaType; bytes: number }
+
 export interface AgentPrompt {
   promptId: string;
   text: string;
   model?: string;
   effort?: string;
+  /** Images attached to the prompt, for agents that take them; see `PromptImage`. */
+  images?: PromptImage[];
+}
+
+/**
+ * True when `data` (base64) starts with the signature of `mediaType`, so a mislabelled or non-image attachment is
+ * refused before an agent sees it.
+ */
+export function imageMatchesType(image: PromptImage): boolean {
+  const head = Buffer.from(image.data.slice(0, 24), "base64");
+  const starts = (...bytes: number[]) => bytes.every((byte, index) => head[index] === byte);
+  switch (image.mediaType) {
+    case "image/png": return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+    case "image/jpeg": return starts(0xff, 0xd8, 0xff);
+    case "image/gif": return starts(0x47, 0x49, 0x46, 0x38);
+    case "image/webp": return starts(0x52, 0x49, 0x46, 0x46) && head.subarray(8, 12).toString("latin1") === "WEBP";
+  }
 }
 
 export interface AgentQuestionOption {
@@ -225,11 +266,19 @@ export function describeAgentStatus(status: Pick<AgentStatusEvent, "kind" | "tex
   return `${status.text} · resets ${day}${time}`;
 }
 
+/**
+ * An applied workspace action. Clients before 0.6 read any `action` they don't know as an accept, so a host reports a
+ * discarded hunk as `revert-file` with `hunk`, and a rewind as `undo-turn` with every turn it undid in `turnIds`.
+ */
 export interface WorkspaceActionAppliedEvent {
   type: "workspace.action.applied";
-  action: WorkspaceAction["action"];
+  action: "undo-turn" | "revert-file" | "accept-file";
   actorName: string;
   turnId?: string;
+  /** An undo of several turns (a rewind): each turn undone, newest first; `turnId` is the oldest. */
+  turnIds?: string[];
+  /** A revert of one hunk of the file, not all of it. */
+  hunk?: true;
   /** Files that were changed by the action. */
   paths: string[];
   /** Files an undo left alone because someone changed them after the turn. */
@@ -309,6 +358,14 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     text: z.string().trim().min(1).max(60_000),
     model: z.string().trim().min(1).max(128).optional(),
     effort: z.string().trim().min(1).max(32).optional(),
+    /**
+     * Images attached to the prompt. Sent only to a host whose welcome lists `hostFeature.promptImages`: an older host
+     * strips the field and would run the prompt without them.
+     */
+    images: z.array(z.object({
+      mediaType: z.enum(promptImageMediaTypes),
+      data: z.string().min(16).max(promptImageBudgetBytes).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    })).min(1).max(maxPromptImages).optional(),
   }),
   z.object({
     type: z.literal("prompt.update"),
@@ -424,6 +481,8 @@ export interface QueuedPrompt {
   model?: string;
   effort?: string;
   submittedAt: string;
+  /** What is attached, without the bytes, which only the host keeps (hosts with `hostFeature.promptImages`). */
+  attachments?: PromptAttachment[];
 }
 
 export interface WorkspaceDiff {
@@ -577,6 +636,7 @@ export type RoomServerMessage = { seq?: number } & (
 
 export * from "./alerts.js";
 export * from "./approval-view.js";
+export * from "./diff-hunks.js";
 export * from "./features.js";
 export * from "./fit.js";
 export * from "./host-command.js";

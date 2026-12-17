@@ -471,6 +471,19 @@
           "uniqueItems": true,
           "markdownDescription": "With `#multicode.claudeSandbox#` on, the only domains Claude's sandboxed shell commands may reach, such as `registry.npmjs.org` or `*.example.com`. Empty (the default) means sandboxed commands have no network. A command that needs anything else asks the room to run outside the sandbox. Everyone in the room sees this list in the room's policy statement. Requires a MultiCode CLI that supports --claude-sandbox-allow-domain."
         },
+        "multicode.claudeMcpServers": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "patternErrorMessage": "The name of an MCP server in your Claude Code configuration, as `claude mcp list` shows it."
+          },
+          "uniqueItems": true,
+          "maxItems": 16,
+          "markdownDescription": "MCP servers from your Claude Code configuration (added with `claude mcp add`) that a Claude room you host may use. Empty (the default) shares none. Everyone in the room sees their names, every call to one asks the room first, and each acts with your own access to that service. A project's `.mcp.json` can't be shared. Requires a MultiCode CLI that supports --mcp-server."
+        },
         "multicode.claudeExecutable": {
           "type": "string",
           "scope": "machine",

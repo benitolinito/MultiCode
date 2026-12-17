@@ -227,6 +227,21 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("sends attached images after the prompt's text as base64 image blocks", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-images-")) });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000003", text: "What is wrong here?", images: [{ mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUg==" }] });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value?.message).toEqual({ role: "user", content: [
+      { type: "text", text: "What is wrong here?" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUg==" } },
+    ] });
+    expect(prompt.value?.client_composed).toBe(true);
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    await adapter.stop();
+  });
+
   it("stamps /compact as human-typed too, and lets Claude Code run it as a command", async () => {
     const fake = fakeQueryFactory();
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
@@ -1630,9 +1645,10 @@ describe("Claude in-loop steering (inject mode)", () => {
     const { query, adapter, prompts, turnId, completions } = await injecting(new ReceiptQuery(), options);
     await adapter.steer({ promptId: steerId, text: "Also lint" });
     expect(query.interrupts).toBe(1);
+    await adapter.steer({ promptId: "00000000-0000-4000-8000-0000000000aa", text: "Like this", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAAAAACw=" }] });
     query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
     const resent = await prompts.next();
-    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" }, client_composed: true });
+    expect(resent.value).toMatchObject({ message: { content: [{ type: "text", text: "Also lint\n\nLike this" }, { type: "image", source: { media_type: "image/gif" } }] }, origin: { kind: "human" }, client_composed: true });
     expect(resent.value).not.toHaveProperty("priority");
     query.push(result());
     await flush();
@@ -1699,6 +1715,50 @@ describe("Claude adapter security and factory", () => {
     const denied = fake.options().canUseTool?.("Read", { file_path: "data/sessions/room-state.json" }, { signal, toolUseID: "read-1", requestId: "read-request" });
     await expect(denied).resolves.toMatchObject({ behavior: "deny" });
     await adapter.stop();
+  });
+
+  it("uses only the MCP servers the host shares, names them to the room, and asks the room before each call", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-mcp-"));
+    const plain = fakeQueryFactory();
+    const none = createAgentAdapter({ provider: "claude", claude: { queryFactory: plain.factory } });
+    await none.start({ cwd });
+    expect(plain.options()).toMatchObject({ strictMcpConfig: true });
+    expect(plain.options().mcpServers).toBeUndefined();
+    expect(none.configuration().mcpServers).toBeUndefined();
+    await none.stop();
+
+    const fake = fakeQueryFactory();
+    const docs = { command: "docs-mcp", args: ["--stdio"], env: { TOKEN: "tok-9f2e" } };
+    const adapter = createAgentAdapter({ provider: "claude", claude: { queryFactory: fake.factory, mcpServers: { docs } } });
+    const { threadId } = await adapter.start({ cwd });
+    expect(fake.options()).toMatchObject({ strictMcpConfig: true, mcpServers: { docs } });
+    expect(adapter.configuration().mcpServers).toEqual(["docs"]);
+    expect(JSON.stringify(adapter.configuration())).not.toContain("tok-9f2e");
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "mcp__docs__search", tool_input: { q: "x" } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/MCP server docs/) } });
+    await expect(guard?.({ ...hook, tool_name: "ReadMcpResourceTool", tool_input: { server: "docs", uri: "docs://a" } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/resources/) } });
+    await adapter.stop();
+
+    // Claude Code that says it didn't take them: the host is told, and the room isn't told it has them.
+    const unapplied = new FakeQuery();
+    unapplied.initializationResult = async () => ({ claude_code_version: "2.1.350", hooks_applied: true, mcp_servers_applied: false });
+    const diagnostics: AgentDiagnostic[] = [];
+    const without = new ClaudeAgentAdapter({ queryFactory: fakeQueryFactory(unapplied).factory, mcpServers: { docs }, onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    await without.start({ cwd });
+    expect(without.configuration().mcpServers).toBeUndefined();
+    expect(diagnostics).toContainEqual({ level: "notice", text: expect.stringMatching(/didn't take the shared MCP servers/) });
+    await without.stop();
+
+    // With the project's settings, its .mcp.json applies as before.
+    const project = fakeQueryFactory();
+    const withProject = createAgentAdapter({ provider: "claude", claude: { queryFactory: project.factory, loadProjectSettings: true } });
+    await withProject.start({ cwd });
+    expect(project.options().strictMcpConfig).toBeUndefined();
+    await withProject.stop();
   });
 
   it("converts SDK models and validates providers through the factory", () => {

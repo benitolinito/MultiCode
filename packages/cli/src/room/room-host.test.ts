@@ -283,7 +283,7 @@ describe("RoomHost over the relay", () => {
   it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
     const { join } = await setUp({ hostVersion: "0.5.0" });
     const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });
-    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: [] });
+    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1"] });
     expect((await grace.welcome).participants.find((participant) => participant.name === "Grace")).toMatchObject({ version: "0.5.1-beta.1", protocolCapabilities: [] });
     const lin = await join("Lin", undefined, undefined, { protocolCapabilities: ["agent-config-v1"], client: { version: "0.5.0" } });
     expect((await grace.next("participant.joined")).participant).toMatchObject({ name: "Lin", version: "0.5.0", protocolCapabilities: ["agent-config-v1"] });
@@ -458,6 +458,27 @@ describe("RoomHost over the relay", () => {
       await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
       expect(room.queueHoldState()).toBeUndefined();
     });
+  });
+
+  it("hands a prompt's images to the agent alone, telling the room only what is attached", async () => {
+    const taken: Array<{ promptId: string; images?: unknown }> = [];
+    const { room, join } = await setUp({ onPrompt: async (prompt, images) => { taken.push({ promptId: prompt.promptId, images }); } });
+    room.submitHostPrompt("Running");
+    const grace = await join("Grace");
+    const lin = await join("Lin");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "This screen", images: [{ mediaType: "image/png", data: png }] });
+    const queued = await lin.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    expect(queued.prompt.attachments).toEqual([{ kind: "image", mediaType: "image/png", bytes: 12 }]);
+    expect(JSON.stringify(queued)).not.toContain(png);
+    // A file that isn't the image it claims to be never reaches the agent.
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Fake", images: [{ mediaType: "image/jpeg", data: png }] });
+    expect((await grace.next("room.error")).message).toBe("An attached image isn't the kind of image it says it is");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    await vi.waitFor(() => expect(taken.map((call) => call.promptId)).toContain("g1"));
+    expect(taken.find((call) => call.promptId === "g1")?.images).toEqual([{ mediaType: "image/png", data: png }]);
+    expect(room.snapshot().queue).toEqual([]);
   });
 
   it("counts a prompt only once the agent takes it", async () => {
@@ -1531,6 +1552,42 @@ describe("RelayTransport resume", () => {
     await transport.open();
     return { transport, lost };
   }
+
+  it("says nothing is lost when the host stops while resuming, and does not take the room back", async () => {
+    let answerResume: (() => void) | undefined;
+    const relay = await fakeRelay((socket) => { answerResume = () => socket.send(JSON.stringify({ t: "resumed", code: "K7MNP-4XQ2R", conns: [] })); });
+    const transport = new RelayTransport(relay.url, () => undefined, 30_000);
+    const states: string[] = [];
+    let lostError: Error | undefined;
+    transport.onLost((error) => { lostError = error; });
+    transport.onConnectionChange((state) => states.push(state));
+    await transport.open();
+    relay.dropHost();
+    await vi.waitFor(() => expect(relay.resumes()).toBe(1));
+    const stopped = transport.pause();
+    answerResume?.();
+    await stopped;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(states).toEqual(["reconnecting"]);
+    expect(lostError).toBeUndefined();
+    expect(transport.connected).toBe(false);
+  });
+
+  it("stops waiting between resume attempts at once when the host stops, without reporting the room lost", async () => {
+    const relay = await fakeRelay((socket) => socket.terminate());
+    const transport = new RelayTransport(relay.url, () => undefined, 30_000);
+    let lostError: Error | undefined;
+    transport.onLost((error) => { lostError = error; });
+    await transport.open();
+    relay.dropHost();
+    await vi.waitFor(() => expect(relay.resumes()).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await transport.pause();
+    // Past the first retry's 1 s wait, after which a resume that ignored the stop would report the room lost.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(lostError).toBeUndefined();
+    expect(relay.resumes()).toBe(1);
+  });
 
   it("stops after one attempt when the relay has dropped the room", async () => {
     const relay = new RelayServer({ logger: () => undefined });

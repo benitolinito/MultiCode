@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { agentPermissionModes, isApprovalDecision, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { agentPermissionModes, isApprovalDecision, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
@@ -32,6 +32,9 @@ const icons = {
   invite: '<circle cx="6" cy="5" r="2.65"/><path d="M1.5 13.5c0-5.1 9-5.1 9 0M12.5 4v5m-2.5-2.5h5"/>',
   more: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>',
   down: '<path d="m4 6 4 4 4-4"/>',
+  up: '<path d="m4 10 4-4 4 4"/>',
+  x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
+  search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/>',
   logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
   send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
@@ -54,10 +57,15 @@ export interface ChatActions {
   stop(): void | Promise<void>;
   interrupt(): void | Promise<void>;
   undoTurn(turnId: string): void | Promise<void>;
+  /** Restore the files to before `turnId`: undo it and every later turn. */
+  rewindTurn(turnId: string): void | Promise<void>;
   revertFile(file: string): void | Promise<void>;
+  /** `hunk`: the `diffHunkId` the diff preview tagged the hunk with. */
+  revertHunk(file: string, hunk: string): void | Promise<void>;
   acceptFile(file: string): void | Promise<void>;
   searchFiles(query: string): Promise<string[]>;
-  submit(text: string, settings: { model?: string; effort?: string }): void | Promise<void>;
+  /** `images`: pasted or dropped images, already shrunk by the webview to fit one prompt. */
+  submit(text: string, settings: { model?: string; effort?: string }, images?: PromptImage[]): void | Promise<void>;
   updateAgentSettings(model: string, effort: string): void | Promise<void>;
   updateQueuedPrompt(promptId: string, text: string, settings: { model?: string; effort?: string }): void | Promise<void>;
   removeQueuedPrompt(promptId: string): void | Promise<void>;
@@ -165,7 +173,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "stop": await this.actions.stop(); break;
       case "interrupt": await this.actions.interrupt(); break;
       case "undoTurn": if (message.turnId) await this.actions.undoTurn(message.turnId); break;
+      case "rewindTurn": if (message.turnId) await this.actions.rewindTurn(message.turnId); break;
       case "revertFile": if (message.file?.trim()) await this.actions.revertFile(message.file.trim()); break;
+      case "revertHunk": if (message.file?.trim() && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file.trim(), message.hunk); break;
       case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);
@@ -212,10 +222,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       }
       case "submit": {
         const text = message.text?.trim();
-        if (text) await this.actions.submit(text, {
-          ...(message.model?.trim() ? { model: message.model.trim() } : {}),
-          ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}),
-        });
+        const settings = { ...(message.model?.trim() ? { model: message.model.trim() } : {}), ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}) };
+        const images = webviewImages(message.images);
+        if (text) await (images ? this.actions.submit(text, settings, images) : this.actions.submit(text, settings));
         break;
       }
       case "agentSettings":
@@ -298,7 +307,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       `style-src ${webview.cspSource} 'unsafe-inline'`,
       `script-src 'nonce-${nonce}'`,
       `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource}`,
+      // data: for the thumbnails of images attached to a prompt; they never leave the webview but as base64.
+      `img-src ${webview.cspSource} data:`,
     ].join("; ");
     return `<!doctype html>
 <html lang="en">
@@ -329,11 +339,20 @@ ${chatViewStyles}
         <button id="copy" class="icon" title="Invite a teammate" aria-label="Invite a teammate">${icon("invite")}<span>Invite</span></button>
         <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
         <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
+          <button id="find" class="ghost">${icon("search")}Find in conversation</button>
           <button id="output" class="ghost">${icon("logs")}Open logs</button>
           <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
         </div>
       </div>
     </header>
+    <div id="findbar" class="findbar" role="search" hidden>
+      <span class="findbar-icon" aria-hidden="true">${icon("search")}</span>
+      <input id="findInput" type="text" placeholder="Find in conversation" aria-label="Find in conversation" spellcheck="false" autocomplete="off">
+      <span id="findCount" class="find-count num" role="status" aria-live="polite"></span>
+      <button id="findPrevious" class="icon" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">${icon("up")}</button>
+      <button id="findNext" class="icon" type="button" title="Next match (Enter)" aria-label="Next match">${icon("down")}</button>
+      <button id="findClose" class="icon" type="button" title="Close (Escape)" aria-label="Close find">${icon("x")}</button>
+    </div>
     <div id="reconnecting" role="status" hidden>Reconnecting… Your draft stays here.</div>
     <main id="conversation" aria-label="Conversation"></main>
     <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
@@ -346,6 +365,7 @@ ${chatViewStyles}
         <div id="mentions" class="mentions" role="listbox" aria-label="Files to mention" hidden></div>
         <div id="commands" class="mentions commands" role="listbox" aria-label="Room commands" hidden></div>
         <div id="usagePanel" class="mentions usage-panel" role="dialog" aria-label="Usage in this room" hidden></div>
+        <div id="attachments" class="attachments" aria-label="Attached images" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions commands"></textarea>
         <div class="composerbar">
           <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${icon("mention")}</button>
@@ -367,4 +387,16 @@ ${chatViewStyles}
 </body>
 </html>`;
   }
+}
+
+/** The images a webview message carries, if they are what a prompt may take; anything else is dropped. */
+export function webviewImages(value: unknown): PromptImage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const images = value.slice(0, maxPromptImages).filter((image): image is PromptImage => {
+    const candidate = image as Partial<PromptImage> | null;
+    return typeof candidate?.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(candidate.data)
+      && (promptImageMediaTypes as readonly string[]).includes(candidate.mediaType ?? "");
+  }).map((image) => ({ mediaType: image.mediaType, data: image.data }));
+  const total = images.reduce((sum, image) => sum + image.data.length, 0);
+  return images.length && total <= promptImageBudgetBytes ? images : undefined;
 }

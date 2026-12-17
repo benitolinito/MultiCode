@@ -7,6 +7,7 @@ import {
   captureWorkspaceTree,
   changedPathsBetween,
   discardFileChanges,
+  discardFileHunk,
   restoreWorkspacePaths,
   stageFile,
   treeEntries,
@@ -33,6 +34,13 @@ async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string,
 }
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
+
+/** A rewind that undid some turns and then failed: `applied` reports the turns it did undo. */
+export class PartialRewindError extends Error {
+  constructor(readonly applied: WorkspaceActionAppliedEvent, cause: unknown) {
+    super(`Rewound ${applied.turnIds?.length ?? 0} of the turns, then stopped: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
 
 export interface TurnRecord {
   before: string;
@@ -156,10 +164,16 @@ export class TurnHistory {
   async apply(action: WorkspaceAction, actorName: string): Promise<WorkspaceActionAppliedEvent> {
     return this.lock(async () => {
       if (action.action === "undo-turn") return this.undo(action.turnId, actorName);
+      if (action.action === "rewind") return this.rewind(action.turnId, actorName);
       const file = assertRepositoryPath(action.path);
       this.policy ??= AgentPolicy.create({ workspace: this.cwd });
       const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
       if ("refused" in resolved) throw new Error(`Not changing ${file}: ${resolved.refused}. Change it on the host directly.`);
+      if (action.action === "revert-hunk") {
+        await discardFileHunk(this.cwd, file, action.hunk);
+        // Reported as a revert with `hunk`: older clients read an action they don't know as an accept.
+        return { type: "workspace.action.applied", action: "revert-file", hunk: true, actorName, paths: [file], skipped: [] };
+      }
       if (action.action === "revert-file") await discardFileChanges(this.cwd, file);
       else await stageFile(this.cwd, file);
       return { type: "workspace.action.applied", action: action.action, actorName, paths: [file], skipped: [] };
@@ -172,16 +186,62 @@ export class TurnHistory {
     if (!record?.after) throw new Error("This turn can't be undone: the host has no snapshot of it.");
     if (record.undone) throw new Error("This turn was already undone.");
     if (turnId !== this.undoTarget()?.turnId) throw new Error("Undo turns in order, newest first.");
-    const changed = await changedPathsBetween(this.cwd, record.before, record.after);
-    if (!changed.length) throw new Error("This turn didn't change any files.");
+    const { restored, skipped } = await this.revertTurn(record);
+    if (!restored.length && !skipped.length) throw new Error("This turn didn't change any files.");
+    return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, paths: restored, skipped };
+  }
+
+  /**
+   * Restore the files to before `turnId`: undo every turn from the newest back to it that changed files and is not yet
+   * undone, newest first, as that many undos would. Reported as an undo with `turnIds`, which older clients read as one.
+   */
+  private async rewind(turnId: string, actorName: string): Promise<WorkspaceActionAppliedEvent> {
+    if (this.activeTurns.size) throw new Error("Wait for the current turn to finish before rewinding.");
+    const start = this.completed.indexOf(turnId);
+    const record = this.turns.get(turnId);
+    if (start < 0 || !record?.after) throw new Error("The host can't rewind to this turn: it keeps snapshots of the last 20 turns only.");
+    if (record.undone) throw new Error("This turn was already undone.");
+    const pending = this.completed.slice(start).reverse().filter((id) => {
+      const turn = this.turns.get(id);
+      return turn && !turn.undone && turn.changed;
+    });
+    if (!pending.length) throw new Error("No file changes to rewind from this turn on.");
+    if (pending.some((id) => !this.turns.get(id)?.after)) throw new Error("The host can't rewind past a turn it has no snapshot of.");
+    const restored = new Set<string>();
+    const skipped = new Set<string>();
+    const done: string[] = [];
+    const event = (): WorkspaceActionAppliedEvent => {
+      // A file an earlier undo skipped may be restored by an older turn's undo: it counts as restored.
+      for (const file of restored) skipped.delete(file);
+      return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId: done.at(-1) as string, turnIds: [...done], paths: [...restored], skipped: [...skipped] };
+    };
+    for (const id of pending) {
+      let result: { restored: string[]; skipped: string[] };
+      try {
+        result = await this.revertTurn(this.turns.get(id) as TurnRecord);
+      } catch (error) {
+        if (done.length) throw new PartialRewindError(event(), error);
+        throw error;
+      }
+      done.push(id);
+      for (const file of result.restored) restored.add(file);
+      for (const file of result.skipped) skipped.add(file);
+    }
+    return { ...event(), turnId };
+  }
+
+  /** Put back the files `record`'s turn changed, except those changed since, and mark it undone. */
+  private async revertTurn(record: TurnRecord): Promise<{ restored: string[]; skipped: string[] }> {
+    const changed = await changedPathsBetween(this.cwd, record.before, record.after as string);
+    if (!changed.length) return { restored: [], skipped: [] };
     // Leave alone any file someone edited after the turn ended.
     const current = await this.capture();
-    const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after, changed), treeEntries(this.cwd, current, changed)]);
-    const restorable = changed.filter((file) => afterEntries.get(file) === currentEntries.get(file));
+    const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after as string, changed), treeEntries(this.cwd, current, changed)]);
+    const restored = changed.filter((file) => afterEntries.get(file) === currentEntries.get(file));
     const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));
-    await restoreWorkspacePaths(this.cwd, record.before, restorable);
+    await restoreWorkspacePaths(this.cwd, record.before, restored);
     record.undone = true;
-    return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, paths: restorable, skipped };
+    return { restored, skipped };
   }
 }
 

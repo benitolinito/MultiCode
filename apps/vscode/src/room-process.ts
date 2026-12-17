@@ -32,6 +32,12 @@ export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDoma
   return ["--claude-sandbox", ...domains.flatMap((domain) => ["--claude-sandbox-allow-domain", domain.trim()])];
 }
 
+/** `multicode host` flags for multicode.claudeMcpServers; the CLI checks each name against the host's Claude Code configuration. */
+export function mcpServerArguments(servers: unknown): string[] {
+  const names = Array.isArray(servers) ? servers.filter((name): name is string => typeof name === "string" && name.trim() !== "") : [];
+  return [...new Set(names.map((name) => name.trim()))].flatMap((name) => ["--mcp-server", name]);
+}
+
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
 /** The `multicode host` child of the current room (a window joins rooms itself). Imports nothing from vscode. */

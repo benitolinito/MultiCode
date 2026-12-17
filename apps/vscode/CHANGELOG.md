@@ -4,6 +4,15 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
+- Paste or drop an image into the prompt box to send it with your prompt. Up to 4 images per prompt; large ones are shrunk to fit. Only the host and the agent see an image; everyone else sees how many a prompt carried. Needs a host on this version: an older host's room says it can't take images.
+- A Claude room you host can use MCP servers you choose from your Claude Code configuration: list them in `multicode.claudeMcpServers` (or `multicode host --mcp-server <name>`). Everyone sees their names in the People panel, and every call to one asks the room first. A Claude room now uses no other MCP server of yours, even ones in your own Claude Code configuration, unless `multicode.claudeProjectSettings` is on.
+- **Rewind** on an older changes card restores the files to before that turn, undoing it and every later turn in one step. Files someone edited since are left alone. Needs a host on this version.
+- After an undo, rewind or discard, the agent's next prompt tells it which files room members changed, so it reads them again instead of working from what it remembers.
+- Discard one change in a file instead of the whole file: open a file in the newest changes card, hover a hunk's header and choose the discard button, then confirm. The host undoes only that hunk, and refuses if the file changed since. A renamed file's changes can only be discarded whole. Needs a host on this version.
+- The changes card now shows the diff of a file whose name has accented or other non-ASCII letters.
+- Find text in the conversation with Ctrl/Cmd+F, or **Find in conversation** in the room menu. In the terminal UI, `/find <text>` lists the matching prompts, replies and commands.
+- The terminal prompt edits by word (Option+←/→, Option+Backspace, Option+D), Ctrl+K deletes to the end of the line, and Shift with any movement selects text to delete or replace.
+- Pressing Ctrl+C while the host was reconnecting to the relay no longer flashes "disconnected".
 - When the agent hits a usage limit or its process stops, the room now holds the prompt queue instead of sending the next prompt into the failure. Everyone sees why the queue is paused. A rate-limit hold lifts by itself when the limit resets. When the agent doesn't say when that is, MultiCode tries the queue again after 5 minutes, then waits longer each time the limit is still there, up to an hour. The host can also resume early: type `/` in the chat and choose **Resume queue**, or run **MultiCode: Resume Prompt Queue** or `multicode resume-queue`. Codex usage-limit errors now say when the limit resets, if Codex reports it.
 - A prompt now counts toward a participant's prompt limit only once the agent accepts it, and a queued prompt is credited to whoever sent it, even if they left before it ran. Before, a prompt the agent refused still used up the limit.
 - The host's model and reasoning-level limits now apply to a prompt's own settings, too. Everyone sees a note when someone switches the room's model.

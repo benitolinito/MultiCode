@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -141,6 +141,16 @@ describe("codexModeArguments", () => {
 });
 
 
+
+describe("mcpServerArguments", () => {
+  it("passes one --mcp-server per name, once each, and is a machine setting", () => {
+    expect(mcpServerArguments(undefined)).toEqual([]);
+    expect(mcpServerArguments("docs")).toEqual([]);
+    expect(mcpServerArguments([" docs ", "docs", "", 7, "db"])).toEqual(["--mcp-server", "docs", "--mcp-server", "db"]);
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string }> } } };
+    expect(manifest.contributes.configuration.properties["multicode.claudeMcpServers"]).toMatchObject({ scope: "machine", default: [] });
+  });
+});
 
 describe("claudeSandboxArguments", () => {
   const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string; items?: { pattern?: string } }> } } };

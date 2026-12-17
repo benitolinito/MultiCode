@@ -7,6 +7,7 @@ import type {
   ApprovalDecision,
   ApprovalScope,
   CollaborationEvent,
+  PromptImage,
   ProtocolCapability,
   RoomClientMessage,
   RoomServerMessage,
@@ -193,10 +194,10 @@ export class CollaborationBridge implements vscode.Disposable {
     await vscode.window.showTextDocument(this.previewUri, { preview: false, viewColumn: vscode.ViewColumn.Beside });
   }
 
-  sendPrompt(text: string, settings: { model?: string; effort?: string } = {}): boolean {
+  sendPrompt(text: string, settings: { model?: string; effort?: string } = {}, images?: PromptImage[]): boolean {
     const promptId = crypto.randomUUID();
-    if (!this.send({ type: "prompt.submit", promptId, text, ...settings })) return false;
-    this.diagnostic("queue.prompt_submitted", { promptId, model: settings.model, effort: settings.effort, textLength: text.length });
+    if (!this.send({ type: "prompt.submit", promptId, text, ...settings, ...(images?.length ? { images } : {}) })) return false;
+    this.diagnostic("queue.prompt_submitted", { promptId, model: settings.model, effort: settings.effort, textLength: text.length, images: images?.length ?? 0 });
     return true;
   }
 

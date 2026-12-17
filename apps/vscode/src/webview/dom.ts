@@ -7,7 +7,7 @@ export const elements = {
   more: byId<HTMLButtonElement>('more'), roomActions: byId('roomActions'), stopLabel: byId('stopLabel'),
   room: byId('room'), agentName: byId('agentName'), people: byId<HTMLButtonElement>('people'), peoplePanel: byId('peoplePanel'),
   queue: byId('queue'), plan: byId('plan'), pending: byId<HTMLButtonElement>('pending'), conversation: byId('conversation'), status: byId('status'),
-  composer: byId('composer'), prompt: byId<HTMLTextAreaElement>('prompt'),
+  composer: byId('composer'), prompt: byId<HTMLTextAreaElement>('prompt'), attachments: byId('attachments'),
   model: byId<HTMLSelectElement>('model'), effort: byId<HTMLSelectElement>('effort'), agentMode: byId<HTMLSelectElement>('agentMode'),
   modelPicker: byId<HTMLLabelElement>('modelPicker'), effortPicker: byId<HTMLLabelElement>('effortPicker'), modePicker: byId<HTMLLabelElement>('modePicker'),
   modeIcon: byId('modeIcon'), send: byId<HTMLButtonElement>('send'), copy: byId<HTMLButtonElement>('copy'), stop: byId<HTMLButtonElement>('stop'),
@@ -15,6 +15,8 @@ export const elements = {
   commands: byId('commands'), commandsButton: byId<HTMLButtonElement>('commandsButton'),
   usagePanel: byId('usagePanel'), usageChip: byId<HTMLButtonElement>('usageChip'), usageText: byId('usageText'),
   contextChip: byId('contextChip'), modelGroup: byId('modelGroup'),
+  find: byId<HTMLButtonElement>('find'), findbar: byId('findbar'), findInput: byId<HTMLInputElement>('findInput'), findCount: byId('findCount'),
+  findPrevious: byId<HTMLButtonElement>('findPrevious'), findNext: byId<HTMLButtonElement>('findNext'), findClose: byId<HTMLButtonElement>('findClose'),
 };
 /** The stylesheet's warning tone, for the few warnings the view colours from script. */
 export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';
@@ -58,6 +60,7 @@ const iconPaths: Record<string, string> = {
   undo: '<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.75 6.5h6.5a3.75 3.75 0 0 1 0 7.5H6.5"/>',
   discard: '<path d="M4.5 3.5 2 6l2.5 2.5"/><path d="M2.5 6h7a3.5 3.5 0 0 1 0 7H8"/>',
   file: '<path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/>',
+  image: '<rect x="2" y="3" width="12" height="10" rx="1.75"/><circle cx="5.75" cy="6.5" r="1.1"/><path d="m2.75 12 3.75-3.5 2.5 2.25 2-1.75 2.5 2.25"/>',
   eye: '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="2"/>',
   people: '<circle cx="6" cy="5.5" r="2.25"/><path d="M1.75 13.25c.4-2.3 2.1-3.75 4.25-3.75s3.85 1.45 4.25 3.75"/><path d="M10.5 3.4a2.1 2.1 0 0 1 0 4.2M12 9.8c1.2.5 2 1.7 2.25 3.45"/>',
 };

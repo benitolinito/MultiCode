@@ -13,6 +13,7 @@ import {
   clientFeature,
   closeCode,
   currentHostFeatures,
+  imageMatchesType,
   helloFloorRefusal,
   isProtocolCapability,
   maxSealedPayloadBytes,
@@ -29,6 +30,7 @@ import {
   type DecisionKey,
   type KickKind,
   type ParticipantUsage,
+  type PromptImage,
   type QueuedPrompt,
   type ReviewerExchange,
   type ReviewerVerifier,
@@ -108,8 +110,12 @@ export interface RoomHostOptions {
   holdDispatch?: boolean;
   /** Something worth saving changed; `message` is what the room broadcast, when it broadcast something. */
   onChange?: (message?: RoomServerMessage) => void;
-  onPrompt: (prompt: QueuedPrompt) => Promise<void>;
-  onSteer: (prompt: QueuedPrompt) => Promise<void>;
+  /**
+   * `images`: what the prompt's author attached, which only the host keeps. Missing when the prompt has `attachments`
+   * the host no longer holds (it was saved and restored); the host says so to the agent.
+   */
+  onPrompt: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
+  onSteer: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
   /** `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant. */
@@ -234,6 +240,8 @@ export class RoomHost {
   private readonly steeringPromptIds = new Set<string>();
   /** The git identity each queued prompt's author had when it was submitted, by prompt ID. Host-only: never broadcast. */
   private readonly promptAuthors = new Map<string, GitAuthor>();
+  /** Queued prompts' images, by prompt ID; never broadcast or saved, so they go when the prompt runs or leaves. */
+  private readonly promptImages = new Map<string, PromptImage[]>();
   private queueHold: (QueueHold & { timer?: ReturnType<typeof setTimeout> }) | undefined;
   /** How long the next usage-limit hold with no reset time waits before trying again. */
   private limitRetryMs = firstLimitRetryMs;
@@ -909,13 +917,15 @@ export class RoomHost {
         if (message.type === "prompt.remove") {
           this.queue.splice(index, 1);
           this.promptAuthors.delete(queued.promptId);
+          this.promptImages.delete(queued.promptId);
           this.broadcast({ type: "prompt.removed", promptId: queued.promptId });
           return;
         }
         if (!this.activePrompt) { fail("There is no active turn to steer"); return; }
         this.steeringPromptIds.add(queued.promptId);
-        void this.options.onSteer(queued).then(() => {
+        void this.options.onSteer(queued, this.promptImages.get(queued.promptId)).then(() => {
           this.steeringPromptIds.delete(queued.promptId);
+          this.promptImages.delete(queued.promptId);
           const current = this.queue.findIndex((prompt) => prompt.promptId === queued.promptId);
           if (current >= 0) this.queue.splice(current, 1);
           this.broadcast({ type: "prompt.steered", prompt: queued });
@@ -940,6 +950,8 @@ export class RoomHost {
         }
         const settingsRefused = this.settingsRefusal(message.model, message.effort, true);
         if (settingsRefused) { fail(settingsRefused); return; }
+        const images = message.images ?? [];
+        if (!images.every(imageMatchesType)) { fail("An attached image isn't the kind of image it says it is"); return; }
         const prompt: QueuedPrompt = {
           promptId: message.promptId,
           participantId: participant.id,
@@ -948,10 +960,12 @@ export class RoomHost {
           ...(message.model ? { model: message.model } : {}),
           ...(message.effort ? { effort: message.effort } : {}),
           submittedAt: new Date().toISOString(),
+          ...(images.length ? { attachments: images.map((image) => ({ kind: "image" as const, mediaType: image.mediaType, bytes: Buffer.byteLength(image.data, "base64") })) } : {}),
         };
         const refusal = this.queueRefusal(prompt);
         if (refusal) { fail(refusal); return; }
         if (connection.author) this.promptAuthors.set(prompt.promptId, { ...connection.author });
+        if (images.length) this.promptImages.set(prompt.promptId, images.map((image) => ({ mediaType: image.mediaType, data: image.data })));
         this.enqueue(prompt);
         return;
       }
@@ -1052,7 +1066,9 @@ export class RoomHost {
     // A prompt queued before the agent published its settings has its model and reasoning level checked now.
     const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
     // Counted once the agent has it: a prompt that never started costs its author nothing.
-    void (refused ? Promise.reject(new Error(refused)) : this.options.onPrompt(prompt)).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
+    const images = this.promptImages.get(prompt.promptId);
+    this.promptImages.delete(prompt.promptId);
+    void (refused ? Promise.reject(new Error(refused)) : this.options.onPrompt(prompt, images)).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
       this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });

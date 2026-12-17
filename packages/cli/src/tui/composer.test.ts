@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editDraft, emptyDraft, verticalCursor, type Draft } from "./composer.js";
+import { editDraft, emptyDraft, insertText, selection, verticalCursor, wordEnd, wordStart, type Draft } from "./composer.js";
 
 const at = (text: string, cursor = text.length): Draft => ({ text, cursor });
 
@@ -14,7 +14,7 @@ describe("editDraft", () => {
     expect(editDraft(draft, "", { leftArrow: true })).toEqual(at("a😀b", 1));
     expect(editDraft(at("a😀b", 1), "", { rightArrow: true })).toEqual(at("a😀b", 3));
     expect(editDraft(draft, "", { backspace: true })).toEqual(at("ab", 1));
-    expect(editDraft(draft, "", { delete: true })).toEqual(at("ab", 1));
+    expect(editDraft(at("a😀b", 1), "", { delete: true })).toEqual(at("ab", 1));
   });
 
   it("handles Ctrl+W, Ctrl+U, Ctrl+A, Ctrl+E, Home and End", () => {
@@ -25,6 +25,57 @@ describe("editDraft", () => {
     expect(editDraft(draft, "e", { ctrl: true })).toEqual(at("git commit -m fix", 17));
     expect(editDraft(draft, "", { home: true })).toEqual(at("git commit -m fix", 0));
     expect(editDraft(draft, "", { end: true })).toEqual(at("git commit -m fix", 17));
+  });
+
+  it("works on the current line of a draft of several lines, and joins lines when repeated", () => {
+    const draft = at("first line\nsecond line", 17);
+    expect(editDraft(draft, "a", { ctrl: true })).toEqual(at("first line\nsecond line", 11));
+    expect(editDraft(draft, "e", { ctrl: true })).toEqual(at("first line\nsecond line", 22));
+    expect(editDraft(draft, "u", { ctrl: true })).toEqual(at("first line\n line", 11));
+    expect(editDraft(at("first line\n line", 11), "u", { ctrl: true })).toEqual(at("first line line", 10));
+    expect(editDraft(draft, "k", { ctrl: true })).toEqual(at("first line\nsecond", 17));
+    expect(editDraft(at("ab\ncd", 2), "k", { ctrl: true })).toEqual(at("abcd", 2));
+  });
+
+  it("deletes forward with Delete", () => {
+    expect(editDraft(at("abc", 1), "", { delete: true })).toEqual(at("ac", 1));
+    const end = at("abc");
+    expect(editDraft(end, "", { delete: true })).toBe(end);
+  });
+
+  it("moves and deletes by word with Option, whichever way the terminal sends it", () => {
+    const draft = at("fix the foo.bar test", 15);
+    expect(wordStart(draft.text, 15)).toBe(12);
+    expect(wordEnd(draft.text, 8)).toBe(11);
+    expect(editDraft(draft, "", { leftArrow: true, meta: true })).toEqual(at(draft.text, 12));
+    expect(editDraft(draft, "", { leftArrow: true, ctrl: true })).toEqual(at(draft.text, 12));
+    expect(editDraft(draft, "b", { meta: true })).toEqual(at(draft.text, 12));
+    expect(editDraft(at(draft.text, 4), "f", { meta: true })).toEqual(at(draft.text, 7));
+    expect(editDraft(at(draft.text, 4), "", { rightArrow: true, meta: true })).toEqual(at(draft.text, 7));
+    expect(editDraft(draft, "", { backspace: true, meta: true })).toEqual(at("fix the foo. test", 12));
+    expect(editDraft(at(draft.text, 3), "d", { meta: true })).toEqual(at("fix foo.bar test", 3));
+  });
+
+  it("selects with Shift and the movement keys, and deleting or typing replaces the selection", () => {
+    const draft = at("hello brave world", 11);
+    const word = editDraft(draft, "", { leftArrow: true, shift: true, meta: true }) as Draft;
+    expect(word).toEqual({ text: draft.text, cursor: 6, anchor: 11 });
+    expect(selection(word)).toEqual([6, 11]);
+    const wider = editDraft(word, "", { leftArrow: true, shift: true }) as Draft;
+    expect(selection(wider)).toEqual([5, 11]);
+    expect(editDraft(word, "", { backspace: true })).toEqual(at("hello  world", 6));
+    expect(editDraft(word, "", { delete: true })).toEqual(at("hello  world", 6));
+    expect(editDraft(word, "w", { ctrl: true })).toEqual(at("hello  world", 6));
+    expect(editDraft(word, "new", {})).toEqual(at("hello new world", 9));
+    expect(insertText(word, "pasted\r\ntext")).toEqual(at("hello pasted\ntext world", 17));
+    expect(editDraft(at("abc", 1), "", { end: true, shift: true })).toEqual({ text: "abc", cursor: 3, anchor: 1 });
+  });
+
+  it("collapses a selection with a plain arrow to the end it points at", () => {
+    const selected: Draft = { text: "hello world", cursor: 2, anchor: 8 };
+    expect(editDraft(selected, "", { leftArrow: true })).toEqual(at("hello world", 2));
+    expect(editDraft(selected, "", { rightArrow: true })).toEqual(at("hello world", 8));
+    expect(editDraft(selected, "", { home: true })).toEqual(at("hello world", 0));
   });
 
   it("returns the same reference for a handled key that changes nothing", () => {

@@ -1,5 +1,6 @@
 // The prompt box and its Send/Stop button, shared by the composer, the @ mentions and the / menu.
 import { elements, icon, node } from "./dom.js";
+import { clearAttachments, hasAttachments } from "./attachments.js";
 import { canInterrupt, state } from "./state.js";
 export function insertPromptText(start: number, end: number, text: string) {
   const value = elements.prompt.value;
@@ -15,7 +16,7 @@ export function insertPromptWord(text: string, start = elements.prompt.selection
   insertPromptText(start, end, (before && !/\s$/.test(before) ? ' ' : '') + text);
 }
 export function clearPrompt() {
-  elements.prompt.value = ''; elements.prompt.style.height = ''; updateSendButton();
+  elements.prompt.value = ''; elements.prompt.style.height = ''; clearAttachments(); updateSendButton();
 }
 
 // A successful local send can race with a disconnect or the next edit. Never
@@ -43,7 +44,7 @@ export function resetPrompt() {
 let sendButtonMode = '';
 export const currentSendMode = () => sendButtonMode;
 export function updateSendButton() {
-  const hasText = Boolean(elements.prompt.value.trim());
+  const hasText = Boolean(elements.prompt.value.trim()) || hasAttachments();
   const busy = Boolean(state.activeTurnIds?.length);
   const mode = sending ? 'spinner' : !hasText && canInterrupt() ? 'stop' : busy && hasText ? 'queue' : 'send';
   if (mode !== sendButtonMode) {

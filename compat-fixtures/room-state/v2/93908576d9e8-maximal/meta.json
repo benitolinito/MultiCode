@@ -1,0 +1,27 @@
+{
+  "appVersion": "0.5.9",
+  "writerSha": "93908576d9e8d8c6dd85a5a8a6ce49c79299884d",
+  "dirty": true,
+  "scenario": "maximal",
+  "mode": "in-process",
+  "rejoinIdentities": [
+    {
+      "participant": "Bob",
+      "pkcs8": "MC4CAQAwBQYDK2VwBCIEIB06nqc58IhUsbdr9JWWF3aQrk7bdiiOfiNpqn11tyHX"
+    },
+    {
+      "participant": "Grace",
+      "pkcs8": "MC4CAQAwBQYDK2VwBCIEIDh5n2KU8FUuu0rObIgFOYYQG/bDFU8M8pd0WUsh5dz1"
+    },
+    {
+      "participant": "Rita",
+      "pkcs8": "MC4CAQAwBQYDK2VwBCIEIPSX49yktGXqINNnT/cojyvMVoMFfoVMxV4t18nWJLLD"
+    }
+  ],
+  "expect": {
+    "undoTarget": {
+      "turnId": "turn-3",
+      "author": "Bob"
+    }
+  }
+}

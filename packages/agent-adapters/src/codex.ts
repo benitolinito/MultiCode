@@ -89,8 +89,16 @@ type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 type CodexTextInput = Defaulted<Extract<UserInput, { type: "text" }>, "text_elements">;
 /** `requestAttestation` defaults to false. */
 type CodexInitializeParams = Omit<InitializeParams, "capabilities"> & { capabilities: Defaulted<InitializeCapabilities, "requestAttestation"> | null };
-type CodexTurnStartParams = Omit<TurnStartParams, "input"> & { input: CodexTextInput[] };
-type CodexTurnSteerParams = Omit<TurnSteerParams, "input"> & { input: CodexTextInput[] };
+/** An image a room member attached, as a data URL (what Codex's own TUI sends for a pasted image). */
+type CodexImageInput = Extract<UserInput, { type: "image"; url: string }>;
+type CodexInput = CodexTextInput | CodexImageInput;
+type CodexTurnStartParams = Omit<TurnStartParams, "input"> & { input: CodexInput[] };
+type CodexTurnSteerParams = Omit<TurnSteerParams, "input"> & { input: CodexInput[] };
+
+/** A prompt as Codex input: its text, then each attached image. */
+function codexInput(prompt: AgentPrompt): CodexInput[] {
+  return [{ type: "text", text: prompt.text }, ...(prompt.images ?? []).map((image): CodexImageInput => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` }))];
+}
 /** `scope` defaults to "turn". */
 type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChangeRequestApprovalResponse | Defaulted<PermissionsRequestApprovalResponse, "scope">;
 
@@ -1985,7 +1993,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const result = await this.request("turn/start", {
       threadId: this.threadId,
       clientUserMessageId: prompt.promptId,
-      input: [{ type: "text", text: prompt.text }],
+      input: codexInput(prompt),
       summary: "auto",
       ...(prompt.model ? { model: prompt.model } : {}),
       // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
@@ -2077,7 +2085,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const result = await this.request("turn/steer", {
       threadId: this.threadId,
       expectedTurnId,
-      input: [{ type: "text", text: prompt.text }],
+      input: codexInput(prompt),
     } satisfies CodexTurnSteerParams);
     const turnId = string(result.turnId);
     if (!turnId) throw new Error("Codex turn/steer returned no turn ID");
@@ -2168,7 +2176,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const result = await this.request("turn/start", {
         threadId: this.threadId,
         clientUserMessageId: prompt.promptId,
-        input: [{ type: "text", text: prompt.text }],
+        input: codexInput(prompt),
         summary: "auto",
         ...policy,
       } satisfies CodexTurnStartParams);

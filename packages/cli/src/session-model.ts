@@ -4,6 +4,7 @@ import {
   sessionGrantText,
   canRun,
   describeAgentPolicy,
+  describeMcpServers,
   reasoningHeadline,
   type AgentConfig,
   type AgentPlanItem,
@@ -27,7 +28,8 @@ export type TranscriptItem = Distribute<
   | { kind: "banner"; title: string; cwd?: string; mode?: "host" | "join" }
   | { kind: "log"; level: LogLevel; text: string }
   | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean; expanded?: boolean }
-  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
+  /** `images`: how many images came with the prompt; only the host and the agent see them. */
+  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean; images?: number }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
   | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
@@ -42,7 +44,12 @@ export type TranscriptItem = Distribute<
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
   | { kind: "usage"; usage: ParticipantUsage[]; promptLimit: number | null }
+  /** What /find found: who or what said it, and the line around each match. `total` counts matches past the ones shown. */
+  | { kind: "found"; query: string; hits: FoundHit[]; total: number }
 >;
+
+/** One /find match: `before` + `match` + `after` is one line of the item around it. */
+export interface FoundHit { source: string; before: string; match: string; after: string }
 
 export type LogLevel = "info" | "success" | "warning" | "error";
 export type ToolStatus = "completed" | "failed" | "interrupted";
@@ -74,6 +81,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", command: "mode" },
   { name: "/participants", description: "List who is in the room and what they can do", command: "participants" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
+  { name: "/find", args: "<text>", description: "List the prompts, replies and commands that mention some text" },
   { name: "/compact", description: "Summarize the conversation so far to free context", command: "compact" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used", command: "usage" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", command: "limit" },
@@ -86,6 +94,51 @@ const slashCommands: SlashCommand[] = [
   { name: "/viewer-invite", args: "[patches|stop]", description: "Share a one-hour read-only browser link", command: "viewer-invite" },
   { name: "/quit", description: "Leave the room" },
 ];
+
+/** The most /find lists; it says how many more there were. */
+const maxFoundHits = 20;
+
+/**
+ * The transcript's prompts, replies, thoughts and commands that mention `query`, case ignored, newest last, each as
+ * the line around the match cut to about `width` characters.
+ */
+export function findInTranscript(transcript: readonly TranscriptItem[], query: string, agentName: string, width = 72): { hits: FoundHit[]; total: number } {
+  const trimmed = query.trim();
+  const hits: FoundHit[] = [];
+  let total = 0;
+  if (!trimmed) return { hits, total };
+  // A case-blind pattern on the line itself, so a match's place is the line's own: lowercasing can change a line's length.
+  const pattern = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  const searched = (item: TranscriptItem): Array<[source: string, text: string]> => {
+    switch (item.kind) {
+      case "prompt": return [[item.self ? "You" : item.author, item.text]];
+      case "message": return [[agentName, item.text]];
+      case "thinking": return [[`${agentName} (thinking)`, item.text]];
+      case "tool": return [[item.name, `${item.detail}\n${item.output}`]];
+      default: return [];
+    }
+  };
+  for (const item of transcript) {
+    for (const [source, text] of searched(item)) {
+      for (const line of text.split("\n")) {
+        const found = pattern.exec(line);
+        if (!found) continue;
+        total += 1;
+        if (hits.length >= maxFoundHits) continue;
+        const at = found.index, match = found[0];
+        const room = Math.max(8, Math.floor((width - match.length) / 2));
+        const start = Math.max(0, at - room), end = Math.min(line.length, at + match.length + room);
+        hits.push({
+          source,
+          before: (start > 0 ? "…" : "") + line.slice(start, at).trimStart(),
+          match,
+          after: line.slice(at + match.length, end).trimEnd() + (end < line.length ? "…" : ""),
+        });
+      }
+    }
+  }
+  return { hits, total };
+}
 
 /** What /quit does for the host, which owns the room: it ends it for everyone. */
 const hostQuit: SlashCommand = { name: "/quit", description: "End the room for everyone" };
@@ -106,8 +159,9 @@ export function policyNotice(state: Pick<SessionState, "room">): string | undefi
  */
 function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined, warnings = next ? newPolicyWarnings(previous, next) : []): NewItem[] {
   if (!next?.policy) return [];
-  const statement = describeAgentPolicy(next.policy, next.displayName);
-  const before = previous?.policy ? describeAgentPolicy(previous.policy, previous.displayName) : [];
+  const withServers = (config: AgentConfig, lines: string[]) => [...lines, ...[describeMcpServers(config, config.displayName)].filter((line): line is string => line !== undefined)];
+  const statement = withServers(next, describeAgentPolicy(next.policy, next.displayName));
+  const before = previous?.policy ? withServers(previous, describeAgentPolicy(previous.policy, previous.displayName)) : [];
   const changed = statement.join("\n") !== before.join("\n");
   return [
     ...warnings.map((text): NewItem => ({ kind: "event", tone: "warning", text })),
@@ -273,7 +327,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   }
 }
 
-const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}) });
+const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {

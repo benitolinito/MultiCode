@@ -13,7 +13,7 @@ export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
   const cap = window.innerWidth <= 370 ? 2 : 4;
-  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName]);
+  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -91,7 +91,10 @@ function policySection(): HTMLElement[] {
     warning.style.color = warningColor;
     return warning;
   });
-  return [head, ...warnings, ...policyLines(policy, agentName()).map(text => node('div', 'people-foot', text))];
+  // The host's MCP servers the agent may use: names only, checked as the host checks them.
+  const servers = (Array.isArray(state.agentConfig?.mcpServers) ? state.agentConfig.mcpServers : []).filter(name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)).slice(0, 16);
+  const mcp = servers.length ? [node('div', 'people-foot', 'Can use the host\u2019s MCP servers ' + servers.join(', ') + ', with the host\u2019s access. Every call asks the room first.')] : [];
+  return [head, ...warnings, ...policyLines(policy, agentName()).map(text => node('div', 'people-foot', text)), ...mcp];
 }
 export function openPeople() {
   if (!state.participants.length) return;

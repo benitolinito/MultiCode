@@ -178,7 +178,9 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     stop: () => undefined,
     interrupt: () => undefined,
     undoTurn: () => undefined,
+    rewindTurn: () => undefined,
     revertFile: () => undefined,
+    revertHunk: () => undefined,
     acceptFile: () => undefined,
     searchFiles: async () => [],
     submit: () => undefined,
@@ -376,7 +378,7 @@ describe("chat webview harness", () => {
       return counts;
     };
     expect(count(window)).toEqual({ message: 1, resize: 1 });
-    expect(count(document)).toEqual({ mousedown: 3, keydown: 4 });
+    expect(count(document)).toEqual({ mousedown: 3, keydown: 5 });
   });
 
   it("finds every element the webview looks up by id", async () => {
@@ -496,6 +498,13 @@ describe("connected room", () => {
     await click(toggle);
     await click(byId("stop"));
     expect(m.actions.stop).toHaveBeenCalledOnce();
+  });
+
+  it("names the host's shared MCP servers under what the agent may do", async () => {
+    const policy = { version: 1 as const, enforcement: "full" as const, withoutApproval: ["Reading"], alwaysAsks: ["Edits"], neverAllowed: [] };
+    await mountRoom({ welcome: { agentConfig: claudeConfig({ policy, mcpServers: ["docs", "<b>bad</b>"] }) } });
+    await click(byId("people"));
+    expect($$(".people-foot", byId("peoplePanel")).map(text)).toContain("Can use the host’s MCP servers docs, with the host’s access. Every call asks the room first.");
   });
 
   it("lets the host change roles from the people panel", async () => {
@@ -717,6 +726,71 @@ describe("timeline", () => {
     expect(status.hidden).toBe(true);
     await m.room({ type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "accept", actorName: "Ada" } }, commandExited("t1", "c1", 0, "ok"), turnCompleted("t1"));
     expect(status.hidden).toBe(true);
+  });
+
+  it("attaches a pasted image, sends it with the prompt, and says only how many a prompt carried", async () => {
+    const m = await mountRoom({ welcome: { host: { features: ["prompt-images-v1"] } } });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "", files: [new File([png], "shot.png", { type: "image/png" })] } });
+    byId("prompt").dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect($$("#attachments img")).toHaveLength(1));
+    expect($("#attachments img").getAttribute("src")).toBe("data:image/png;base64," + Buffer.from(png).toString("base64"));
+    // A prompt of only an image still says something.
+    await key(byId("prompt"), "Enter");
+    await vi.waitFor(() => expect(m.actions.submit).toHaveBeenCalled());
+    expect(m.actions.submit).toHaveBeenCalledWith("See the attached image.", expect.anything(), [{ mediaType: "image/png", data: Buffer.from(png).toString("base64") }]);
+    await vi.waitFor(() => expect(byId("attachments").hidden).toBe(true));
+    await m.room(promptStarted(queuedPrompt("p1", "What is this?", hostPerson, { attachments: [{ kind: "image", mediaType: "image/png", bytes: 12 }, { kind: "image", mediaType: "image/gif", bytes: 40 }] })));
+    expect(text($(".prompt-attachments", article("prompt:p1")))).toBe("2 images");
+  });
+
+  it("explains that an older host can't take an image instead of dropping it silently", async () => {
+    await mountRoom();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "", files: [new File([new Uint8Array([1])], "a.png", { type: "image/png" })] } });
+    byId("prompt").dispatchEvent(paste);
+    await settle();
+    expect($$("#attachments img")).toHaveLength(0);
+    expect(text(byId("attachments"))).toBe("The host runs an older MultiCode that can’t take images.");
+  });
+
+  it("finds the right text after a letter whose lowercase is longer", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "İstanbul has a needle"), turnCompleted("t1"));
+    await key(document.body, "f", { ctrlKey: true });
+    await type("needle", byId<HTMLInputElement>("findInput"));
+    // Offsets from the lowercased text ran one past the end here, and setting the range threw.
+    expect(text(byId("findCount"))).toBe("1 of 1");
+  });
+
+  it("finds text in the conversation, steps through matches and opens a folded step to show one", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "The needle is in the first reply."), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "found a needle in the output"), turnCompleted("t1"));
+    const bar = byId("findbar");
+    expect(bar.hidden).toBe(true);
+    await key(document.body, "f", { ctrlKey: true });
+    expect(bar.hidden).toBe(false);
+    const input = byId<HTMLInputElement>("findInput");
+    expect(document.activeElement).toBe(input);
+    await type("NEEDLE", input);
+    expect(text(byId("findCount"))).toBe("1 of 2");
+    const folded = $<HTMLDetailsElement>("details.activity");
+    expect(folded.open).toBe(false);
+    await key(input, "Enter");
+    expect(text(byId("findCount"))).toBe("2 of 2");
+    expect(folded.open).toBe(true);
+    await key(input, "Enter", { shiftKey: true });
+    expect(text(byId("findCount"))).toBe("1 of 2");
+    await type("haystack", input);
+    expect(text(byId("findCount"))).toBe("No results");
+    expect(bar.classList.contains("empty")).toBe(true);
+    await key(input, "Escape");
+    expect(bar.hidden).toBe(true);
+    expect(document.activeElement).toBe(byId("prompt"));
+    await click(byId("find"));
+    expect(bar.hidden).toBe(false);
   });
 
   it("opens a running command once it has output, and folds it when it finishes", async () => {
@@ -970,6 +1044,46 @@ describe("changes", () => {
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     await click($("button.review", card));
     expect(m.actions.reviewChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it("rewinds to an older turn, and offers no rewind when the host can't", async () => {
+    const second = () => [
+      turnStarted("t2"),
+      workspaceDiff("t2", files, diffText([{ path: "src/a.ts", before: "new", after: "newer" }])),
+      turnCompleted("t2"),
+      { type: "agent.event", event: { type: "workspace.undoable", turnId: "t2" } } as const,
+    ];
+    const m = await mountRoom({ welcome: { host: { features: ["rewind-v1"] } } });
+    await m.room(...changedTurn(), ...second());
+    const [older, newer] = $$("#conversation .changes");
+    expect($$("button.rewind", newer)).toHaveLength(0);
+    expect($$("button.undo:not(.rewind)", newer)).toHaveLength(1);
+    await click($("button.rewind", older));
+    expect(m.actions.rewindTurn).toHaveBeenCalledWith("t1");
+    await m.room({ type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t1", turnIds: ["t2", "t1"], paths: ["src/a.ts"], skipped: [] } });
+    expect($$("#conversation .changes .undone-label")).toHaveLength(2);
+    unmount();
+
+    const older2 = await mountRoom();
+    await older2.room(...changedTurn(), ...second());
+    expect($$("button.rewind")).toHaveLength(0);
+  });
+
+  it("discards one hunk when the host can", async () => {
+    const m = await mountRoom({ welcome: { host: { features: ["revert-hunk-v1"] } } });
+    await m.room(...changedTurn());
+    const discard = $('[aria-label="Discard this change to src/a.ts"]', $("#conversation .changes"));
+    const hunk = discard.closest<HTMLElement>(".diff-meta")?.dataset.hunk;
+    expect(hunk).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    await click(discard);
+    expect(m.actions.revertHunk).toHaveBeenCalledWith("src/a.ts", hunk);
+  });
+
+  it("offers no hunk buttons when the host can't discard a hunk", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn());
+    expect($$(".diff-meta[data-hunk]").length).toBeGreaterThan(0);
+    expect($$(".hunk-discard")).toHaveLength(0);
   });
 
   it("shows a staged file and opens its diff in place", async () => {
