@@ -68,6 +68,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
             <Box flexShrink={0} marginRight={2}><Text color={color} bold>{name}</Text></Box>
             <Box flexGrow={1}><Text>{wrapText(item.text, width - 4 - stringWidth(name))}</Text></Box>
           </Box>
+          {item.images ? <Box paddingLeft={2}><Text dimColor>↳ {item.images === 1 ? "1 image attached" : `${item.images} images attached`}</Text></Box> : null}
           {item.steered ? <Box paddingLeft={2}><Text dimColor>↳ steered this turn</Text></Box> : null}
         </Box>
       );

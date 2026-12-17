@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, hostFeature, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -6,7 +6,7 @@ import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, Time
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
 export type { ChatSnapshot } from "./chat-snapshot.js";
 
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input">>;
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input" | "images">>;
 
 const maxTimelineItems = 300;
 /** The first line once older entries have been dropped. */
@@ -267,6 +267,7 @@ export class ChatModel {
       })),
       canApprove: can(room, "reviewer"),
       canManageQueue: can(room, "prompter"),
+      canAttachImages: can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.promptImages)),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(this.queuePaused ? { queuePaused: true as const } : {}),
@@ -369,7 +370,7 @@ export class ChatModel {
 
   private addPrompt(prompt: QueuedPrompt, at: number, steered = false): void {
     const id = `prompt:${prompt.promptId}`;
-    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId });
+    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId, ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
   }
 
   /** When the turn started, while the room (as the message being applied found it) has it running. */

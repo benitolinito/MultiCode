@@ -45,6 +45,8 @@ export interface RoomView {
   roomId?: string;
   roomCode?: string;
   epoch?: string;
+  /** What the host advertised in its welcome (see `hostFeature`); absent when it listed nothing. */
+  hostFeatures?: string[];
   // Membership and usage.
   participants: RoomParticipant[];
   usage: ParticipantUsage[];

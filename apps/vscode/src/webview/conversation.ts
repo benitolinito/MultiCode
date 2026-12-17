@@ -191,6 +191,12 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
     time.dateTime = item.timestamp; time.title = formatted.full;
     byline.append(time);
     wrap.append(byline, body);
+    // Only the host and the agent see an attached image; everyone else learns that there was one.
+    if (item.images) {
+      const attached = node('div', 'prompt-attachments', item.images === 1 ? '1 image' : item.images + ' images');
+      attached.prepend(icon('image'));
+      wrap.append(attached);
+    }
     return wrap;
   }
   if (item.kind === 'diff') {

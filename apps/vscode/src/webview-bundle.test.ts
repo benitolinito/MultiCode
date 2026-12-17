@@ -8,7 +8,7 @@
  *
  * It also holds the webview's layering, read from esbuild's metafile (runtime
  * imports only): format.ts imports nothing, the shared layer (vscode-api, state,
- * dom, prompt, popovers) never imports a feature module, nothing imports main.ts,
+ * dom, prompt, popovers, attachments) never imports a feature module, nothing imports main.ts,
  * and the graph has no cycles. Features may import other features (composer uses
  * the menus, conversation renders changes and decisions) as long as no cycle forms;
  * popovers close each other by name through popovers.ts.
@@ -28,9 +28,9 @@ const WEBVIEW_ENTRY = "src/webview/main.ts";
 /** Layer 0: pure, no runtime imports. */
 const PURE = ["format.ts"];
 /** Layer 1: shared by the features; imports only layers 0 and 1. */
-const SHARED = ["vscode-api.ts", "state.ts", "dom.ts", "prompt.ts", "popovers.ts"];
+const SHARED = ["vscode-api.ts", "state.ts", "dom.ts", "prompt.ts", "popovers.ts", "attachments.ts"];
 /** Layer 2: one module per feature. */
-const FEATURES = ["conversation.ts", "changes.ts", "decisions.ts", "queue.ts", "people.ts", "usage.ts", "mentions.ts", "command-menu.ts", "composer.ts"];
+const FEATURES = ["conversation.ts", "changes.ts", "decisions.ts", "queue.ts", "people.ts", "usage.ts", "mentions.ts", "command-menu.ts", "composer.ts", "find.ts"];
 
 const vscodeRoot = path.resolve(__dirname, "..");
 const name = (input: string) => input.slice("src/webview/".length);

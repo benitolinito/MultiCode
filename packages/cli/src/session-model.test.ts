@@ -63,6 +63,11 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "run this" }));
   });
 
+  it("says how many images came with a prompt", () => {
+    const state = room(hosting(), { type: "prompt.started", prompt: { ...prompt("Look"), attachments: [{ kind: "image", mediaType: "image/png", bytes: 10 }, { kind: "image", mediaType: "image/webp", bytes: 20 }] } });
+    expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "Look", images: 2 }));
+  });
+
   it("tells the host /quit ends the room for everyone, and offers only the host the invite commands", () => {
     const hosting = applyUiEvent(initialSession(), { kind: "hosting", self: { id: "h", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] }, roomCode: "ROOM1-CODE2" });
     const commands = availableCommands(hosting);

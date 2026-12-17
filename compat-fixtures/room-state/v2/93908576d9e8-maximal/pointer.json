@@ -1,0 +1,4 @@
+{
+  "roomId": "{{ROOM_ID}}",
+  "aliveAt": "{{ALIVE_AT}}"
+}

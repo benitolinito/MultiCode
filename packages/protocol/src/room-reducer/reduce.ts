@@ -1,6 +1,7 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiffFile } from "../index.js";
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
+import { hostFeatures } from "../features.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
 import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
@@ -129,7 +130,8 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
   const participants = message.participants ?? [];
   const activePrompt = message.activePrompt ?? null;
   emit({ kind: "joined", roomCode, selfId: message.selfId, others: participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name), reconnect: view.selfId !== undefined });
-  const { activePromptStartedAt: previousStart, replay: _replay, ...rest } = view;
+  const { activePromptStartedAt: previousStart, replay: _replay, hostFeatures: _previousFeatures, ...rest } = view;
+  const features = [...hostFeatures(message)].sort();
   // A reconnect to the same running prompt keeps when it started.
   const startedAt = activePrompt ? (view.activePrompt?.promptId === activePrompt.promptId ? previousStart : undefined) ?? at : undefined;
   let next: RoomView = {
@@ -137,6 +139,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
     // The VS Code host UI joins its own room through the relay; its welcome must not demote it.
     localRole: view.localRole ?? "participant",
     selfId: message.selfId, roomId: message.roomId, roomCode, ...(message.epoch ? { epoch: message.epoch } : {}),
+    ...(features.length ? { hostFeatures: features } : {}),
     participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null,
     queue: message.queue ?? [], activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
     replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },

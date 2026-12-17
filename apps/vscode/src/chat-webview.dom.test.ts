@@ -719,6 +719,34 @@ describe("timeline", () => {
     expect(status.hidden).toBe(true);
   });
 
+  it("attaches a pasted image, sends it with the prompt, and says only how many a prompt carried", async () => {
+    const m = await mountRoom({ welcome: { host: { features: ["prompt-images-v1"] } } });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "", files: [new File([png], "shot.png", { type: "image/png" })] } });
+    byId("prompt").dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect($$("#attachments img")).toHaveLength(1));
+    expect($("#attachments img").getAttribute("src")).toBe("data:image/png;base64," + Buffer.from(png).toString("base64"));
+    // A prompt of only an image still says something.
+    await key(byId("prompt"), "Enter");
+    await vi.waitFor(() => expect(m.actions.submit).toHaveBeenCalled());
+    expect(m.actions.submit).toHaveBeenCalledWith("See the attached image.", expect.anything(), [{ mediaType: "image/png", data: Buffer.from(png).toString("base64") }]);
+    await vi.waitFor(() => expect(byId("attachments").hidden).toBe(true));
+    await m.room(promptStarted(queuedPrompt("p1", "What is this?", hostPerson, { attachments: [{ kind: "image", mediaType: "image/png", bytes: 12 }, { kind: "image", mediaType: "image/gif", bytes: 40 }] })));
+    expect(text($(".prompt-attachments", article("prompt:p1")))).toBe("2 images");
+  });
+
+  it("explains that an older host can't take an image instead of dropping it silently", async () => {
+    await mountRoom();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "", files: [new File([new Uint8Array([1])], "a.png", { type: "image/png" })] } });
+    byId("prompt").dispatchEvent(paste);
+    await settle();
+    expect($$("#attachments img")).toHaveLength(0);
+    expect(text(byId("attachments"))).toBe("The host runs an older MultiCode that can’t take images.");
+  });
+
   it("finds text in the conversation, steps through matches and opens a folded step to show one", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), agentMessage("t1", "a", "The needle is in the first reply."), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "found a needle in the output"), turnCompleted("t1"));

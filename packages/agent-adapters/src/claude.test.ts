@@ -227,6 +227,21 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("sends attached images after the prompt's text as base64 image blocks", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-images-")) });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000003", text: "What is wrong here?", images: [{ mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUg==" }] });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value?.message).toEqual({ role: "user", content: [
+      { type: "text", text: "What is wrong here?" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUg==" } },
+    ] });
+    expect(prompt.value?.client_composed).toBe(true);
+    fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "session-1" });
+    await adapter.stop();
+  });
+
   it("stamps /compact as human-typed too, and lets Claude Code run it as a command", async () => {
     const fake = fakeQueryFactory();
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
@@ -1630,9 +1645,10 @@ describe("Claude in-loop steering (inject mode)", () => {
     const { query, adapter, prompts, turnId, completions } = await injecting(new ReceiptQuery(), options);
     await adapter.steer({ promptId: steerId, text: "Also lint" });
     expect(query.interrupts).toBe(1);
+    await adapter.steer({ promptId: "00000000-0000-4000-8000-0000000000aa", text: "Like this", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAAAAACw=" }] });
     query.push(result({ subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }));
     const resent = await prompts.next();
-    expect(resent.value).toMatchObject({ message: { content: "Also lint" }, origin: { kind: "human" }, client_composed: true });
+    expect(resent.value).toMatchObject({ message: { content: [{ type: "text", text: "Also lint\n\nLike this" }, { type: "image", source: { media_type: "image/gif" } }] }, origin: { kind: "human" }, client_composed: true });
     expect(resent.value).not.toHaveProperty("priority");
     query.push(result());
     await flush();

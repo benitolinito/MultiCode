@@ -86,7 +86,7 @@ export class MultiCodeController implements vscode.Disposable {
       stop: () => this.stop(),
       openPullRequest: () => openPullRequest(this),
       setPromptLimit: () => setPromptLimit(this),
-      submit: (text, settings) => this.chatAction(this.actions.prompt(text, settings), true),
+      submit: (text, settings, images) => this.chatAction(this.actions.prompt(text, settings, images), true),
       updateAgentSettings: (model, effort) => this.chatAction(this.actions.settings(model, effort)),
       updateQueuedPrompt: (promptId, text, settings) => this.chatAction(this.actions.updateQueued(promptId, text, settings), true),
       removeQueuedPrompt: (promptId) => this.chatAction(this.actions.removeQueued(promptId)),

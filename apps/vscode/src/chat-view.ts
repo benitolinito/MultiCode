@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { agentPermissionModes, isApprovalDecision, type AgentInputAnswers, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { agentPermissionModes, isApprovalDecision, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
@@ -60,7 +60,8 @@ export interface ChatActions {
   revertFile(file: string): void | Promise<void>;
   acceptFile(file: string): void | Promise<void>;
   searchFiles(query: string): Promise<string[]>;
-  submit(text: string, settings: { model?: string; effort?: string }): void | Promise<void>;
+  /** `images`: pasted or dropped images, already shrunk by the webview to fit one prompt. */
+  submit(text: string, settings: { model?: string; effort?: string }, images?: PromptImage[]): void | Promise<void>;
   updateAgentSettings(model: string, effort: string): void | Promise<void>;
   updateQueuedPrompt(promptId: string, text: string, settings: { model?: string; effort?: string }): void | Promise<void>;
   removeQueuedPrompt(promptId: string): void | Promise<void>;
@@ -215,10 +216,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       }
       case "submit": {
         const text = message.text?.trim();
-        if (text) await this.actions.submit(text, {
-          ...(message.model?.trim() ? { model: message.model.trim() } : {}),
-          ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}),
-        });
+        const settings = { ...(message.model?.trim() ? { model: message.model.trim() } : {}), ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}) };
+        const images = webviewImages(message.images);
+        if (text) await (images ? this.actions.submit(text, settings, images) : this.actions.submit(text, settings));
         break;
       }
       case "agentSettings":
@@ -301,7 +301,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       `style-src ${webview.cspSource} 'unsafe-inline'`,
       `script-src 'nonce-${nonce}'`,
       `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource}`,
+      // data: for the thumbnails of images attached to a prompt; they never leave the webview but as base64.
+      `img-src ${webview.cspSource} data:`,
     ].join("; ");
     return `<!doctype html>
 <html lang="en">
@@ -358,6 +359,7 @@ ${chatViewStyles}
         <div id="mentions" class="mentions" role="listbox" aria-label="Files to mention" hidden></div>
         <div id="commands" class="mentions commands" role="listbox" aria-label="Room commands" hidden></div>
         <div id="usagePanel" class="mentions usage-panel" role="dialog" aria-label="Usage in this room" hidden></div>
+        <div id="attachments" class="attachments" aria-label="Attached images" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions commands"></textarea>
         <div class="composerbar">
           <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${icon("mention")}</button>
@@ -379,4 +381,16 @@ ${chatViewStyles}
 </body>
 </html>`;
   }
+}
+
+/** The images a webview message carries, if they are what a prompt may take; anything else is dropped. */
+export function webviewImages(value: unknown): PromptImage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const images = value.slice(0, maxPromptImages).filter((image): image is PromptImage => {
+    const candidate = image as Partial<PromptImage> | null;
+    return typeof candidate?.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(candidate.data)
+      && (promptImageMediaTypes as readonly string[]).includes(candidate.mediaType ?? "");
+  }).map((image) => ({ mediaType: image.mediaType, data: image.data }));
+  const total = images.reduce((sum, image) => sum + image.data.length, 0);
+  return images.length && total <= promptImageBudgetBytes ? images : undefined;
 }

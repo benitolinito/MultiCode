@@ -78,6 +78,20 @@ export const chatViewStyles = `
     #reconnecting { grid-row: 3; padding: 6px var(--gutter); font-size: 12px; background: var(--surface); }
     #conversation { grid-row: 4; }
     footer { grid-row: 5; }
+    /* Images attached to the prompt being written, above the text; a prompt that carried some says how many. */
+    .attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; }
+    .attachments[hidden] { display: none; }
+    .attachment { position: relative; display: flex; width: 48px; height: 48px; border: 1px solid var(--hairline-strong); border-radius: 6px; overflow: hidden; background: var(--well); }
+    .attachment img { width: 100%; height: 100%; object-fit: cover; }
+    .attachment-placeholder { margin: auto; color: var(--muted); }
+    .attachment-remove { position: absolute; top: 2px; right: 2px; width: 18px; min-height: 18px; border-radius: 50%; color: var(--fg); background: var(--raised); box-shadow: 0 0 0 1px var(--hairline-strong); opacity: 0; }
+    .attachment:hover .attachment-remove, .attachment-remove:focus-visible { opacity: 1; }
+    .attachment-remove svg { width: 10px; height: 10px; }
+    .attachment-note { font-size: 11px; color: var(--muted); }
+    .composer.dropping { outline: 1px dashed var(--focus); outline-offset: -1px; }
+    .prompt-attachments { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+    .prompt-attachments svg { width: 13px; height: 13px; }
+    @media (hover: none) { .attachment-remove { opacity: 1; } }
     /* Find in the conversation: a field under the header, like the editor's find widget, with its theme colours. */
     .findbar { grid-row: 2; display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px var(--gutter); border-bottom: 1px solid var(--line); }
     .findbar[hidden] { display: none; }

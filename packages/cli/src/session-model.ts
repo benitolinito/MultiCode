@@ -27,7 +27,8 @@ export type TranscriptItem = Distribute<
   | { kind: "banner"; title: string; cwd?: string; mode?: "host" | "join" }
   | { kind: "log"; level: LogLevel; text: string }
   | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean; expanded?: boolean }
-  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
+  /** `images`: how many images came with the prompt; only the host and the agent see them. */
+  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean; images?: number }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
   | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
@@ -322,7 +323,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   }
 }
 
-const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}) });
+const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {

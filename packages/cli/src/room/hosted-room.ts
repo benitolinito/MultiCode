@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
@@ -197,13 +197,16 @@ export class HostedRoom implements HostEngine {
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
       onChange: (message) => saver.saveSoon(message),
-      onPrompt: async (prompt) => {
+      onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined));
+        const text = withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images);
         await turns.beforePrompt(prompt.participantName);
-        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}) });
+        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
       },
-      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)) }); },
+      onSteer: async (prompt, images) => {
+        const text = withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images);
+        await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
+      },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, participant.name); } catch (error) {
@@ -580,4 +583,14 @@ export class HostedRoom implements HostEngine {
     void this.checkpoints.publish().catch(() => undefined);
     return event;
   }
+}
+
+/**
+ * The prompt text, with a note for the agent when the prompt came with images the host no longer has (they are kept
+ * in memory only, so a host restart loses them), so the agent doesn't answer as if it could see them.
+ */
+export function withImageNote(text: string, prompt: Pick<QueuedPrompt, "attachments">, images: readonly PromptImage[] | undefined): string {
+  const missing = (prompt.attachments?.length ?? 0) - (images?.length ?? 0);
+  if (missing <= 0) return text;
+  return `${text}\n\n(${missing === 1 ? "An image" : `${missing} images`} attached to this prompt could not be passed on: the MultiCode host restarted after it was sent. Ask for ${missing === 1 ? "it" : "them"} again if you need ${missing === 1 ? "it" : "them"}.)`;
 }

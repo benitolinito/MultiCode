@@ -5,7 +5,7 @@ import { post } from "./vscode-api.js";
 export type { AgentStatusView } from "../chat-snapshot.js";
 export let state: WebviewState = {
   connection: 'idle', participants: [], queue: [], activeTurnIds: [], timeline: [], undoneTurnIds: [], acceptedFiles: [],
-  canApprove: false, canManageQueue: false, canCompact: false, canReturnToStart: false,
+  canApprove: false, canManageQueue: false, canAttachImages: false, canCompact: false, canReturnToStart: false,
 };
 /**
  * Takes the next snapshot; true when it emptied the timeline, so the enter animations start over. An item marked

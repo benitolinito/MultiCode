@@ -35,7 +35,7 @@ export type WebviewMessage =
   | { type: "revertFile"; file?: string | undefined }
   | { type: "acceptFile"; file?: string | undefined }
   | { type: "fileSearch"; requestId?: number | undefined; query?: string | undefined }
-  | { type: "submit"; requestId?: number | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
+  | { type: "submit"; requestId?: number | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined; images?: unknown }
   | { type: "agentSettings"; model?: string | undefined; effort?: string | undefined }
   | { type: "queueUpdate"; requestId?: number | undefined; promptId?: string | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined }
   | { type: "queueRemove"; promptId?: string | undefined }

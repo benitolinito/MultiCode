@@ -466,14 +466,14 @@ describe("normalizeCodexMessage", () => {
     fake.send({ id: (await fake.nextWrite()).id as number, result: { turn: { id: "turn_1" } } });
     await started;
 
-    const result = adapter.steer({ promptId: "prompt_2", text: "Focus on the failing test" });
+    const result = adapter.steer({ promptId: "prompt_2", text: "Focus on the failing test", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQSkZJRg==" }] });
     const request = await fake.nextWrite();
     expect(request).toMatchObject({
       method: "turn/steer",
       params: {
         threadId: "thr_1",
         expectedTurnId: "turn_1",
-        input: [{ type: "text", text: "Focus on the failing test" }],
+        input: [{ type: "text", text: "Focus on the failing test" }, { type: "image", url: "data:image/jpeg;base64,/9j/4AAQSkZJRg==" }],
       },
     });
     fake.send({ id: request.id as number, result: { turnId: "turn_1" } });

@@ -37,6 +37,7 @@ import type {
   ApprovalDecision,
   ApprovalFileChange,
   ApprovalRequest,
+  PromptImage,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, formatTokens, isGitMetadataPath, parseAgentPermissionMode, planItemStatus, truncateUtf8 } from "@multicode/protocol";
@@ -1076,7 +1077,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
   private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
-  private readonly pendingSteers: string[] = [];
+  private readonly pendingSteers: AgentPrompt[] = [];
   /** In-loop steers (inject mode) Claude Code has not finished with. */
   private readonly injected = new Map<string, InjectState>();
   /** Set when Claude Code did not acknowledge a steer; later steers interrupt and resend. */
@@ -1574,7 +1575,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.normalizer.turnId = turnId;
     this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
     if (prompt.text.trim() === compactCommand) this.pushCompact(prompt.promptId);
-    else this.pushUserMessage(prompt.text, prompt.promptId);
+    else this.pushUserMessage(prompt.text, prompt.promptId, undefined, prompt.images);
     return { turnId };
   }
 
@@ -1595,7 +1596,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       return { turnId };
     }
     const alreadyInterrupting = this.pendingSteers.length > 0;
-    this.pendingSteers.push(prompt.text);
+    this.pendingSteers.push(prompt);
     if (!alreadyInterrupting) {
       this.interruptedTurnId = turnId;
       this.withdrawReason = "Turn redirected by a collaborator";
@@ -1623,7 +1624,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private injectSteer(prompt: AgentPrompt): void {
     const uuid = uuidPattern.test(prompt.promptId) && !this.injected.has(prompt.promptId) ? prompt.promptId : randomUUID();
     this.injected.set(uuid, "sent");
-    this.pushUserMessage(prompt.text, uuid, "next");
+    this.pushUserMessage(prompt.text, uuid, "next", prompt.images);
     const timer = setTimeout(() => {
       if (this.injected.get(uuid) !== "sent") return;
       // It is already queued, so it is not resent; only later steers change path.
@@ -1642,12 +1643,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * before the text gets here. Claude Code also skips its turn-start context
    * for such a message (nested CLAUDE.md files and other reminders); Claude
    * gets it after the turn's first tool call instead. See humanOrigin for why
-   * it is stamped human.
+   * it is stamped human. Attached images follow the text as image blocks.
    */
-  private pushUserMessage(text: string, uuid: string = randomUUID(), priority?: "next"): void {
+  private pushUserMessage(text: string, uuid: string = randomUUID(), priority?: "next", images: readonly PromptImage[] = []): void {
+    const content = images.length
+      ? [{ type: "text" as const, text }, ...images.map((image) => ({ type: "image" as const, source: { type: "base64" as const, media_type: image.mediaType, data: image.data } }))]
+      : text;
     this.inputQueue.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       origin: humanOrigin,
       session_id: this.threadId ?? "",
@@ -1795,11 +1799,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (this.pendingSteers.length && event.turnId === this.activeTurnId) {
       // The interrupted run finished; continue the same turn with the
       // steering instruction instead of reporting a completion.
-      const steering = this.pendingSteers.splice(0).join("\n\n");
+      const steers = this.pendingSteers.splice(0);
+      const steering = steers.map((steer) => steer.text).join("\n\n");
+      const images = steers.flatMap((steer) => steer.images ?? []);
       this.interruptedTurnId = undefined;
       this.withdrawReason = undefined;
       this.cancelPending("Turn redirected by a collaborator");
-      this.pushUserMessage(steering);
+      this.pushUserMessage(steering, undefined, undefined, images);
       return;
     }
     if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
