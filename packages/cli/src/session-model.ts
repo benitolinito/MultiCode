@@ -4,6 +4,7 @@ import {
   sessionGrantText,
   canRun,
   describeAgentPolicy,
+  describeMcpServers,
   reasoningHeadline,
   type AgentConfig,
   type AgentPlanItem,
@@ -156,8 +157,9 @@ export function policyNotice(state: Pick<SessionState, "room">): string | undefi
  */
 function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined, warnings = next ? newPolicyWarnings(previous, next) : []): NewItem[] {
   if (!next?.policy) return [];
-  const statement = describeAgentPolicy(next.policy, next.displayName);
-  const before = previous?.policy ? describeAgentPolicy(previous.policy, previous.displayName) : [];
+  const withServers = (config: AgentConfig, lines: string[]) => [...lines, ...[describeMcpServers(config, config.displayName)].filter((line): line is string => line !== undefined)];
+  const statement = withServers(next, describeAgentPolicy(next.policy, next.displayName));
+  const before = previous?.policy ? withServers(previous, describeAgentPolicy(previous.policy, previous.displayName)) : [];
   const changed = statement.join("\n") !== before.join("\n");
   return [
     ...warnings.map((text): NewItem => ({ kind: "event", tone: "warning", text })),

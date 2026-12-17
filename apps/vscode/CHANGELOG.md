@@ -5,6 +5,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - Paste or drop an image into the prompt box to send it with your prompt. Up to 4 images per prompt; large ones are shrunk to fit. Only the host and the agent see an image; everyone else sees how many a prompt carried. Needs a host on this version: an older host's room says it can't take images.
+- A Claude room you host can use MCP servers you choose from your Claude Code configuration: list them in `multicode.claudeMcpServers` (or `multicode host --mcp-server <name>`). Everyone sees their names in the People panel, and every call to one asks the room first. A Claude room now uses no other MCP server of yours, even ones in your own Claude Code configuration, unless `multicode.claudeProjectSettings` is on.
 - **Rewind** on an older changes card restores the files to before that turn, undoing it and every later turn in one step. Files someone edited since are left alone. Needs a host on this version.
 - After an undo, rewind or discard, the agent's next prompt tells it which files room members changed, so it reads them again instead of working from what it remembers.
 - Discard one change in a file instead of the whole file: open a file in the newest changes card, hover a hunk's header and choose the discard button. The host undoes only that hunk, and refuses if the file changed since. Needs a host on this version.

@@ -25,6 +25,15 @@ export function describeAgentPolicy(policy: AgentPolicySummary, agentName: strin
   ];
 }
 
+/**
+ * The host's MCP servers the room's agent may use, as one line for the room; undefined when the host shares none.
+ * Names that aren't plain server names are left out, as are any past the 16 a host can share.
+ */
+export function describeMcpServers(config: { mcpServers?: unknown } | undefined, agentName: string): string | undefined {
+  const names = Array.isArray(config?.mcpServers) ? config.mcpServers.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name)).slice(0, 16) : [];
+  return names.length ? `${agentName} can use the host's MCP servers ${names.join(", ")}, which act with the host's access; every call asks the room first.` : undefined;
+}
+
 /** The image formats a prompt may carry: what both agents take. */
 export const promptImageMediaTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type PromptImageMediaType = (typeof promptImageMediaTypes)[number];

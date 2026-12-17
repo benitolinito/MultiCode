@@ -481,6 +481,13 @@ describe("agent policy statement", () => {
     expect(muted.filter((text) => text.startsWith("Claude runs without approval")).at(-1)).toContain("File edits inside the workspace");
   });
 
+  it("names the host's shared MCP servers with the statement, and says so again when they change", () => {
+    let state = room(hosting(), { type: "agent.config", config: { ...claude("ask"), mcpServers: ["docs", "bad name"] } });
+    expect(events(state, "muted")).toContain("Claude can use the host's MCP servers docs, which act with the host's access; every call asks the room first.");
+    state = room(state, { type: "agent.config", config: claude("ask") });
+    expect(events(state, "muted").filter((text) => text.startsWith("Claude runs without approval"))).toHaveLength(2);
+  });
+
   it("states the policy to a participant who joins", () => {
     const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "e", agentConfig: claude("ask") } as RoomServerMessage;
     const state = room(initialSession(), welcome);

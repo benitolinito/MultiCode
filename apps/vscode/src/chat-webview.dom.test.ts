@@ -500,6 +500,13 @@ describe("connected room", () => {
     expect(m.actions.stop).toHaveBeenCalledOnce();
   });
 
+  it("names the host's shared MCP servers under what the agent may do", async () => {
+    const policy = { version: 1 as const, enforcement: "full" as const, withoutApproval: ["Reading"], alwaysAsks: ["Edits"], neverAllowed: [] };
+    await mountRoom({ welcome: { agentConfig: claudeConfig({ policy, mcpServers: ["docs", "<b>bad</b>"] }) } });
+    await click(byId("people"));
+    expect($$(".people-foot", byId("peoplePanel")).map(text)).toContain("Can use the host’s MCP servers docs, with the host’s access. Every call asks the room first.");
+  });
+
   it("lets the host change roles from the people panel", async () => {
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, viewerPerson] } });
     await click(byId("people"));

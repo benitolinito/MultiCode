@@ -7,6 +7,7 @@ import type {
   EffortLevel,
   HookCallback,
   ModelInfo,
+  McpServerConfig,
   Options,
   PermissionMode,
   PermissionResult,
@@ -44,6 +45,7 @@ import { agentStatus, formatTokens, isGitMetadataPath, parseAgentPermissionMode,
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
+import { mcpToolServer } from "./mcp-servers.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 import { compareVersions } from "./versions.js";
 import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
@@ -87,7 +89,7 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
    * only as an early check, and the init frame's permissionMode at the start
    * of each turn is the check it relies on.
    */
-  initializationResult?(): Promise<Pick<SDKControlInitializeResponse, "claude_code_version" | "hooks_applied"> & { current_permission_mode?: unknown }>;
+  initializationResult?(): Promise<Pick<SDKControlInitializeResponse, "claude_code_version" | "hooks_applied" | "mcp_servers_applied"> & { current_permission_mode?: unknown }>;
 }
 
 /** What the adapter reads of Claude Code's initialize answer. */
@@ -349,6 +351,11 @@ export interface ClaudeAgentAdapterOptions {
   policy?: AgentPolicyOptions;
   /** How steers reach a running turn; see ClaudeSteering. Defaults to `interrupt`. */
   steering?: ClaudeSteering;
+  /**
+   * The host's MCP servers the room may use (see readClaudeMcpServers); none by default. Claude Code gets only these,
+   * the room sees their names, and every call to one asks the room.
+   */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
 /**
@@ -426,6 +433,10 @@ const shellCommandWhy = "MultiCode asks the room before every shell command, inc
 
 /** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
 const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
+/** Why a call to a shared MCP server's tool or resources asks the room. */
+const mcpWhy = (server: string) => !server
+  ? "MultiCode asks the room before every read of the host's MCP servers' resources."
+  : `It's a tool of the host's MCP server ${server}, which acts with the host's own access to that service. MultiCode asks the room before every call.`;
 
 /**
  * Claude Code's tools that run a shell command: Bash, PowerShell (its shell on Windows) and Monitor, which runs a
@@ -1173,8 +1184,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Every shell command goes to the room, Monitor's and PowerShell's too, even one Claude Code counts as
       // read-only: MultiCode's command check is lexical, so it cannot tell which of those read secrets. Session
       // grants still answer it in the room.
-      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name)) {
+      // A shared MCP server's tools and resources act with the host's own access to that service, so each call asks
+      // the room, even one Claude Code counts as read-only or an MCP server marks so.
+      const mcpServer = mcpToolServer(hookInput.tool_name);
+      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined) {
         const why = verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first."
+          : mcpServer !== undefined ? mcpWhy(mcpServer)
           : this.outsideSandbox(hookInput.tool_name, input) ? outsideSandboxWhy
           : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
@@ -1239,6 +1254,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],
+      // Only the servers the host chose to share. Without --claude-project-settings no other MCP configuration
+      // applies, the host's own user servers included; with it the project's .mcp.json applies as before.
+      ...(loadProjectSettings ? {} : { strictMcpConfig: true }),
+      // Sent over stdin (the SDK's default), so a server's env and headers stay off the command line. That needs
+      // Claude Code 2.1.326 or newer: an older one exits at startup, and start() says why.
+      ...(this.options.mcpServers && Object.keys(this.options.mcpServers).length ? { mcpServers: { ...this.options.mcpServers }, mcpServersDelivery: "initialize" as const } : {}),
+      // The settings above hold no credentials, and the command line works with every Claude Code MultiCode supports
+      // (stdin needs 2.1.327). Set, because the SDK's default is moving to stdin.
+      settingsDelivery: "argv",
       // snapshot: false renders the system prompt fresh on every request. The workspace CLAUDE.md above is read at
       // each launch, but with the SDK's default Claude Code records the prompt at a session's first request and
       // reuses it on resume until compaction, so a resumed room would keep a CLAUDE.md the host has since edited.
@@ -1286,7 +1310,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.query?.close();
       await this.consumeTask.catch(() => undefined);
       this.query = undefined;
-      throw new Error(this.redact(error instanceof Error ? error.message : String(error)));
+      const message = this.redact(error instanceof Error ? error.message : String(error));
+      throw new Error(this.sharesMcpServers() ? `${message} (Sharing MCP servers needs Claude Code 2.1.326 or newer: run \`claude update\`, or host without them.)` : message);
     } finally {
       if (timeout) clearTimeout(timeout);
     }
@@ -1297,6 +1322,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const deadline = Date.now() + timeoutMs;
     const initialization = await this.initializationResult(this.query, deadline);
     if (!this.query) throw new Error("Claude exited during startup");
+    if (this.sharesMcpServers() && typeof initialization === "object" && initialization.mcp_servers_applied === false) {
+      this.mcpServersUnapplied = true;
+      this.diagnose({ level: "notice", text: "Claude Code didn't take the shared MCP servers at launch, so the room runs without them." });
+    }
     // Before start returns, so no prompt can load a skill while this is decided.
     await this.enableSkillShell(this.query, initialization, deadline);
     this.checkComposedPrompts(initialization);
@@ -1556,7 +1585,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // The statement follows the mode, so a mode change republishes it with the config.
     const unavailable = this.sandbox === "unavailable";
     const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? { allowedDomains: this.sandboxDomains } : "unsandboxed");
-    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
+    const mcpServers = this.mcpServersUnapplied ? [] : Object.keys(this.options.mcpServers ?? {});
+    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), ...(mcpServers.length ? { mcpServers } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
@@ -2246,6 +2276,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    */
   private emit(event: AgentEvent): void {
     if (!this.eventQueue.isClosed) this.eventQueue.push(event);
+  }
+
+  /** Claude Code said it didn't take the shared servers; the room is then not told it has them. */
+  private mcpServersUnapplied = false;
+
+  private sharesMcpServers(): boolean {
+    return Object.keys(this.options.mcpServers ?? {}).length > 0;
   }
 
   private redact(message: string): string {

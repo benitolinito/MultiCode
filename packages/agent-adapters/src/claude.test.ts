@@ -1717,6 +1717,50 @@ describe("Claude adapter security and factory", () => {
     await adapter.stop();
   });
 
+  it("uses only the MCP servers the host shares, names them to the room, and asks the room before each call", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-mcp-"));
+    const plain = fakeQueryFactory();
+    const none = createAgentAdapter({ provider: "claude", claude: { queryFactory: plain.factory } });
+    await none.start({ cwd });
+    expect(plain.options()).toMatchObject({ strictMcpConfig: true });
+    expect(plain.options().mcpServers).toBeUndefined();
+    expect(none.configuration().mcpServers).toBeUndefined();
+    await none.stop();
+
+    const fake = fakeQueryFactory();
+    const docs = { command: "docs-mcp", args: ["--stdio"], env: { TOKEN: "tok-9f2e" } };
+    const adapter = createAgentAdapter({ provider: "claude", claude: { queryFactory: fake.factory, mcpServers: { docs } } });
+    const { threadId } = await adapter.start({ cwd });
+    expect(fake.options()).toMatchObject({ strictMcpConfig: true, mcpServers: { docs } });
+    expect(adapter.configuration().mcpServers).toEqual(["docs"]);
+    expect(JSON.stringify(adapter.configuration())).not.toContain("tok-9f2e");
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const signal = new AbortController().signal;
+    const hook = { session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "tool-1" };
+    await expect(guard?.({ ...hook, tool_name: "mcp__docs__search", tool_input: { q: "x" } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/MCP server docs/) } });
+    await expect(guard?.({ ...hook, tool_name: "ReadMcpResourceTool", tool_input: { server: "docs", uri: "docs://a" } }, "tool-1", { signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/resources/) } });
+    await adapter.stop();
+
+    // Claude Code that says it didn't take them: the host is told, and the room isn't told it has them.
+    const unapplied = new FakeQuery();
+    unapplied.initializationResult = async () => ({ claude_code_version: "2.1.350", hooks_applied: true, mcp_servers_applied: false });
+    const diagnostics: AgentDiagnostic[] = [];
+    const without = new ClaudeAgentAdapter({ queryFactory: fakeQueryFactory(unapplied).factory, mcpServers: { docs }, onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    await without.start({ cwd });
+    expect(without.configuration().mcpServers).toBeUndefined();
+    expect(diagnostics).toContainEqual({ level: "notice", text: expect.stringMatching(/didn't take the shared MCP servers/) });
+    await without.stop();
+
+    // With the project's settings, its .mcp.json applies as before.
+    const project = fakeQueryFactory();
+    const withProject = createAgentAdapter({ provider: "claude", claude: { queryFactory: project.factory, loadProjectSettings: true } });
+    await withProject.start({ cwd });
+    expect(project.options().strictMcpConfig).toBeUndefined();
+    await withProject.stop();
+  });
+
   it("converts SDK models and validates providers through the factory", () => {
     expect(claudeModels([{ value: "claude-test", displayName: "Claude Test", description: "Fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"], supportsAdaptiveThinking: false, supportsFastMode: false }])).toMatchObject([
       { model: "claude-test", isDefault: true, defaultReasoningEffort: "high" },

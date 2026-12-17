@@ -17,7 +17,7 @@ import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, n
 import { plainNotice } from "./notice.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
-import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -205,6 +205,8 @@ export class MultiCodeController implements vscode.Disposable {
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
       // Machine-scoped, so a workspace's settings cannot turn it off. An older CLI refuses the flag; RoomProcess explains that.
       args.push(...claudeSandboxArguments(config.get<boolean>("claudeSandbox", false), config.get<unknown>("claudeSandboxAllowedDomains", [])));
+      // Machine-scoped too, so a workspace's settings cannot share the host's MCP servers.
+      args.push(...mcpServerArguments(config.get<unknown>("claudeMcpServers", [])));
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
     if (provider === "codex") args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));

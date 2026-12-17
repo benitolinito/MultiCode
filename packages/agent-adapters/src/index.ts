@@ -4,6 +4,7 @@ export type { ClaudeQuery, ClaudeQueryFactory } from "./claude.js";
 export { AgentPolicy, agentPolicySummary, parseSandboxDomain, parseSandboxDomains, resolveRealTarget, sandboxDomainWarnings } from "./policy.js";
 export type { AgentPolicyOptions, AgentPolicySummary, CodexSandboxCause, PolicyAccess, PolicyOperation } from "./policy.js";
 export { createAgentAdapter } from "./factory.js";
+export { maxSharedMcpServers, parseMcpServerName, parseMcpServerNames, readClaudeMcpServers } from "./mcp-servers.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
 export { redactSecrets, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
 export { agentVersionContracts, checkAgentVersion } from "./versions.js";

@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseSandboxDomains, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseMcpServerNames, parseSandboxDomains, readClaudeMcpServers, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -115,6 +115,8 @@ export interface AgentLaunchOptions {
   claudeSandbox?: boolean;
   /** The only domains sandboxed commands may reach (--claude-sandbox-allow-domain, repeatable); none by default. Needs claudeSandbox. */
   claudeSandboxAllowDomain?: string[];
+  /** The host's MCP servers the room may use (--mcp-server, repeatable): Claude only. */
+  mcpServer?: string[];
   /** Continue the agent's previous conversation in this workspace. */
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
@@ -167,8 +169,10 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
  * Throws when the two disagree, or when the agent cannot take the flags or
  * the mode it was given.
  */
-export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox" | "claudeSandboxAllowDomain">): AgentPermissionMode | undefined {
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox" | "claudeSandboxAllowDomain" | "mcpServer">): AgentPermissionMode | undefined {
   const provider = agentProvider(options.agent);
+  if (provider !== "claude" && options.mcpServer?.length) throw new Error("--mcp-server requires --agent claude: Codex runs an MCP server's tools without asking, so the room couldn't approve each call");
+  parseMcpServerNames(options.mcpServer ?? []);
   const allowDomains = options.claudeSandboxAllowDomain?.length;
   if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox || allowDomains)) throw new Error("--claude-mode, --claude-project-settings, --claude-sandbox and --claude-sandbox-allow-domain require --agent claude");
   // claudeSandbox false is --no-claude-sandbox: not asking for the sandbox, so Codex may take it.
@@ -266,6 +270,9 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     return codex;
   }
   const steering = claudeSteering();
+  const mcpServers = await readClaudeMcpServers(parseMcpServerNames(launch.mcpServer ?? []), process.cwd());
+  const shared = Object.keys(mcpServers);
+  if (shared.length) console.log(out.muted(`MCP servers shared with the room: ${shared.join(", ")}. Every call to one asks the room, and it acts with your access to that service.`));
   const allowedDomains = launch.claudeSandbox ? parseSandboxDomains(launch.claudeSandboxAllowDomain ?? []) : [];
   if (launch.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
   for (const warning of sandboxDomainWarnings(allowedDomains)) console.error(err.warning(warning));
@@ -281,6 +288,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     claude: {
       ...(launch.claudeProjectSettings ? { loadProjectSettings: true } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
+      ...(shared.length ? { mcpServers } : {}),
       steering,
     },
   });
