@@ -2,6 +2,26 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- When the agent hits a usage limit or its process stops, the room now holds the prompt queue instead of sending the next prompt into the failure. Everyone sees why the queue is paused. A rate-limit hold lifts by itself when the limit resets. The host can also resume early: type `/` in the chat and choose **Resume queue**, or run **MultiCode: Resume Prompt Queue** or `multicode resume-queue`. Codex usage-limit errors now say when the limit resets, if Codex reports it.
+- A prompt now counts toward a participant's prompt limit only once the agent accepts it, and a queued prompt is credited to whoever sent it, even if they left before it ran. Before, a prompt the agent refused still used up the limit.
+- The host's model and reasoning-level limits now apply to a prompt's own settings, too. Everyone sees a note when someone switches the room's model.
+- Joining from VS Code no longer starts a separate process, so joiners don't need Node.js. If the room can't be joined, the error says why and offers **Try Again**.
+- **MultiCode: Host Room** with no folder open offers **Open Folder**. A repository with uncommitted changes offers **Open Source Control**. If files that look sensitive, such as `.env`, would be shared, MultiCode asks before sharing them. A repository with no commits, or a folder outside Git, now gets a message that says what to do.
+- When the CLI stops with an error, VS Code shows that error, with **Show Output** and **Check Setup**, instead of saying only that the session ended unexpectedly.
+- **MultiCode: Check Setup** checks whichever agent you have installed, gives install hints for missing ones, and only warns about the repository, since only hosting needs one. Running it during a session no longer clears the session's output.
+- `@` file mentions accept quoted paths, such as `@"docs/my notes.md"`, and paths with non-English letters. When a mentioned file isn't attached (too large, not text, a folder or link, or over the limits), everyone sees a note saying which and why.
+- Hosts can replace the reviewer invite (**Invite → Replace reviewer invite**) and revoke commands allowed for the session, so they ask again (type `/` and choose **Revoke session approvals**).
+- Host-only and in-room commands are hidden from the Command Palette until they apply.
+- New **Get Started with MultiCode** walkthrough under **Help → Welcome**.
+- The activity bar badge counts approvals and questions waiting for you, and shows only if you can answer them.
+- When the chat drops older entries to keep the latest 300, it says so.
+- Pressing Esc to close the `@` or command menu no longer also stops the running turn.
+- If changing someone's role fails, the People panel goes back to their actual role.
+- Leaving a room clears the workspace preview.
+- `multicode status --session <id>` works like the positional form. `multicode join` exits with status 1 when it can't join.
+
 ## 0.5.9
 
 - MultiCode is now tested with Codex 0.178 and Claude Code 2.1.350, so `multicode doctor` and **MultiCode: Check Setup** no longer call these versions newer than tested. Codex 0.157 and Claude Code 2.1.239 are still the oldest versions supported.
@@ -30,7 +50,6 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - If MultiCode can no longer finish looking through the workspace during a sandboxed or auto-edit Codex room (too many files, too slow, or an error), it now stops Codex's turn and switches the room to ask mode, so Codex asks before each command and file change. Before, it only stopped looking and said so, which let a command or an auto-edit file change make many files on purpose and then bring a repository in unseen. A build or install that adds many files outside `node_modules` and `dist` can also do this. Switch back once you've checked the new folders.
 - Warnings in the chat, such as which folders MultiCode renamed, now show in full over as many lines as they need. Before, they were cut to one line. Hover over any other note in the chat to read all of it.
 
-- Hosts on a supported relay can open **Room actions → Browser guests** to share a one-hour read-only link. Guests can follow the conversation in a browser. Sharing code changes is optional.
 - Hosts on a supported relay can open **Room actions → Browser guests** to share a one-hour read-only link. Guests can follow the conversation in a browser. Sharing code changes is optional.
 - The public relay now disconnects a connection that has stopped keeping up with the room, once about 4 MiB is waiting for it, instead of holding everything sent to it. Before, someone who stopped reading could make the relay keep a growing backlog for every message in the room. A participant cut off this way reconnects by itself and catches up. A host that falls this far behind is disconnected the same way, and the room waits for it to resume, as after a dropped connection; participants see that the host is reconnecting. The self-hosted Node relay already did this. What was waiting for a disconnected connection still takes a place in the room until it has been delivered, that connection has dropped, or 15 minutes have passed, even if the connection closed itself. So joining, stalling and leaving again and again only adds up to about one backlog per place in the room every 15 minutes. While those places are taken, someone joining is told the relay is still clearing old connections and keeps trying, instead of being told the room is full. The relay only notices a delivered backlog while the room is awake, so if the room goes quiet and sleeps first, its place stays taken for the full 15 minutes. A host whose connection was cut off this way can resume its room straight away, even when the room is full. If an earlier connection of that host was also cut off in the last 15 minutes and its backlog still takes a place, a full room refuses the resume as busy until it clears, and the host keeps trying.
 
