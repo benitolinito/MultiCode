@@ -34,6 +34,35 @@ afterEach(async () => {
 });
 
 describe("TurnHistory", () => {
+  it("rewinds to before a turn, undoing it and every later turn at once", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    const turn = async (turnId: string, edit: () => Promise<void>) => {
+      await turns.beforePrompt();
+      turns.turnStarted(turnId);
+      await edit();
+      await turns.turnCompleted(turnId);
+    };
+    await turn("t1", () => writeFile(path.join(root, "a.txt"), "a2\n"));
+    await turn("t2", () => writeFile(path.join(root, "a.txt"), "a3\n"));
+    await turn("t3", async () => undefined);
+    await turn("t4", async () => {
+      await writeFile(path.join(root, "b.txt"), "b2\n");
+      await writeFile(path.join(root, "c.txt"), "c2\n");
+    });
+    await writeFile(path.join(root, "c.txt"), "teammate\n");
+
+    await expect(turns.apply({ action: "rewind", turnId: "t0" }, "Aiko")).rejects.toThrow(/last 20 turns/);
+    const event = await turns.apply({ action: "rewind", turnId: "t2" }, "Aiko");
+    expect(event).toMatchObject({ action: "undo-turn", turnId: "t2", turnIds: ["t4", "t2"], skipped: ["c.txt"] });
+    expect(event.paths.sort()).toEqual(["a.txt", "b.txt"]);
+    expect(await read(root, "a.txt")).toBe("a2\n");
+    expect(await read(root, "b.txt")).toBe("b1\n");
+    expect(await read(root, "c.txt")).toBe("teammate\n");
+    expect(turns.undoTarget()?.turnId).toBe("t1");
+    await expect(turns.apply({ action: "rewind", turnId: "t2" }, "Aiko")).rejects.toThrow(/already undone/);
+  });
+
   it("undoes the last turn but keeps files someone changed afterwards", async () => {
     const root = await repository();
     await writeFile(path.join(root, "a.txt"), "human edit before the turn\n");
@@ -169,7 +198,7 @@ describe("TurnHistory", () => {
     const turns = new TurnHistory(root);
     const [hunk] = diffHunks((await run("git", ["diff", "HEAD"], { cwd: root })).stdout);
     const applied = await turns.apply({ action: "revert-hunk", path: "a.txt", hunk: hunk!.id }, "Ben");
-    expect(applied).toMatchObject({ action: "revert-hunk", actorName: "Ben", paths: ["a.txt"] });
+    expect(applied).toEqual({ type: "workspace.action.applied", action: "revert-file", hunk: true, actorName: "Ben", paths: ["a.txt"], skipped: [] });
     expect(await read(root, "a.txt")).toBe("a1\n");
     await expect(turns.apply({ action: "revert-hunk", path: ".env", hunk: hunk!.id }, "Ben")).rejects.toThrow(/sensitive/);
     await expect(turns.apply({ action: "revert-hunk", path: "a.txt", hunk: hunk!.id }, "Ben")).rejects.toThrow(/no longer in a.txt/);

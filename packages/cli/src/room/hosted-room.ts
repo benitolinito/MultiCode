@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import { workspaceActionText } from "@multicode/protocol/room-reducer";
 import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
@@ -119,6 +120,8 @@ export class HostedRoom implements HostEngine {
   /** Held in memory only: a resumed room, like a restarted agent, starts with none. */
   private grants!: SessionGrants;
   private turns!: TurnHistory;
+  /** What room members did to the files since the agent's last prompt, told to it with the next one. */
+  private workspaceChanges: string[] = [];
   private checkpoints!: CheckpointPublisher;
   private mirror: MirrorPublisher | undefined;
   private previewWatcher!: AgentPreviewWatcher;
@@ -199,12 +202,12 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => saver.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images);
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
       },
       onSteer: async (prompt, images) => {
-        const text = withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images);
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
@@ -571,6 +574,11 @@ export class HostedRoom implements HostEngine {
   private publishUnlessPaused(force = false): Promise<void> {
     return this.checkpoints.publish(force).catch((error: unknown) => { if (!this.safety?.pausedBy(error)) throw error; });
   }
+  private withWorkspaceNote(text: string): string {
+    const noted = withWorkspaceChanges(text, this.workspaceChanges);
+    this.workspaceChanges = [];
+    return noted;
+  }
   private publishUndoTarget(): void {
     const target = this.turns.undoTarget();
     this.room.publishAgentEvent({ type: "workspace.undoable", turnId: target?.turnId ?? null, ...(target?.author ? { author: target.author } : {}) });
@@ -578,11 +586,19 @@ export class HostedRoom implements HostEngine {
   private async applyAction(action: unknown, actorName: string): ReturnType<HostEngine["applyWorkspaceAction"]> {
     const event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
     this.room.publishAgentEvent(event);
+    // Staging changes no file's contents; the rest change files under the agent, which may hold the old text in mind.
+    if (event.action !== "accept-file" && (event.paths.length || event.skipped.length)) this.workspaceChanges = [...this.workspaceChanges, workspaceActionText(event)].slice(-10);
     if (event.action === "undo-turn") this.publishUndoTarget();
     this.deps.reporter.agentEvent(event);
     void this.checkpoints.publish().catch(() => undefined);
     return event;
   }
+}
+
+/** `text` with a note of the file changes room members made since the agent's last prompt, which it is told once. */
+export function withWorkspaceChanges(text: string, changes: readonly string[]): string {
+  if (!changes.length) return text;
+  return `(Since your last turn, room members changed files in the workspace: ${changes.join("; ")}. Read a file again before you edit it.)\n\n${text}`;
 }
 
 /**

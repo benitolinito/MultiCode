@@ -25,6 +25,11 @@ export const workspaceActionSchema = z.discriminatedUnion("action", [
    * `hostFeature.revertHunk`; an older host refuses the message as invalid.
    */
   z.object({ action: z.literal("revert-hunk"), path: z.string().min(1).max(2_048), hunk: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }),
+  /**
+   * Restore the files to before `turnId`: undo it and every later turn that changed files, newest first, in one step.
+   * Sent only to a host whose welcome lists `hostFeature.rewind`.
+   */
+  z.object({ action: z.literal("rewind"), turnId: z.string().min(1).max(256) }),
 ]);
 export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
 
@@ -50,6 +55,7 @@ const hostWorkspaceActionSchema = z.discriminatedUnion("action", [
   workspaceActionSchema.options[1],
   workspaceActionSchema.options[2],
   workspaceActionSchema.options[3],
+  workspaceActionSchema.options[4],
 ]);
 
 /** Every variant strips unknown keys, as the untyped IPC handler always ignored them. */

@@ -75,6 +75,8 @@ export interface ChatSnapshot {
   canAttachImages: boolean;
   /** You may review and the host can discard one hunk of a file (`hostFeature.revertHunk`). */
   canRevertHunks: boolean;
+  /** You may review and the host can undo a turn and every later one at once (`hostFeature.rewind`). */
+  canRewind: boolean;
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
   canCompact: boolean;
   canReturnToStart: boolean;

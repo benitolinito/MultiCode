@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
 import type { HostReporter } from "./host-reporter.js";
-import { HostedRoom, stopPlan, withImageNote, type HostedRoomOptions } from "./hosted-room.js";
+import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
@@ -775,6 +775,14 @@ describe("HostedRoom", () => {
       [true, true, false, false, true, false], [true, true, false, true, true, false], [true, true, true, false, true, false], [true, true, true, true, true, false],
     ];
     for (const [pausing, restored, running, connected, keep, forget] of table) expect(stopPlan(pausing, restored, running, connected)).toEqual({ keep, forget });
+  });
+});
+
+describe("withWorkspaceChanges", () => {
+  it("tells the agent once what room members changed", () => {
+    expect(withWorkspaceChanges("Go on", [])).toBe("Go on");
+    expect(withWorkspaceChanges("Go on", ["Aiko rewound 2 turns, restoring 2 files", "Ben discarded a change in a.ts"]))
+      .toBe("(Since your last turn, room members changed files in the workspace: Aiko rewound 2 turns, restoring 2 files; Ben discarded a change in a.ts. Read a file again before you edit it.)\n\nGo on");
   });
 });
 

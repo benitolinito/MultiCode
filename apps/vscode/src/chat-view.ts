@@ -57,6 +57,8 @@ export interface ChatActions {
   stop(): void | Promise<void>;
   interrupt(): void | Promise<void>;
   undoTurn(turnId: string): void | Promise<void>;
+  /** Restore the files to before `turnId`: undo it and every later turn. */
+  rewindTurn(turnId: string): void | Promise<void>;
   revertFile(file: string): void | Promise<void>;
   /** `hunk`: the `diffHunkId` the diff preview tagged the hunk with. */
   revertHunk(file: string, hunk: string): void | Promise<void>;
@@ -171,6 +173,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "stop": await this.actions.stop(); break;
       case "interrupt": await this.actions.interrupt(); break;
       case "undoTurn": if (message.turnId) await this.actions.undoTurn(message.turnId); break;
+      case "rewindTurn": if (message.turnId) await this.actions.rewindTurn(message.turnId); break;
       case "revertFile": if (message.file?.trim()) await this.actions.revertFile(message.file.trim()); break;
       case "revertHunk": if (message.file?.trim() && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file.trim(), message.hunk); break;
       case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;

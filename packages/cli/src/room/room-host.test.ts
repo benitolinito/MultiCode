@@ -283,7 +283,7 @@ describe("RoomHost over the relay", () => {
   it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
     const { join } = await setUp({ hostVersion: "0.5.0" });
     const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });
-    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1"] });
+    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1"] });
     expect((await grace.welcome).participants.find((participant) => participant.name === "Grace")).toMatchObject({ version: "0.5.1-beta.1", protocolCapabilities: [] });
     const lin = await join("Lin", undefined, undefined, { protocolCapabilities: ["agent-config-v1"], client: { version: "0.5.0" } });
     expect((await grace.next("participant.joined")).participant).toMatchObject({ name: "Lin", version: "0.5.0", protocolCapabilities: ["agent-config-v1"] });

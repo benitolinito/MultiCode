@@ -32,6 +32,9 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
     head.append(node('span', 'undone-label', 'Undone'));
   } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove && state.connection === 'connected') {
     head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed', () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
+  } else if (item.turnId && state.undoableTurnId && state.canRewind && state.connection === 'connected') {
+    // An older turn: going back to it undoes every later turn too. Offered only while nothing runs (undoableTurnId is set).
+    head.append(actionButton('secondary undo rewind', 'undo', 'Rewind', 'Restore the files to before this turn, undoing it and every later turn', () => post('rewindTurn', { turnId: item.turnId }), 'Rewind'));
   }
   head.append(review);
   if (pullRequest) head.append(pullRequest);

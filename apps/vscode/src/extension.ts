@@ -95,6 +95,7 @@ export class MultiCodeController implements vscode.Disposable {
       setRole: (participantIds, capability, grant) => this.chatAction(this.actions.role(participantIds, capability, grant)),
       interrupt: () => this.chatAction(this.actions.interrupt()),
       undoTurn: (turnId) => workspaceAction(this, { action: "undo-turn", turnId }),
+      rewindTurn: (turnId) => workspaceAction(this, { action: "rewind", turnId }),
       revertFile: (file) => workspaceAction(this, { action: "revert-file", path: file }),
       revertHunk: (file, hunk) => workspaceAction(this, { action: "revert-hunk", path: file, hunk }),
       acceptFile: (file) => workspaceAction(this, { action: "accept-file", path: file }),

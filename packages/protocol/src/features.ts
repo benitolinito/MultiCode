@@ -66,10 +66,11 @@ export const baselineClientFeatures: readonly string[] = [clientFeature.decision
  * Features a host advertises in `welcome.host.features`. `promptImages`: the host takes `images` on `prompt.submit` and
  * hands them to its agent; clients offer attaching an image only to a host that lists it. `revertHunk`: the host takes
  * the `revert-hunk` workspace action; clients offer discarding one change in a file only to a host that lists it.
+ * `rewind`: the host takes the `rewind` workspace action, which undoes a turn and every later one at once.
  */
-export const hostFeature = { promptImages: "prompt-images-v1", revertHunk: "revert-hunk-v1" } as const;
+export const hostFeature = { promptImages: "prompt-images-v1", revertHunk: "revert-hunk-v1", rewind: "rewind-v1" } as const;
 /** Features this host advertises. Later changes add each string with its consumer. */
-export const currentHostFeatures: readonly string[] = [hostFeature.promptImages, hostFeature.revertHunk];
+export const currentHostFeatures: readonly string[] = [hostFeature.promptImages, hostFeature.revertHunk, hostFeature.rewind];
 
 /** What a feature string may look like; anything else is dropped from a hello. */
 export const featurePattern = /^[a-z0-9][a-z0-9.-]{0,63}$/;

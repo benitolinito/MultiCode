@@ -178,6 +178,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     stop: () => undefined,
     interrupt: () => undefined,
     undoTurn: () => undefined,
+    rewindTurn: () => undefined,
     revertFile: () => undefined,
     revertHunk: () => undefined,
     acceptFile: () => undefined,
@@ -1027,6 +1028,29 @@ describe("changes", () => {
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     await click($("button.review", card));
     expect(m.actions.reviewChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it("rewinds to an older turn, and offers no rewind when the host can't", async () => {
+    const second = () => [
+      turnStarted("t2"),
+      workspaceDiff("t2", files, diffText([{ path: "src/a.ts", before: "new", after: "newer" }])),
+      turnCompleted("t2"),
+      { type: "agent.event", event: { type: "workspace.undoable", turnId: "t2" } } as const,
+    ];
+    const m = await mountRoom({ welcome: { host: { features: ["rewind-v1"] } } });
+    await m.room(...changedTurn(), ...second());
+    const [older, newer] = $$("#conversation .changes");
+    expect($$("button.rewind", newer)).toHaveLength(0);
+    expect($$("button.undo:not(.rewind)", newer)).toHaveLength(1);
+    await click($("button.rewind", older));
+    expect(m.actions.rewindTurn).toHaveBeenCalledWith("t1");
+    await m.room({ type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t1", turnIds: ["t2", "t1"], paths: ["src/a.ts"], skipped: [] } });
+    expect($$("#conversation .changes .undone-label")).toHaveLength(2);
+    unmount();
+
+    const older2 = await mountRoom();
+    await older2.room(...changedTurn(), ...second());
+    expect($$("button.rewind")).toHaveLength(0);
   });
 
   it("discards one hunk when the host can", async () => {

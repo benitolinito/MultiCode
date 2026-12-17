@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope, type WorkspaceAction } from "./host-command.js";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
 import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
@@ -257,11 +257,19 @@ export function describeAgentStatus(status: Pick<AgentStatusEvent, "kind" | "tex
   return `${status.text} · resets ${day}${time}`;
 }
 
+/**
+ * An applied workspace action. Clients before 0.6 read any `action` they don't know as an accept, so a host reports a
+ * discarded hunk as `revert-file` with `hunk`, and a rewind as `undo-turn` with every turn it undid in `turnIds`.
+ */
 export interface WorkspaceActionAppliedEvent {
   type: "workspace.action.applied";
-  action: WorkspaceAction["action"];
+  action: "undo-turn" | "revert-file" | "accept-file";
   actorName: string;
   turnId?: string;
+  /** An undo of several turns (a rewind): each turn undone, newest first; `turnId` is the oldest. */
+  turnIds?: string[];
+  /** A revert of one hunk of the file, not all of it. */
+  hunk?: true;
   /** Files that were changed by the action. */
   paths: string[];
   /** Files an undo left alone because someone changed them after the turn. */
