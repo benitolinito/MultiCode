@@ -1,27 +1,36 @@
 import React from "react";
 import { Box, Text, useAnimation } from "ink";
+import stringWidth from "string-width";
 import { describeAgentStatus, reasoningHeadline, type AgentPlanItem } from "@multicode/protocol";
 import type { OpenStream, RunningTool } from "@multicode/protocol/room-reducer";
 import { oneLine, type SessionState } from "../session-model.js";
 import { formatDuration, outputPreview, spinnerFrames, truncate } from "./text.js";
-import { Gutter, Result } from "./gutter.js";
+import { Blink, Result, ToolLabel } from "./gutter.js";
+import { accent, shimmer, workingFrames } from "./theme.js";
 
-export function Spinner({ color = "cyan" }: { color?: string }): React.JSX.Element {
+export function Spinner({ color = accent }: { color?: string }): React.JSX.Element {
   const { frame } = useAnimation({ interval: 90 });
   return <Text color={color}>{spinnerFrames[frame % spinnerFrames.length]}</Text>;
 }
 
-/** "✻ Planning the fix… (8s)": what the agent is thinking about, as Codex shows it. */
-export function ThinkingLine({ thinking }: { thinking: OpenStream }): React.JSX.Element {
-  const { time } = useAnimation({ interval: 1_000 });
-  void time;
-  const headline = reasoningHeadline(thinking.text, true);
-  const elapsed = Date.now() - thinking.startedAt;
+/** Claude Code's working star: · ✢ ✳ ✶ ✻ ✽ and back. */
+function WorkingStar({ color }: { color: string }): React.JSX.Element {
+  const { frame } = useAnimation({ interval: 120 });
+  return <Box width={2} flexShrink={0}><Text color={color}>{workingFrames[frame % workingFrames.length]}</Text></Box>;
+}
+
+/** A light that sweeps across the working text, as in Claude Code, so a long turn still looks alive. */
+function Shimmer({ text, color }: { text: string; color: string }): React.JSX.Element {
+  const { frame } = useAnimation({ interval: 80 });
+  const characters = Array.from(text);
+  // The light crosses, then rests off the end for a beat before the next pass.
+  const at = frame % (characters.length + 12) - 3;
   return (
-    <Box marginTop={1}>
-      <Gutter symbol="✻" dim />
-      <Text dimColor italic wrap="truncate-end">{headline ? `${headline}…` : "Thinking…"} ({elapsed < 1_000 ? "0s" : formatDuration(elapsed)})</Text>
-    </Box>
+    <Text color={color} wrap="truncate-end">
+      {characters.slice(0, Math.max(0, at))}
+      <Text color={shimmer}>{characters.slice(Math.max(0, at), Math.max(0, at + 3))}</Text>
+      {characters.slice(Math.max(0, at + 3))}
+    </Text>
   );
 }
 
@@ -34,7 +43,7 @@ export function PlanList({ items, width }: { items: AgentPlanItem[]; width: numb
           {item.status === "completed"
             ? <Text color="green">☒ <Text dimColor strikethrough>{truncate(item.text, width)}</Text></Text>
             : item.status === "in_progress"
-              ? <Text color="cyan" bold>◼ {truncate(item.text, width)}</Text>
+              ? <Text color={accent} bold>◼ {truncate(item.text, width)}</Text>
               : <Text>☐ {truncate(item.text, width)}</Text>}
         </Text>
       ))}
@@ -42,37 +51,51 @@ export function PlanList({ items, width }: { items: AgentPlanItem[]; width: numb
   );
 }
 
-export function WorkingLine({ state, canStop }: { state: SessionState; canStop: boolean }): React.JSX.Element {
+/**
+ * The line under a running turn: Claude Code's working star, then what the agent is thinking about, a retry or limit it
+ * reported, or who it is working for, and how long it has been at it.
+ */
+export function WorkingLine({ state, canStop, width, thinking }: { state: SessionState; canStop: boolean; width: number; thinking?: OpenStream | undefined }): React.JSX.Element {
   const { time } = useAnimation({ interval: 1_000 });
   void time;
   const { activePrompt, activePromptStartedAt, selfId } = state.room;
-  const elapsed = activePromptStartedAt ? formatDuration(Date.now() - activePromptStartedAt) : undefined;
-  const author = activePrompt ? (activePrompt.participantId === selfId ? "your" : `${activePrompt.participantName}'s`) : undefined;
+  // Whole seconds, as in Claude Code: tenths flicker on a line that redraws every second.
+  const startedAt = activePromptStartedAt ?? thinking?.startedAt, ms = startedAt ? Math.max(0, Date.now() - startedAt) : undefined;
+  const elapsed = ms === undefined ? undefined : ms < 1_000 ? "0s" : formatDuration(ms);
+  const self = activePrompt?.participantId === selfId;
+  const author = activePrompt ? oneLine(activePrompt.participantName) : undefined;
   const agent = state.room.agentConfig?.displayName ?? "Agent";
+  const headline = thinking ? reasoningHeadline(thinking.text, true) : undefined;
+  const label = headline ? `${headline}…` : `${agent} is working${author ? ` on ${self ? "your" : author + "'s"} prompt` : ""}…`;
+  const compact = headline ? `${headline}…` : author ? `Working · ${self ? "You" : author}` : "Working…";
+  const detail = [elapsed, canStop ? "esc to stop" : undefined].filter(Boolean).join(" · ");
+  const suffix = detail ? ` (${detail})` : "";
+  const warning = state.status?.tone === "warning";
   return (
     <Box marginTop={1}>
-      <Box width={2}><Spinner /></Box>
+      <WorkingStar color={warning ? "yellow" : accent} />
       {state.status
-        ? <Text color={state.status.tone === "warning" ? "yellow" : "cyan"} wrap="truncate-end">{describeAgentStatus(state.status)}</Text>
-        : <Text color="cyan">{agent} is working{author ? ` on ${author} prompt` : ""}…</Text>}
-      <Text dimColor> ({[elapsed, canStop ? "esc to stop" : undefined].filter(Boolean).join(" · ")})</Text>
+        ? <Text color={warning ? "yellow" : accent} wrap="truncate-end">{describeAgentStatus(state.status)}</Text>
+        : <Shimmer text={stringWidth(label + suffix) <= width - 2 ? label : compact} color={accent} />}
+      <Box flexShrink={0}><Text dimColor>{suffix}</Text></Box>
     </Box>
   );
 }
 
 /** The tools still running, each with a spinner and its latest line of output. */
-export function LiveTools({ tools, outputs, width }: { tools: RunningTool[]; outputs: SessionState["outputs"]; width: number }): React.JSX.Element {
+export function LiveTools({ tools, outputs }: { tools: RunningTool[]; outputs: SessionState["outputs"] }): React.JSX.Element | null {
+  if (!tools.length) return null;
   return (
-    <>
+    <Box flexDirection="column" marginTop={1}>
       {tools.map((tool) => {
         const last = outputPreview(outputs[tool.itemId] ?? "", true, 1).lines[0], detail = oneLine(tool.detail);
         return (
-          <Box key={tool.itemId} marginTop={1} flexDirection="column">
-            <Box><Box width={2}><Spinner color="yellow" /></Box><Text><Text bold>{tool.name}</Text>{detail ? <Text>({truncate(detail, width - tool.name.length - 8)})</Text> : null}</Text></Box>
-            {last ? <Result><Text dimColor wrap="truncate-end">{last}</Text></Result> : null}
+          <Box key={tool.itemId} flexDirection="column">
+            <Box><Blink color="gray" /><ToolLabel name={tool.name} detail={detail} /></Box>
+            <Result><Text dimColor wrap="truncate-end">{last || "Running…"}</Text></Result>
           </Box>
         );
       })}
-    </>
+    </Box>
   );
 }

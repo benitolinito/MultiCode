@@ -63,6 +63,16 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "run this" }));
   });
 
+  it("tells the host /quit ends the room for everyone, and offers only the host the invite commands", () => {
+    const hosting = applyUiEvent(initialSession(), { kind: "hosting", self: { id: "h", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] }, roomCode: "ROOM1-CODE2" });
+    const commands = availableCommands(hosting);
+    expect(commands.find((command) => command.name === "/quit")?.description).toBe("End the room for everyone");
+    expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining(["/reviewer-invite", "/viewer-invite"]));
+    const following = availableCommands(initialSession());
+    expect(following.find((command) => command.name === "/quit")?.description).toBe("Leave the room");
+    expect(following.map((command) => command.name)).not.toContain("/viewer-invite");
+  });
+
   it("keeps the latest context measurement and offers /compact where the agent runs it", () => {
     let state = hosting();
     state = agent(state, { type: "context.usage", threadId: "t", usedTokens: 150_000, windowTokens: 200_000 });

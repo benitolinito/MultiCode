@@ -23,9 +23,10 @@ type Distribute<T> = T extends unknown ? T & { id: number } : never;
 
 /** One finished entry in the scrollback. Entries are only ever appended. */
 export type TranscriptItem = Distribute<
-  | { kind: "banner"; title: string; cwd?: string }
+  /** `mode` picks the welcome box's tips. */
+  | { kind: "banner"; title: string; cwd?: string; mode?: "host" | "join" }
   | { kind: "log"; level: LogLevel; text: string }
-  | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean }
+  | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean; expanded?: boolean }
   | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
@@ -81,8 +82,13 @@ const slashCommands: SlashCommand[] = [
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
   { name: "/revoke-grants", description: "Drop every command allowed for this session", command: "revoke-grants" },
   { name: "/invite", description: "Show the invite again", command: "invite" },
+  { name: "/reviewer-invite", args: "[new]", description: "Show the reviewer invite; new replaces it", command: "reviewer-invite" },
+  { name: "/viewer-invite", args: "[patches|stop]", description: "Share a one-hour read-only browser link", command: "viewer-invite" },
   { name: "/quit", description: "Leave the room" },
 ];
+
+/** What /quit does for the host, which owns the room: it ends it for everyone. */
+const hostQuit: SlashCommand = { name: "/quit", description: "End the room for everyone" };
 
 /**
  * The agent policy's warnings, for a notice that stays on screen while they
@@ -114,10 +120,12 @@ export function availableCommands({ room }: Pick<SessionState, "room">): SlashCo
   return slashCommands.filter((command) => {
     if (command.command && !canRun(room, command.command)) return false;
     return command.name === "/mode" ? Boolean(room.agentConfig?.permissionMode) : command.name !== "/compact" || canCompact(room);
-  }).map((command) => command.name === "/mode" ? { ...command, args: agentModesOf(room.agentConfig).join("|") } : command);
+  }).map((command) => command.name === "/mode" ? { ...command, args: agentModesOf(room.agentConfig).join("|") }
+    : command.name === "/quit" && room.localRole === "host" ? hostQuit
+    : command);
 }
 
-export function initialSession(banner?: { title: string; cwd?: string }): SessionState {
+export function initialSession(banner?: { title: string; cwd?: string; mode?: "host" | "join" }): SessionState {
   const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting" };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }

@@ -1,18 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Static, Text, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { extractInvite, joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
+import { agentModesOf, canRun, extractInvite, joinInviteEnv, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
-import { renderTerminalMarkdown } from "../markdown.js";
-import { append, availableCommands, initialSession, latestThinking, liveThinking, undoRequest, type SlashCommand } from "../session-model.js";
-import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, type Draft } from "./composer.js";
+import { append, availableCommands, initialSession, latestThinking, liveThinking, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
-import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, choices, defaultAcceptPlan, defaultCheckLogin, type AcceptPlan, type CheckLogin, type Screen, type SessionChoice } from "./launcher.js";
-import { LiveTools, PlanList, ThinkingLine, WorkingLine } from "./live.js";
+import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
+import { LiveTools, PlanList, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
 import { terminalAlert } from "./text.js";
-import { Gutter, Result } from "./gutter.js";
-import { TranscriptEntry } from "./transcript.js";
+import { Result } from "./gutter.js";
+import { AgentReply, TranscriptEntry } from "./transcript.js";
 
 /**
  * How long an approval or question must be on screen, and the keyboard idle, before a key can decide it, so keys typed
@@ -25,12 +24,27 @@ const decisionNotice = "Keys don't decide while you're typing: pause for a momen
 const allowNotice = "Allowing takes a pause before the key: the highlight is back on Deny.";
 /** What a key that can't decide is told once the request is armed: `count` options of an approval, or a question's. */
 const choiceHint = (count?: number): string => count ? `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.` : "That key doesn't answer: use ↑↓ then enter · esc to skip.";
+/** How long a first Ctrl+C, or a host's first /quit with others in the room, waits for the second. */
+const confirmMs = 2_000;
+
+/** Why the room process stopped, as it said last: what a failed host or join goes back to the menu with. */
+function lastProblem({ transcript }: Pick<SessionState, "transcript">): string | undefined {
+  for (let index = transcript.length - 1; index >= 0; index--) {
+    const item = transcript[index];
+    // The TUI's own "Session ended (exit 1)" says only that it stopped: the reason is the error before it.
+    // The CLI labels its last words "Error", which the menu's red already says.
+    if (item?.kind === "log" && item.level === "error" && !item.text.startsWith("Session ended")) return item.text.replace(/^Error\s+/, "");
+    if (item?.kind === "event" && item.tone === "error") return item.text;
+  }
+  return undefined;
+}
 
 export function InteractiveCli({
   options,
   spawnSession = defaultSpawn(options),
   checkLogin = defaultCheckLogin,
   acceptPlan = defaultAcceptPlan,
+  findPausedRoom = defaultFindPausedRoom,
   onAlert = terminalAlert,
   onExit,
   now = Date.now,
@@ -39,19 +53,23 @@ export function InteractiveCli({
   spawnSession?: SpawnSession;
   checkLogin?: CheckLogin;
   acceptPlan?: AcceptPlan;
+  /** The paused room this checkout could resume, offered first on the launcher. */
+  findPausedRoom?: FindPausedRoom;
   onAlert?: (alert: RoomAlert) => void;
   onExit?: (code: number) => void;
   /** The clock decision keys are armed by. */
   now?: () => number;
 }): React.JSX.Element {
   const { exit } = useApp();
-  const { columns = 80 } = useWindowSize();
+  const { columns: width, rows } = useWindowSize();
   const [screen, setScreen] = useState<Screen>("launcher");
   const [selected, setSelected] = useState(0);
   /** What was typed or pasted on the join screen: a token, or a whole invite message. */
   const [token, setToken] = useState("");
   const [joinError, setJoinError] = useState<string | undefined>(undefined);
-  const [pendingHost, setPendingHost] = useState<{ provider: AgentProvider; login?: AgentLogin } | undefined>(undefined);
+  const [pendingHost, setPendingHost] = useState<{ provider: AgentProvider; login?: AgentLogin; resume?: PausedRoom } | undefined>(undefined);
+  const [paused, setPaused] = useState<PausedRoom | undefined>(undefined);
+  const choices = useMemo(() => launcherChoices(paused), [paused]);
   const [consentChoice, setConsentChoice] = useState(1);
   const [launcherNotice, setLauncherNotice] = useState<string | undefined>(undefined);
   const room = useRoomSession({ spawnSession, onAlert, onExit, exit });
@@ -59,7 +77,7 @@ export function InteractiveCli({
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
-  const [suggestion, setSuggestion] = useState(0);
+  const [suggestionIndex, setSuggestion] = useState(0);
   // Starts on Deny, so enter alone never allows.
   const [approvalChoice, setApprovalChoice] = useState(1);
   /** The approval whose "allow without seeing all" was pressed once and waits for a second press. */
@@ -69,7 +87,12 @@ export function InteractiveCli({
   const [questionState, setQuestionState] = useState<{ requestId?: string | undefined; progress: QuestionProgress }>({ progress: freshProgress });
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const sentDecisions = useRef(new Set<string>());
-  const leaveArmedAt = useRef(0);
+  const leaveArmedAt = useRef(0), quitArmedAt = useRef(0);
+  /** The room process got as far as a room: after that, its ending ends the TUI; before, it goes back to the menu. */
+  const reachedRoom = useRef(false);
+  const latest = useRef(session);
+  latest.current = session;
+  if (session.room.localRole) reachedRoom.current = true;
   /** When the approval or question on screen first showed, the last key or paste, and when the draft was last started. */
   const decisionShownAt = useRef(0), lastKeyAt = useRef(Number.NEGATIVE_INFINITY), draftStartedAt = useRef(Number.NEGATIVE_INFINITY);
   /** A deliberate key (an arrow, a pick, a first press that asks for a second) was taken: the next key needs a shorter idle. */
@@ -91,6 +114,7 @@ export function InteractiveCli({
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
   const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig, session.room.participants, session.room.selfId]);
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
+  const suggestion = suggestionIndex < matches.length ? suggestionIndex : 0;
 
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
   // act on it (an effect ran too late and undid a press made before it). One shown while they couldn't, before they were
@@ -101,6 +125,10 @@ export function InteractiveCli({
   if (armedDecision !== shownDecision) { setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false; }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
+    // Resuming comes first in the menu, so it is what enter picks.
+    findPausedRoom(options.cwd ?? process.cwd()).then((room) => { if (room) { setPaused(room); setSelected(0); } }, () => undefined);
+  }, []);
+  useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 2_500);
     return () => clearTimeout(timer);
@@ -109,25 +137,26 @@ export function InteractiveCli({
   const local = (item: Parameters<typeof append>[1]): void => setSession((current) => append(current, item));
 
   /** Checks how the agent is signed in, asks before sharing a plan, then hosts. */
-  const prepareHost = (provider: AgentProvider): void => {
+  const prepareHost = (provider: AgentProvider, resume?: PausedRoom): void => {
     const name = provider === "claude" ? "Claude" : "Codex";
+    const choice: SessionChoice = resume ? "resume" : provider === "claude" ? "host-claude" : "host-codex";
     setLauncherNotice(undefined);
-    setPendingHost({ provider });
+    setPendingHost({ provider, ...(resume ? { resume } : {}) });
     setScreen("checking");
     checkLogin(provider).then(({ login, consented }) => {
       if (login.kind === "signed-out" && provider === "claude") {
         setLauncherNotice("Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
         setScreen("launcher");
       } else if (login.kind === "plan" && !consented) {
-        setPendingHost({ provider, login });
+        setPendingHost({ provider, login, ...(resume ? { resume } : {}) });
         setConsentChoice(1);
         setScreen("consent");
       } else {
-        startSession(provider === "claude" ? "host-claude" : "host-codex", undefined, login);
+        startSession(choice, undefined, login);
       }
     }, (error: unknown) => {
       // Codex can run on a custom model provider that its login status does not know about.
-      if (provider === "codex") { startSession("host-codex"); return; }
+      if (provider === "codex") { startSession(choice); return; }
       setLauncherNotice(`Could not check how ${name} is signed in: ${error instanceof Error ? error.message : String(error)}`);
       setScreen("launcher");
     });
@@ -138,7 +167,7 @@ export function InteractiveCli({
     if (!pending?.login) return;
     if (!accepted) { setPendingHost(undefined); setScreen("launcher"); return; }
     const login = pending.login;
-    acceptPlan(pending.provider).catch(() => undefined).finally(() => startSession(pending.provider === "claude" ? "host-claude" : "host-codex", undefined, login));
+    acceptPlan(pending.provider).catch(() => undefined).finally(() => startSession(pending.resume ? "resume" : pending.provider === "claude" ? "host-claude" : "host-codex", undefined, login));
   };
 
   const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin): void => {
@@ -151,24 +180,59 @@ export function InteractiveCli({
       env = { [joinInviteEnv]: roomToken ?? token };
       title = "Joining a room";
     } else {
-      const provider = choice === "host-claude" ? "claude" : "codex";
-      args = ["host", "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
-      title = `Hosting with ${provider === "claude" ? "Claude" : "Codex"}`;
+      const resume = choice === "resume" ? pendingHost?.resume ?? paused : undefined;
+      const provider = resume?.provider ?? (choice === "host-claude" ? "claude" : "codex");
+      args = ["host", ...(resume ? ["--resume", ...(resume.local ? ["--local"] : [])] : []), "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
+      title = resume ? `Resuming room ${resume.code} with ${provider === "claude" ? "Claude" : "Codex"}` : `Hosting with ${provider === "claude" ? "Claude" : "Codex"}`;
     }
     setPendingHost(undefined);
     setDraft(emptyDraft);
     setScreen("session");
-    room.start(args, { ...initialSession({ title, ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) }, env);
+    reachedRoom.current = false;
+    // A room that never opened (a dirty checkout, a join the relay refused) goes back to where it was asked for, saying
+    // why, instead of closing the TUI: the person can fix it, or paste the invite again, and try again.
+    const ended = (): boolean => {
+      if (reachedRoom.current) return false;
+      const problem = lastProblem(latest.current) ?? (choice === "join" ? "Could not join the room." : "Could not start the room.");
+      if (choice === "join") { setJoinError(problem); setScreen("join"); } else { setPaused(undefined); setLauncherNotice(problem); setScreen("launcher"); findPausedRoom(options.cwd ?? process.cwd()).then((room) => setPaused(room), () => undefined); }
+      return true;
+    };
+    room.start(args, { ...initialSession({ title, mode: choice === "join" ? "join" : "host", ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) }, env, ended);
   };
 
+  const hosting = session.room.localRole === "host";
+  /** Whether anyone else is in the room, who ending it would disconnect. */
+  const othersHere = session.room.participants.some((person) => person.id !== session.room.selfId);
+
   const leave = (): void => {
-    setNotice("Leaving the room…");
+    setNotice(hosting ? "Ending the room…" : "Leaving the room…");
     room.leave();
+  };
+
+  /** /quit, or /end: a host with others in the room confirms first, since it ends the room for all of them. */
+  const quit = (): void => {
+    if (hosting && othersHere && Date.now() - quitArmedAt.current >= confirmMs) {
+      quitArmedAt.current = Date.now();
+      setNotice("This ends the room for everyone in it. Run /quit again to confirm.");
+      return;
+    }
+    leave();
+  };
+
+  /** Shift+Tab, as in Claude Code: the host moves the agent to its next approval mode. */
+  const cycleMode = (): void => {
+    const config = session.room.agentConfig, modes = agentModesOf(config);
+    if (!config?.permissionMode || !modes.length || !canRun(session.room, "mode")) return;
+    const next = modes[(modes.indexOf(config.permissionMode) + 1) % modes.length];
+    if (!next || next === config.permissionMode) return;
+    send(`/mode ${next}`);
+    setNotice(`Switching to ${next} mode…`);
   };
 
   const runCommand = (text: string): void => {
     const [name = "", ...rest] = text.split(/\s+/);
-    const command = commands.find((candidate) => candidate.name === name) ?? (name === "/interrupt" ? commands.find((candidate) => candidate.name === "/stop") : undefined) ?? (name === "/exit" ? commands.find((candidate) => candidate.name === "/quit") : undefined);
+    const alias = { "/interrupt": "/stop", "/exit": "/quit", "/end": hosting ? "/quit" : undefined }[name];
+    const command = commands.find((candidate) => candidate.name === name) ?? (alias ? commands.find((candidate) => candidate.name === alias) : undefined);
     if (!command) { local({ kind: "log", level: "warning", text: `Unknown command ${name}. /help lists what you can use.` }); return; }
     switch (command.name) {
       case "/help": local({ kind: "help", commands }); return;
@@ -179,8 +243,8 @@ export function InteractiveCli({
         return;
       }
       case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit }); return;
-      case "/invite": if (session.invite) local({ kind: "invite", ...session.invite }); return;
-      case "/quit": leave(); return;
+      case "/invite": if (session.invite) local({ kind: "invite", ...session.invite, expanded: true }); return;
+      case "/quit": quit(); return;
       case "/compact":
         if (!canPrompt) { setNotice("You're following this room without permission to prompt."); return; }
         send("/compact");
@@ -245,11 +309,13 @@ export function InteractiveCli({
     if (key.upArrow) setSelected((current) => (current + choices.length - 1) % choices.length);
     else if (key.downArrow) setSelected((current) => (current + 1) % choices.length);
     else if (input === "q" || key.escape || (key.ctrl && input === "c")) exit();
-    else if (/^[1-3]$/.test(input) || key.return) {
+    else if ((/^[1-9]$/.test(input) && Number(input) <= choices.length) || key.return) {
       const index = key.return ? selected : Number(input) - 1;
       const choice = choices[index]?.value ?? "host-codex";
       setSelected(index);
-      if (choice === "join") { setLauncherNotice(undefined); setScreen("join"); } else prepareHost(choice === "host-claude" ? "claude" : "codex");
+      if (choice === "join") { setLauncherNotice(undefined); setScreen("join"); }
+      else if (choice === "resume" && paused) prepareHost(paused.provider, paused);
+      else prepareHost(choice === "host-claude" ? "claude" : "codex");
     }
   };
 
@@ -290,14 +356,17 @@ export function InteractiveCli({
 
     if (key.ctrl && input === "c") {
       if (draft.text) { setDraft(emptyDraft); return; }
-      if (Date.now() - leaveArmedAt.current < 2_000) { leave(); return; }
+      if (Date.now() - leaveArmedAt.current < confirmMs) { leave(); return; }
       leaveArmedAt.current = Date.now();
-      setNotice("Press Ctrl+C again to leave the room.");
+      const again = `Press Ctrl+C again to ${hosting ? "end the room for everyone" : "leave the room"}.`;
+      // As in Claude Code, the first Ctrl+C stops a running turn.
+      if (working && canPrompt) { send("/stop"); setNotice(`Stopping the turn… ${again}`); return; }
+      setNotice(again);
       return;
     }
 
     if (approval && canApprove) {
-      const { partial, unseen } = approvalDisplay(approval, Math.max(40, columns));
+      const { partial, unseen } = approvalDisplay(approval, width);
       const options = approvalOptions(approval, partial, unseen);
       const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
@@ -368,6 +437,8 @@ export function InteractiveCli({
       return;
     }
 
+    if (key.tab && key.shift) { cycleMode(); return; }
+
     if (matches.length) {
       if (key.upArrow) { setSuggestion((current) => (current + matches.length - 1) % matches.length); return; }
       if (key.downArrow) { setSuggestion((current) => (current + 1) % matches.length); return; }
@@ -382,13 +453,26 @@ export function InteractiveCli({
 
     if (key.return) {
       if (key.shift || key.meta) { applyDraftKey("\n", { ...key, return: false }); return; }
+      // A backslash before enter asks for a new line, for terminals where shift+enter is a plain enter.
+      if (draft.cursor > 0 && draft.text[draft.cursor - 1] === "\\") {
+        setDraft({ text: `${draft.text.slice(0, draft.cursor - 1)}\n${draft.text.slice(draft.cursor)}`, cursor: draft.cursor });
+        return;
+      }
       // A draft begun before a free-form question was armed was likely meant as a prompt: answering with it takes a pause.
       if (freeformAnswer && draft.text.trim() && !ready && draftStartedAt.current < decisionShownAt.current + decisionArmMs) { swallow("This draft was started before the question appeared: pause, then press enter to answer with it."); return; }
       submit();
       return;
     }
 
-    if ((key.upArrow || key.downArrow) && history.length && !draft.text.includes("\n")) {
+    // In a draft of several lines, ↑↓ move between its lines; past the first or last, a recalled prompt gives way to the next.
+    if ((key.upArrow || key.downArrow) && draft.text.includes("\n")) {
+      const cursor = verticalCursor(draft, key.upArrow ? -1 : 1);
+      if (cursor !== undefined) { setDraft({ ...draft, cursor }); return; }
+      // A draft being written stays: only one recalled from history gives way to the next.
+      if (historyIndex === undefined) return;
+    }
+
+    if ((key.upArrow || key.downArrow) && history.length) {
       const index = key.upArrow
         ? Math.max(0, (historyIndex ?? history.length) - 1)
         : historyIndex === undefined ? undefined : historyIndex + 1 >= history.length ? undefined : historyIndex + 1;
@@ -411,45 +495,46 @@ export function InteractiveCli({
     else handleSessionKey(input, key);
   });
 
-  if (screen === "launcher") return <Launcher selected={selected} cwd={options.cwd} notice={launcherNotice} />;
+  if (screen === "launcher") return <Launcher choices={choices} selected={Math.min(selected, choices.length - 1)} cwd={options.cwd} notice={launcherNotice} />;
   if (screen === "checking") return <CheckingLogin provider={pendingHost?.provider ?? "codex"} cwd={options.cwd} />;
   if (screen === "consent" && pendingHost?.login) return <PlanConsent login={pendingHost.login} selected={consentChoice} cwd={options.cwd} />;
   if (screen === "join") return <JoinPrompt token={token} error={joinError} cwd={options.cwd} />;
 
-  const width = Math.max(40, columns);
+  const agent = session.room.agentConfig?.displayName ?? "Agent";
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
   const placeholder = freeformAnswer ? "Type your answer…"
     : !session.room.localRole ? "Starting the room…"
     : !canPrompt ? "Following the room (view only)"
-    : working ? "Queue another prompt… (/ for commands)"
-    : "Ask the shared agent… (/ for commands)";
+    : working ? "Queue another prompt…"
+    : `Ask ${agent}…`;
+  const hint = !freeformAnswer && session.room.localRole && width >= placeholder.length + 22 ? "/ for commands" : undefined;
 
   return (
     <>
       <Static items={session.transcript}>
-        {(item) => <Box key={item.id} paddingX={1} width={width} flexDirection="column"><TranscriptEntry item={item} width={width - 2} /></Box>}
+        {(item, index) => (
+          <Box key={item.id} paddingX={1} width={width} flexDirection="column">
+            <TranscriptEntry item={item} width={width - 2} afterTool={session.transcript[index - 1]?.kind === "tool"} />
+          </Box>
+        )}
       </Static>
       {!ended ? (
         <Box flexDirection="column" width={width}>
           <Box flexDirection="column" paddingX={1}>
             {session.room.streams.filter((stream) => stream.stream === "message").map((message) => (
-              <Box key={message.itemId} marginTop={1}>
-                <Gutter symbol="⏺" />
-                <Box flexGrow={1}><Text>{renderTerminalMarkdown(message.text)}</Text></Box>
-              </Box>
+              <AgentReply key={message.itemId} text={message.text} />
             ))}
-            {thinking ? <ThinkingLine thinking={thinking} /> : null}
-            <LiveTools tools={session.room.tools} outputs={session.outputs} width={width} />
+            <LiveTools tools={session.room.tools} outputs={session.outputs} />
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
-            {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} /> : null}
+            {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />
           </Box>
           {!decisionOpen ? (
             <Box flexDirection="column" marginTop={1} paddingX={1}>
-              <Composer draft={draft} placeholder={placeholder} active={canPrompt || freeformAnswer} />
-              {matches.length ? <Suggestions commands={matches} selected={suggestion} /> : null}
+              <Composer draft={draft} placeholder={placeholder} active={canPrompt || freeformAnswer} hint={hint} />
+              {matches.length ? <Suggestions commands={matches} selected={suggestion} rows={rows} /> : null}
             </Box>
           ) : null}
           <StatusLine state={session} notice={notice} width={width} />
@@ -463,6 +548,8 @@ export async function runInteractiveCli(options: InteractiveCliOptions): Promise
   const instance = render(<InteractiveCli options={options} onExit={(code) => { if (code !== 0) process.exitCode = code; }} />, {
     exitOnCtrlC: false,
     maxFps: 20,
+    // Lets terminals that speak the kitty keyboard protocol tell shift+enter (a new line) from enter.
+    kittyKeyboard: { mode: "auto" },
   });
   await instance.waitUntilExit();
 }

@@ -204,6 +204,10 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
   };
 
   const cleanupSignals = installStopHandlers(async () => { room.close("Participant left"); finish(); });
+  // The TUI leaves by ending this process's input: a signal would kill it outright on Windows, before it left the room.
+  // stdin is read from the start for this, so it ends even before a prompt can be typed; nothing is sent before then.
+  const leaveOnInputEnd = (): void => { room.close("Participant left"); finish(); };
+  if (uiEventsEnabled()) process.stdin.once("end", leaveOnInputEnd).resume();
   try {
     room.start();
     await finished;
@@ -211,5 +215,6 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
   } finally {
     input?.close();
     cleanupSignals();
+    if (uiEventsEnabled()) process.stdin.off("end", leaveOnInputEnd).pause();
   }
 }

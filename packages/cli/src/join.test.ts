@@ -16,9 +16,12 @@ vi.mock("./room-common.js", async (importOriginal) => ({
 }));
 /** The UI events joinRoom reports, as the terminal UI would receive them; nothing is written anywhere. */
 const uiEvents = vi.hoisted(() => [] as unknown[]);
+/** Whether joinRoom runs as the terminal UI's room process. */
+const uiMode = vi.hoisted(() => ({ on: false }));
 vi.mock("./ui-events.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./ui-events.js")>(),
   emitUiEvent: (event: unknown) => { uiEvents.push(event); },
+  uiEventsEnabled: () => uiMode.on,
 }));
 /** The git identity joinRoom would send the host for co-author credit. */
 const readGitAuthor = vi.hoisted(() => vi.fn(async () => ({ name: "Grace Hopper", email: "grace@example.com" })));
@@ -39,6 +42,25 @@ function directInvite(url: string, inviteSecret = secret): string {
 }
 
 describe("joinRoom", () => {
+  it("leaves when the terminal UI ends its input, since on Windows a signal would kill it before it left", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const host = await startTestHost(secret);
+    cleanups.push(host.close, () => { uiMode.on = false; });
+    uiMode.on = true;
+    let inputEnded: (() => void) | undefined;
+    vi.spyOn(process.stdin, "once").mockImplementation(((event: string, listener: () => void) => { if (event === "end") inputEnded = listener; return process.stdin; }) as typeof process.stdin.once);
+    const resume = vi.spyOn(process.stdin, "resume").mockImplementation(() => process.stdin);
+    const pause = vi.spyOn(process.stdin, "pause").mockImplementation(() => process.stdin);
+
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
+    await vi.waitFor(() => expect(host.hellos).toHaveLength(1));
+    expect(resume).toHaveBeenCalled();
+    inputEnded?.();
+    await joining;
+    // Stopped reading again, so the process can exit.
+    expect(pause).toHaveBeenCalled();
+  });
+
   it("hands the connection off once the host admits it", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const host = await startTestHost(secret);
