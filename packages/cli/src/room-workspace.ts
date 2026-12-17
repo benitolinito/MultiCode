@@ -120,7 +120,7 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
     // Only the kept tracked paths are diffed when anything is withheld, so a `git add`-ed secret never reaches the text.
     const diff = diffPaths?.length === 0
       ? ""
-      : await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "HEAD", "--", ...(diffPaths ?? [])])]);
+      : await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--", ...(diffPaths ?? [])])]);
     const statusText = kept.map((entry) => `${entry.code} ${entry.from === undefined ? "" : `${shownPath(entry.from)} -> `}${shownPath(entry.path)}`).join("\n");
     combined = [`Status:\n${statusText || "(clean)"}`, diff.trim()].filter(Boolean).join("\n\n");
     files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);

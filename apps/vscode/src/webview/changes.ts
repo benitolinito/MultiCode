@@ -74,6 +74,13 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
       const previewKey = key + ':' + file.path;
       const preview = node('div', 'diff-preview');
       preview.append(section.cloneNode(true));
+      // Each hunk of the newest card can be discarded on its own; the host undoes only the hunk with this ID.
+      if (fileActions && state.canRevertHunks) {
+        for (const meta of preview.querySelectorAll<HTMLElement>('.diff-meta[data-hunk]')) {
+          const hunk = meta.dataset.hunk || '';
+          meta.append(actionButton('icon hunk-discard danger', 'discard', 'Discard this change to ' + file.path, 'Discard this change', () => post('revertHunk', { file: file.path, hunk })));
+        }
+      }
       const isOpen = expandedDiffFiles.has(previewKey);
       preview.hidden = !isOpen;
       row.setAttribute('aria-expanded', String(isOpen));

@@ -268,6 +268,7 @@ export class ChatModel {
       canApprove: can(room, "reviewer"),
       canManageQueue: can(room, "prompter"),
       canAttachImages: can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.promptImages)),
+      canRevertHunks: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.revertHunk)),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(this.queuePaused ? { queuePaused: true as const } : {}),

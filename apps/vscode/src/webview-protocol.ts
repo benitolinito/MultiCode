@@ -33,6 +33,7 @@ export type WebviewMessage =
   | { type: "interrupt" }
   | { type: "undoTurn"; turnId?: string | undefined }
   | { type: "revertFile"; file?: string | undefined }
+  | { type: "revertHunk"; file?: string | undefined; hunk?: string | undefined }
   | { type: "acceptFile"; file?: string | undefined }
   | { type: "fileSearch"; requestId?: number | undefined; query?: string | undefined }
   | { type: "submit"; requestId?: number | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined; images?: unknown }

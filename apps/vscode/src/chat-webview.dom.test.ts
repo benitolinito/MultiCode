@@ -179,6 +179,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     interrupt: () => undefined,
     undoTurn: () => undefined,
     revertFile: () => undefined,
+    revertHunk: () => undefined,
     acceptFile: () => undefined,
     searchFiles: async () => [],
     submit: () => undefined,
@@ -1026,6 +1027,23 @@ describe("changes", () => {
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     await click($("button.review", card));
     expect(m.actions.reviewChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards one hunk when the host can", async () => {
+    const m = await mountRoom({ welcome: { host: { features: ["revert-hunk-v1"] } } });
+    await m.room(...changedTurn());
+    const discard = $('[aria-label="Discard this change to src/a.ts"]', $("#conversation .changes"));
+    const hunk = discard.closest<HTMLElement>(".diff-meta")?.dataset.hunk;
+    expect(hunk).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    await click(discard);
+    expect(m.actions.revertHunk).toHaveBeenCalledWith("src/a.ts", hunk);
+  });
+
+  it("offers no hunk buttons when the host can't discard a hunk", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn());
+    expect($$(".diff-meta[data-hunk]").length).toBeGreaterThan(0);
+    expect($$(".hunk-discard")).toHaveLength(0);
   });
 
   it("shows a staged file and opens its diff in place", async () => {

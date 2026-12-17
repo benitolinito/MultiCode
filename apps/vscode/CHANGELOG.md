@@ -5,6 +5,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 ## Unreleased
 
 - Paste or drop an image into the prompt box to send it with your prompt. Up to 4 images per prompt; large ones are shrunk to fit. Only the host and the agent see an image; everyone else sees how many a prompt carried. Needs a host on this version: an older host's room says it can't take images.
+- Discard one change in a file instead of the whole file: open a file in the newest changes card, hover a hunk's header and choose the discard button. The host undoes only that hunk, and refuses if the file changed since. Needs a host on this version.
 - Find text in the conversation with Ctrl/Cmd+F, or **Find in conversation** in the room menu. In the terminal UI, `/find <text>` lists the matching prompts, replies and commands.
 - The terminal prompt edits by word (Option+←/→, Option+Backspace, Option+D), Ctrl+K deletes to the end of the line, and Shift with any movement selects text to delete or replace.
 - Pressing Ctrl+C while the host was reconnecting to the relay no longer flashes "disconnected".

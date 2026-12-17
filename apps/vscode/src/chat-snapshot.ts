@@ -73,6 +73,8 @@ export interface ChatSnapshot {
   canManageQueue: boolean;
   /** You may prompt and the host takes images with a prompt (`hostFeature.promptImages`). */
   canAttachImages: boolean;
+  /** You may review and the host can discard one hunk of a file (`hostFeature.revertHunk`). */
+  canRevertHunks: boolean;
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
   canCompact: boolean;
   canReturnToStart: boolean;

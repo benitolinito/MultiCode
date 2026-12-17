@@ -1,7 +1,8 @@
-import { lstat, mkdtemp, rm, unlink } from "node:fs/promises";
+import { lstat, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { committedAttributesArgs, git, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { diffHunks } from "@multicode/protocol";
+import { committedAttributesArgs, git, gitDiffArgs, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -123,4 +124,63 @@ export async function stageFile(cwd: string, file: string): Promise<void> {
   await assertSingleFile(repository.root, relative);
   // Adding hashes the file through its clean filter, chosen by HEAD's .gitattributes (see committedAttributesArgs).
   await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative]);
+}
+
+/**
+ * Discard one hunk of a file's uncommitted change: the hunk of the host's own `git diff HEAD` for the file whose
+ * `diffHunkId` is `hunkId`, so a request can only undo a change that is there. The working tree loses the hunk; so does
+ * the index when the change was staged. Throws when no such hunk is left, e.g. because the file changed since.
+ */
+export async function discardFileHunk(cwd: string, file: string, hunkId: string): Promise<void> {
+  const relative = assertRepositoryPath(file);
+  const repository = await inspectRepository(cwd);
+  await assertSingleFile(repository.root, relative, await treeEntries(cwd, "HEAD", [relative]));
+  // The same diff as the room's preview, with the prefixes and blank lines `git apply` expects whatever the host's config says.
+  const diff = await gitRaw(repository.root, [
+    ...committedAttributesArgs, "-c", "diff.suppressBlankEmpty=false", "--no-optional-locks", "--literal-pathspecs",
+    ...gitDiffArgs(["--unified=3", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--", relative]),
+  ], { maxBuffer: 32 * 1024 * 1024 });
+  const hunk = diffHunks(diff).find((candidate) => candidate.path === relative && candidate.id === hunkId);
+  if (!hunk) throw new Error(`That change is no longer in ${relative}: the file changed since the room saw it.`);
+  const lines = diff.split("\n");
+  // A mode change belongs to the whole file, not to this hunk: leave it as it is.
+  const header = lines.slice(hunk.fileHeader.start, hunk.fileHeader.end).filter((line) => !/^(?:old|new) mode /.test(line));
+  const body = lines.slice(hunk.start, hunk.end);
+  while (body.length && body.at(-1) === "") body.pop();
+  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-hunk-"));
+  try {
+    const patch = path.join(temporaryDirectory, "hunk.patch");
+    await writeFile(patch, `${[...header, ...body].join("\n")}\n`, { mode: 0o600 });
+    // `git apply` on the working tree crashes with attr.tree set (git 2.50) and would otherwise pick filters from the
+    // working tree's .gitattributes. So the hunk is undone in a scratch index holding the file as it is now, and the
+    // result written back with checkout-index, both with HEAD's attributes, as restoreWorkspacePaths does.
+    const scratch = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
+    const entry = async (environment?: NodeJS.ProcessEnv) => {
+      const args = ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", "--", relative];
+      return (environment ? await gitWithEnv(repository.root, args, environment) : await gitRaw(repository.root, args)).split("\0")[0]?.split("\t")[0] ?? "";
+    };
+    await gitWithEnv(repository.root, ["read-tree", "HEAD"], scratch);
+    await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative], scratch);
+    const before = await entry(scratch);
+    await gitWithEnv(repository.root, [...committedAttributesArgs, "apply", "-R", "--cached", "--whitespace=nowarn", patch], scratch);
+    const after = await entry(scratch);
+    if (after) {
+      await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "checkout-index", "-f", "--", relative], scratch);
+    } else {
+      await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
+    // When the whole change was staged the index loses the hunk too; a partly staged file's index is left alone.
+    if (await entry() === before) {
+      if (after) {
+        const [mode, object] = after.split(" ");
+        await git(repository.root, ["--literal-pathspecs", "update-index", "--add", "--cacheinfo", `${mode},${object},${relative}`]);
+      } else {
+        await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
+      }
+    }
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
 }

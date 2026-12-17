@@ -20,6 +20,11 @@ export const workspaceActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
   z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
   z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
+  /**
+   * Discard one hunk of a file's uncommitted change: `hunk` is its `diffHunkId`. Sent only to a host whose welcome lists
+   * `hostFeature.revertHunk`; an older host refuses the message as invalid.
+   */
+  z.object({ action: z.literal("revert-hunk"), path: z.string().min(1).max(2_048), hunk: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }),
 ]);
 export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
 
@@ -44,6 +49,7 @@ const hostWorkspaceActionSchema = z.discriminatedUnion("action", [
   workspaceActionSchema.options[0].extend({ turnId: workspaceActionSchema.options[0].shape.turnId.exactOptional() }),
   workspaceActionSchema.options[1],
   workspaceActionSchema.options[2],
+  workspaceActionSchema.options[3],
 ]);
 
 /** Every variant strips unknown keys, as the untyped IPC handler always ignored them. */

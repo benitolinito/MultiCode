@@ -7,6 +7,7 @@ import {
   captureWorkspaceTree,
   changedPathsBetween,
   discardFileChanges,
+  discardFileHunk,
   restoreWorkspacePaths,
   stageFile,
   treeEntries,
@@ -161,6 +162,7 @@ export class TurnHistory {
       const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
       if ("refused" in resolved) throw new Error(`Not changing ${file}: ${resolved.refused}. Change it on the host directly.`);
       if (action.action === "revert-file") await discardFileChanges(this.cwd, file);
+      else if (action.action === "revert-hunk") await discardFileHunk(this.cwd, file, action.hunk);
       else await stageFile(this.cwd, file);
       return { type: "workspace.action.applied", action: action.action, actorName, paths: [file], skipped: [] };
     });

@@ -337,6 +337,11 @@ export const chatViewStyles = `
     .diff-delete .diff-marker, .diff-delete .diff-gutter { color: color-mix(in srgb, var(--del) 70%, var(--fg)); }
     .diff-meta { grid-template-columns: 46px 30px minmax(max-content, 1fr); color: var(--muted); background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, transparent); }
     .diff-meta code { color: var(--muted); font-style: italic; }
+    .diff-meta:has(.hunk-discard) { grid-template-columns: 46px 30px minmax(max-content, 1fr) auto; }
+    .diff-meta button.hunk-discard { position: sticky; right: 4px; align-self: center; width: 20px; min-height: 20px; color: var(--muted); background: var(--vscode-editor-background); border-radius: 4px; opacity: 0; pointer-events: none; transition: opacity var(--fast) ease; }
+    .diff-meta:hover button.hunk-discard, .diff-meta button.hunk-discard:focus-visible { opacity: 1; pointer-events: auto; }
+    .diff-meta button.hunk-discard:hover { color: var(--del); }
+    .diff-meta button.hunk-discard svg.i { width: 12px; height: 12px; }
     .diff-preview-truncated { padding: 7px 10px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
     details.plain { border: 1px solid var(--line); border-radius: 8px; }
     details.plain > summary { padding: 6px 10px; color: var(--muted); cursor: pointer; font-size: 12px; }

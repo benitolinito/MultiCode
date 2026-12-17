@@ -619,6 +619,7 @@ export type RoomServerMessage = { seq?: number } & (
 
 export * from "./alerts.js";
 export * from "./approval-view.js";
+export * from "./diff-hunks.js";
 export * from "./features.js";
 export * from "./fit.js";
 export * from "./host-command.js";

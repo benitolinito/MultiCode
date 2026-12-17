@@ -14,6 +14,7 @@ import {
   createWorkspaceCheckpoint,
   decryptWorkspaceCheckpointBundle,
   discardFileChanges,
+  discardFileHunk,
   encryptWorkspaceCheckpointBundle,
   inspectDirectCheckout,
   isStaleCheckoutLease,
@@ -25,6 +26,7 @@ import {
   stageFile,
   WorkspaceSnapshotter,
 } from "./index.js";
+import { diffHunks } from "@multicode/protocol";
 import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticipantWorkspace } from "./legacy-fixtures.js";
 import { execFileAsync, checkpointKey, origin, initHostRepository, mirrorCheckpoint } from "./mirror-test-support.js";
 
@@ -41,6 +43,54 @@ describe("changedPathsBetween", () => {
     await execFileAsync("git", ["-C", repository, "add", "-A"]);
     await execFileAsync("git", ["-C", repository, "commit", "-qm", "files"]);
     expect(await changedPathsBetween(repository, from, "HEAD")).toEqual([" notes.txt", "notes.txt"]);
+  });
+});
+
+describe("discardFileHunk", () => {
+  const original = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";
+  const edited = original.replace("line 2\n", "line two\n").replace("line 28\n", "line twenty-eight\n");
+  const hunksOf = async (host: string) => diffHunks((await execFileAsync("git", ["-C", host, "diff", "HEAD"])).stdout);
+
+  it("undoes only the named hunk, in the working tree and in the index", async () => {
+    const { host } = await initHostRepository("multicode-hunk-", { "notes.txt": original });
+    await writeFile(path.join(host, "notes.txt"), edited);
+    await execFileAsync("git", ["-C", host, "add", "notes.txt"]);
+    const hunks = await hunksOf(host);
+    expect(hunks.map((hunk) => hunk.path)).toEqual(["notes.txt", "notes.txt"]);
+    await discardFileHunk(host, "notes.txt", hunks[1]!.id);
+    expect(await readFile(path.join(host, "notes.txt"), "utf8")).toBe(original.replace("line 2\n", "line two\n"));
+    expect((await execFileAsync("git", ["-C", host, "show", ":notes.txt"])).stdout).toBe(original.replace("line 2\n", "line two\n"));
+    expect((await hunksOf(host)).map((hunk) => hunk.id)).toEqual([hunks[0]!.id]);
+  });
+
+  it("removes a staged new file whose only hunk is discarded, and leaves an unstaged change's index alone", async () => {
+    const { host } = await initHostRepository("multicode-hunk-new-", { "notes.txt": original });
+    await writeFile(path.join(host, "added.txt"), "fresh\n");
+    await writeFile(path.join(host, "notes.txt"), edited);
+    await execFileAsync("git", ["-C", host, "add", "added.txt"]);
+    const hunks = await hunksOf(host);
+    await discardFileHunk(host, "added.txt", hunks.find((hunk) => hunk.path === "added.txt")!.id);
+    await expect(readFile(path.join(host, "added.txt"))).rejects.toThrow();
+    await discardFileHunk(host, "notes.txt", hunks.find((hunk) => hunk.path === "notes.txt")!.id);
+    expect((await execFileAsync("git", ["-C", host, "status", "--porcelain"])).stdout).toBe(" M notes.txt\n");
+  });
+
+  it("refuses a hunk that is no longer in the file", async () => {
+    const { host } = await initHostRepository("multicode-hunk-gone-", { "notes.txt": original });
+    await writeFile(path.join(host, "notes.txt"), edited);
+    const [first] = await hunksOf(host);
+    await writeFile(path.join(host, "notes.txt"), edited.replace("line two\n", "line 2 again\n"));
+    await expect(discardFileHunk(host, "notes.txt", first!.id)).rejects.toThrow(/no longer in notes.txt/);
+    await expect(discardFileHunk(host, "other.txt", first!.id)).rejects.toThrow(/no longer in other.txt/);
+  });
+
+  it("works when the host's git config drops the a/ and b/ prefixes", async () => {
+    const { host } = await initHostRepository("multicode-hunk-noprefix-", { "notes.txt": original });
+    await writeFile(path.join(host, "notes.txt"), edited);
+    const hunks = await hunksOf(host);
+    await execFileAsync("git", ["-C", host, "config", "diff.noprefix", "true"]);
+    await discardFileHunk(host, "notes.txt", hunks[0]!.id);
+    expect(await readFile(path.join(host, "notes.txt"), "utf8")).toBe(original.replace("line 28\n", "line twenty-eight\n"));
   });
 });
 

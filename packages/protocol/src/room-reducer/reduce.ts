@@ -368,6 +368,7 @@ export function workspaceActionSummary(event: { action: string; paths: string[];
   const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
   if (event.action === "undo-turn") return `undid the last turn, restoring ${files(event.paths.length)}${event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : ""}`;
   if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
+  if (event.action === "revert-hunk") return `discarded a change in ${event.paths.join(", ")}`;
   return `accepted ${event.paths.join(", ")} (staged)`;
 }
 /** One line for an applied workspace action, as both clients show it. */

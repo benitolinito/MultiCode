@@ -10,6 +10,6 @@ export { inspectDirectCheckout, prepareDirectHostedWorkspace, resumeDirectHosted
 export { cleanupParticipantWorkspace } from "./legacy-cleanup.js";
 export { repositoryControlFiles, repositoryGitDirectories } from "./control-files.js";
 export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, egressConsent, egressTreeFilter, createMirrorCommit, createMirrorBundle, MirrorBundleEmptyError, MirrorTooLargeError, MirrorPrerequisiteMissingError, MirrorCheckoutTooLargeError, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint, readMirrorState, adoptUnchangedPortableCheckpoint } from "./checkpoints.js";
-export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, stageFile } from "./restore.js";
+export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, discardFileHunk, stageFile } from "./restore.js";
 export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";
 export { WorkspaceSnapshotter } from "./snapshotter.js";

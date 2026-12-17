@@ -58,6 +58,8 @@ export interface ChatActions {
   interrupt(): void | Promise<void>;
   undoTurn(turnId: string): void | Promise<void>;
   revertFile(file: string): void | Promise<void>;
+  /** `hunk`: the `diffHunkId` the diff preview tagged the hunk with. */
+  revertHunk(file: string, hunk: string): void | Promise<void>;
   acceptFile(file: string): void | Promise<void>;
   searchFiles(query: string): Promise<string[]>;
   /** `images`: pasted or dropped images, already shrunk by the webview to fit one prompt. */
@@ -170,6 +172,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "interrupt": await this.actions.interrupt(); break;
       case "undoTurn": if (message.turnId) await this.actions.undoTurn(message.turnId); break;
       case "revertFile": if (message.file?.trim()) await this.actions.revertFile(message.file.trim()); break;
+      case "revertHunk": if (message.file?.trim() && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file.trim(), message.hunk); break;
       case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);

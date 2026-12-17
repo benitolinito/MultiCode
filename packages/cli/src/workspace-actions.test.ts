@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { diffHunks } from "@multicode/protocol";
 import { WorkspaceSnapshotter } from "@multicode/workspace";
 import { TurnHistory, expandFileMentions, expandFileMentionsWithReport, withLastTurn } from "./workspace-actions.js";
 
@@ -160,6 +161,18 @@ describe("TurnHistory", () => {
     await symlink(outside, path.join(root, "out"));
     await writeFile(path.join(outside, "x.txt"), "x\n");
     await expect(turns.apply({ action: "accept-file", path: "out/x.txt" }, "Ben")).rejects.toThrow(/escapes/);
+  });
+
+  it("discards one hunk through the policy, and never one in a sensitive file", async () => {
+    const root = await repository();
+    await writeFile(path.join(root, "a.txt"), "a2\n");
+    const turns = new TurnHistory(root);
+    const [hunk] = diffHunks((await run("git", ["diff", "HEAD"], { cwd: root })).stdout);
+    const applied = await turns.apply({ action: "revert-hunk", path: "a.txt", hunk: hunk!.id }, "Ben");
+    expect(applied).toMatchObject({ action: "revert-hunk", actorName: "Ben", paths: ["a.txt"] });
+    expect(await read(root, "a.txt")).toBe("a1\n");
+    await expect(turns.apply({ action: "revert-hunk", path: ".env", hunk: hunk!.id }, "Ben")).rejects.toThrow(/sensitive/);
+    await expect(turns.apply({ action: "revert-hunk", path: "a.txt", hunk: hunk!.id }, "Ben")).rejects.toThrow(/no longer in a.txt/);
   });
 
   it("acts on one file only, never on a directory and the sensitive files in it", async () => {
