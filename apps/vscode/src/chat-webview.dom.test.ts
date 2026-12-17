@@ -376,7 +376,7 @@ describe("chat webview harness", () => {
       return counts;
     };
     expect(count(window)).toEqual({ message: 1, resize: 1 });
-    expect(count(document)).toEqual({ mousedown: 3, keydown: 3 });
+    expect(count(document)).toEqual({ mousedown: 3, keydown: 4 });
   });
 
   it("finds every element the webview looks up by id", async () => {
@@ -683,13 +683,13 @@ describe("timeline", () => {
     expect($$(".step .step-label", activities[0]).map(text)).toEqual(["Thought · Planning the fix", "Read loop.ts", "Ran npm test"]);
   });
 
-  it("keeps one byline across a command, with separate approval and output details", async () => {
+  it("keeps one reply group across a command, with separate approval and output details", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), agentMessage("t1", "a", "I’ll check."), approvalRequested(7, { command: "npm test" }),
       { type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "accept", actorName: "Ben" } },
       commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "3 passed"),
       agentMessage("t1", "b", "All tests passed."), turnCompleted("t1"));
-    expect($$(".assistant .byline")).toHaveLength(1);
+    expect($$(".item.assistant:not(.continued)")).toHaveLength(1);
     expect(text($(".receipt .decision-state"))).toBe("Allowed by Ben");
     const receipt = $<HTMLDetailsElement>("details.receipt");
     expect(receipt.open).toBe(false);
@@ -703,12 +703,27 @@ describe("timeline", () => {
     expect(activity.open).toBe(true);
     expect(text($(".step-output", activity))).toContain("3 passed");
     await m.room(turnStarted("t2"), agentMessage("t2", "c", "Another change."));
-    expect($$(".assistant .byline")).toHaveLength(2);
+    expect($$(".item.assistant:not(.continued)")).toHaveLength(2);
   });
 
-  it("folds a finished activity that opened automatically while running", async () => {
+  it("pins what the agent is doing above the composer, and steps aside for a decision", async () => {
+    const m = await mountRoom();
+    expect(byId("status").hidden).toBe(true);
+    await m.room(turnStarted("t1"), commandStarted("t1", "c1", "npm test"));
+    const status = byId("status");
+    expect(status.hidden).toBe(false);
+    expect(text($(".agent-status-label", status))).toBe("Working…");
+    await m.room(approvalRequested(7, { command: "git push" }));
+    expect(status.hidden).toBe(true);
+    await m.room({ type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "accept", actorName: "Ada" } }, commandExited("t1", "c1", 0, "ok"), turnCompleted("t1"));
+    expect(status.hidden).toBe(true);
+  });
+
+  it("opens a running command once it has output, and folds it when it finishes", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), commandStarted("t1", "c1", "npm test"));
+    expect($<HTMLDetailsElement>("details.activity.running").open).toBe(false);
+    await m.room(commandOutput("t1", "c1", "running 4 tests"));
     const activity = $<HTMLDetailsElement>("details.activity.running");
     expect(activity.open).toBe(true);
     activity.dispatchEvent(new Event("toggle"));
@@ -828,6 +843,19 @@ describe("timeline", () => {
 });
 
 describe("decisions", () => {
+  it("answers an approval with its number key only from inside its card", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    await m.room(turnStarted("t1"), approvalRequested(7, { command: "rm -rf build" }));
+    const card = $('[data-decision="pending"]');
+    expect($$(".decision-actions button[data-key]", card).map((button) => [button.dataset.key, text(button)])).toEqual([["1", "Allow"], ["2", "Deny"]]);
+    await key(byId("prompt"), "2");
+    await key(document.body, "2");
+    await key($(".decision-actions button[data-key=\"1\"]", card), "2", { repeat: true });
+    expect(m.actions.approve).not.toHaveBeenCalled();
+    await key($(".decision-actions button[data-key=\"1\"]", card), "2");
+    expect(m.actions.approve).toHaveBeenCalledWith(7, "decline");
+  });
+
   it("lets a reviewer allow a command", async () => {
     const m = await mountRoom({ self: reviewerPerson });
     await m.room(turnStarted("t1"), approvalRequested(7, { command: "rm -rf build", cwd: "/repo", reason: "Clean the build" }));
@@ -981,7 +1009,7 @@ describe("queue", () => {
     await click(buttonByText("Steer"));
     expect($$(".steered")).toHaveLength(0);
     await m.room({ type: "prompt.steered", prompt: queued }, agentMessage("t1", "b", "I’ll use IDs."));
-    expect($$(".assistant .byline")).toHaveLength(2);
+    expect($$(".item.assistant:not(.continued)")).toHaveLength(2);
     expect(text($(".byline .steered", article("prompt:p2")))).toBe("Steered Claude");
     expect($$(".queue-item")).toHaveLength(0);
   });

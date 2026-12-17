@@ -6,7 +6,7 @@ export const elements = {
   reconnecting: byId('reconnecting'), announcer: byId('announcer'), dot: byId('dot'), back: byId<HTMLButtonElement>('back'),
   more: byId<HTMLButtonElement>('more'), roomActions: byId('roomActions'), stopLabel: byId('stopLabel'),
   room: byId('room'), agentName: byId('agentName'), people: byId<HTMLButtonElement>('people'), peoplePanel: byId('peoplePanel'),
-  queue: byId('queue'), plan: byId('plan'), pending: byId<HTMLButtonElement>('pending'), conversation: byId('conversation'),
+  queue: byId('queue'), plan: byId('plan'), pending: byId<HTMLButtonElement>('pending'), conversation: byId('conversation'), status: byId('status'),
   composer: byId('composer'), prompt: byId<HTMLTextAreaElement>('prompt'),
   model: byId<HTMLSelectElement>('model'), effort: byId<HTMLSelectElement>('effort'), agentMode: byId<HTMLSelectElement>('agentMode'),
   modelPicker: byId<HTMLLabelElement>('modelPicker'), effortPicker: byId<HTMLLabelElement>('effortPicker'), modePicker: byId<HTMLLabelElement>('modePicker'),

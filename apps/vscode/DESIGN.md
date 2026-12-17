@@ -9,6 +9,13 @@ colors:
   contrast-border: "var(--vscode-contrastBorder, transparent)"
   hover: "var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground))"
   surface: "color-mix(in srgb, var(--vscode-foreground) 5%, var(--vscode-sideBar-background, var(--vscode-editor-background)))"
+  raised: "color-mix(in srgb, var(--vscode-foreground) 6%, var(--vscode-sideBar-background, var(--vscode-editor-background)))"
+  prompt-fill: "color-mix(in srgb, var(--vscode-foreground) 9%, var(--vscode-sideBar-background, var(--vscode-editor-background)))"
+  rail: "color-mix(in srgb, var(--vscode-foreground) 12%, transparent)"
+  hairline-strong: "color-mix(in srgb, var(--vscode-foreground) 19%, transparent)"
+  fill-hover: "color-mix(in srgb, var(--vscode-foreground) 14%, transparent)"
+  well: "color-mix(in srgb, var(--vscode-widget-shadow) 70%, transparent)"
+  dot-rest: "color-mix(in srgb, var(--vscode-descriptionForeground) 64%, var(--vscode-sideBar-background))"
   focus: "var(--vscode-focusBorder)"
   add: "var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green))"
   del: "var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red))"
@@ -139,34 +146,53 @@ components:
   button-send:
     backgroundColor: "{colors.button}"
     textColor: "{colors.button-fg}"
-    rounded: "{rounded.full}"
-    size: "28px"
+    rounded: "{rounded.md}"
+    size: "26px"
   button-send-stop:
     backgroundColor: "{colors.fg}"
     textColor: "{colors.bg}"
-    rounded: "{rounded.full}"
-    size: "28px"
+    rounded: "{rounded.md}"
+    size: "26px"
   input:
     backgroundColor: "{colors.input}"
     textColor: "{colors.input-fg}"
     rounded: "{rounded.xs}"
     padding: "5px 8px"
   composer:
-    backgroundColor: "{colors.input}"
+    backgroundColor: "{colors.raised}"
     textColor: "{colors.input-fg}"
     rounded: "{rounded.xl}"
-    padding: "10px 12px 2px"
+    padding: "11px 12px 4px"
+  timeline-dot:
+    backgroundColor: "{colors.dot-rest}"
+    rounded: "{rounded.full}"
+    size: "7px"
+  well:
+    backgroundColor: "{colors.well}"
+    rounded: "{rounded.lg}"
+    padding: "6px 9px"
   picker:
     backgroundColor: "transparent"
     textColor: "{colors.muted}"
     typography: "{typography.label}"
     rounded: "{rounded.sm}"
     height: "24px"
-  conversation-message:
+  prompt-box:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.fg}"
+    typography: "{typography.body}"
+    rounded: "10px"
+    padding: "7px 11px 9px"
+  agent-reply:
     backgroundColor: "transparent"
     textColor: "{colors.fg}"
     typography: "{typography.body}"
-    padding: "0 0 0 33px"
+    padding: "0"
+  status-row:
+    backgroundColor: "transparent"
+    textColor: "{colors.muted}"
+    typography: "{typography.body-small}"
+    height: "26px"
   participant-disc:
     textColor: "{colors.bg}"
     typography: "{typography.initials}"
@@ -230,17 +256,19 @@ components:
 
 MultiCode is a familiar agent-sidebar conversation that adds only what a room needs: who asked, decisions that cannot be missed, and what runs next. Everything else is borrowed from the editor it lives in. The webview owns no palette, no typeface and no shadow; it reads the active VS Code theme through `--vscode-*` variables, so in Dark Modern, Light+, Solarized or High Contrast it looks like a panel VS Code shipped itself. MultiCode's identity lives in layout, rhythm and a small set of signature rows, never in color.
 
-The sidebar uses 13px body text, 24–34px controls and a 14px side gutter. Align people and the agent on the same left edge. Names and initials identify who spoke. A single command opens directly to its output. Group longer sequences of work behind one summary.
+The sidebar uses 13px body text, 24–34px controls and a 14px side gutter. Align people and the agent on the same left edge. Each prompt sits in a tinted box with its author's initials and name; the agent's reply follows unboxed and unnamed, as in Claude Code. A single command opens directly to its output. Group longer sequences of work behind one summary.
 
-Keep the conversation unboxed. Reserve the persistent strip under the header for a connection interruption.
+Box only the prompts; keep agent prose unboxed. Reserve the persistent strip under the header for a connection interruption.
 
 **Key Characteristics:**
 - Every color is a VS Code theme variable behind a semantic alias; MultiCode adds no hue of its own.
 - Participants keep their initials and chart color in the header, conversation and queue.
-- Participant and agent messages share a reading column. Only diffs, decisions and the queue need edges.
+- Prompts and replies share one left edge. Prompts sit in a 5% tint box; agent prose, diffs, decisions and the queue keep their own treatment.
+- What the agent is doing right now lives in a status row pinned above the composer, not in the scrolling conversation.
 - A command and its approval each open in one step. Longer runs of activity share a summary.
 - Pending decisions use a focus-colored border and a footer shortcut when scrolled away.
-- Flat: depth is hairline borders and a 5% foreground tint, never a drop shadow.
+- A turn hangs from a timeline: a 1px rail with a 7px status dot per row (done, failed, running, waiting on you).
+- Mostly flat: depth is hairlines, foreground tints and recessed wells. The one floating surface is a pending decision.
 
 ## Colors
 
@@ -267,7 +295,7 @@ A borrowed palette: semantic aliases over VS Code theme variables, so the view r
 - **Tint Surface** (`{colors.surface}`): a 5% foreground tint for pending decisions, the pending pill, the overflow disc and table heads.
 - **Hover Wash** (`{colors.hover}`): the toolbar hover background on every interactive row and ghost control.
 - **Input Field** (`{colors.input}`, `{colors.input-fg}`, `{colors.input-border}`): composer shell, text inputs and textareas.
-- **Code Ground** (`{colors.code-block}`, `{colors.preformat}`, `{colors.editor}`): inline code, step output, decision commands; diff previews sit on the editor background so they read as a piece of the editor.
+- **Code Ground**: one recessed surface, `{colors.well}`, for code blocks, step output and decision commands (a 6% foreground tint in light themes, where a shadow colour turns into a grey slab); inline code is a 10% foreground chip; diff previews sit on the editor background so they read as a piece of the editor.
 - The theme contrast border defines the edges of controls in high contrast themes.
 
 ### Named Rules
@@ -303,26 +331,28 @@ A borrowed palette: semantic aliases over VS Code theme variables, so the view r
 
 The 50px header shows the agent above the room code. Put the people button and Invite beside the title. The Invite label folds into the icon at 315px. Keep logs and Stop room or Leave room in Room actions. Escape dismisses the menu and restores focus. An optional reconnect notice sits above the scrolling conversation. The footer stays pinned.
 
-Use 16px above the conversation, 14px at the sides and 24px below. Give speakers a 33px identity column and 17px between messages. Group replies in a single turn across commands and approvals. Repeat the agent name after someone steers or a new turn begins.
+Use 16px above the conversation, 14px at the sides and 24px below. Use 17px between items and 24px above each prompt box, so turns separate. Group replies in a single turn across commands and approvals; screen readers hear the agent's name on each reply.
 
-Rows are sized for pointer and keyboard in a dense editor: 24px for activity and step lines, 26px for buttons, 28px for changed-file rows, 34px for changes heads. Queue rows grow to fit the byline and up to three lines of text. Scroll regions cap their own height (steps at min(46vh, 380px), diffs at 380px, code at 320px, queue at 172px, the task list at 132px, which also starts folded when the window is shorter than 760px) so no single item can swallow the sidebar.
+Rows are sized for pointer and keyboard in a dense editor: 24px for activity and step lines, 26px for buttons, 28px for changed-file rows, 34px for changes heads. Queue rows are a single 28px line. Scroll regions cap their own height (steps at min(46vh, 380px), diffs at 380px, code at 320px, queue at min(150px, 24vh), the task list at 132px, which also starts folded when the window is shorter than 760px) so no single item can swallow the sidebar.
 
 ## Elevation & Depth
 
-Separate panels with a hairline border and the editor background. Use a subtle focus ring on the composer and keep popovers flat.
+Separate panels with a hairline border or a foreground tint. Commands and output sit in recessed wells (the theme's widget shadow, thinned to 70%). The composer and a pending decision are raised a 6% tint above the ground; only the pending decision casts a shadow, built from `--vscode-widget-shadow`, because it is the one thing waiting on someone. The composer's edge takes the approval mode's colour on focus, with no glow. Popovers stay flat.
 
 ### Shadow Vocabulary
 - The connection dot has a 2px ring in the sidebar background so it stays distinct from the mark.
+- **Pending card** (`0 1px 2px` and `0 6px 20px` of the theme's widget shadow): the decision waiting on you.
+- **Dot halos**: a running row's dot has a 2.5px ring of the link colour at 35%; a decision waiting on you has a 1px ground gap and a 1px focus ring.
 - **Flash** (pulse to `0 0 0 4px color-mix(in srgb, var(--vscode-focusBorder) 35%, transparent)`): one-time attention cue when the pending pill scrolls to a decision.
 
 ### Named Rules
-**The Flat Sidebar Rule.** Use a hairline or a 5% tint to separate surfaces. Keep rings for connection status, keyboard focus and pending actions.
+**The Mostly Flat Rule.** Use a hairline, a tint or a well to separate surfaces. Shadows and rings are kept for what is live: connection status, keyboard focus, a running row and a pending decision.
 
 ## Shapes
 
-Use 4–6px radii for controls, 8px for decisions and file changes, and 12px for the composer. Participant initials sit in discs. The agent has a square terminal mark with rounded corners.
+Use 4–6px radii for controls (the Send button included), 8px for wells and file changes, and 12px for prompt boxes, pending decisions and the composer. Participant initials sit in discs. The agent has a square terminal mark with rounded corners.
 
-Borders are always 1px. The one heavier stroke is the 2px left edge on diff lines and the 2px knock-out ring around stacked header discs. Steps hang from a 1px hairline rail on the left, not a box.
+Borders are always 1px. The one heavier stroke is the 2px left edge on diff lines and the 2px knock-out ring around stacked header discs. Turn rows hang from the 1px timeline rail on the left, not a box.
 
 ## Components
 
@@ -332,7 +362,7 @@ Native VS Code buttons, compact and quiet.
 - **Primary:** `{colors.button}` with `{colors.button-fg}`, 26px tall, 4px 11px padding, 6px icon gap. One per action group.
 - **Secondary:** the theme's secondary button colors; used for Deny, Keep planning, Join a room, Cancel and Review.
 - **Ghost:** muted text on transparent; Stop turn and Skip. Hover raises to `{colors.fg}` on `{colors.hover}`.
-- Use a 26px icon button for Back and Room actions. Give Invite a 27px primary button with a person-plus icon.
+- Use a 26px icon button for Back and Room actions. Give Invite a quiet 26px button (a 10% foreground fill) with a person-plus icon; the header has no filled button.
 - **Hover / Focus / Disabled:** background change over 120ms; focus-visible is a 1px `{colors.focus}` outline offset 1px; disabled is 45% opacity. Send's disabled state uses a 10% foreground fill at full opacity, and while the agent runs it becomes a 14% foreground circle with a filled stop square.
 
 ### Inputs / Fields
@@ -340,28 +370,34 @@ Native VS Code buttons, compact and quiet.
 - **Focus:** the border turns `{colors.focus}`; no outline is drawn on fields.
 
 ### Composer
-The input uses a 12px radius and grows up to 200px. Give each editable model and reasoning selector its own chevron. Keep the 28px Send button at the right edge. Keep mentions, room commands, model, effort, usage, approval mode and Send compact. While the agent runs, an empty composer offers Stop to eligible participants. With text it shows Queue. Keep the draft in memory until a successful local send, with no automatic resend on reconnect. Clear on room exit.
+The input uses a 12px radius and grows up to 200px. Give each editable model and reasoning selector its own chevron. Keep the 26px Send button, a 6px-radius square, at the right edge. The composer has a 19% foreground hairline at rest; on focus the edge takes the approval mode's colour (focus by default, orange in Auto-edit, blue in Plan). Keep mentions, room commands, model, effort, usage, approval mode and Send compact. While the agent runs, an empty composer offers Stop to eligible participants. With text it shows Queue. Keep the draft in memory until a successful local send, with no automatic resend on reconnect. Clear on room exit.
 
-### Conversation message
-Align speakers on the left. Use a 25px initials disc or terminal glyph, a semibold name and a time aligned to the right for participant messages. For a confirmed steer, place the bent arrow and “Steered Codex” or “Steered Claude” next to the author. The text below uses the full remaining width.
+### Prompt box and agent reply
+A prompt is a full-width box: `{colors.prompt-fill}`, no border (the contrast border in high contrast) and a 12px radius. Its byline is an 18px initials disc, the semibold name, a muted 11px “You” or “Host”, and a right-aligned time that shows on hover or focus. For a confirmed steer, place the bent arrow and “Steered Codex” or “Steered Claude” next to the author. The agent's reply follows unboxed, with no avatar or name row; its name stays in a screen-reader-only label.
+
+### Status row
+While a turn runs, a 26px row above the queue and composer speaks for the turn ("Working on Grace’s prompt…", "Writing…", or a retry or limit with its countdown). The step that is running, and every time, are in the timeline, never repeated here; Stop lives on the send button. Its dots sit in the timeline's dot column and its label on the text column, as do the queue's discs and text. The label is plain fg at 500; the breathing dots and the live time show it is working. It steps aside while a decision is pending.
 
 ### Agent Prose
 Unboxed markdown in `{colors.fg}` at body size. Paragraphs space 9px; lists indent 20px with muted markers; blockquotes get a 2px left rule; code blocks sit on the code ground with a hairline and 6px radius. Syntax tokens use the theme's symbol-icon colors.
 
+### Timeline (signature)
+Replies, activity, decisions and changes in a turn each sit 20px in from the edge, with a 7px dot at 3px on their first line and a 1px rail at 6px that joins neighbouring rows, broken 7px around each dot. The dot carries the status: `{colors.dot-rest}` for prose, thoughts and changes; the success colour for finished work; the error colour for a failure; the link colour with a halo while running; the focus colour with a ring for a decision waiting on you. The rows drop their own check, spinner and alert marks. Prompts and system notices sit outside the timeline and break the rail.
+
 ### Activity Line (signature)
-Show a single step as a direct disclosure with its command or tool name and duration. Open it automatically while running and on failure. For multiple steps, show a summary, then a list with an expandable output per step. Preserve manual choices as the agent works. Show subsecond results as “<1s”.
+A step label reads as a muted verb and an fg target, same weight; a shell command's target is in the editor font at 12px ("Ran `npm test`"), and a note such as "· failed (exit 1)" stays in the UI font. Row chevrons appear on hover, focus, or when the row is open. Show a single step as a direct disclosure with its command or tool name and duration. Open it automatically on failure, and while running once it has output (never as an empty "Waiting for output…" box). For multiple steps, show a summary, then a list with an expandable output per step. Preserve manual choices as the agent works. Omit durations under a second; longer ones show at the end of the row.
 
 ### Changes Row (signature)
-A bordered 8px block whose head is "N files changed" in 600, the +/− totals in mono add and delete colors, a chevron, and a small secondary Review button. Open, it lists files as 28px rows (directory muted, file name in fg, per-file counts), each expanding into an inline diff on the editor background with a 2px colored edge and tinted lines.
+The turn's changes are their own timeline row, with their own dot, so they never read as the output of the step above them. A bordered 8px block whose head is "N files changed" in 600, the +/− totals in mono add and delete colors, a chevron, and a small secondary Review button; Undo and Pull request are icon buttons with tooltips. Open, it lists files as 28px rows (directory muted, file name in fg, per-file counts), each expanding into an inline diff on the editor background with a 2px colored edge and tinted lines.
 
 ### Decision (signature)
-Use a single focus-colored border around pending approvals and questions. Keep the command, scope, file changes and any truncation warning visible before the action row. Observers see a quiet border. Pause submission while reconnecting. After approval, retain an expandable receipt with the approver, scope and exact command. Execution has its own status and output.
+Use a single focus-colored border around pending approvals and questions, on a raised 12px card with the pending shadow; the title is 14px and the command sits in a well. Keep the command, scope, file changes and any truncation warning visible before the action row. Stack the choices as full-width 30px rows, numbered 1 Allow, 2 Allow for session, 3 Deny in muted tabular digits; every row has the same 10% fill at rest (so it reads as a button but none is nudged), hover gives `{colors.fill-hover}` and keyboard focus fills the row with the theme button colour. A quiet Stop turn sits under them at the right. A number key answers only the card that holds focus (the pending pill and Tab both put it there): in a room a stray key must never run a command for everyone. Held keys don't repeat, so a two-press choice always takes two deliberate presses. Observers see a quiet border. Pause submission while reconnecting. After approval, retain an expandable receipt with the approver, scope and exact command. Execution has its own status and output.
 
 ### Participants
 Show 24px initials discs with 2px rings in the sidebar background. Overlap the outer rings by 7px, or 9px below 341px. Collapse additional names into a count. The people button opens the complete list with roles.
 
 ### Up Next Queue
-Show each author above the prompt and keep Steer, Edit and Remove visible to participants with permission. Explain that Steer sends the prompt into the current turn. Hide unsupported steering and disable it between turns. Keep the queue scrollable on short screens.
+A muted "Up next N" label over one-line rows: a 16px disc, the author's name muted, then the prompt cut to one line (the full text and settings on hover). No box around the list. Steer, the room's main queue action, stays visible while a turn runs; Edit and Remove appear on hover or keyboard focus, as in Source Control. Steer's tooltip explains that it sends the prompt into the current turn. Hide unsupported steering and disable it between turns. Keep the queue scrollable on short screens.
 
 ### Pending Pill
 When a pending decision is scrolled out of view, a full-width row appears above the queue: `{colors.surface}` with a 1px `{colors.focus}` border, a focus-colored icon and "1 decision waiting for you". Clicking it scrolls to the decision and fires the flash. For someone who can't decide, the pill is muted with a hairline border.
@@ -370,7 +406,7 @@ When a pending decision is scrolled out of view, a full-width row appears above 
 System events ("Aiko joined") are centered muted 11.5px text between two hairline rules. Errors are 6px blocks in the error colors with an alert icon and fg message text.
 
 ### Motion
-New items, steps and queue rows rise 5px and fade in over 200ms. Hovers and chevrons move in 120ms. Three dots pulse beside the working label at 150ms intervals. Respect reduced motion by turning off animations and transitions while keeping status text visible.
+New items, steps and queue rows rise 5px and fade in over 200ms. Hovers and chevrons move in 120ms. Three dots breathe beside the status row's label. Respect reduced motion by turning off animations and transitions while keeping status text visible.
 
 ## Do's and Don'ts
 
@@ -388,7 +424,8 @@ New items, steps and queue rows rise 5px and fade in over 200ms. Hovers and chev
 - **Don't** introduce hex, rgb or named colors; a value that does not change with the theme does not belong here.
 - **Don't** use red, or any error color, as a participant identity.
 - **Don’t** tint the conversation per participant. The initials disc carries color and the name carries identity.
-- **Don't** put agent prose in a card or bordered box.
+- **Don't** put agent prose in a card or bordered box; only prompts get a box.
 - **Don’t** fill the conversation with repeated connection notices. Show reconnect progress under the header.
-- **Don't** use drop shadows; the only box-shadows are 1px rings and the decision flash.
+- **Don't** use drop shadows except on a pending decision; other box-shadows are rings, dot halos and the decision flash.
+- **Don't** use a brand colour of the agent (for example Claude's orange) anywhere in the room; MultiCode's accents are the theme's.
 - **Don't** set labels or UI text in the editor font; monospace is for code, commands, paths and counts.

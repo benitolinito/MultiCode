@@ -36,9 +36,9 @@ export function renderQueue() {
   elements.queue.replaceChildren();
   if (!count) return;
 
+  // One quiet label; how Steer works is on the button's tooltip.
   const head = node('div', 'queue-head');
-  const hint = online && steering && state.canManageQueue && state.activeTurnIds?.length ? 'Steer to send now' : 'Runs in order';
-  head.append(node('strong', '', 'Up next'), node('span', 'num', String(count)), node('span', 'spacer'), node('span', '', hint));
+  head.append(node('span', '', 'Up next'), node('span', 'num', String(count)));
   const list = node('div', 'queue-list');
   list.setAttribute('role', 'list');
   for (const item of state.queue) {

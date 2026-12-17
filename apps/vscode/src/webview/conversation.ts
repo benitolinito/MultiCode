@@ -1,8 +1,8 @@
 // The conversation: messages, grouped agent activity, decisions and changes, reconciled in place by key.
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { renderChanges, renderPlainDiff } from "./changes.js";
-import { renderApproval, renderInput, updatePendingPill } from "./decisions.js";
-import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
+import { answerByKey, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
+import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
 import { agentName, agentStatus, state, type AgentStatusView } from "./state.js";
 import { post } from "./vscode-api.js";
@@ -41,25 +41,37 @@ const liveTime = (className: string, since: number) => {
   time.dataset.since = String(since);
   return time;
 };
+// A step reads as a quiet verb and a bright target ("Ran" then "npm test"); the text is unchanged for screen readers.
+// A shell command's target is set in the editor font, since it is literally code.
+function labelNode(className: string, label: string, code = false, note = '') {
+  const element = node('span', className);
+  const space = label.indexOf(' ');
+  if (space < 1) element.textContent = label;
+  else element.append(node('span', 'label-verb', label.slice(0, space)), ' ', node('span', 'label-target' + (code ? ' code' : ''), label.slice(space + 1)));
+  // A note such as " · failed (exit 1)" is prose, never part of the command.
+  if (note) element.append(node('span', 'label-note', note));
+  return element;
+}
 function renderStep(item: WebviewTimelineItem, standalone = false) {
   const stepFailed = isFailure(item);
   const stepRunning = item.status === 'running';
   const entering = !seenActivitySteps.has(item.id);
   seenActivitySteps.add(item.id);
   const step = node('details', 'step' + (standalone ? ' activity' : '') + (stepFailed ? ' failed' : '') + (stepRunning ? ' running' : '') + (entering ? ' entering' : ''));
-  if (((stepFailed || (standalone && stepRunning)) && !collapsedSteps.has(item.id)) || expandedSteps.has(item.id)) step.setAttribute('open', '');
+  // A lone running command opens once it has output to watch; an empty "Waiting for output…" box is only noise.
+  if (((stepFailed || (standalone && stepRunning && item.text)) && !collapsedSteps.has(item.id)) || expandedSteps.has(item.id)) step.setAttribute('open', '');
   const presentation = stepPresentation(item, stepRunning);
-  let label = presentation.label;
-  if (stepFailed) label += item.status === 'interrupted' ? ' · interrupted' : ' · failed' + (item.status?.startsWith('exit') ? ' (' + item.status + ')' : '');
+  const note = !stepFailed ? '' : item.status === 'interrupted' ? ' · interrupted' : ' · failed' + (item.status?.startsWith('exit') ? ' (' + item.status + ')' : '');
+  const label = presentation.label + note;
   const summary = node('summary');
   summary.title = presentation.detail || label;
   let time;
   if (stepRunning) {
     const since = Date.parse(item.timestamp);
     time = Number.isFinite(since) ? liveTime('step-time', since) : node('span', 'step-time');
-  } else time = node('span', 'step-time num', item.durationMs !== undefined ? shortDuration(item.durationMs) : '');
+  } else time = node('span', 'step-time num', item.durationMs !== undefined && item.durationMs >= 1000 ? shortDuration(item.durationMs) : '');
   const mark = stepRunning ? 'spinner' : stepFailed ? 'alert' : standalone ? 'check' : presentation.glyph;
-  summary.append(glyph(mark), node('span', standalone ? 'step-label activity-label' : 'step-label', label), time, chevron());
+  summary.append(glyph(mark), labelNode(standalone ? 'step-label activity-label' : 'step-label', presentation.label, presentation.category === 'command', note), time, chevron());
   rememberToggles(step, summary, expandedSteps, collapsedSteps, item.id);
   if (item.kind === 'reasoning') step.append(summary, markdownNode('step-markdown markdown', item.markdownHtml || '<p>No reasoning summary.</p>'));
   else {
@@ -96,14 +108,15 @@ function renderActivity(items: WebviewTimelineItem[], running: boolean, activity
     } else {
       label = activitySummary(items, diff);
       if (failed) label += ' · ' + plural(items.filter(isFailure).length, 'step', 'steps') + ' failed';
-      timeNode = node('span', 'activity-time num', Number.isFinite(startedAt) && Number.isFinite(finishedAt) ? (finishedAt - startedAt < 1000 ? '<1s' : clock(finishedAt - startedAt)) : '');
+      // A step that took under a second says nothing worth reading; longer ones show their time.
+      timeNode = node('span', 'activity-time num', Number.isFinite(startedAt) && Number.isFinite(finishedAt) && finishedAt - startedAt >= 1000 ? clock(finishedAt - startedAt) : '');
     }
     const summary = node('summary');
     summary.append(glyph(running ? 'spinner' : (failed ? 'alert' : 'check')));
     if (running) {
       // Open, the running step below carries the live label; collapsed, the summary does.
-      summary.append(node('span', 'activity-label when-open', 'Working · ' + plural(steps.length, 'step', 'steps')), node('span', 'activity-label when-closed', label));
-    } else summary.append(node('span', 'activity-label', label));
+      summary.append(node('span', 'activity-label when-open', 'Working · ' + plural(steps.length, 'step', 'steps')), labelNode('activity-label when-closed', label));
+    } else summary.append(labelNode('activity-label', label));
     summary.append(timeNode, chevron());
     summary.setAttribute('aria-label', label + ', ' + plural(steps.length, 'step', 'steps'));
     rememberToggles(details, summary, expandedActivities, collapsedActivities, activityId);
@@ -116,9 +129,10 @@ function renderActivity(items: WebviewTimelineItem[], running: boolean, activity
     details.append(summary, list);
     fragment.push(details);
   }
-  if (diff?.changes?.files?.length) fragment.push(renderChanges(diff, diff.id === latestChanges));
-  else if (diff && diff.text && diff.text !== 'No tracked workspace changes.') fragment.push(renderPlainDiff(diff));
-  return fragment;
+  // The turn's file changes are a row of their own, so they don't read as the output of the step above them.
+  const changes = diff?.changes?.files?.length ? renderChanges(diff, diff.id === latestChanges)
+    : diff && diff.text && diff.text !== 'No tracked workspace changes.' ? renderPlainDiff(diff) : undefined;
+  return { rows: fragment, changes };
 }
 function renderThought(item: WebviewTimelineItem) {
   const running = item.status === 'running';
@@ -142,9 +156,10 @@ function renderThought(item: WebviewTimelineItem) {
   return details;
 }
 function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined, continued: boolean) {
+  // In a room, "is that mine?" and "who hosts?" are what people scan prompts for.
   const authorId = item.authorId;
   const author = authorId && item.kind === 'user' ? state.participants.find(person => person.ids.includes(authorId)) : undefined;
-  const role = author?.host ? 'Host' : author?.self ? 'You' : '';
+  const role = author?.self ? 'You' : author?.host ? 'Host' : '';
   const wrap = node('article', 'item ' + item.kind + (item.kind === 'system' && item.status === 'warning' ? ' warning' : ''));
   wrap.dataset.timelineKey = item.id;
   signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove,
@@ -156,26 +171,25 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
     const human = item.kind === 'user';
     const name = item.title || (human ? 'You' : agentName());
     const body = markdownNode(human ? 'bubble markdown' : 'markdown', item.markdownHtml);
-    if (!human) body.title = messageTime(item.timestamp).full;
-    if (continued) {
-      wrap.classList.add('continued');
+    // The agent's reply reads straight on from the prompt box above it, as in Claude Code: no avatar or name row.
+    // Screen readers still hear who is speaking.
+    if (!human) {
+      body.title = messageTime(item.timestamp).full;
+      if (continued) wrap.classList.add('continued');
       wrap.append(node('span', 'sr-only', name), body);
       return wrap;
     }
     const byline = node('div', 'byline');
-    const avatar = human ? whoDisc(name) : glyph('terminal');
-    byline.append(avatar, node('strong', '', name));
-    if (human && item.status === 'steered') {
+    byline.append(whoDisc(name), node('strong', '', name));
+    if (item.status === 'steered') {
       const steer = node('span', 'steered', 'Steered ' + agentName());
       steer.prepend(icon('steer'));
       byline.append(steer);
     } else if (role) byline.append(node('span', 'role', role));
-    if (human) {
-      const formatted = messageTime(item.timestamp);
-      const time = node('time', '', formatted.short);
-      time.dateTime = item.timestamp; time.title = formatted.full;
-      byline.append(time);
-    }
+    const formatted = messageTime(item.timestamp);
+    const time = node('time', '', formatted.short);
+    time.dateTime = item.timestamp; time.title = formatted.full;
+    byline.append(time);
     wrap.append(byline, body);
     return wrap;
   }
@@ -260,21 +274,24 @@ function roomGuide() {
   }
   return guide;
 }
-// The working line: "Working", or the agent's status (a retry, a usage limit) with a live countdown.
-function renderWorking(since: number, label: string, status: AgentStatusView | undefined) {
-  const wrap = node('article', 'item activity');
-  wrap.dataset.timelineKey = 'working';
-  signElement(wrap, ['working', since, label, status]);
-  const working = node('div', 'working activity running' + (status?.tone === 'warning' ? ' warning' : ''));
-  const dots = node('span', 'working-dots');
-  dots.setAttribute('aria-hidden', 'true');
-  dots.append(node('span'), node('span'), node('span'));
-  const text = node('span', 'activity-label', status ? agentStatusLabel(status) : label);
+// The status row pinned above the composer, as in Claude Code: whose turn is running ("Working on Ada’s prompt…"),
+// or the agent's status (a retry, a usage limit) with a live countdown. Times live in the timeline rows, not here.
+type StatusRow = { label: string; status: AgentStatusView | undefined };
+let statusSignature: string | undefined;
+function renderStatus(row: StatusRow | undefined) {
+  const bar = elements.status;
+  const signature = renderSignature([row]);
+  if (signature === statusSignature) return;
+  statusSignature = signature;
+  if (!row) { bar.hidden = true; bar.replaceChildren(); return; }
+  const { label, status } = row;
+  bar.hidden = false;
+  bar.className = 'agent-status' + (status?.tone === 'warning' ? ' warning' : '');
+  const spark = node('span', 'agent-status-spark');
+  spark.setAttribute('aria-hidden', 'true');
+  const text = node('span', 'agent-status-label', status ? agentStatusLabel(status) : label);
   if (status?.until !== undefined) Object.assign(text.dataset, { until: String(status.until), statusKind: status.kind, statusText: status.text });
-  working.append(dots, text);
-  if (Number.isFinite(since)) working.append(liveTime('activity-time', since));
-  wrap.append(working);
-  return wrap;
+  bar.replaceChildren(spark, text);
 }
 // A conversation segment: one timeline item, or a run of consecutive agent work.
 type Segment = { item: WebviewTimelineItem; activity?: undefined } | { item?: undefined; activity: [WebviewTimelineItem, ...WebviewTimelineItem[]] };
@@ -290,6 +307,7 @@ export function renderConversation() {
   const anchorKey = anchor?.dataset.timelineKey;
   const anchorOffset = anchor ? anchor.offsetTop - previousScrollTop : 0;
   const desiredChildren: HTMLElement[] = [];
+  let statusRow: StatusRow | undefined;
   if (state.connection === 'idle' && state.timeline.length <= 1) desiredChildren.push(renderEmpty());
   else {
     const timeline = state.timeline;
@@ -306,8 +324,7 @@ export function renderConversation() {
     }
     const active = new Set(state.activeTurnIds || []);
     const lastGroupIndex = groups.length - 1;
-    // A tool or permission receipt can split one reply. Repeat the byline
-    // after a new speaker or turn, including a teammate steering mid-turn.
+    // A tool or permission receipt can split one reply; a reply that carries on the same turn is marked continued.
     let lastReply: WebviewTimelineItem | undefined;
     groups.forEach((group, index) => {
       if (group.item) {
@@ -323,26 +340,39 @@ export function renderConversation() {
       if (turnId && turnId !== lastReply?.turnId) lastReply = undefined;
       const running = activity.some(item => item.status === 'running') || Boolean(turnId && active.has(turnId) && index === lastGroupIndex);
       const activityId = 'activity:' + activity[0].id;
-      const wrap = node('article', 'item activity' + (activity.every(item => item.kind === 'reasoning') ? ' thought-item' : ''));
-      wrap.dataset.timelineKey = activityId;
-      signElement(wrap, [activity, running, activity.some(item => item.id === latestChanges) ? latestChanges : '', activity.some(item => item.kind === 'diff') ? [state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : '']);
-      enterOnce(wrap, seenTimelineItems, activityId);
-      wrap.append(...renderActivity(activity, running, activityId, latestChanges));
-      desiredChildren.push(wrap);
+      const { rows, changes } = renderActivity(activity, running, activityId, latestChanges);
+      if (rows.length) {
+        const wrap = node('article', 'item activity' + (activity.every(item => item.kind === 'reasoning') ? ' thought-item' : ''));
+        wrap.dataset.timelineKey = activityId;
+        // The whole run, diff included: the summary counts edited files from it.
+        signElement(wrap, [activity, running]);
+        enterOnce(wrap, seenTimelineItems, activityId);
+        wrap.append(...rows);
+        desiredChildren.push(wrap);
+      }
+      if (changes) {
+        const changesKey = activityId + ':changes';
+        const wrap = node('article', 'item diff');
+        wrap.dataset.timelineKey = changesKey;
+        signElement(wrap, [activity.filter(item => item.kind === 'diff'), latestChanges, state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]);
+        enterOnce(wrap, seenTimelineItems, changesKey);
+        wrap.append(changes);
+        desiredChildren.push(wrap);
+      }
     });
     if (state.connection === 'connected' && !active.size && !state.queue.length &&
         timeline.every(item => item.kind === 'system' && (!item.status || item.status === 'connected'))) desiredChildren.push(roomGuide());
-    const lastChild = desiredChildren[desiredChildren.length - 1];
+    // A pending decision has its own focus ring and pill, so the status row steps aside until it is settled.
     const pendingDecision = timeline.some(item => (item.kind === 'approval' || item.kind === 'input') && item.status === 'pending');
-    const lastIsRunningActivity = lastChild?.querySelector?.(':scope > details.activity.running, :scope > .thought.running');
-    const status = agentStatus();
-    if (state.connection === 'connected' && active.size && !pendingDecision && (!lastIsRunningActivity || status)) {
-      const turnTimes = timeline.filter(item => item.turnId && active.has(item.turnId)).map(item => Date.parse(item.startedAt || item.timestamp)).filter(Number.isFinite);
+    if (state.connection === 'connected' && active.size && !pendingDecision) {
       const lastTimeline = timeline[timeline.length - 1];
       const streaming = lastTimeline?.kind === 'assistant' && lastTimeline.status !== 'completed';
-      desiredChildren.push(renderWorking(turnTimes.length ? Math.min(...turnTimes) : NaN, streaming ? 'Writing' : (state.activePrompt?.name ? 'Working on ' + state.activePrompt.name + '’s prompt' : 'Working'), status));
+      // The timeline already names the step that is running; this row speaks for the whole turn.
+      const label = streaming ? 'Writing' : state.activePrompt?.name ? 'Working on ' + state.activePrompt.name + '’s prompt' : 'Working';
+      statusRow = { label: label.endsWith('…') ? label : label + '…', status: agentStatus() };
     }
   }
+  renderStatus(statusRow);
   const structureChanged = reconcileConversationChildren(box, desiredChildren);
   // Don't rebuild pending question forms on a transport change. Retain answers
   // and let the user finish reviewing the request while sending is unavailable.
@@ -386,6 +416,7 @@ export function installConversationListeners() {
     target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash');
     destination.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });
   });
+  document.addEventListener('keydown', answerByKey);
   // A wrapped composer or a newly expanded queue also changes the visible area.
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updatePendingPill).observe(elements.conversation);
   elements.conversation.addEventListener('scroll', () => updatePendingPill(), { passive: true });

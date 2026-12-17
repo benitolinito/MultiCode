@@ -88,16 +88,24 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     cancel.title = 'Deny and end this turn';
     // Why allowing takes two clicks: part of the request is missing, or it only holds hidden characters (shown escaped).
     const despite = approval.truncated === true ? ' without seeing all…' : ' despite hidden characters…';
-    actions.append(twoStep ? confirmTwice(requestId, '', 'Allow' + despite, 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept'));
+    const choices = [twoStep ? confirmTwice(requestId, '', 'Allow' + despite, 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept')];
     // The host offers this exact command for the rest of the session; the description says what that covers. A grant
     // goes on allowing it without asking anyone, so it always takes two clicks.
     const session = approval.sessionOption;
     if (session) {
       const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (twoStep ? despite : '…'), 'Click again to allow for the session', twoStep, 'session');
       button.title = (session.description ? session.description + '. ' : '') + 'It trusts whatever the command does each time it runs.';
-      actions.append(button);
+      choices.push(button);
     }
-    actions.append(decide('secondary', label('decline', isPlan ? 'Keep planning' : 'Deny'), 'decline'), node('span', 'spacer'), cancel);
+    choices.push(decide('secondary', label('decline', isPlan ? 'Keep planning' : 'Deny'), 'decline'));
+    // Numbered like Claude Code's permission prompt: 1, 2, 3 answer it from the keyboard (see answerByKey). A two-click
+    // choice still takes two presses.
+    choices.forEach((button, index) => { button.dataset.key = String(index + 1); button.setAttribute('aria-keyshortcuts', String(index + 1)); });
+    // The choices stack as rows (their numbers are the keys); Stop turn sits quietly under them, at the right.
+    actions.classList.add('numbered');
+    const hints = node('div', 'decision-hints');
+    hints.append(cancel);
+    actions.append(...choices, hints);
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
@@ -251,6 +259,24 @@ export function renderInput(item: WebviewTimelineItem) {
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to answer.'));
   return wrap;
+}
+
+/**
+ * A number key answers a pending approval with that numbered choice, only while focus is inside its card (the pending
+ * pill and Tab both put it there). In a room a stray key must never run a command on the host's machine for everyone,
+ * so a key pressed anywhere else, the composer included, does nothing.
+ */
+export function answerByKey(event: KeyboardEvent) {
+  // A held key repeats: never let auto-repeat be the second press of a two-step choice.
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || !/^[1-9]$/.test(event.key)) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest('input, textarea, select, [contenteditable]')) return;
+  const decision = target?.closest<HTMLElement>('[data-decision="pending"]');
+  const button = decision?.querySelector<HTMLButtonElement>('.decision-actions button[data-key="' + event.key + '"]');
+  if (!button || button.disabled || button.closest('[inert]')) return;
+  event.preventDefault();
+  button.focus({ preventScroll: true });
+  button.click();
 }
 
 // Decisions first: when one is waiting off-screen, offer a jump to it above the composer.
