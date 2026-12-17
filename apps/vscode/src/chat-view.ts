@@ -338,6 +338,7 @@ ${chatViewStyles}
     <main id="conversation" aria-label="Conversation"></main>
     <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
     <footer>
+      <div id="status" class="agent-status" hidden></div>
       <button id="pending" class="pending-pill" type="button"></button>
       <div id="plan" class="plan-tray" aria-label="Tasks"></div>
       <div id="queue" aria-label="Up next"></div>

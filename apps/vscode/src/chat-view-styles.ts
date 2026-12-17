@@ -10,7 +10,6 @@ export const chatViewStyles = `
       --hover: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
       --surface: color-mix(in srgb, var(--fg) 5%, var(--bg));
       --accent: var(--vscode-textLink-foreground);
-      --identity: 33px;
       --focus: var(--vscode-focusBorder);
       --add: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green));
       --del: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red));
@@ -20,7 +19,20 @@ export const chatViewStyles = `
       --fast: 120ms;
       --medium: 200ms;
       --gutter: 14px;
+      /* Neutrals as foreground mixed into transparency, so they sit right on any theme ground. */
+      --rail: color-mix(in srgb, var(--fg) 12%, transparent);
+      --hairline-strong: color-mix(in srgb, var(--fg) 19%, transparent);
+      --fill-control: color-mix(in srgb, var(--fg) 10%, transparent);
+      --fill-hover: color-mix(in srgb, var(--fg) 14%, transparent);
+      --raised: color-mix(in srgb, var(--fg) 6%, var(--bg));
+      --prompt-fill: color-mix(in srgb, var(--fg) 9%, var(--bg));
+      /* A recessed well for commands and output: the theme's own shadow colour, thinned. */
+      --well: color-mix(in srgb, var(--vscode-widget-shadow, var(--vscode-textCodeBlock-background)) 70%, transparent);
+      --dot-rest: color-mix(in srgb, var(--muted) 64%, var(--bg));
+      --success: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
     }
+    /* A light theme's shadow colour makes a heavy grey slab; a faint foreground tint reads as the same recess. */
+    body.vscode-light, body.vscode-high-contrast-light { --well: color-mix(in srgb, var(--fg) 6%, transparent); }
     /* Native controls (checkboxes, radios, scrollbars, selects) follow VS Code's theme, not the OS appearance. */
     body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
     body.vscode-dark, body.vscode-high-contrast:not(.vscode-high-contrast-light) { color-scheme: dark; }
@@ -91,8 +103,8 @@ export const chatViewStyles = `
     .person-roles input { margin: 0; accent-color: var(--focus); }
     .people-foot { margin-top: 6px; color: var(--muted); font-size: 11px; }
     .tools { display: flex; align-items: center; gap: 4px; }
-    #copy { width: auto; min-height: 27px; padding: 2px 9px; gap: 5px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, var(--hc)); border-radius: 6px; font-size: 12px; font-weight: 500; }
-    #copy:hover { background: var(--vscode-button-hoverBackground); }
+    #copy { width: auto; min-height: 26px; padding: 2px 9px; gap: 5px; color: var(--fg); background: var(--fill-control); border: 1px solid var(--hc); border-radius: 6px; font-size: 12px; font-weight: 500; }
+    #copy:hover { background: var(--fill-hover); }
     #copy svg.i { width: 15px; height: 15px; }
     #more[aria-expanded="true"] { background: var(--hover); }
     #roomActions { display: grid; gap: 2px; width: min(170px, calc(100vw - 16px)); padding: 4px; }
@@ -109,25 +121,49 @@ export const chatViewStyles = `
 
     /* Conversation */
     #conversation { overflow-y: auto; overflow-anchor: none; padding: 16px var(--gutter) 24px; -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent); mask-image: linear-gradient(#000 calc(100% - 18px), transparent); }
-    /* All speakers share a left edge. Keep timestamps and the agent's identity
-       out of the text column so a new steering message reads in sequence. */
+    /* Everything shares one left edge. A prompt sits in a tinted box with its author; the agent's reply, its work and
+       its decisions follow unboxed, so a turn reads as "asked" then "answered" without a name on every reply. */
     .item { margin: 0 0 17px; min-width: 0; }
     .item:last-child { margin-bottom: 0; }
     .item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .item.user, .item.assistant { padding-left: var(--identity); }
-    .byline { display: flex; align-items: center; gap: 8px; min-height: 25px; margin: 0 0 2px calc(-1 * var(--identity)); color: var(--muted); }
-    .byline .who, .byline .glyph { width: 25px; height: 25px; }
-    .byline .role { font-size: 11.5px; }
-    .byline .glyph { color: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
-    .byline .glyph svg.i { width: 16px; height: 16px; stroke-width: 1.55; }
+    .item.user { margin-bottom: 10px; padding: 7px 11px 9px; background: var(--prompt-fill); border: 1px solid var(--hc); border-radius: 12px; }
+    .item.user:not(:first-child) { margin-top: 22px; }
+    .item.user + .item.user { margin-top: 0; }
+
+    /* The timeline: each row of a turn (reply, steps, decisions, changes) hangs from a 1px rail with a 7px status dot,
+       like Claude Code's new look. Rows touch, so the rail runs unbroken between them, with a gap around each dot. */
+    #conversation > .item:is(.assistant, .activity, .approval, .input, .diff) { --dot-middle: 15px; --dot: var(--dot-rest); position: relative; margin: 0; padding: 5px 0 5px 20px; }
+    #conversation > .item:is(.assistant, .activity, .approval, .input, .diff)::before { content: ''; position: absolute; z-index: 1; left: 3px; top: calc(var(--dot-middle) - 3.5px); width: 7px; height: 7px; border-radius: 50%; background: var(--dot); box-shadow: var(--dot-halo, none); transition: background-color var(--medium) ease, box-shadow var(--medium) ease; }
+    #conversation > .item:is(.assistant, .activity, .approval, .input, .diff)::after { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: linear-gradient(var(--rail-above, transparent) calc(var(--dot-middle) - 7px), transparent 0 calc(var(--dot-middle) + 7px), var(--rail-below, transparent) 0); }
+    #conversation > .item:is(.assistant, .activity, .approval, .input, .diff) + .item:is(.assistant, .activity, .approval, .input, .diff) { --rail-above: var(--rail); }
+    #conversation > .item:is(.assistant, .activity, .approval, .input, .diff):has(+ .item:is(.assistant, .activity, .approval, .input, .diff)) { --rail-below: var(--rail); }
+    /* Where the dot sits: on the first line of prose, or the middle of a 24px step row, a card head or a changes head. */
+    #conversation > .item:is(.activity, .approval:has(> .receipt)) { --dot-middle: 17px; }
+    #conversation > .item:is(.approval, .input):has(> .decision) { --dot-middle: 25px; }
+    #conversation > .item.diff { --dot-middle: 22px; }
+    /* What the dot says: done, failed, running, or waiting on someone here. */
+    #conversation > .item.activity, #conversation > .item.approval:has(> .receipt) { --dot: var(--success); }
+    #conversation > .item.activity.thought-item { --dot: var(--dot-rest); }
+    #conversation > .item.activity:has(> .failed) { --dot: var(--vscode-errorForeground); }
+    #conversation > .item.activity:has(> .running) { --dot: var(--accent); --dot-halo: 0 0 0 2.5px color-mix(in srgb, var(--accent) 35%, transparent); }
+    #conversation > .item:is(.approval, .input):has(> .decision.pending:not(.observing)) { --dot: var(--focus); --dot-halo: 0 0 0 1.5px var(--bg), 0 0 0 2.5px var(--focus); }
+    /* The dot carries the status, so the rows drop their own status marks. */
+    #conversation > .item.activity > :is(details.activity, details.step.activity) > summary > .glyph, #conversation > .item.activity > .thought .dot { display: none; }
+    .byline { display: flex; align-items: center; gap: 6px; min-height: 20px; margin: 0 0 3px; color: var(--muted); font-size: 12px; }
+    .byline .who { width: 18px; height: 18px; font-size: 9px; }
+    .byline .role { font-size: 11px; }
     .byline strong { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .byline time { flex: none; font-size: 11px; margin-left: auto; }
+    /* The time stays in the page for screen readers and shows on hover, like Claude Code's message actions. */
+    .byline time { flex: none; font-size: 11px; margin-left: auto; opacity: 0; transition: opacity var(--fast) ease; }
+    .item.user:hover .byline time, .item.user:focus-within .byline time { opacity: 1; }
     .steered { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--accent); }
     .steered svg.i { width: 13px; height: 13px; }
-    .item.assistant + .item.continued { margin-top: -10px; }
-    .item.activity, .item.approval:has(.receipt) { margin-block: 7px; }
-    .item.assistant:has(+ .item.activity, + .item.approval) { margin-bottom: 6px; }
-    .item.activity > :is(details.activity, .thought, .working), .receipt { margin-left: var(--identity); }
+    .label-verb { color: var(--muted); }
+    .label-target { color: var(--fg); }
+    .label-target.code { font: 12px/1.4 var(--mono); }
+    /* Row chevrons wait for a pointer or focus; an open row keeps its turned chevron. */
+    #conversation :is(details.activity, .receipt) > summary .chev { opacity: 0; }
+    #conversation :is(details.activity, .receipt) > summary:is(:hover, :focus-visible) .chev, #conversation :is(details.activity, .receipt)[open] > summary .chev { opacity: 1; }
     .activity:not(.running, .failed) > summary .glyph { color: var(--add); }
     details.thought > summary, div.thought { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; font-size: 12.5px; user-select: none; }
     details.thought > summary { cursor: pointer; list-style: none; }
@@ -161,8 +197,8 @@ export const chatViewStyles = `
     .markdown li { margin: 3px 0; }
     .markdown li::marker { color: var(--muted); }
     .markdown blockquote { margin: 8px 0; padding: 0 0 0 10px; border-left: 2px solid var(--vscode-textBlockQuote-border, var(--line)); color: var(--muted); }
-    .markdown code { padding: 1px 4px; border-radius: 4px; color: var(--vscode-textPreformat-foreground); background: var(--vscode-textCodeBlock-background, var(--surface)); font: 12px/1.4 var(--mono); }
-    .markdown pre { margin: 8px 0 10px; padding: 9px 11px; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--vscode-textCodeBlock-background, var(--surface)); }
+    .markdown code { padding: 1px 4px; border-radius: 4px; color: var(--vscode-textPreformat-foreground); background: var(--fill-control); font: 12px/1.4 var(--mono); }
+    .markdown pre { margin: 8px 0 10px; padding: 9px 11px; max-height: 320px; overflow: auto; border: 1px solid var(--hc); border-radius: 8px; background: var(--well); }
     .markdown pre code { padding: 0; background: transparent; white-space: pre; color: var(--vscode-editor-foreground, var(--fg)); }
     .markdown a { color: var(--vscode-textLink-foreground); text-decoration: none; }
     .markdown a:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
@@ -194,11 +230,6 @@ export const chatViewStyles = `
     details[open] > summary .chev { transform: rotate(90deg); }
     details.activity > summary, .receipt > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 24px; margin-left: -4px; padding: 2px 6px 2px 4px; color: var(--muted); border-radius: 5px; cursor: pointer; user-select: none; font-size: 12.5px; }
     details.activity > summary:hover, .receipt > summary:hover { color: var(--fg); background: var(--hover); }
-    .working { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 12.5px; color: var(--muted); }
-    .working-dots { display: flex; align-items: center; gap: 3px; }
-    .working-dots span { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); animation: breathe 1.2s ease-in-out infinite; }
-    .working-dots span:nth-child(2) { animation-delay: 150ms; }
-    .working-dots span:nth-child(3) { animation-delay: 300ms; }
     .activity-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .activity-time, .step-time { flex: none; color: var(--muted); font-size: 11.5px; }
     .activity-time:empty, .step.activity .step-time:empty { display: none; }
@@ -208,7 +239,7 @@ export const chatViewStyles = `
     .glyph svg { width: 15px; height: 15px; }
     .spinner { animation: spin .9s linear infinite; transform-origin: 50% 50%; }
     .spinner .track { opacity: .25; }
-    .steps { position: relative; max-height: min(46vh, 380px); margin: 3px 0 2px 3px; padding: 2px 0 2px 11px; overflow-y: auto; overscroll-behavior: contain; border-left: 1px solid var(--line); }
+    .steps { position: relative; max-height: min(46vh, 380px); margin: 3px 0 2px; padding: 2px 0; overflow-y: auto; overscroll-behavior: contain; }
     details.step:not(.activity) > summary { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 12px; align-items: center; gap: 7px; min-height: 24px; padding: 1px 4px; color: var(--muted); border-radius: 4px; cursor: pointer; user-select: none; font-size: 12px; }
     details.step > summary:hover { color: var(--fg); background: var(--hover); }
     details.step.entering:not(.activity) { animation: rise var(--medium) var(--ease-out) both; }
@@ -217,7 +248,7 @@ export const chatViewStyles = `
     .steps .step-time { font-size: 11px; }
     .step.running .step-label { color: var(--fg); }
     .step.failed .step-label, .step.failed .glyph, .step.failed .step-time { color: var(--vscode-errorForeground); }
-    .step-output { margin: 2px 0 6px 23px; padding: 7px 9px; max-height: 240px; overflow: auto; color: var(--muted); background: var(--vscode-textCodeBlock-background, var(--surface)); border: 1px solid var(--hc); border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 var(--mono); }
+    .step-output { margin: 4px 0 6px; padding: 6px 9px; max-height: 240px; overflow: auto; color: color-mix(in srgb, var(--fg) 82%, var(--bg)); background: var(--well); border: 1px solid var(--hc); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 var(--mono); }
     .step-markdown { margin: 2px 0 6px 23px; color: var(--muted); font-size: 12px; }
 
     /* Changes: a slim summary row that opens into per-file diffs */
@@ -232,12 +263,14 @@ export const chatViewStyles = `
     .del { color: color-mix(in srgb, var(--del) 80%, var(--fg)); }
     .totals { display: flex; gap: 6px; flex: none; font: 12px/1 var(--mono); }
     .changes .spacer { flex: 1; }
+    .changes-toggle .glyph, .changes .action-label:not(.review-label) { display: none; }
     .changes button.review, .changes button.pull-request { min-height: 22px; padding: 2px 8px; font-size: 11.5px; }
     .change-files { border-top: 1px solid var(--line); }
     .change-file-entry + .change-file-entry { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
     .changes button.undo { gap: 4px; min-height: 22px; padding: 2px 8px 2px 6px; font-size: 11.5px; }
     .changes button.undo svg.i, .changes button.pull-request svg.i { width: 13px; height: 13px; }
     .changes button.pull-request, .changes button.review { gap: 4px; padding-left: 6px; }
+    .changes button.pull-request { width: 24px; padding: 0; }
     .changes button.review svg.i { width: 13px; height: 13px; }
     .undone-label { padding: 0 6px; color: var(--muted); font-size: 11.5px; }
     .change-file-row { position: relative; display: flex; align-items: center; }
@@ -283,14 +316,15 @@ export const chatViewStyles = `
 
     /* Decisions: approvals and agent questions */
     .decision { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12.5px; transition: border-color var(--medium) ease, box-shadow var(--medium) ease; }
-    .decision.pending { border-color: color-mix(in srgb, var(--focus) 75%, var(--line)); }
+    .decision.pending { border-color: color-mix(in srgb, var(--focus) 75%, var(--line)); border-radius: 12px; background: var(--raised); box-shadow: 0 1px 2px var(--vscode-widget-shadow, transparent), 0 6px 20px color-mix(in srgb, var(--vscode-widget-shadow, transparent) 55%, transparent); }
+    .decision.pending .decision-title { font-size: 14px; }
     .decision.pending .decision-body { gap: 10px; }
-    .decision.pending:not(.observing) .decision-command { padding: 9px 10px; background: var(--vscode-editor-background); }
+    .decision.pending:not(.observing) .decision-command { padding: 7px 10px; color: var(--fg); background: var(--well); border-radius: 8px; }
     .decision.pending .decision-actions { padding-top: 2px; }
     .decision.pending .decision-actions button { min-height: 28px; }
     .decision.pending.flash { animation: flash 900ms var(--ease) 1; }
     .decision-actions[inert] { opacity: .6; }
-    .decision.pending.observing { border-color: var(--line); box-shadow: none; }
+    .decision.pending.observing { border-color: var(--hairline-strong); box-shadow: none; }
     .decision.pending.observing .decision-head svg.i { color: var(--muted); }
     .decision.pending.observing.flash { animation: none; }
     .decision-body { display: grid; gap: 8px; padding: 11px 12px 10px; }
@@ -325,6 +359,17 @@ export const chatViewStyles = `
     .decision-actions button.confirming { background: var(--vscode-inputValidation-warningBackground, var(--vscode-button-background)); outline: 1px solid var(--vscode-editorWarning-foreground, var(--focus)); }
     .decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 11px; }
     .decision-actions .spacer { flex: 1; }
+    /* Numbered choices stack as full-width rows; the number key picks one (answerByKey). Focus fills the row with the
+       theme's button colour; at rest every choice weighs the same, so none is nudged. */
+    .decision-actions.numbered { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0 8px 8px; }
+    .decision.pending .decision-actions.numbered button[data-key] { justify-content: flex-start; gap: 9px; width: 100%; min-height: 30px; padding: 5px 8px; color: var(--fg); background: var(--fill-control); border: 1px solid var(--hc); border-radius: 6px; font-weight: 500; }
+    .decision.pending .decision-actions.numbered button[data-key]:hover:not(:disabled) { background: var(--fill-hover); }
+    .decision.pending .decision-actions.numbered button[data-key]:focus-visible { color: var(--vscode-button-foreground); background: var(--vscode-button-background); outline: 1px solid var(--vscode-contrastActiveBorder, transparent); }
+    .decision-actions button[data-key]::before { content: attr(data-key); display: inline-grid; place-items: center; min-width: 16px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; }
+    .decision-actions button[data-key]:focus-visible::before { color: inherit; }
+    .decision.pending .decision-actions.numbered button[data-key].confirming { color: var(--fg); background: var(--vscode-inputValidation-warningBackground, var(--fill-hover)); outline: 1px solid var(--vscode-editorWarning-foreground, var(--focus)); }
+    .decision-hints { display: flex; justify-content: flex-end; }
+    .decision-hints button.ghost { min-height: 22px; padding: 1px 6px; font-size: 11.5px; }
     .decision-waiting { padding: 0 12px 11px; color: var(--muted); font-size: 12px; }
     .question { display: grid; gap: 5px; }
     .question strong { font-weight: 600; }
@@ -353,8 +398,14 @@ export const chatViewStyles = `
     .room-guide h2 { font-size: 15px; }
     .room-guide button { margin-top: 8px; }
 
-    /* Footer: decisions pill, up-next queue, composer */
+    /* Footer: status row, decisions pill, up-next queue, composer */
     footer { padding: 0 10px 10px; }
+    /* What the agent is doing right now, pinned above the composer so it never scrolls away. */
+    .agent-status { display: flex; align-items: center; gap: 5.5px; min-width: 0; min-height: 26px; margin: 0 0 4px; padding: 0 0 0 2.5px; color: var(--muted); font-size: 12.5px; animation: rise var(--medium) var(--ease-out) both; }
+    .agent-status-spark { flex: none; width: 16px; height: 6px; background: radial-gradient(circle, var(--accent) 1.6px, transparent 2px) 0 50% / 5.5px 6px repeat-x; animation: breathe 1.2s ease-in-out infinite; }
+    .agent-status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500; }
+    .agent-status.warning .agent-status-label { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+
     .pending-pill { display: none; width: 100%; justify-content: flex-start; margin: 0 0 8px; padding: 5px 10px; color: var(--fg); background: var(--surface); border: 1px solid var(--focus); border-radius: 6px; font-size: 12px; }
     .pending-pill.visible { display: flex; }
     .pending-pill:hover { background: var(--hover); }
@@ -384,35 +435,45 @@ export const chatViewStyles = `
     .plan-explanation { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
     #queue { display: none; margin-bottom: 8px; }
     #queue.visible { display: block; }
-    .queue-head { display: flex; align-items: baseline; gap: 6px; padding: 0 4px 4px; color: var(--muted); font-size: 11.5px; }
-    .queue-head strong { color: var(--fg); font-weight: 600; }
-    .queue-head .spacer { flex: 1; }
-    .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; max-height: min(172px, 27vh); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--line); }
-    .queue-item { background: var(--bg); }
+    .queue-head { display: flex; align-items: baseline; gap: 5px; padding: 0 0 2px 24px; color: var(--muted); font-size: 11px; }
+    /* Queued prompts are one line each, unboxed; their actions appear on hover or keyboard focus, as in Source Control. */
+    .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; max-height: min(150px, 24vh); overflow-y: auto; }
+    .queue-item { border-radius: 6px; }
+    .queue-item:hover, .queue-item:focus-within { background: var(--fill-control); }
     .queue-item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .queue-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; min-height: 36px; padding: 6px 8px 8px; }
-    .queue-row .who { width: 20px; height: 20px; font-size: 9.5px; }
-    .queue-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+    .queue-row { position: relative; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 5.5px; align-items: center; min-height: 28px; padding: 3px 6px 3px 2.5px; }
+    .queue-row:has(.steer:not(:disabled)) { padding-right: 72px; }
+    .queue-row .who { width: 16px; height: 16px; font-size: 8.5px; }
+    .queue-author { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+    .queue-author::after { content: ' ·'; }
     .queue-editing { color: var(--muted); }
-    .queue-text { grid-column: 2 / -1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-    .queue-actions { display: flex; align-items: center; gap: 2px; grid-column: 3; grid-row: 1; }
-    .queue-actions button.icon { width: 23px; min-height: 23px; color: var(--muted); }
+    .queue-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+    .queue-actions { position: absolute; top: 50%; right: 4px; display: flex; align-items: center; gap: 1px; padding-left: 8px; transform: translateY(-50%); }
+    .queue-item:hover .queue-actions, .queue-actions:focus-within { background: linear-gradient(var(--fill-control) 0 0), var(--bg); }
+    /* Steer, the room's main queue action, stays visible while a turn runs; Edit and Remove wait for hover or focus. */
+    .queue-actions button.steer:disabled { display: none; }
+    .queue-actions button.icon { width: 0; min-height: 22px; overflow: hidden; color: var(--muted); opacity: 0; transition: opacity var(--fast) ease; }
+    .queue-item:hover .queue-actions button.icon, .queue-actions:focus-within button.icon { width: 22px; opacity: 1; }
     .queue-actions button.icon:hover { color: var(--fg); }
-    .queue-actions button.icon svg.i { width: 14px; height: 14px; }
-    .queue-actions button.steer { min-height: 25px; padding: 1px 9px; border-radius: 6px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); font-size: 12px; font-weight: 500; transition: transform var(--fast) var(--ease), background var(--fast) ease; }
-    .queue-actions button.steer:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+    .queue-actions button.icon svg.i { width: 13px; height: 13px; }
+    .queue-actions button.steer { min-height: 22px; padding: 1px 7px; gap: 4px; border-radius: 5px; color: var(--accent); background: transparent; font-size: 12px; font-weight: 500; transition: transform var(--fast) var(--ease), background var(--fast) ease; }
+    .queue-actions button.steer svg.i { width: 13px; height: 13px; }
+    .queue-actions button.steer:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
     .queue-actions button.steer:active:not(:disabled) { transform: scale(.96); }
-    .queue-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0 8px 8px 34px; }
+    .queue-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0 6px 8px 24px; }
     .queue-editor textarea { width: 100%; min-width: 0; min-height: 54px; resize: vertical; }
     .queue-editor-actions { display: flex; justify-content: flex-end; gap: 6px; }
     .queue-editor-actions button { min-height: 22px; padding: 2px 9px; font-size: 11.5px; }
 
-    .composer { position: relative; border: 1px solid var(--vscode-input-border, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--vscode-input-background) 78%, var(--bg)); transition: border-color var(--fast) ease, box-shadow var(--fast) ease; }
-    .composer:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 14%, transparent); }
+    .composer { --mode-color: var(--focus); position: relative; border: 1px solid var(--hairline-strong); border-radius: 12px; background: var(--raised); transition: border-color var(--fast) ease; }
+    /* Focus lights the edge in the approval mode's colour, so the mode is visible where you type. */
+    .composer:has(.picker.mode[data-mode="auto-edit"]) { --mode-color: color-mix(in srgb, var(--vscode-charts-orange) 75%, var(--fg)); }
+    .composer:has(.picker.mode[data-mode="plan"]) { --mode-color: color-mix(in srgb, var(--vscode-charts-blue) 75%, var(--fg)); }
+    .composer:focus-within { border-color: var(--mode-color); }
     .composer.disabled { opacity: .6; }
     .composer.watching textarea { cursor: default; }
     .composer.watching textarea::placeholder { color: var(--muted); }
-    .composer textarea { display: block; width: 100%; min-height: 48px; max-height: 200px; margin: 0; padding: 10px 12px 2px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
+    .composer textarea { display: block; width: 100%; min-height: 48px; max-height: 200px; margin: 0; padding: 11px 12px 4px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 10px 10px 0 0; line-height: 1.45; }
     .composer textarea:focus-visible { outline: none; }
     .composerbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 4px 7px 7px; }
     /* Model and effort apply to everyone in this room. */
@@ -494,7 +555,7 @@ export const chatViewStyles = `
     .mention-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mention-dir { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
     .mention-empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
-    button.send { flex: none; width: 28px; min-height: 28px; padding: 0; border-color: transparent; border-radius: 50%; }
+    button.send { flex: none; width: 26px; min-height: 26px; padding: 0; border-color: transparent; border-radius: 6px; }
     button.send.queueing { width: auto; gap: 4px; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 500; }
     button.send svg.i { width: 15px; height: 15px; stroke-width: 1.8; }
     button.send.stopping { color: var(--bg); background: var(--fg); }
@@ -546,5 +607,6 @@ export const chatViewStyles = `
       .queue-actions button.steer:active:not(:disabled) { transform: none; }
       *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
     }
-    body.vscode-high-contrast .decision, body.vscode-high-contrast .changes, body.vscode-high-contrast .queue-list, body.vscode-high-contrast .plan-tray { border-color: var(--vscode-contrastBorder); }
+    body.vscode-high-contrast .decision, body.vscode-high-contrast .item.user, body.vscode-high-contrast .composer, body.vscode-high-contrast .changes, body.vscode-high-contrast .plan-tray { border-color: var(--vscode-contrastBorder); }
+    body.vscode-high-contrast .queue-item { outline: 1px solid var(--vscode-contrastBorder); outline-offset: -1px; }
 `;
