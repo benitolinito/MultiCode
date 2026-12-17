@@ -75,6 +75,15 @@ describe("discardFileHunk", () => {
     expect((await execFileAsync("git", ["-C", host, "status", "--porcelain"])).stdout).toBe(" M notes.txt\n");
   });
 
+  it("discards a hunk in a file whose name git quotes", async () => {
+    const { host } = await initHostRepository("multicode-hunk-quoted-", { "café.txt": original });
+    await writeFile(path.join(host, "café.txt"), edited);
+    const hunks = await hunksOf(host);
+    expect(hunks.map((hunk) => hunk.path)).toEqual(["café.txt", "café.txt"]);
+    await discardFileHunk(host, "café.txt", hunks[0]!.id);
+    expect(await readFile(path.join(host, "café.txt"), "utf8")).toBe(original.replace("line 28\n", "line twenty-eight\n"));
+  });
+
   it("refuses a hunk that is no longer in the file", async () => {
     const { host } = await initHostRepository("multicode-hunk-gone-", { "notes.txt": original });
     await writeFile(path.join(host, "notes.txt"), edited);

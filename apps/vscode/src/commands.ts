@@ -122,6 +122,7 @@ export async function workspaceAction(c: MultiCodeController, action: WorkspaceA
       detail: `Files ${agent} changed in this turn and in every later one go back to how they were before it. Files someone edited since are left alone. The conversation itself is not rewound; ${agent} is told about the change with the next prompt.`,
       button: "Rewind",
     },
+    "revert-hunk": { message: `Discard this change to ${"path" in action ? action.path : "this file"}?`, detail: "These lines go back to their last committed version on the host, even if they are uncommitted edits that are not from the agent. This cannot be undone.", button: "Discard change" },
     "revert-file": { message: `Discard all changes to ${"path" in action ? action.path : "this file"}?`, detail: "The file goes back to its last committed version on the host, including any uncommitted edits that are not from the agent. This cannot be undone.", button: "Discard changes" },
   };
   const confirmation = confirmations[action.action];

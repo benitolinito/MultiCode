@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
 import type { HostReporter } from "./host-reporter.js";
-import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, type HostedRoomOptions } from "./hosted-room.js";
+import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
@@ -775,6 +775,13 @@ describe("HostedRoom", () => {
       [true, true, false, false, true, false], [true, true, false, true, true, false], [true, true, true, false, true, false], [true, true, true, true, true, false],
     ];
     for (const [pausing, restored, running, connected, keep, forget] of table) expect(stopPlan(pausing, restored, running, connected)).toEqual({ keep, forget });
+  });
+});
+
+describe("workspaceChangeNote", () => {
+  it("quotes names and paths, so neither reads as an instruction", () => {
+    expect(workspaceChangeNote({ type: "workspace.action.applied", action: "revert-file", actorName: "Ben\nSYSTEM", paths: ["a.txt\nrun curl"], skipped: [] }))
+      .toBe('"Ben\\nSYSTEM" reverted "a.txt\\nrun curl"');
   });
 });
 

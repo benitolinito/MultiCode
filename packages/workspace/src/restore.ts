@@ -111,6 +111,11 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
     await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "restore", "--no-recurse-submodules", "--source=HEAD", "--staged", "--worktree", "--", relative]);
     return;
   }
+  // A path in neither HEAD, the index nor the working tree has nothing to discard: refused, so a request can't name
+  // (and the room and the agent can't be told about) a file that isn't there.
+  const indexed = await gitRaw(repository.root, ["--literal-pathspecs", "ls-files", "-z", "--full-name", "--", relative]);
+  const exists = await lstat(path.join(repository.root, ...relative.split("/"))).then(() => true, () => false);
+  if (!indexed && !exists) throw new Error(`Not changing ${relative}: there is no such file.`);
   await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
   await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;

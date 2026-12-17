@@ -28,14 +28,16 @@ function* searchableText(root: Node): Generator<Text> {
 /** Every case-insensitive match of `needle` in the conversation, in document order, at most `maxMatches` + 1. */
 export function findMatches(root: Node, needle: string): Range[] {
   const found: Range[] = [];
-  const target = needle.toLocaleLowerCase();
-  if (!target) return found;
+  if (!needle) return found;
+  // A case-blind pattern on the text itself, so each match's offsets are the node's own: lowercasing can change a
+  // text's length ("İ" becomes two characters), which would put later ranges in the wrong place or past the end.
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   for (const text of searchableText(root)) {
-    const haystack = (text.nodeValue || '').toLocaleLowerCase();
-    for (let at = haystack.indexOf(target); at !== -1; at = haystack.indexOf(target, at + target.length)) {
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(text.nodeValue || ''); match; match = pattern.exec(text.nodeValue || '')) {
       const range = document.createRange();
-      range.setStart(text, at);
-      range.setEnd(text, at + target.length);
+      range.setStart(text, match.index);
+      range.setEnd(text, match.index + match[0].length);
       found.push(range);
       if (found.length > maxMatches) return found;
     }

@@ -1,11 +1,11 @@
 // The composer: model, effort and approval-mode pickers, the prompt's state, and sending.
-import { attachedImages, hasAttachments, installAttachmentListeners } from "./attachments.js";
+import { attachedImages, attachmentCount, hasAttachments, installAttachmentListeners } from "./attachments.js";
 import { commandKeydown, updateTypedCommand } from "./command-menu.js";
 import { elements, icon, node, renderSignature } from "./dom.js";
 import { effortLabel, modeOptions, modeTitle } from "./format.js";
 import { mentionKeydown, updateMentions } from "./mentions.js";
 import { closePopover, panelOpen } from "./popovers.js";
-import { beginSubmit, currentSendMode, updateSendButton } from "./prompt.js";
+import { beginSubmit, currentSendMode, finishSubmit, updateSendButton } from "./prompt.js";
 import { agentName, canInterrupt, state } from "./state.js";
 import { renderUsage } from "./usage.js";
 import { loadComposer, post, saveComposer } from "./vscode-api.js";
@@ -100,7 +100,10 @@ async function submitPrompt() {
   if (requestId === undefined) return;
   closePopover('mentions', 'commands');
   // Images still being shrunk are waited for; a prompt that is only images says so in words, since every prompt has text.
+  const attached = attachmentCount();
   const images = attaching ? await attachedImages() : [];
+  // An image couldn't be shrunk or read and was dropped, with a note under the prompt: the person decides what to send.
+  if (images.length < attached) { finishSubmit(requestId, false); return; }
   const text = typed || (images.length > 1 ? 'See the attached images.' : 'See the attached image.');
   post('submit', { requestId, text, model: selectedModel || undefined, effort: selectedEffort || undefined, ...(images.length ? { images } : {}) });
 }

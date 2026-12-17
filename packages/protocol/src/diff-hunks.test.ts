@@ -59,12 +59,23 @@ describe("diffHunks", () => {
     expect(hunk!.end - hunk!.start).toBe(4);
   });
 
+  it("gives a renamed file's hunks no ID: one of them can't be undone alone", () => {
+    const renamed = "diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrename to new.txt\n--- a/old.txt\n+++ b/new.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/c b/c\n--- a/c\n+++ b/c\n@@ -1 +1 @@\n-x\n+y\n";
+    expect(diffHunks(renamed).map((hunk) => hunk.path)).toEqual(["c"]);
+  });
+
   it("skips hunks with no file header", () => {
     expect(diffHunks("@@ -1 +1 @@\n-a\n+b\n")).toEqual([]);
   });
 });
 
 describe("diffHeaderPath", () => {
+  it("unquotes a path git quoted", () => {
+    expect(diffHeaderPath('diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"')).toBe("café.txt");
+    expect(diffHeaderPath('diff --git "a/x\\"y" "b/x\\"y"')).toBe('x"y');
+    expect(diffHeaderPath('diff --git "a/x" "b/\\9"')).toBeUndefined();
+  });
+
   it("takes the new path, even with spaces in it", () => {
     expect(diffHeaderPath("diff --git a/my notes.txt b/my notes.txt")).toBe("my notes.txt");
     expect(diffHeaderPath("diff --git a/x b/x")).toBe("x");

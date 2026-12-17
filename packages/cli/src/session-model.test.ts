@@ -528,4 +528,11 @@ describe("findInTranscript", () => {
     expect(findInTranscript(many.transcript, "needle", "Codex")).toMatchObject({ total: 25, hits: { length: 20 } });
     expect(findInTranscript(many.transcript, "  ", "Codex")).toEqual({ hits: [], total: 0 });
   });
+
+  it("cuts the match from the line itself, even after a letter whose lowercase is longer", () => {
+    const turkish = append(initialSession(), { kind: "message", text: "İstanbul has a needle (and a.b)" });
+    expect(findInTranscript(turkish.transcript, "NEEDLE", "Codex").hits[0]?.match).toBe("needle");
+    expect(findInTranscript(turkish.transcript, "a.b", "Codex").hits[0]?.match).toBe("a.b");
+    expect(findInTranscript(turkish.transcript, "a*b", "Codex").total).toBe(0);
+  });
 });

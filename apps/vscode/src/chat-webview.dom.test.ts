@@ -756,6 +756,15 @@ describe("timeline", () => {
     expect(text(byId("attachments"))).toBe("The host runs an older MultiCode that can’t take images.");
   });
 
+  it("finds the right text after a letter whose lowercase is longer", async () => {
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), agentMessage("t1", "a", "İstanbul has a needle"), turnCompleted("t1"));
+    await key(document.body, "f", { ctrlKey: true });
+    await type("needle", byId<HTMLInputElement>("findInput"));
+    // Offsets from the lowercased text ran one past the end here, and setting the range threw.
+    expect(text(byId("findCount"))).toBe("1 of 1");
+  });
+
   it("finds text in the conversation, steps through matches and opens a folded step to show one", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), agentMessage("t1", "a", "The needle is in the first reply."), commandStarted("t1", "c1", "npm test"), commandExited("t1", "c1", 0, "found a needle in the output"), turnCompleted("t1"));

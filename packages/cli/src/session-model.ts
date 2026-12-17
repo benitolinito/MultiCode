@@ -103,10 +103,12 @@ const maxFoundHits = 20;
  * the line around the match cut to about `width` characters.
  */
 export function findInTranscript(transcript: readonly TranscriptItem[], query: string, agentName: string, width = 72): { hits: FoundHit[]; total: number } {
-  const needle = query.trim().toLocaleLowerCase();
+  const trimmed = query.trim();
   const hits: FoundHit[] = [];
   let total = 0;
-  if (!needle) return { hits, total };
+  if (!trimmed) return { hits, total };
+  // A case-blind pattern on the line itself, so a match's place is the line's own: lowercasing can change a line's length.
+  const pattern = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
   const searched = (item: TranscriptItem): Array<[source: string, text: string]> => {
     switch (item.kind) {
       case "prompt": return [[item.self ? "You" : item.author, item.text]];
@@ -119,18 +121,18 @@ export function findInTranscript(transcript: readonly TranscriptItem[], query: s
   for (const item of transcript) {
     for (const [source, text] of searched(item)) {
       for (const line of text.split("\n")) {
-        const at = line.toLocaleLowerCase().indexOf(needle);
-        if (at === -1) continue;
+        const found = pattern.exec(line);
+        if (!found) continue;
         total += 1;
         if (hits.length >= maxFoundHits) continue;
-        const match = line.slice(at, at + needle.length);
+        const at = found.index, match = found[0];
         const room = Math.max(8, Math.floor((width - match.length) / 2));
-        const start = Math.max(0, at - room), end = Math.min(line.length, at + needle.length + room);
+        const start = Math.max(0, at - room), end = Math.min(line.length, at + match.length + room);
         hits.push({
           source,
           before: (start > 0 ? "…" : "") + line.slice(start, at).trimStart(),
           match,
-          after: line.slice(at + needle.length, end).trimEnd() + (end < line.length ? "…" : ""),
+          after: line.slice(at + match.length, end).trimEnd() + (end < line.length ? "…" : ""),
         });
       }
     }

@@ -35,6 +35,13 @@ async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string,
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
 
+/** A rewind that undid some turns and then failed: `applied` reports the turns it did undo. */
+export class PartialRewindError extends Error {
+  constructor(readonly applied: WorkspaceActionAppliedEvent, cause: unknown) {
+    super(`Rewound ${applied.turnIds?.length ?? 0} of the turns, then stopped: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 export interface TurnRecord {
   before: string;
   after?: string;
@@ -202,14 +209,25 @@ export class TurnHistory {
     if (pending.some((id) => !this.turns.get(id)?.after)) throw new Error("The host can't rewind past a turn it has no snapshot of.");
     const restored = new Set<string>();
     const skipped = new Set<string>();
+    const done: string[] = [];
+    const event = (): WorkspaceActionAppliedEvent => {
+      // A file an earlier undo skipped may be restored by an older turn's undo: it counts as restored.
+      for (const file of restored) skipped.delete(file);
+      return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId: done.at(-1) as string, turnIds: [...done], paths: [...restored], skipped: [...skipped] };
+    };
     for (const id of pending) {
-      const result = await this.revertTurn(this.turns.get(id) as TurnRecord);
+      let result: { restored: string[]; skipped: string[] };
+      try {
+        result = await this.revertTurn(this.turns.get(id) as TurnRecord);
+      } catch (error) {
+        if (done.length) throw new PartialRewindError(event(), error);
+        throw error;
+      }
+      done.push(id);
       for (const file of result.restored) restored.add(file);
       for (const file of result.skipped) skipped.add(file);
     }
-    // A file an earlier undo skipped may be restored by an older turn's undo: it counts as restored.
-    for (const file of restored) skipped.delete(file);
-    return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, turnIds: pending, paths: [...restored], skipped: [...skipped] };
+    return { ...event(), turnId };
   }
 
   /** Put back the files `record`'s turn changed, except those changed since, and mark it undone. */

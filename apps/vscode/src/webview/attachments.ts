@@ -18,6 +18,7 @@ let note = '';
 let encoding: Promise<void> = Promise.resolve();
 
 export const hasAttachments = () => sources.length > 0;
+export const attachmentCount = () => sources.length;
 
 /** The attachments as the prompt sends them, once any shrinking still under way is done. */
 export async function attachedImages(): Promise<Attached[]> {

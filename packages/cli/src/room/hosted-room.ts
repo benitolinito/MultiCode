@@ -3,14 +3,14 @@ import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
-import { TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
+import { PartialRewindError, TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
@@ -584,15 +584,34 @@ export class HostedRoom implements HostEngine {
     this.room.publishAgentEvent({ type: "workspace.undoable", turnId: target?.turnId ?? null, ...(target?.author ? { author: target.author } : {}) });
   }
   private async applyAction(action: unknown, actorName: string): ReturnType<HostEngine["applyWorkspaceAction"]> {
-    const event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
+    let event: WorkspaceActionAppliedEvent;
+    try {
+      event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
+    } catch (error) {
+      // A rewind that stopped partway: the turns it did undo are reported, so everyone's undo state stays true.
+      if (error instanceof PartialRewindError) this.applied(error.applied);
+      throw error;
+    }
+    this.applied(event);
+    return event;
+  }
+  private applied(event: WorkspaceActionAppliedEvent): void {
     this.room.publishAgentEvent(event);
     // Staging changes no file's contents; the rest change files under the agent, which may hold the old text in mind.
-    if (event.action !== "accept-file" && (event.paths.length || event.skipped.length)) this.workspaceChanges = [...this.workspaceChanges, workspaceActionText(event)].slice(-10);
+    if (event.action !== "accept-file" && (event.paths.length || event.skipped.length)) this.workspaceChanges = [...this.workspaceChanges, workspaceChangeNote(event)].slice(-10);
     if (event.action === "undo-turn") this.publishUndoTarget();
     this.deps.reporter.agentEvent(event);
     void this.checkpoints.publish().catch(() => undefined);
-    return event;
   }
+}
+
+/**
+ * One applied action for the agent's note. The names and paths are quoted as JSON strings, so neither a participant's
+ * name nor a path (which may hold a line break) can read as instructions of its own.
+ */
+export function workspaceChangeNote(event: WorkspaceActionAppliedEvent): string {
+  const quote = (value: string) => JSON.stringify(value.slice(0, 256));
+  return workspaceActionText({ ...event, actorName: quote(event.actorName), paths: event.paths.map(quote), skipped: event.skipped.map(quote) });
 }
 
 /** `text` with a note of the file changes room members made since the agent's last prompt, which it is told once. */
