@@ -1,0 +1,98 @@
+# The VS Code extension
+
+MultiCode for VS Code, Cursor, Windsurf and other VS Code-based editors. Hosting and joining work the same from the [terminal](cli.md). Who pays for prompts, the approval modes and what the agent may do without asking are in [Agents and approvals](agents-and-approvals.md).
+
+## Install
+
+[Install MultiCode from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode), or install it from VS Code with:
+
+```text
+ext install benitolinito.multicode
+```
+
+In **Cursor, Windsurf, and other editors that use Open VSX**, open **Extensions**, search for `benitolinito.multicode` and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode).
+
+If the extension doesn't appear, download `multicode-<version>.vsix` from the latest [GitHub release](https://github.com/benitolinito/MultiCode/releases/latest). Run **Extensions: Install from VSIX...** in the Command Palette and select the file.
+
+### Moving from the old extension
+
+MultiCode used to be `benitolinito1.multicode-vscode`. That listing has been removed from the Marketplace, and VS Code won't switch you over by itself. Install `benitolinito.multicode`; while the old one is still installed, the new one stays inactive and offers **Uninstall Old Version**. Your `multicode.*` settings carry over. A Claude API key stored in MultiCode does not, so enter it again with **MultiCode: Configure Claude API Key**.
+
+### Build from this checkout
+
+You can also build and install the extension from this checkout:
+
+```bash
+npm install
+npm run build
+npm run package -w multicode
+code --install-extension "apps/vscode/multicode-$(node -p "require('./apps/vscode/package.json').version").vsix"
+```
+
+In PowerShell, the last line is:
+
+```powershell
+code --install-extension "apps/vscode/multicode-$((Get-Content apps/vscode/package.json -Raw | ConvertFrom-Json).version).vsix"
+```
+
+## Commands
+
+Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
+
+- **MultiCode: Host Room** — choose Codex or experimental Claude and share its session from the current checkout.
+- **MultiCode: Join Room** — paste the complete room token the host shares (`XXXXX-XXXXX.<room-secret>`).
+- **MultiCode: Open Chat** — open the shared agent conversation sidebar.
+- **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
+- **MultiCode: Check Setup** — check Node.js, Git, the configured agent, authentication, and the current repository.
+- **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan.
+- **MultiCode: Select Agent Approval Mode** — choose the approval mode: Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default). Outside a room it sets `multicode.codexMode` or `multicode.claudeMode` for new rooms of your default agent; during a room it changes the room's mode, which the host can also do from the chat composer. The older **Select Claude Approval Mode** command id still works.
+- **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
+- **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
+- **MultiCode: Add File to Prompt** and **MultiCode: Add Selection to Prompt** — mention a file or the selected lines in the chat composer (also in the Explorer and editor context menus).
+- **MultiCode: Open Agent Preview (Not Merged)** — open the encrypted read-only preview of the host's workspace.
+- **MultiCode: Invite or Manage Browser Guests** (in 0.5.8, **MultiCode: Manage Browser Guests**) — create or revoke a one-hour read-only link (host only).
+- **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only; see **Reviewer invites** under [How it works](how-it-works.md)).
+- **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
+- **MultiCode: Limit Prompts per Participant** (host only) and **MultiCode: Show Room Usage** — cap and review what each person's prompts use.
+- **MultiCode: Stop or Leave Room** — end the current host or participant session.
+
+## The chat sidebar
+
+Room activity appears in the MultiCode sidebar as a shared conversation with participants, queue state, synchronized model and reasoning-level controls, streaming reasoning and responses, commands, generic tools, structured questions, and workspace diffs. A change to either agent setting is reflected for the host and every connected participant, including users who join later. The **MultiCode** output channel keeps the raw process logs, and the status bar shows the current connection. The packaged VSIX includes the MultiCode CLI and runs it with the `node` on your `PATH` (Node.js 22.5 or newer). Hosts still need Git and the selected agent CLI installed locally.
+
+The VS Code **MultiCode** output channel records client connection, queue-action, settings, and workspace synchronization metadata. Diagnostic logs intentionally omit prompt contents, invite secrets, credentials, and encrypted payloads.
+
+From the sidebar you can also:
+
+- **Mention files with @** — the host attaches each mentioned file's current contents to the prompt. Sensitive files such as `.env` are never attached.
+- **Mention selected lines** — select code and run **MultiCode: Add Selection to Prompt** (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> on Windows and Linux, or the editor's context menu). It inserts `@path#L10-20`, and the host attaches only those lines. You can also type the `#L10-20` form yourself.
+- **Follow the agent's task list** — when Claude keeps a todo list or Codex makes a plan, a **Tasks** tray above the message box checks steps off as the agent works. Click it to fold it to the current step.
+- **Watch the context** — once the agent's context is half full, a ring by the message box shows how much is left. In Claude rooms, **/compact** in the **/** menu summarizes the conversation to free space. The **Usage** panel always shows the exact count.
+- **Choose who can prompt and review** — click the people in the header (or **People and roles** in the **/** menu). Everyone sees what each person can do; the host can tick **Can prompt** and **Can review** for each person.
+- **Undo turns** — puts back the files the agent changed in its latest turn, leaving any file someone edited since then untouched. Undo again to go further back, one turn at a time; turns that changed nothing are skipped, and the confirmation says whose prompt you're undoing. The conversation itself is not rewound. Host and reviewers only.
+- **Accept or discard one file** — hover a file in the changes list to stage it or discard its uncommitted changes. Host and reviewers only.
+- **Stop a turn** — anyone with the prompter role can stop the current turn; the room sees who did.
+- **See who used what** — the People panel and the **Usage** panel show each person's prompts, tokens, and estimated cost, and the room's total.
+- **Open a pull request** — the host’s **Pull request** button previews the draft and commit message. After confirmation, MultiCode commits the room's changes to a new `multicode/…` branch, pushes it, and opens a draft pull request with the GitHub CLI. The description includes excerpts of the last 50 prompts and their authors. Contributors who share their Git identity can receive a `Co-authored-by` trailer. Check the preview for private details before publishing. Invisible or direction-changing characters in the title, description or commit message show there as `<U+202E>` and the like, under a warning, but are published as written. The commit is built off to the side, so the host's working tree, index, and current branch are not touched, and sensitive files such as `.env` are left out. Without the GitHub CLI the branch is still pushed and MultiCode links to GitHub's compare page.
+- **Get notified** — when VS Code or the sidebar is out of view, MultiCode notifies you if an approval or question is waiting for you, your queued prompt starts or a long one finishes, or someone mentions you with `@name` in a prompt. Turn this off with `multicode.notifications`.
+
+## Usage and credit
+
+**Usage and limits.** Every room tracks each person's prompts and the tokens their turns used, plus the cost when the agent reports it (Claude does; on a Claude.ai plan it is the API-equivalent price). The host can cap how many prompts each participant may run with `multicode.promptLimit`, `--prompt-limit`, `/limit <count|off>`, or **MultiCode: Limit Prompts per Participant**; the host and reviewers are exempt, and participants see how many they have left.
+
+**Co-author credit.** When you join, your git name and email are sent to the host (and only the host, inside the encrypted session) so pull requests can credit you. Turn this off with `multicode.creditInPullRequests` or `multicode join --no-credit`.
+
+## Workspace Trust
+
+**Workspace Trust.** MultiCode supports VS Code's Restricted Mode in a limited way:
+
+- **Joining and viewing work in Restricted Mode.** The shared workspace a participant receives is code someone else wrote, and you don't need to trust it. When VS Code asks whether you trust the authors of the mirror folder, you can say no: prompts, approvals, previews and diffs still work. In Restricted Mode MultiCode ignores the workspace's values for `multicode.claudeProjectSettings`, `multicode.claudeMode`, `multicode.codexMode`, `multicode.relayUrl`, `multicode.defaultAgent` and `multicode.promptLimit`, and uses your User settings instead.
+- **Hosting needs a trusted folder**, because the agent runs with that folder's code. In an untrusted folder, **MultiCode: Host Room** stops and offers **Manage Workspace Trust**. If you used to host from untrusted folders, trust them first.
+- **MultiCode: Check Setup in an untrusted folder** runs `multicode doctor --no-repository` from your home directory, so neither Git nor the agent runs in the folder (a folder's own `.git` config can make `git status` run its programs). The repository and Codex sandbox checks show as skipped until you trust the folder.
+- **Warnings for a trusted mirror.** If you chose to trust the mirror, MultiCode warns you whenever a checkpoint changes files that can run code or change your tools there: `.vscode/`, `.idea/`, `.devcontainer/`, `.envrc`, `.husky/`, `.mcp.json`, `.gitattributes`, `.lfsconfig`, `.claude/`, `.codex/`, `.agents/`, or `.github/workflows/`. **Review Changes** opens them as a diff between the previous checkpoint and the new one. In an untrusted mirror these files have no effect, so the change is only noted in the status bar tooltip.
+- **Programs on Windows come from your `PATH`.** Windows looks in the current folder for a program before it looks on `PATH`, so a `git.exe` or `node.exe` committed to a repository, or written into a mirror, could run in place of yours. The extension and the CLI run Git, the GitHub CLI and Node.js from `PATH` only. The CLI, which runs the agent, also tells Windows not to look in the current folder for anything else it runs by name. The extension sets this only for the CLI, so other extensions in the same VS Code window are not affected.
+- Virtual workspaces aren't supported, because hosting and the mirror need a real folder on disk.
+
+## Settings
+
+Settings cover the default agent and approval modes, Claude authentication and sandbox, agent executable paths, participant display name, relay URL, prompt limit, notifications, pull-request credit, and an optional custom MultiCode executable. The executable paths (`multicode.executable`, `multicode.codexExecutable`, `multicode.claudeExecutable`) and the Claude sandbox settings are read from User settings only, so a shared folder's `.vscode/settings.json` cannot change them. See [Run it from source](../CONTRIBUTING.md#run-it-from-source) for working on the extension.
