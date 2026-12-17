@@ -97,9 +97,10 @@ function callbacks() {
     approvals: [] as unknown[],
     inputs: [] as unknown[],
   };
-  let finishTurn: () => void = () => undefined;
+  // As the adapters do, the agent takes a prompt as its turn starts; the turn ends with turn.completed, not here.
+  const finishTurn: () => void = () => undefined;
   const options: Omit<RoomHostOptions, "roomId" | "hostName" | "key" | "transport"> = {
-    onPrompt: (prompt) => { calls.prompts.push(prompt); return new Promise<void>((resolve) => { finishTurn = resolve; }); },
+    onPrompt: async (prompt) => { calls.prompts.push(prompt); },
     onSteer: async () => undefined,
     onInterrupt: async (participant) => { calls.interrupts.push(participant.name); },
     onWorkspaceAction: async (participant, action) => {
@@ -117,7 +118,7 @@ describe("RoomHost over the relay", () => {
   const cleanups: Array<() => unknown> = [];
   afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-  async function setUp(extraOptions: Partial<RoomHostOptions> = {}) {
+  async function setUp(extraOptions: Partial<RoomHostOptions> = {}, { config = true } = {}) {
     const relay = new RelayServer({ logger: () => undefined });
     const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
     const relayUrl = `ws://127.0.0.1:${port}`;
@@ -126,7 +127,7 @@ describe("RoomHost over the relay", () => {
     const key = sessionKey(secret, code);
     const { calls, options, finishTurn } = callbacks();
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extraOptions });
-    room.publishAgentConfig(agentConfig);
+    if (config) room.publishAgentConfig(agentConfig);
     transport.onResumed(() => room.resync());
     const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}) => {
       const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author, extra);
@@ -347,6 +348,181 @@ describe("RoomHost over the relay", () => {
       { name: "Grace", text: "Fix the parser", author: { name: "Grace Hopper", email: "grace@example.com" } },
       { name: "Grace", text: "Then the docs", author: { name: "Grace Hopper", email: "grace@example.com" } },
     ]);
+  });
+
+  describe("the queue holds when prompts can't run", () => {
+    const notice = (client: Client, kind: string) => client.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === kind);
+
+    it("holds every queued prompt once the agent exits, without counting any", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      grace.send({ type: "prompt.submit", promptId: "g3", text: "Third" });
+      await grace.next("prompt.queued", (message) => message.prompt.promptId === "g3");
+      room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "process-exited" });
+      room.publishAgentEvent({ type: "agent.exited", exitCode: 1, signal: null });
+      const held = await notice(grace, "queue-paused");
+      expect(held.event).toMatchObject({ tone: "warning" });
+      expect((held.event as { text: string }).text).toMatch(/The 2 queued prompts wait.*restarts the room/);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
+      expect(room.queueHoldState()).toEqual({ reason: "agent-exited" });
+      expect(room.resumeQueue()).toMatchObject({ resumed: false, reason: expect.stringMatching(/agent has stopped/) });
+      expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]);
+      // A restarted agent picks the queue up again.
+      room.publishAgentEvent({ type: "agent.started", threadId: "t" });
+      await notice(grace, "queue-resumed");
+      await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+    });
+
+    it("pauses on a usage limit, resumes when it resets, and lets the host resume sooner", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued");
+      room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+      room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { turnId: "turn-1", transient: true, tone: "warning", until: Date.now() + 300 }));
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "error_during_execution" });
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/usage limit was reached.*The queue starts again in about a minute, or sooner if the host resumes it\./);
+      expect(calls.prompts).toHaveLength(1);
+      expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "The usage limit has reset, so the queue is running again." });
+      await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+
+      // With no reset time, MultiCode tries again later, and the host can resume sooner.
+      room.publishAgentEvent(agentStatus("t", "rate-limited", "Codex usage limit reached", { transient: true, tone: "warning" }));
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-2", status: "failed" });
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 5 minutes in case the limit has lifted, or sooner if the host resumes it\./);
+      grace.send({ type: "prompt.submit", promptId: "g3", text: "Third" });
+      await grace.next("prompt.queued");
+      expect(room.resumeQueue()).toEqual({ resumed: true });
+      expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "Ada resumed the queue." });
+      await grace.next("prompt.started", (message) => message.prompt.promptId === "g3");
+      expect(room.resumeQueue()).toMatchObject({ resumed: false });
+    });
+
+    it("tries again after a usage limit with no reset time, waiting longer while it holds", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const { room, calls, join } = await setUp();
+        const grace = await join("Grace");
+        grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+        await grace.next("prompt.started");
+        grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+        await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+        // A reset time already past by this host's clock counts as none.
+        room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { transient: true, tone: "warning", until: Date.now() - 1_000 }));
+        room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "failed" });
+        expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 5 minutes/);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "Trying the queue again in case the usage limit has lifted." });
+        await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+        expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1", "g2"]);
+        // Still limited: the next wait is twice as long.
+        room.publishAgentEvent(agentStatus("t", "rate-limited", "Codex usage limit reached", { transient: true, tone: "warning" }));
+        room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-2", status: "failed" });
+        expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 10 minutes/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds the queue when a turn ends because the agent's process failed, even with no exit event", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+      // Codex's stdin failing without an exit settles the turn as process-exited and sends no agent.exited.
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "process-exited" });
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/The queued prompt waits.*restarts the room/);
+      expect(room.queueHoldState()).toEqual({ reason: "agent-exited" });
+      expect(room.resumeQueue()).toMatchObject({ resumed: false, reason: expect.stringMatching(/agent has stopped/) });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
+    });
+
+    it("keeps running after an ordinary failed or stopped turn", async () => {
+      const { room, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued");
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "interrupted" });
+      await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+      expect(room.queueHoldState()).toBeUndefined();
+    });
+  });
+
+  it("counts a prompt only once the agent takes it", async () => {
+    let refuse = true;
+    const { room, join } = await setUp({ onPrompt: async () => { if (refuse) throw new Error("adapter is not started"); } });
+    const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" });
+    room.setPromptLimit(1);
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Refused" });
+    expect((await grace.next("room.error")).message).toMatch(/Could not start prompt: adapter is not started/);
+    expect(room.usageReport().usage).toEqual([]);
+    expect(room.promptHistory()).toEqual([]);
+    refuse = false;
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Taken" });
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+    await vi.waitFor(() => expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]));
+  });
+
+  it("credits a queued prompt's author even after they leave", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" });
+    room.submitHostPrompt("The host's turn");
+    await grace.next("prompt.started");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Grace's turn" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    expect(room.snapshot().promptAuthors).toEqual([["g1", { name: "Grace Hopper", email: "grace@example.com" }]]);
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toEqual([]));
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    await vi.waitFor(() => expect(room.promptHistory()).toContainEqual({ name: "Grace", text: "Grace's turn", author: { name: "Grace Hopper", email: "grace@example.com" } }));
+    expect(room.snapshot().promptAuthors).toEqual([]);
+  });
+
+  it("queues a prompt that names a model before the agent has published its settings, and checks it when it starts", async () => {
+    const { room, calls, join } = await setUp({ holdDispatch: true }, { config: false });
+    const grace = await join("Grace");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Remembered model", model: "m1", effort: "high" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Gone model", model: "retired-model" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+    room.publishAgentConfig(agentConfig);
+    room.startDispatch();
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "g1");
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    expect((await grace.next("room.error")).message).toBe("Could not start prompt: Selected model is not available in this room");
+    expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
+  });
+
+  it("refuses a prompt's own model or reasoning level the room doesn't offer, and names who changed the room's", async () => {
+    const { room, calls, join } = await setUp();
+    const grace = await join("Grace");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Expensive", model: "some-other-model" });
+    expect((await grace.next("room.error")).message).toBe("Selected model is not available in this room");
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Odd effort", effort: "ultra" });
+    expect((await grace.next("room.error")).message).toBe("Selected reasoning level is not available for this model");
+    grace.send({ type: "prompt.submit", promptId: "g3", text: "Fine", model: "m1", effort: "high" });
+    await grace.next("prompt.started");
+    grace.send({ type: "prompt.submit", promptId: "g4", text: "Queued" });
+    await grace.next("prompt.queued");
+    grace.send({ type: "prompt.update", promptId: "g4", text: "Queued", model: "some-other-model" });
+    expect((await grace.next("room.error")).message).toBe("Selected model is not available in this room");
+    expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g3"]);
+
+    room.publishAgentConfig({ ...agentConfig, models: [...agentConfig.models, { id: "m2", model: "m2", displayName: "M2", description: "", isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }] }] });
+    grace.send({ type: "agent.settings.update", model: "m2", effort: "low" });
+    expect((await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === "settings-changed")).event).toMatchObject({ text: "Grace switched the model to M2 (low reasoning)." });
   });
 
   it("announces a host interrupt to the room only while a prompt is active", async () => {

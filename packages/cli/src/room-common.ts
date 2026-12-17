@@ -2,12 +2,14 @@ import chalk from "chalk";
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { createInterface, type Interface } from "node:readline";
-import { isSensitiveWorkspacePath, publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
+import { publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
 import {
-  gitRaw,
+  inspectHosting,
   inspectManagedRoomWorktree,
-  inspectRepository,
+  listForMessage,
+  operationInProgressMessage,
   prepareDirectHostedWorkspace,
+  uncommittedChangesMessage,
   type DirectHostedWorkspace,
 } from "@multicode/workspace";
 import { type AgentLaunchOptions } from "./agent.js";
@@ -22,17 +24,15 @@ export async function prepareRoom(dryRun = false, includeSensitive = false): Pro
   workspacePath?: string;
   baseCommit?: string;
 }> {
-  const repository = await inspectRepository(process.cwd());
+  const { repository, sensitivePaths: sensitive } = await inspectHosting(process.cwd());
   const managedWorktree = await inspectManagedRoomWorktree(repository.root);
   if (managedWorktree) {
     throw new Error(`Refusing to host from a MultiCode ${managedWorktree.role} worktree. Open the original repository at ${managedWorktree.repositoryRoot}`);
   }
-  const tracked = (await gitRaw(repository.root, ["ls-files", "-z"])).split("\0").filter(Boolean);
-  const sensitive = tracked.filter(isSensitiveWorkspacePath);
-  if (sensitive.length && !includeSensitive) throw new Error(`Tracked sensitive files require explicit confirmation: ${sensitive.slice(0, 5).join(", ")}. Re-run with --include-sensitive only if every participant may receive them.`);
+  if (sensitive.length && !includeSensitive) throw new Error(`Tracked sensitive files require explicit confirmation: ${listForMessage(sensitive)}. Re-run with --include-sensitive only if every participant may receive them.`);
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
-  if (repository.dirty) throw new Error("Commit or stash all tracked and untracked changes before starting a room");
-  if (repository.operationInProgress) throw new Error("Finish the current Git operation before creating a room");
+  if (repository.dirty) throw new Error(uncommittedChangesMessage(repository));
+  if (repository.operationInProgress) throw new Error(operationInProgressMessage);
   if (dryRun) {
     console.log(out.success(`${out.label("Base commit")} ${out.muted(repository.head)}`));
     console.log(out.success("Repository is ready for a shared agent room"));

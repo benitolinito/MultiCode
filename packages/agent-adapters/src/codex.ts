@@ -260,6 +260,7 @@ export const handledNotifications = [
   "model/rerouted",
   "configWarning",
   "deprecationNotice",
+  "account/rateLimits/updated",
 ] as const satisfies readonly ServerNotification["method"][];
 
 /** One file in a Codex patch. */
@@ -286,6 +287,24 @@ export interface CodexNormalizationState {
   statusShown?: string | undefined;
   /** Turns whose failure an `error` notification already reported, so turn/completed does not report it again. */
   erroredTurns?: Set<string>;
+  /** When the plan's exhausted usage window resets (epoch ms), from Codex's latest rate-limit update. */
+  limitResetsAt?: number | undefined;
+}
+
+/** Codex errors that mean the host's plan or budget is used up: the room holds its queue rather than send more prompts into it. */
+const usageLimitErrors: ReadonlySet<string> = new Set(["usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded"]);
+
+/** The latest reset of a rate-limit window that is used up, in epoch ms; Codex sends seconds. */
+function exhaustedWindowReset(snapshot: JsonObject | undefined): number | undefined {
+  let latest: number | undefined;
+  for (const window of [object(snapshot?.primary), object(snapshot?.secondary)]) {
+    const used = typeof window?.usedPercent === "number" ? window.usedPercent : undefined;
+    const resetsAt = typeof window?.resetsAt === "number" && Number.isFinite(window.resetsAt) ? window.resetsAt : undefined;
+    if (used === undefined || used < 100 || resetsAt === undefined) continue;
+    const ms = resetsAt < 1e12 ? resetsAt * 1000 : resetsAt;
+    latest = latest === undefined ? ms : Math.max(latest, ms);
+  }
+  return latest;
 }
 
 export function createCodexNormalizationState(cwd?: string): CodexNormalizationState {
@@ -494,6 +513,12 @@ export function normalizeCodexMessage(message: JsonRpcMessage, state: CodexNorma
 /** Codex's errors, warnings and reroutes, as statuses (or, for a final error, agent.error). */
 function codexStatus(method: string, params: JsonObject, state: CodexNormalizationState): AgentEvent[] {
   const threadId = string(params.threadId) ?? "";
+  if (method === "account/rateLimits/updated") {
+    // Only remembered: the usage-limit error that follows says when the limit lifts.
+    const resetsAt = exhaustedWindowReset(object(params.rateLimits));
+    if (resetsAt !== undefined) state.limitResetsAt = resetsAt;
+    return [];
+  }
   if (method === "error") {
     const p = params as Loose<NotificationParams<"error">>;
     const turnId = string(p.turnId);
@@ -503,6 +528,13 @@ function codexStatus(method: string, params: JsonObject, state: CodexNormalizati
       return [agentStatus(threadId, "retrying", `Codex error: ${message.slice(0, 300)}`, { turnId, transient: true })];
     }
     if (turnId) (state.erroredTurns ??= new Set()).add(turnId);
+    const info = object(p.error)?.codexErrorInfo;
+    if (typeof info === "string" && usageLimitErrors.has(info)) {
+      // As Claude's rejected rate_limit_event: the room pauses its queue until the reset, when Codex said when.
+      const until = state.limitResetsAt !== undefined && state.limitResetsAt > Date.now() ? state.limitResetsAt : undefined;
+      state.statusShown = "rate-limited";
+      return [{ type: "agent.error", message }, agentStatus(threadId, "rate-limited", "Codex usage limit reached", { turnId, transient: true, tone: "warning", ...(until !== undefined ? { until } : {}) })];
+    }
     return [{ type: "agent.error", message }];
   }
   if (method === "warning" || method === "guardianWarning") {
@@ -519,7 +551,7 @@ function codexStatus(method: string, params: JsonObject, state: CodexNormalizati
   return [];
 }
 
-const codexStatusMethods = new Set<string>(["error", "warning", "guardianWarning", "model/rerouted"] satisfies (typeof handledNotifications)[number][]);
+const codexStatusMethods = new Set<string>(["error", "warning", "guardianWarning", "model/rerouted", "account/rateLimits/updated"] satisfies (typeof handledNotifications)[number][]);
 
 function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationState): AgentEvent[] {
   const params = object(message.params);

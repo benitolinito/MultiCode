@@ -4,9 +4,9 @@ import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { WorkspaceSnapshotter } from "@multicode/workspace";
-import { TurnHistory, expandFileMentions, withLastTurn } from "./workspace-actions.js";
+import { TurnHistory, expandFileMentions, expandFileMentionsWithReport, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
 const repositories: string[] = [];
@@ -258,18 +258,51 @@ describe("expandFileMentions", () => {
     await symlink(path.join(outside, "room-state.json"), path.join(root, "link"));
     await symlink(".env", path.join(root, "notes.txt"));
     await symlink(".git/config", path.join(root, "config-link"));
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const expanded = await expandFileMentions(root, "Read @link, @.git/config, @config-link, @notes.txt and @a.txt");
-      expect(expanded).toContain('<file path="a.txt">\na1\n</file>');
-      expect(expanded).not.toMatch(/REVIEWER_SECRET|SECRET=1|repositoryformatversion/);
-      expect(expanded).not.toMatch(/<file path="(link|\.git\/config|config-link|notes\.txt)"/);
-      // .git/config is refused as a repository path before the policy is asked; the links are reported to the host.
-      const notes = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("Not attaching"));
-      expect(notes.map((line) => /@(\S+):/.exec(line)?.[1]).sort()).toEqual(["config-link", "link", "notes.txt"]);
-    } finally {
-      logged.mockRestore();
-    }
+    const { text: expanded, skipped } = await expandFileMentionsWithReport(root, "Read @link, @.git/config, @config-link, @notes.txt and @a.txt");
+    expect(expanded).toContain('<file path="a.txt">\na1\n</file>');
+    expect(expanded).not.toMatch(/REVIEWER_SECRET|SECRET=1|repositoryformatversion/);
+    expect(expanded).not.toMatch(/<file path="(link|\.git\/config|config-link|notes\.txt)"/);
+    // .git/config is refused as a repository path before the policy is asked; the links by the policy. Each is reported.
+    expect(skipped.map((entry) => /^@(\S+) \(/.exec(entry)?.[1]).sort()).toEqual([".git/config", "config-link", "link", "notes.txt"]);
+    expect(skipped.find((entry) => entry.startsWith("@.git/config"))).toContain("not a path inside the workspace");
+  });
+
+  it("attaches quoted paths with spaces or other scripts, and says why it left any mention out", async () => {
+    const root = await repository();
+    await writeFile(path.join(root, "My Notes.md"), "one\ntwo\nthree\n");
+    await writeFile(path.join(root, "café.txt"), "crème\n");
+    await writeFile(path.join(root, "big.log"), "x".repeat(101 * 1024));
+    await writeFile(path.join(root, "image.bin"), Buffer.from([1, 0, 2]));
+    const { text, skipped } = await expandFileMentionsWithReport(root, 'Read @"My Notes.md"#L2-3, @café.txt, @big.log, @image.bin, @gone.md and ask @grace.');
+    expect(text).toContain('<file path="My Notes.md" lines="2-3">\ntwo\nthree\n</file>');
+    expect(text).toContain('<file path="café.txt">\ncrème\n</file>');
+    expect(skipped).toEqual([
+      "@big.log (larger than 100 KB; mention a line range, such as #L1-200)",
+      "@image.bin (not a text file)",
+      "@gone.md (no such file in the workspace)",
+    ]);
+
+    const many = Array.from({ length: 9 }, (_, index) => `@f${index}.txt`).join(" ");
+    for (let index = 0; index < 9; index += 1) await writeFile(path.join(root, `f${index}.txt`), `${index}\n`);
+    expect((await expandFileMentionsWithReport(root, many)).skipped).toEqual(["@f8.txt (only the first 8 mentioned files are attached)"]);
+    expect((await expandFileMentionsWithReport(root, "See @a.txt#L5-9")).skipped).toEqual(["@a.txt#L5-9 (the file has 1 line)"]);
+  });
+
+  it("gives the same reason for a sensitive mention whether or not the file exists, so the room can't probe for one", async () => {
+    const root = await repository();
+    const mentions = "Read @.env.local, @secrets/prod.key and @secrets/id_rsa";
+    const missing = (await expandFileMentionsWithReport(root, mentions)).skipped;
+    await writeFile(path.join(root, ".env.local"), "TOKEN=1\n");
+    await mkdir(path.join(root, "secrets"));
+    await writeFile(path.join(root, "secrets", "prod.key"), "key\n");
+    await writeFile(path.join(root, "secrets", "id_rsa"), "key\n");
+    const present = (await expandFileMentionsWithReport(root, mentions)).skipped;
+    expect(present).toEqual(missing);
+    expect(present).toEqual([
+      "@.env.local (it is a sensitive file or git data)",
+      "@secrets/prod.key (it is a sensitive file or git data)",
+      "@secrets/id_rsa (it is a sensitive file or git data)",
+    ]);
   });
 
   it.skipIf(process.platform === "win32")("leaves a FIFO in the workspace unattached instead of waiting for a writer", async () => {

@@ -10,7 +10,7 @@ import type { RoomHost } from "./room/room-host.js";
  * session subcommands, VS Code) and the slash commands typed on its stdin.
  */
 export interface HostEngine {
-  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setParticipantCapabilities">;
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setParticipantCapabilities" | "resumeQueue">;
   status(): HostStatus;
   /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
   interrupt(): Promise<void>;
@@ -63,6 +63,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     }
     case "end": return engine.end();
     case "revoke-grants": return { revoked: engine.revokeGrants() };
+    case "resume-queue": return engine.room.resumeQueue();
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
   }
 }
@@ -77,6 +78,7 @@ export function parseSlashCommand(text: string): SlashCommand {
   if (text === "/end") return { command: { type: "end" } };
   if (text === "/usage") return { command: { type: "usage" } };
   if (text === "/revoke-grants") return { command: { type: "revoke-grants" } };
+  if (text === "/resume-queue") return { command: { type: "resume-queue" } };
   if (text === "/participants") return { command: { type: "status" }, view: "participants" };
   // `/undo <turnId>` (the TUI's) undoes the turn the person saw; a bare /undo takes the latest turn.
   let match = /^\/undo(?:\s+(\S+))?$/.exec(text);
@@ -145,6 +147,8 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.
   if (command.type === "revoke-grants" && !(result as { revoked: number }).revoked) return [err.info("◆", "There are no session grants to revoke.")];
+  // A resume is announced to the room, which prints here too.
+  if (command.type === "resume-queue" && !(result as HostCommandResults["resume-queue"]).resumed) return [err.info("◆", sanitizeTerminalText((result as HostCommandResults["resume-queue"]).reason ?? "The queue isn't paused."))];
   if (command.type === "role" && (result as HostCommandResults["role"]).warning) return [err.warning(sanitizeTerminalText((result as HostCommandResults["role"]).warning as string))];
   if (command.type === "viewer-invite") {
     const { url } = result as HostCommandResult<"viewer-invite">;

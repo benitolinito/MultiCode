@@ -134,6 +134,60 @@
         }
       ]
     },
+    "walkthroughs": [
+      {
+        "id": "gettingStarted",
+        "title": "Get Started with MultiCode",
+        "description": "Share one Codex or Claude Code session with your team.",
+        "steps": [
+          {
+            "id": "checkSetup",
+            "title": "Check your setup",
+            "description": "See what this machine has and what hosting still needs.\n[Check Setup](command:multicode.doctor)",
+            "media": {
+              "markdown": "media/walkthrough/setup.md"
+            },
+            "completionEvents": [
+              "onCommand:multicode.doctor"
+            ]
+          },
+          {
+            "id": "host",
+            "title": "Host a room",
+            "description": "Share the agent running on your machine. The invite is copied for you.\n[Host Room](command:multicode.host)",
+            "media": {
+              "markdown": "media/walkthrough/host.md"
+            },
+            "completionEvents": [
+              "onCommand:multicode.host"
+            ]
+          },
+          {
+            "id": "join",
+            "title": "Join a room",
+            "description": "Got an invite? Paste it to join. You don't need a clone or an agent account.\n[Join Room](command:multicode.join)",
+            "media": {
+              "markdown": "media/walkthrough/join.md"
+            },
+            "completionEvents": [
+              "onCommand:multicode.join"
+            ]
+          },
+          {
+            "id": "openChat",
+            "title": "Open the shared chat",
+            "description": "Follow prompts, replies and diffs with everyone in the room.\n[Open Chat](command:multicode.openChat)",
+            "media": {
+              "markdown": "media/walkthrough/chat.md"
+            },
+            "completionEvents": [
+              "onCommand:multicode.openChat",
+              "onView:multicode.chatView"
+            ]
+          }
+        ]
+      }
+    ],
     "commands": [
       {
         "command": "multicode.openChat",
@@ -196,6 +250,18 @@
         "title": "MultiCode: Copy Reviewer Invite"
       },
       {
+        "command": "multicode.replaceReviewerInvite",
+        "title": "MultiCode: Replace Reviewer Invite"
+      },
+      {
+        "command": "multicode.revokeSessionGrants",
+        "title": "MultiCode: Revoke Commands Allowed for the Session"
+      },
+      {
+        "command": "multicode.resumeQueue",
+        "title": "MultiCode: Resume Prompt Queue"
+      },
+      {
         "command": "multicode.stop",
         "title": "MultiCode: Stop or Leave Room",
         "icon": "$(debug-stop)"
@@ -242,6 +308,46 @@
         {
           "command": "multicode.openPreview",
           "when": "multicode.connected && multicode.hasPreview"
+        },
+        {
+          "command": "multicode.addFileToPrompt",
+          "when": "multicode.connected"
+        },
+        {
+          "command": "multicode.addSelectionToPrompt",
+          "when": "multicode.connected"
+        },
+        {
+          "command": "multicode.showUsage",
+          "when": "multicode.connected"
+        },
+        {
+          "command": "multicode.copyReviewerInvite",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.replaceReviewerInvite",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.revokeSessionGrants",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.resumeQueue",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.setPromptLimit",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.openPullRequest",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.browserGuests",
+          "when": "multicode.hosting"
         }
       ],
       "explorer/context": [

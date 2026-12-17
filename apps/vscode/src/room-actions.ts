@@ -64,10 +64,13 @@ export class RoomActions {
     return this.hostOnly({ type: "viewer-invite", action }, "Could not update browser sharing: ");
   }
 
-  async reviewerInvite(): Promise<ActionResult<string>> {
-    const result = await this.hostOnly({ type: "reviewer-invite" }, "", "Reviewer invites come from the room's host. Start a room to get one.");
+  async reviewerInvite(rotate = false): Promise<ActionResult<string>> {
+    const result = await this.hostOnly({ type: "reviewer-invite", ...(rotate ? { rotate: true } : {}) }, rotate ? "Could not replace the reviewer invite: " : "", "Reviewer invites come from the room's host. Start a room to get one.");
     return result.ok ? { ok: true, value: result.value.token } : result;
   }
+
+  revokeGrants(): Promise<ActionResult<HostCommandResult<"revoke-grants">>> { return this.hostOnly({ type: "revoke-grants" }, "Could not revoke the session's allowed commands: "); }
+  resumeQueue(): Promise<ActionResult<HostCommandResult<"resume-queue">>> { return this.hostOnly({ type: "resume-queue" }, "Could not resume the queue: "); }
 
   /** Host only: let someone prompt or review, or take that away, on every connection they have open. */
   async role(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<ActionResult> {

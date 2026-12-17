@@ -69,6 +69,8 @@ export interface ChatActions {
   copyInvite(): void | Promise<void>;
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
+  resumeQueue(): void | Promise<void>;
+  revokeGrants(): void | Promise<void>;
   openPullRequest(): void | Promise<void>;
   setPromptLimit(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
@@ -145,7 +147,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       void vscode.window.showErrorMessage(`MultiCode: ${plainNotice(error instanceof Error ? error.message : String(error))}`);
       // The webview already moved its picker to the mode that was not applied; have it show the real one.
       reportSend(false);
-      if (message.type === "agentMode") this.post({ type: "actionFailed", action: "agentMode" });
+      if (message.type === "agentMode" || message.type === "setRole") this.post({ type: "actionFailed", action: message.type });
     }
   }
 
@@ -173,6 +175,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "copyInvite": await this.actions.copyInvite(); break;
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
+      case "resumeQueue": await this.actions.resumeQueue(); break;
+      case "revokeGrants": await this.actions.revokeGrants(); break;
       case "openPullRequest": await this.actions.openPullRequest(); break;
       case "setPromptLimit": await this.actions.setPromptLimit(); break;
       case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
@@ -273,8 +277,10 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     };
     this.rendered = rendered;
     this.posted = new Map([...rendered].map(([key, { source }]) => [key, source]));
-    this.view.badge = state.connection === "connected" && state.participants.length > 0
-      ? { value: state.participants.length, tooltip: `${state.participants.length} collaborator${state.participants.length === 1 ? "" : "s"}` }
+    // A badge means "this needs you": approvals and questions only someone who may answer them can settle.
+    const waiting = state.canApprove ? state.timeline.filter((item) => (item.kind === "approval" || item.kind === "input") && item.status === "pending").length : 0;
+    this.view.badge = state.connection === "connected" && waiting > 0
+      ? { value: waiting, tooltip: `${waiting} ${waiting === 1 ? "request waits" : "requests wait"} for a decision` }
       : undefined;
     this.post({ type: "state", state: renderedState });
   }

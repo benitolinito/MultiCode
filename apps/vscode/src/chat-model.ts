@@ -9,6 +9,8 @@ export type { ChatSnapshot } from "./chat-snapshot.js";
 type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input">>;
 
 const maxTimelineItems = 300;
+/** The first line once older entries have been dropped. */
+const trimmedMarkerId = "timeline-trimmed";
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
 
 function promptView(prompt: QueuedPrompt, selfId?: string) {
@@ -34,6 +36,8 @@ export class ChatModel {
   private readonly timeline: TimelineItem[] = [];
   private readonly reasoningItems = new Map<string, { turnId: string; text: string; completed: boolean; startedAt: number; finishedAt?: number }>();
   private agentStatus: AgentStatusView | undefined;
+  /** From the host's queue notices, which the welcome's history replays to a late joiner too. */
+  private queuePaused = false;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
@@ -205,6 +209,8 @@ export class ChatModel {
       case "agent.event": {
         const { event } = message;
         if (event.type !== "agent.status" || typeof event.text !== "string") break;
+        if (event.kind === "queue-paused") this.queuePaused = true;
+        else if (event.kind === "queue-resumed") this.queuePaused = false;
         if (event.transient) this.agentStatus = event.text ? { kind: String(event.kind), text: event.text, ...(event.tone ? { tone: event.tone } : {}), ...(typeof event.until === "number" ? { until: event.until } : {}) } : undefined;
         else if (event.text) this.upsert(at, `status:${at}:${Math.random()}`, "system", event.text, undefined, event.tone === "warning" ? "warning" : undefined);
         break;
@@ -263,6 +269,7 @@ export class ChatModel {
       canManageQueue: can(room, "prompter"),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
+      ...(this.queuePaused ? { queuePaused: true as const } : {}),
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...room.undoneTurnIds],
       acceptedFiles: [...room.acceptedFiles],
@@ -432,6 +439,14 @@ export class ChatModel {
       return;
     }
     this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? new Date(at).toISOString(), ...metadata });
-    if (this.timeline.length > maxTimelineItems) this.timeline.splice(0, this.timeline.length - maxTimelineItems);
+    this.trim();
+  }
+
+  /** Keeps the latest `maxTimelineItems`, with a first line that says earlier ones aren't shown, so a long room doesn't seem to start mid-way. */
+  private trim(): void {
+    if (this.timeline.length <= maxTimelineItems) return;
+    const marked = this.timeline[0]?.id === trimmedMarkerId;
+    const removed = this.timeline.splice(marked ? 1 : 0, this.timeline.length - maxTimelineItems + (marked ? 0 : 1));
+    if (!marked) this.timeline.unshift({ id: trimmedMarkerId, kind: "system", text: `${historyTruncatedNotice}: this panel keeps the latest ${maxTimelineItems} entries.`, timestamp: removed.at(-1)?.timestamp ?? new Date().toISOString() });
   }
 }

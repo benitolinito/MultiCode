@@ -26,6 +26,9 @@ export const joinInviteEnv = "MULTICODE_JOIN_INVITE";
 /** Directories agents must never touch beyond `~/.multicode`, set by the VS Code extension (path-delimited); the CLI reads it into its agent policy. */
 export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 
+/** The longest `error` event message; a longer error is cut to this. */
+export const sessionErrorMaxLength = 1_000;
+
 export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
   z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
@@ -55,6 +58,12 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("relay"), state: z.enum(["connected", "reconnecting", "lost"]) }),
   /** Host: the reviewer invite was rotated, so the host's own client reconnects with the new one. */
   z.object({ kind: z.literal("reviewer-invite"), reviewerToken: z.string().min(1) }),
+  /**
+   * Host or participant: the command failed, and this is why (its error, as the
+   * terminal prints it), sent just before it exits non-zero so the parent can
+   * say what went wrong. CLIs before it say nothing here.
+   */
+  z.object({ kind: z.literal("error"), message: z.string().min(1).max(sessionErrorMaxLength) }),
 ]);
 
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;

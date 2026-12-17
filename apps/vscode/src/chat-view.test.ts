@@ -26,6 +26,8 @@ import { MultiCodeChatView, approvalPatchSource, type ChatActions } from "./chat
 
 const actions: ChatActions = {
   back: () => undefined,
+  resumeQueue: () => undefined,
+  revokeGrants: () => undefined,
   host: () => undefined,
   join: () => undefined,
   stop: () => undefined,

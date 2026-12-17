@@ -35,7 +35,7 @@ describe("copyInvite", () => {
     const reviewerInvite = vi.fn(async () => ({ ok: true, value: "reviewer-code" }));
     const controller = { state: { mode: "host", roomCode: "sample", reviewerToken: "reviewer-code", hostControl: {} }, actions: { viewerInvite, reviewerInvite } };
     showQuickPick.mockImplementationOnce(items => {
-      expect(items.map((item: { action: string }) => item.action)).toEqual(["collaborate", "reviewer", "share", "share-patches"]);
+      expect(items.map((item: { action: string }) => item.action)).toEqual(["collaborate", "reviewer", "share", "share-patches", "replace-reviewer"]);
       return items[1];
     });
     await copyInvite(controller as unknown as MultiCodeController);

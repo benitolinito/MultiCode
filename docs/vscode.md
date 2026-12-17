@@ -50,7 +50,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Add File to Prompt** and **MultiCode: Add Selection to Prompt** — mention a file or the selected lines in the chat composer (also in the Explorer and editor context menus).
 - **MultiCode: Open Agent Preview (Not Merged)** — open the encrypted read-only preview of the host's workspace.
-- **MultiCode: Invite or Manage Browser Guests** (in 0.5.8, **MultiCode: Manage Browser Guests**) — create or revoke a one-hour read-only link (host only).
+- **MultiCode: Invite or Manage Browser Guests** — create or revoke a one-hour read-only link (host only).
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only; see **Reviewer invites** under [How it works](how-it-works.md)).
 - **MultiCode: Open Pull Request** — open a draft pull request with the room's changes (host only; see below).
 - **MultiCode: Limit Prompts per Participant** (host only) and **MultiCode: Show Room Usage** — cap and review what each person's prompts use.

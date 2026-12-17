@@ -21,7 +21,7 @@ export type HostToWebview =
   | { type: "insertMention"; file: string }
   | { type: "fileResults"; requestId?: number; files: string[] }
   | { type: "sendResult"; action: "submit" | "queueUpdate"; requestId: number; sent: boolean }
-  | { type: "actionFailed"; action: "agentMode" };
+  | { type: "actionFailed"; action: "agentMode" | "setRole" };
 
 /** Webview → extension. Fields are optional because the extension validates everything it receives. */
 export type WebviewMessage =
@@ -48,6 +48,8 @@ export type WebviewMessage =
   | { type: "copyInvite" }
   | { type: "openOutput" }
   | { type: "reviewChanges" }
+  | { type: "resumeQueue" }
+  | { type: "revokeGrants" }
   | { type: "openPullRequest" }
   | { type: "setPromptLimit" }
   | { type: "openChangedFile"; file?: string | undefined }

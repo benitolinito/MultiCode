@@ -8,7 +8,7 @@ const mention = { open: false, start: -1, query: '', files: [] as string[], acti
 function mentionAtCaret() {
   const caret = elements.prompt.selectionStart;
   if (caret !== elements.prompt.selectionEnd) return undefined;
-  const match = /(^|\s)@([\w./-]*)$/.exec(elements.prompt.value.slice(0, caret));
+  const match = /(^|\s)@([\p{L}\p{N}_./-]*)$/u.exec(elements.prompt.value.slice(0, caret));
   const query = match?.[2];
   return query === undefined ? undefined : { start: caret - query.length - 1, query };
 }
@@ -45,10 +45,21 @@ function renderMentions() {
   showMenu(elements.mentions, true);
   highlightOption(elements.mentions, 'mention-', mention.active);
 }
+/**
+ * `@path` as the host reads it: a path with spaces, quotes or other characters
+ * a bare mention stops at is quoted, `@"My Notes.md"`, with any `#L` range after
+ * the quote. Hosts before quoting leave such a mention as plain text, as before.
+ */
+export function mentionText(file: string): string {
+  const match = /^(.*?)(#L\d+(?:-L?\d+)?)?$/.exec(file);
+  const path = match?.[1] || file;
+  const lines = match?.[1] ? match[2] ?? '' : '';
+  return '@' + (/^[\p{L}\p{N}_.\-/]*[\p{L}\p{N}_\-/]$/u.test(path) ? path : '"' + path + '"') + lines;
+}
 function chooseMention(file: string) {
   const caret = elements.prompt.selectionStart;
   const after = elements.prompt.value.slice(caret);
-  insertPromptText(mention.start, caret, '@' + file + (/^\s/.test(after) ? '' : ' '));
+  insertPromptText(mention.start, caret, mentionText(file) + (/^\s/.test(after) ? '' : ' '));
   closeMentions();
   elements.prompt.focus();
 }
@@ -66,7 +77,7 @@ export function insertMention(file: string) {
   const focused = document.activeElement === elements.prompt;
   const start = focused ? elements.prompt.selectionStart : elements.prompt.value.length;
   const end = focused ? elements.prompt.selectionEnd : start;
-  insertPromptWord('@' + file + (/^\s/.test(elements.prompt.value.slice(end)) ? '' : ' '), start, end);
+  insertPromptWord(mentionText(file) + (/^\s/.test(elements.prompt.value.slice(end)) ? '' : ' '), start, end);
   closeMentions();
 }
 export function installMentionListeners() {
