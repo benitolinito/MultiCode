@@ -5,11 +5,13 @@ import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
 
-const { showQuickPick, writeText } = vi.hoisted(() => ({ showQuickPick: vi.fn(), writeText: vi.fn() }));
+const { showQuickPick, writeText, settings } = vi.hoisted(() => ({ showQuickPick: vi.fn(), writeText: vi.fn(), settings: new Map<string, unknown>() }));
 
 vi.mock("vscode", () => ({
   env: { clipboard: { writeText } },
-  window: { showQuickPick, showInformationMessage: vi.fn(), showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined) },
+  workspace: { getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (settings.has(key) ? settings.get(key) : fallback) as T }) },
+  window: { showQuickPick, showInformationMessage: vi.fn(), showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
+  ProgressLocation: { Notification: 15 },
 }));
 
 describe("copyInvite", () => {
@@ -97,5 +99,18 @@ describe("openPullRequest", () => {
     }, "Push and Open Draft");
     // Dismissed: nothing is pushed.
     expect(pr).not.toHaveBeenCalled();
+  });
+
+  it("previews and publishes with the same MultiCode credit setting", async () => {
+    settings.set("mentionMultiCodeInPullRequests", false);
+    const preview: HostCommandResult<"pr-preview"> = { title: "Fix", body: "Prompts", commitMessage: "Fix", base: "main", previewId: "p" };
+    const previewPr = vi.fn(() => Promise.resolve({ ok: true, value: preview }));
+    const pr = vi.fn(() => Promise.resolve({ ok: true, value: { url: "https://example.com/pr/1" } }));
+    showWarningMessage.mockImplementationOnce(() => Promise.resolve("Push and Open Draft"));
+    try {
+      await openPullRequest({ actions: { host: () => ({ ok: true, value: {} }), previewPr, pr } } as unknown as MultiCodeController);
+    } finally { settings.clear(); }
+    expect(previewPr).toHaveBeenCalledExactlyOnceWith("", false);
+    expect(pr).toHaveBeenCalledExactlyOnceWith("", "p", false);
   });
 });

@@ -79,8 +79,11 @@ export function coAuthors(prompts: PromptRecord[], self?: GitAuthor): GitAuthor[
   return authors;
 }
 
-/** The pull request description: who took part, what they asked for, and the size of the change. */
-export function pullRequestBody(prompts: PromptRecord[], stats: { files: number; additions: number; deletions: number }, creditMultiCode = false): string {
+/**
+ * The pull request description: who took part, what they asked for, and the size of the change, and a line saying it
+ * was made with MultiCode unless the host turned that off. The host sees the whole description in the preview first.
+ */
+export function pullRequestBody(prompts: PromptRecord[], stats: { files: number; additions: number; deletions: number }, creditMultiCode = true): string {
   const names = promptNames(prompts).map(markdownText);
   const people = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
   const lines = people ? [`Contributors: ${people}.`, ""] : [];
