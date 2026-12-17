@@ -3,7 +3,7 @@ import { commandKeydown, updateTypedCommand } from "./command-menu.js";
 import { elements, icon, node, renderSignature } from "./dom.js";
 import { effortLabel, modeOptions, modeTitle } from "./format.js";
 import { mentionKeydown, updateMentions } from "./mentions.js";
-import { closePopover } from "./popovers.js";
+import { closePopover, panelOpen } from "./popovers.js";
 import { beginSubmit, currentSendMode, updateSendButton } from "./prompt.js";
 import { agentName, canInterrupt, state } from "./state.js";
 import { renderUsage } from "./usage.js";
@@ -116,7 +116,8 @@ export function installComposerListeners() {
     if (mentionKeydown(event) || commandKeydown(event)) return;
     // Enter while an input method is composing confirms the composition, not the prompt.
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submitPrompt(); }
-    else if (event.key === 'Escape' && !elements.prompt.value && canInterrupt()) { event.preventDefault(); post('interrupt'); }
+    // An open panel takes Escape (popovers.ts closes it); only with none open does it stop the turn, as in Claude Code.
+    else if (event.key === 'Escape' && !elements.prompt.value && canInterrupt() && !panelOpen()) { event.preventDefault(); post('interrupt'); }
   });
   elements.model.addEventListener('change', () => { selectedModel = elements.model.value; selectedEffort = ''; refreshModelControls(); publishAgentSettings(); });
   elements.effort.addEventListener('change', () => { selectedEffort = elements.effort.value; refreshModelControls(); publishAgentSettings(); });

@@ -2,14 +2,14 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
-import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import type { AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
-import { TurnHistory, expandFileMentions, withLastTurn } from "../workspace-actions.js";
+import { TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
@@ -199,11 +199,11 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => saver.saveSoon(message),
       onPrompt: async (prompt) => {
         await this.publishUnlessPaused();
-        const text = await expandFileMentions(workspacePath, prompt.text, await filePolicy.catch(() => undefined));
+        const text = await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}) });
       },
-      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await expandFileMentions(workspacePath, prompt.text, await filePolicy.catch(() => undefined)) }); },
+      onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)) }); },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, participant.name); } catch (error) {
@@ -551,6 +551,13 @@ export class HostedRoom implements HostEngine {
     this.grants.modeChanged(config.permissionMode);
     this.room.publishAgentConfig(config);
   }
+  /** The prompt with the files it mentions attached; the room is told which mentions the agent won't see, and why. */
+  private async withMentions(workspacePath: string, prompt: QueuedPrompt, policy: AgentPolicy | undefined): Promise<string> {
+    const { text, skipped } = await expandFileMentionsWithReport(workspacePath, prompt.text, policy);
+    if (skipped.length) this.announce(`Not attached to ${prompt.participantName}'s prompt: ${skipped.join("; ")}.`, "mentions");
+    return text;
+  }
+
   /** A change to session grants or browser sharing: a system line for the whole room and the host's terminal. */
   private announce(text: string, kind = "session-grant"): void {
     const event = agentStatus(this.threadId ?? "", kind, text, { tone: "warning" });

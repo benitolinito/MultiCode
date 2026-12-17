@@ -35,6 +35,20 @@ describe("ChatModel", () => {
     expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
   });
 
+  it("keeps the latest 300 entries behind one line saying earlier ones aren't shown", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const status = (index: number): RoomServerMessage => ({ type: "agent.event", event: { type: "agent.status", threadId: "t", kind: "notice", text: `Note ${index}` } });
+    for (let index = 0; index < 320; index += 1) model.handle(status(index));
+    const timeline = model.snapshot().timeline;
+    expect(timeline).toHaveLength(300);
+    expect(timeline[0]?.text).toBe("Earlier conversation not shown: this panel keeps the latest 300 entries.");
+    expect(timeline.filter((item) => item.text.startsWith("Earlier conversation"))).toHaveLength(1);
+    expect(timeline.at(-1)?.text).toBe("Note 319");
+    expect(timeline[1]?.text).toBe("Note 21");
+  });
+
   it("times a replayed command from its history entries, not from when the replay arrived", () => {
     const model = new ChatModel();
     model.start("join");

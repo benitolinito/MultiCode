@@ -189,6 +189,8 @@ function savedRoomSchema(warnings: string[]) {
     usage: tolerantArray(usage, "usage entries"),
     promptRecords: tolerantArray(promptRecord, "prompt records"),
     promptLimit: recoverable(z.number().int().positive().nullable(), null, "prompt limit"),
+    // Credit only: damage drops the whole list, and older saves have none.
+    promptAuthors: optional(z.array(z.tuple([z.string(), z.object({ name: z.string(), email: z.string() })])), "queued prompt authors"),
   });
   /**
    * The Claude sandbox the room was started with (--claude-sandbox). Damage

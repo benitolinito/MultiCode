@@ -18,21 +18,21 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 **Got a read-only browser link?** Open it directly in your browser.
 
-**Got a room invite?** You don't need a clone of the repository or an agent account. Install the extension, run **MultiCode: Join Room** and paste the invite (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked. You need Node.js 22.5 or newer. The [join page](https://multicode.party/join/) has the details.
+**Got a room invite?** You don't need a clone of the repository or an agent account. Install the extension, run **MultiCode: Join Room** and paste the invite (older versions take only the room token). Or, in a terminal, run `npx @benitolinito/multicode join` and paste the invite when asked (this needs Node.js 22.5 or newer). The [join page](https://multicode.party/join/) has the details.
 
 1. **Install and host.** Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode) (or press Ctrl+P, or Cmd+P on Mac, and run `ext install benitolinito.multicode`) or, in Cursor and Windsurf, from [Open VSX](https://open-vsx.org/extension/benitolinito/multicode). Open a Git repository with no uncommitted changes and run **MultiCode: Host Room**. The invite is copied to your clipboard. From a terminal, run `npm i -g @benitolinito/multicode`, then `multicode host` to print the room token (see [the terminal guide](docs/cli.md#install)).
 2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the invite (older versions take only the room token), or run `npx @benitolinito/multicode join` in a terminal and paste it when asked.
 
-Extension and CLI users need Node.js 22.5 or newer. The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
+Hosts and CLI users need Node.js 22.5 or newer. Joining from the extension doesn't (0.5.9 and older: it does). The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
 
 Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by default, so there are no accounts or network settings, just the invite. You can also [run your own relay](docs/self-hosting.md#run-your-own-relay).
 
 ## Watch in a browser
 
-On a relay that supports browser guests, the host can open **Invite → Watch only** (in 0.5.8, **Room actions → Browser guests → Copy read-only link**). From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
+On a relay that supports browser guests, the host can open **Invite → Watch only**. From a second terminal in the hosted checkout, run `multicode viewer-invite`. Guests open the link directly on desktop or mobile. No installation or sign-in is required.
 
-Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** (in 0.5.8, **Copy link with code changes**) or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
+Anyone with the link can follow new prompts, replies, participant names and activity for up to one hour. Guests cannot prompt, steer, approve or access the workspace. **Invite → Watch with code** or `multicode viewer-invite --patches` also includes the latest shared diff, which can contain earlier edits. Share only with people you trust. Messages and patches may contain secrets.
 
 Choose **Stop sharing** or run `multicode viewer-invite --stop` to revoke the link for everyone. Creating another link replaces the old one. Browser sharing ends when the host exits. See [browser guest setup and privacy](docs/design/BROWSER-GUEST.md) to run it locally.
 
@@ -55,7 +55,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) 22.5 or newer, on your `PATH`. Everyone needs it, including people who only use VS Code: the extension runs its bundled MultiCode CLI with `node`.
+- [Node.js](https://nodejs.org/) 22.5 or newer, on your `PATH`, to host or to use the CLI. Hosting from VS Code needs it too: the extension runs its bundled MultiCode CLI with `node`. Joining from the extension doesn't (0.5.9 and older: it does).
 - VS Code 1.96 or newer (or a VS Code-based editor such as Cursor or Windsurf), or a terminal for the CLI.
 - Hosting also needs:
   - Git, and a Git repository with at least one commit and no uncommitted changes. Commit or stash tracked and untracked changes before you host.

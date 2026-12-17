@@ -578,6 +578,21 @@ describe("normalizeCodexMessage status", () => {
     expect(normalizeCodexMessage(notify("item/agentMessage/delta", { threadId: "thr", turnId: "t1", itemId: "m", delta: "!" }), state)).toHaveLength(1);
   });
 
+  it("marks a usage-limit error rate-limited, with the reset Codex last reported, so the room pauses its queue", () => {
+    const state = createCodexNormalizationState();
+    const resetsAt = Math.floor(Date.now() / 1000) + 3_600;
+    expect(normalizeCodexMessage(notify("account/rateLimits/updated", { rateLimits: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: resetsAt - 60 }, secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt } } }), state)).toEqual([]);
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t1", willRetry: false, error: { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded", additionalDetails: null } }), state)).toEqual([
+      { type: "agent.error", message: "You've hit your usage limit." },
+      { type: "agent.status", threadId: "thr", turnId: "t1", kind: "rate-limited", text: "Codex usage limit reached", transient: true, tone: "warning", until: resetsAt * 1000 },
+    ]);
+    // A spend limit has no reset: no `until`, so the host resumes the queue.
+    const other = createCodexNormalizationState();
+    expect(normalizeCodexMessage(notify("error", { threadId: "thr", turnId: "t2", willRetry: false, error: { message: "Spend limit reached", codexErrorInfo: "projectSpendLimitExceeded" } }), other)[1]).toEqual(
+      { type: "agent.status", threadId: "thr", turnId: "t2", kind: "rate-limited", text: "Codex usage limit reached", transient: true, tone: "warning" },
+    );
+  });
+
   it("reports a final error once, whether it comes as an error notification or only as a failed turn", () => {
     const state = createCodexNormalizationState();
     const failed = (turnId: string) => notify("turn/completed", { threadId: "thr", turn: { id: turnId, status: "failed", error: { message: "Quota exceeded" } } });

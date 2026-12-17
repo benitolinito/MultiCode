@@ -72,6 +72,8 @@ export interface ChatSnapshot {
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
   canCompact: boolean;
   canReturnToStart: boolean;
+  /** The host paused the queue (the agent's usage limit, or the agent stopped); its notices say so. Absent while it runs. */
+  queuePaused?: true;
   /** The most recent finished turn, while it can still be undone. */
   undoableTurnId?: string;
   undoneTurnIds: string[];

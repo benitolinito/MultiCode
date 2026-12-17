@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion } from "@multicode/protocol";
+import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
+import { emitSessionStatus } from "./ui-events.js";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
@@ -25,7 +26,7 @@ const program = new Command()
   .version(productVersion);
 
 program.command("doctor").description("Check local prerequisites")
-  .option("--agent <agent>", "agent provider: codex or claude", "codex")
+  .option("--agent <agent>", "agent provider: codex or claude (default: the one installed, Codex if both are)")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--no-repository", "for a folder you do not trust: skip the repository and Codex sandbox checks, which read the current folder, and run the other checks from the home directory")
@@ -97,7 +98,9 @@ program
 /** The running room's control socket, for the subcommands that drive it. */
 const control = (options: { session?: string }) => HostControlClient.forSession(options.session);
 const workspaceAction = async (options: { session?: string }, action: Extract<HostCommand, { type: "workspace.action" }>["action"]) => { console.log(out.success(workspaceActionSummary(await control(options).request({ type: "workspace.action", action })))); };
-program.command("status").description("Show a live room's daemon status").argument("[room-id]").action(async (session?: string) => {
+// `[room-id]` predates `--session`, which every other control command takes; both still work.
+program.command("status").description("Show a live room's daemon status").argument("[room-id]").option("--session <room-id>").action(async (positional: string | undefined, options: { session?: string }) => {
+  const session = options.session ?? positional;
   const status = await control({ ...(session ? { session } : {}) }).request({ type: "status" });
   console.log(`${out.label("Room")} ${out.value(status.roomId)} ${out.muted(status.mode)}`);
   console.log(`${out.label("Workspace")} ${status.workspacePath}`);
@@ -168,6 +171,10 @@ program.command("revoke-grants").description("Drop every command allowed for the
   const result = await control(options).request({ type: "revoke-grants" });
   console.log(result.revoked ? out.success(`${out.label("Session grants revoked")} ${out.muted(String(result.revoked))}`) : out.muted("There are no session grants to revoke."));
 });
+program.command("resume-queue").description("Start queued prompts again after the queue paused for the agent's usage limit").option("--session <room-id>").action(async (options: { session?: string }) => {
+  const result = await control(options).request({ type: "resume-queue" });
+  console.log(result.resumed ? out.success("Queue resumed") : out.muted(result.reason ?? "The queue isn't paused."));
+});
 program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => {
   const parsed = parseSlashCommand(`/answer ${requestId} ${answers}`);
   if (!("command" in parsed)) throw new Error("error" in parsed ? parsed.error : "Answers must be a JSON object or cancel");
@@ -211,6 +218,9 @@ const execution = shouldLaunchInteractiveUi
   : program.parseAsync();
 
 execution.catch((error: unknown) => {
-  console.error(err.error(`${err.label("Error")} ${error instanceof Error ? error.message : String(error)}`));
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(err.error(`${err.label("Error")} ${message}`));
+  // For the program that started this one (VS Code), which shows it instead of "ended unexpectedly".
+  if (message.trim()) emitSessionStatus({ kind: "error", message: message.trim().slice(0, sessionErrorMaxLength) });
   process.exitCode = 1;
 });

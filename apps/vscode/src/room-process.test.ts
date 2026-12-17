@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit, bootstrapJoin, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -33,7 +33,7 @@ afterEach(() => {
   for (const room of running.splice(0)) room.pause("SIGKILL");
 });
 
-function launch(args: string[], env?: NodeJS.ProcessEnv, mode: "host" | "join" = "host") {
+function launch(args: string[], env?: NodeJS.ProcessEnv, mode: "host" = "host") {
   const statuses: SessionStatusEvent[] = [];
   const exits: RoomProcessExit[] = [];
   let output = "";
@@ -65,32 +65,11 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
     expect(child.output()).toContain("MultiCode host session ended (code 3).");
   });
 
-  it("asks only a host for the loopback room view", async () => {
-    const child = launch(["exit", "0"], undefined, "join");
-    await child.until(() => child.exits.length > 0);
-    expect(child.statuses).toContainEqual({ kind: "resume-failed", reason: "host-ui:unset" });
-  });
-
   it("tells the host to update a CLI that refuses a flag a setting added", async () => {
     const child = launch(["refuse", "--claude-sandbox"]);
     await child.until(() => child.exits.length > 0);
     expect(child.output()).toContain("error: unknown option '--claude-sandbox'");
     expect(child.output()).toContain("This MultiCode CLI does not support --claude-sandbox, which a MultiCode setting turned on. Update the CLI");
-  });
-
-  it("gives a join its invite in the environment, never on the command line", async () => {
-    const invite = "K7MNP-4XQ2R.room-secret-room-secret.reviewer-secret-reviewer";
-    const { args, env } = bootstrapJoin(invite, "Ada", { credit: true });
-    const child = launch(["invite", ...args], env, "join");
-    await child.until(() => child.exits.length > 0);
-    expect(child.statuses).toContainEqual({ kind: "resume-failed", reason: `invite:${invite} argv:join --name Ada --bootstrap-only` });
-    expect(args.join(" ")).not.toContain("secret");
-  });
-
-  it("tells a participant to update a CLI that cannot take the invite from the environment", async () => {
-    const child = launch(["no-invite"], undefined, "join");
-    await child.until(() => child.exits.length > 0);
-    expect(child.output()).toContain("This MultiCode CLI is too old to take the room token privately. Update the CLI");
   });
 
   it("adds no update hint when the CLI exits for another reason", async () => {
@@ -133,13 +112,13 @@ describe("RoomProcess.start", () => {
       { append: (text) => { output += text; } },
       { onStatus: () => undefined, onExit: (exit) => events.push(exit), onError: (error) => events.push(error) },
     );
-    room.start("join", ["join"], directory);
+    room.start("host", ["host"], directory);
     // After start returns, as spawn reports it, so the caller has finished setting up the room its exit clears.
     expect(events).toEqual([]);
     expect(room.running).toBe(false);
     await new Promise((resolve) => setImmediate(resolve));
     expect(events).toEqual([missing, { code: -4058, signal: null, stopping: false }]);
-    expect(output).toContain("MultiCode join session ended (code -4058).");
+    expect(output).toContain("MultiCode host session ended (code -4058).");
     expect(room.running).toBe(false);
   });
 });
@@ -161,20 +140,7 @@ describe("codexModeArguments", () => {
   });
 });
 
-describe("bootstrapJoin", () => {
-  it("tells the CLI not to share the git identity when credit is off", () => {
-    expect(bootstrapJoin("invite", "Ada", { credit: false }).args).toEqual(["join", "--name", "Ada", "--bootstrap-only", "--no-credit"]);
-    expect(bootstrapJoin("invite", "Ada", { relay: "wss://relay.example", credit: false }).args).toEqual(["join", "--name", "Ada", "--bootstrap-only", "--relay", "wss://relay.example", "--no-credit"]);
-  });
 
-  it("passes no credit flag when credit is on, so older CLIs still join", () => {
-    expect(bootstrapJoin("invite", "Ada", { credit: true }).args).toEqual(["join", "--name", "Ada", "--bootstrap-only"]);
-  });
-
-  it("puts the invite in the environment and not in the arguments", () => {
-    expect(bootstrapJoin("K7MNP-4XQ2R.secret", "Ada", { credit: true })).toEqual({ args: ["join", "--name", "Ada", "--bootstrap-only"], env: { MULTICODE_JOIN_INVITE: "K7MNP-4XQ2R.secret" } });
-  });
-});
 
 describe("claudeSandboxArguments", () => {
   const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string; items?: { pattern?: string } }> } } };

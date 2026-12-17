@@ -148,7 +148,11 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     case 'fileResults': receiveFileResults(message.requestId, message.files); return;
     case 'insertMention': if (typeof message.file === 'string') insertMention(message.file); return;
     // The approval mode the picker shows was not applied; put it back to the room's mode.
-    case 'actionFailed': if (message.action === 'agentMode') refreshModelControls(); return;
+    case 'actionFailed':
+      if (message.action === 'agentMode') refreshModelControls();
+      // The checkbox already shows the change that failed; draw the panel again from the room's real roles.
+      else if (message.action === 'setRole') { resetPeopleSignature(); renderPeople(); }
+      return;
     case 'sendResult':
       if (message.action === 'submit') finishSubmit(message.requestId, message.sent);
       else finishQueueUpdate(message.requestId, message.sent);

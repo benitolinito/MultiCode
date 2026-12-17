@@ -22,7 +22,7 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 2. **Invite.** Send the invite to your teammates. Select **Invite → Collaborate** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the invite (older versions take only the room token). From a terminal, `npx @benitolinito/multicode join` works too.
 
-Extension and CLI users need Node.js 22.5 or newer on their `PATH`. The host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
+Hosts and CLI users need Node.js 22.5 or newer on their `PATH`. Joining from the extension doesn't (0.5.9 and older: it does). The host also needs Git and a signed-in Codex or Claude Code (see [Requirements](#requirements)). New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits. The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan.
 
 In Cursor, Windsurf, and other editors that use Open VSX, search for `benitolinito.multicode` in **Extensions** and install [MultiCode from Open VSX](https://open-vsx.org/extension/benitolinito/multicode). If it doesn't appear, download the `.vsix` file from [GitHub Releases](https://github.com/benitolinito/MultiCode/releases/latest) and run **Extensions: Install from VSIX...** in the Command Palette.
 
@@ -74,7 +74,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 ### Participant
 
 - VS Code 1.96 or newer
-- Node.js 22.5 or newer on your `PATH` (MultiCode runs its bundled CLI with it)
+- No Node.js (0.5.9 and older: Node.js 22.5 or newer on your `PATH`)
 - The complete MultiCode invitation token
 - MultiCode 0.5.0 or newer; it doesn't have to match the host's version
 - No repository clone or agent installation required

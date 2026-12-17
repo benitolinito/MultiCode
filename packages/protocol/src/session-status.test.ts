@@ -41,11 +41,13 @@ describe("host UI status kinds", () => {
     { kind: "loopback", url: "ws://127.0.0.1:49152/host-ui/c2VjcmV0" },
     { kind: "relay", state: "reconnecting" },
     { kind: "reviewer-invite", reviewerToken: "K7MNP-4XQ2R.r.secret" },
+    { kind: "error", message: "Commit or stash all tracked and untracked changes before starting a room. Uncommitted: notes.md." },
   ];
 
   it("parses the new kinds", () => {
     for (const event of added) expect(parseSessionStatusEvent(JSON.stringify(event))).toEqual(event);
     expect(parseSessionStatusEvent(JSON.stringify({ kind: "relay", state: "gone" }))).toBeUndefined();
+    expect(parseSessionStatusEvent(JSON.stringify({ kind: "error", message: "" }))).toBeUndefined();
   });
 
   it("is ignored by the previous schema an older extension parses with, without throwing", () => {

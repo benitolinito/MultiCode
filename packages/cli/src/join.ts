@@ -184,6 +184,8 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
     onFatal: (message, info) => {
       printRoomMessage({ type: "room.error", message, fatal: true });
       if (info?.outdated) console.error(err.warning(outdatedHint));
+      // Never let in (no such room, full, outdated): a failure for scripts and the TUI. A room that ends after joining is not one.
+      if (!joined) process.exitCode = 1;
       finish();
     },
     onError: (error) => console.error(err.error(sanitizeTerminalText(error.message))),
