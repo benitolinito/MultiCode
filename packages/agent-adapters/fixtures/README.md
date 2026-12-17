@@ -15,7 +15,7 @@ passed through the same recorder tees and scrubber a live recording uses:
 
     npm run fixtures:record -w @multicode/agent-adapters -- --synthetic --force
 
-The directory versions (`codex/0.157.0` and `codex/0.178.0`, `claude/2.1.341`) name the agent
+The directory versions (`codex/0.157.0` and `codex/0.178.0`, `claude/2.1.350`) name the agent
 versions these stand in for; no agent of that version produced them. They
 contain no model output and no account data.
 

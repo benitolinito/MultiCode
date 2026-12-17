@@ -58,7 +58,7 @@ interface SyntheticFixture {
 }
 
 /** The agent versions the synthetic fixtures stand in for: Codex testedThrough and the current Claude Code. */
-const syntheticFixtureVersions = { codex: "0.178.0", claude: "2.1.341" } as const;
+const syntheticFixtureVersions = { codex: "0.178.0", claude: "2.1.350" } as const;
 
 const promptOf = (name: ScenarioName, index = 0): string => scenarios[name].prompts[index] ?? "";
 /** The command the approval scenarios ask for (see scenarios.ts). */
