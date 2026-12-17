@@ -396,6 +396,11 @@
           "type": "boolean",
           "default": true,
           "description": "When you join a room, send your git name and email to the host (only) so pull requests opened from the room credit you as a co-author."
+        },
+        "multicode.mentionMultiCodeInPullRequests": {
+          "type": "boolean",
+          "default": true,
+          "description": "End pull requests you open from your room with \"Created with MultiCode\" and a link to multicode.party. The preview shows it before anything is pushed. Turn this off to leave it out."
         }
       }
     }

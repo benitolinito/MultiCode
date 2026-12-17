@@ -96,10 +96,12 @@ export function parseSlashCommand(text: string): SlashCommand {
     try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }
   if ((match = /^\/limit(?:\s+(\S+))?$/.exec(text))) return match[1] ? { command: { type: "limit", limit: match[1] } } : { command: { type: "usage" }, view: "limit" };
-  if ((match = /^\/pr\s+--preview(?:\s+([\s\S]+))?$/.exec(text))) return { command: { type: "pr-preview", ...(match[1] ? { title: match[1] } : {}) } };
-  if ((match = /^\/pr(?:\s+([\s\S]+))?$/.exec(text))) {
-    if (match[1] && /(?:^|\s)--/.test(match[1])) return { error: "Usage: /pr [--preview] [title]" };
-    return { command: { type: "pr", ...(match[1] ? { title: match[1] } : {}) } };
+  // Flags come before the title; a title that still has one is a typo or a flag out of place.
+  if ((match = /^\/pr((?:\s+--(?:preview|no-credit)(?=\s|$))*)(?:\s+([\s\S]+))?$/.exec(text))) {
+    const flags = match[1] ?? "", title = match[2];
+    if (title && /(?:^|\s)--/.test(title)) return { error: "Usage: /pr [--preview] [--no-credit] [title]" };
+    const fields = { ...(title ? { title } : {}), ...(flags.includes("--no-credit") ? { creditMultiCode: false } : {}) };
+    return { command: flags.includes("--preview") ? { type: "pr-preview", ...fields } : { type: "pr", ...fields } };
   }
   if ((match = /^\/(grant|revoke)\s+(\S+)\s+(viewer|prompter|reviewer)$/.exec(text))) return { command: { type: "role", participant: match[2] as string, capability: match[3] as GrantableCapability, grant: match[1] === "grant" } };
   return { prompt: text };

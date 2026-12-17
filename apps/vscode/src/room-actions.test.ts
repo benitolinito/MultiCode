@@ -36,6 +36,25 @@ function session(mode: "host" | "join", connected: boolean, options: { hostContr
   return { room, bridgeCalls, hostCommands };
 }
 
+describe("RoomActions pull requests", () => {
+  it("leaves the MultiCode credit to the host's default unless turned off, in the preview and the pull request alike", async () => {
+    const sent: unknown[] = [];
+    const hostControl: HostControlLike = { request: (command) => { sent.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve({ failures: [], warnings: [] }) };
+    const bridge = new Proxy({}, { get: () => () => true }) as RoomSessionView["bridge"];
+    const room = new RoomActions(() => ({ mode: "host", bridge, hostControl }));
+    await room.previewPr("Fix");
+    await room.pr("Fix", "id");
+    await room.previewPr("Fix", false);
+    await room.pr("Fix", "id", false);
+    expect(sent).toEqual([
+      { type: "pr-preview", title: "Fix" },
+      { type: "pr", previewId: "id", title: "Fix", draft: true },
+      { type: "pr-preview", title: "Fix", creditMultiCode: false },
+      { type: "pr", previewId: "id", title: "Fix", creditMultiCode: false, draft: true },
+    ]);
+  });
+});
+
 describe("RoomActions routing table", () => {
   for (const action of actions) {
     for (const mode of ["host", "join"] as const) {

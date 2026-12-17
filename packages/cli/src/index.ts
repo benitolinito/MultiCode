@@ -122,11 +122,12 @@ program.command("limit").description("Limit how many prompts each participant ma
 program.command("pr").description("Push the room’s changes and open a pull request with prompts and contributor credits")
   .option("--title <title>", "pull request title (defaults to the first prompt)")
   .option("--preview", "show the proposed pull request and commit message without pushing")
-  .option("--credit-multicode", "include a link to MultiCode in the pull request description")
+  .option("--no-credit-multicode", "leave out the line saying the pull request was created with MultiCode")
+  .option("--credit-multicode", "include that line (the default)")
   .option("--ready", "open it ready for review instead of as a draft")
   .option("--json", "print JSON").option("--session <room-id>")
   .action(async (options: { title?: string; preview?: boolean; creditMulticode?: boolean; ready?: boolean; json?: boolean; session?: string }) => {
-    const fields = { ...(options.title ? { title: options.title } : {}), ...(options.creditMulticode ? { creditMultiCode: true } : {}) };
+    const fields = { ...(options.title ? { title: options.title } : {}), ...(options.creditMulticode === false ? { creditMultiCode: false } : {}) };
     if (options.preview) {
       const preview = await control(options).request({ type: "pr-preview", ...fields });
       console.log(options.json ? JSON.stringify(preview) : pullRequestPreviewText(preview));

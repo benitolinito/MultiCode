@@ -130,7 +130,9 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
     ignoreFocusOut: true,
   });
   if (title === undefined) return;
-  const preview = report(await c.actions.previewPr(title.trim()));
+  // Read once, so the pull request is opened exactly as previewed.
+  const credit = vscode.workspace.getConfiguration("multicode").get<boolean>("mentionMultiCodeInPullRequests", true);
+  const preview = report(await c.actions.previewPr(title.trim(), credit));
   if (!preview) return;
   const publish = "Push and Open Draft";
   const choice = await vscode.window.showWarningMessage(
@@ -140,7 +142,7 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
   );
   if (choice !== publish) return;
   await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Opening a pull request…" }, async () => {
-    const result = report(await c.actions.pr(title.trim(), preview.previewId));
+    const result = report(await c.actions.pr(title.trim(), preview.previewId, credit));
     if (!result) return;
     if (result.url) {
       if (await vscode.window.showInformationMessage("Opened a draft pull request.", "Open Pull Request")) await vscode.env.openExternal(vscode.Uri.parse(result.url));

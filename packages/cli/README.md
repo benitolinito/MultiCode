@@ -48,9 +48,9 @@ host's API usage or plan.
 
 In a second terminal in the host checkout, run `multicode pr --preview`.
 Check the proposed title, prompt excerpts and commit message for private details.
-`multicode pr` pushes the branch and asks GitHub CLI to open a draft. A MultiCode
-link is optional on 0.5.5 hosts. Add `--credit-multicode` to both the preview
-and publish commands to include it.
+`multicode pr` pushes the branch and asks GitHub CLI to open a draft. The
+description ends with "Created with MultiCode" and a link. To leave it out, add
+`--no-credit-multicode` to both the preview and publish commands.
 
 ## Install
 

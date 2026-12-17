@@ -55,8 +55,9 @@ export class RoomActions {
 
   mode(mode: AgentPermissionMode): Promise<ActionResult> { return this.hostOnly({ type: "mode", mode }, "", "Only the host can change the agent's approval mode."); }
   limit(limit: string): Promise<ActionResult<HostCommandResult<"limit">>> { return this.hostOnly({ type: "limit", limit }, "Could not change the prompt limit: "); }
-  previewPr(title: string): Promise<ActionResult<HostCommandResult<"pr-preview">>> { return this.hostOnly({ type: "pr-preview", ...(title ? { title } : {}) }, "Could not preview the pull request: "); }
-  pr(title: string, previewId: string): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", previewId, ...(title ? { title } : {}), draft: true }, "Could not open a pull request: "); }
+  /** `credit`: end the description with "Created with MultiCode" (the host's default); the preview and the pull request must agree. */
+  previewPr(title: string, credit = true): Promise<ActionResult<HostCommandResult<"pr-preview">>> { return this.hostOnly({ type: "pr-preview", ...(title ? { title } : {}), ...(credit ? {} : { creditMultiCode: false }) }, "Could not preview the pull request: "); }
+  pr(title: string, previewId: string, credit = true): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", previewId, ...(title ? { title } : {}), ...(credit ? {} : { creditMultiCode: false }), draft: true }, "Could not open a pull request: "); }
   usage(): Promise<ActionResult<HostCommandResult<"usage">>> { return this.hostOnly({ type: "usage" }, "Could not read room usage: ", "Room usage is shown while a room is running."); }
 
   viewerInvite(action: Extract<HostCommand, { type: "viewer-invite" }>["action"]): Promise<ActionResult<HostCommandResult<"viewer-invite">>> {

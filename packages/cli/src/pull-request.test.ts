@@ -57,11 +57,12 @@ describe("pull requests from a room", () => {
     expect(pullRequestTitle([])).toBe("Shared workspace changes");
     expect(slugify("Fix the add() function!")).toBe("fix-the-add-function");
     expect(coAuthors(prompts, { name: "Ada", email: "ada@example.com" })).toEqual([{ name: "Grace Hopper", email: "grace@example.com" }]);
-    const body = pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 });
+    const body = pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 }, false);
     expect(body).toContain("Contributors: Ada, Grace and Lin.");
     expect(body).not.toMatch(/multicode/i);
-    expect(pullRequestBody([], { files: 1, additions: 2, deletions: 1 })).not.toMatch(/multicode/i);
-    expect(pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 }, true)).toContain("[MultiCode](https://multicode.party/)");
+    // Credited by default; the host can leave it out.
+    expect(pullRequestBody(prompts, { files: 1, additions: 2, deletions: 1 })).toContain("Created with [MultiCode](https://multicode.party/).");
+    expect(pullRequestBody([], { files: 1, additions: 2, deletions: 1 }, false)).not.toMatch(/multicode/i);
     expect(body).toContain("2. **Grace:** Also add a \\*test\\*");
     expect(body).toContain("1 file changed, +2 −1");
     expect(compareUrl("git@github.com:acme/app.git", "main", "multicode/x")).toBe("https://github.com/acme/app/compare/main...multicode%2Fx?expand=1");
@@ -75,9 +76,10 @@ describe("pull requests from a room", () => {
     expect(preview.title).toBe("Fix the add function");
     expect(preview.body).toContain("1 file changed");
     expect(preview.commitMessage).toContain("Co-authored-by: Grace Hopper <grace@example.com>");
-    expect(preview.body).not.toContain("MultiCode");
+    // The preview shows the credit line the pull request will have, so turning it off afterwards needs a new preview.
+    expect(preview.body).toContain("Created with [MultiCode](https://multicode.party/).");
     const options = { cwd: work, prompts, previewId: preview.previewId };
-    await expect(openPullRequest({ ...options, creditMultiCode: true })).rejects.toThrow(/changed after preview/);
+    await expect(openPullRequest({ ...options, creditMultiCode: false })).rejects.toThrow(/changed after preview/);
     await writeFile(path.join(work, "math.js"), "b + a\n");
     await expect(openPullRequest(options)).rejects.toThrow(/changed after preview/);
     expect(await git(remote, "branch", "--list")).toBe("* main");
