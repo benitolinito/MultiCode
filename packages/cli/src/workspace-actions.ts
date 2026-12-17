@@ -12,7 +12,6 @@ import {
   treeEntries,
 } from "@multicode/workspace";
 import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
-import { err } from "./output.js";
 import { safeRoomFile } from "./room-workspace.js";
 
 const noConsent: EgressConsent = { sharedSensitive: new Set() };
@@ -193,34 +192,50 @@ const maxTotalMentionBytes = 400 * 1024;
 /**
  * Attach the contents of files mentioned as `@path` so the agent sees exactly
  * what the person was looking at. `@path#L10-20` (or `#L10`) attaches only
- * those lines, as in Claude Code. Mentions that are not readable text files
+ * those lines, as in Claude Code. A path with spaces or other characters is
+ * quoted: `@"My Notes.md"#L3-5`. Mentions that are not readable text files
  * inside the workspace are left as plain text.
  */
 export async function expandFileMentions(cwd: string, text: string, policy?: AgentPolicy): Promise<string> {
-  const pattern = /(?:^|\s)@([\w.\-/]+[\w\-/])(?:#L(\d+)(?:-L?(\d+))?)?/g;
+  return (await expandFileMentionsWithReport(cwd, text, policy)).text;
+}
+
+/** One `@` mention: a quoted path, or a bare one that can't end in a full stop (the end of a sentence). */
+const mentionPattern = /(?:^|\s)@(?:"([^"\n]+)"|([\p{L}\p{N}_.\-/]*[\p{L}\p{N}_\-/]))(?:#L(\d+)(?:-L?(\d+))?)?/gu;
+
+/**
+ * `expandFileMentions`, also saying which mentions were left out and why
+ * (`skipped`, such as `@big.log (larger than 100 KB…)`), so the room learns
+ * the agent didn't get them. A bare word that names no file (`@grace`, a
+ * person) is not reported: only one that looks like a path is.
+ */
+export async function expandFileMentionsWithReport(cwd: string, text: string, policy?: AgentPolicy): Promise<{ text: string; skipped: string[] }> {
   const seen = new Set<string>();
-  const mentions: Array<{ file: string; from?: number; to?: number }> = [];
-  for (const match of text.matchAll(pattern)) {
-    const from = match[2] ? Number(match[2]) : undefined;
-    const to = match[3] ? Number(match[3]) : from;
-    const key = `${match[1]}#${from ?? ""}-${to ?? ""}`;
+  const mentions: Array<{ file: string; label: string; pathLike: boolean; from?: number; to?: number }> = [];
+  for (const match of text.matchAll(mentionPattern)) {
+    const quoted = match[1];
+    const file = (quoted ?? match[2]) as string;
+    const from = match[3] ? Number(match[3]) : undefined;
+    const to = match[4] ? Number(match[4]) : from;
+    const key = `${file}#${from ?? ""}-${to ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    mentions.push({ file: match[1] as string, ...(from !== undefined && to !== undefined ? { from: Math.min(from, to), to: Math.max(from, to) } : {}) });
+    const range = from !== undefined && to !== undefined ? { from: Math.min(from, to), to: Math.max(from, to) } : {};
+    const label = `@${quoted !== undefined ? `"${file}"` : file}${from !== undefined ? `#L${range.from}${range.to !== range.from ? `-${range.to}` : ""}` : ""}`;
+    mentions.push({ file, label, pathLike: quoted !== undefined || /[./]/.test(file), ...range });
   }
-  if (!mentions.length) return text;
+  if (!mentions.length) return { text, skipped: [] };
   const access = policy ?? await AgentPolicy.create({ workspace: cwd }).catch(() => undefined);
-  if (!access) return text;
+  if (!access) return { text, skipped: [] };
   const attachments: string[] = [];
+  const skipped: string[] = [];
+  const skip = (mention: { label: string }, reason: string) => { skipped.push(`${mention.label} (${reason})`); };
   let total = 0;
   for (const mention of mentions.slice(0, maxMentionedFiles)) {
     try {
       const file = assertRepositoryPath(mention.file);
       const resolved = await resolveRoomTarget(access, cwd, file, "mention");
-      if ("refused" in resolved) {
-        console.error(err.info("@", `Not attaching @${file}: ${resolved.refused}.`));
-        continue;
-      }
+      if ("refused" in resolved) { skip(mention, resolved.refused); continue; }
       // The resolved path, opened without following a link swapped in since, and without waiting for a writer:
       // a FIFO the agent made would otherwise hold the prompt, and one of the host's file-system threads, until
       // something writes to it. The check below then turns down anything but a regular file.
@@ -228,32 +243,39 @@ export async function expandFileMentions(cwd: string, text: string, policy?: Age
       let contents: Buffer;
       try {
         const info = await handle.stat();
-        if (!info.isFile() || (mention.from === undefined && info.size > maxMentionBytes)) continue;
+        if (!info.isFile()) { if (mention.pathLike) skip(mention, info.isDirectory() ? "a folder, not a file" : "not a regular file"); continue; }
+        if (mention.from === undefined && info.size > maxMentionBytes) { skip(mention, `larger than ${maxMentionBytes / 1024} KB; mention a line range, such as #L1-200`); continue; }
         contents = await handle.readFile();
       } finally {
         await handle.close();
       }
-      if (contents.includes(0)) continue;
+      if (contents.includes(0)) { skip(mention, "not a text file"); continue; }
       let decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
       let lines = "";
       if (mention.from !== undefined && mention.to !== undefined) {
         const all = (decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded).split("\n");
         const from = Math.max(1, mention.from);
         const to = Math.min(all.length, mention.to);
-        if (from > to) continue;
+        if (from > to) { skip(mention, `the file has ${all.length === 1 ? "1 line" : `${all.length} lines`}`); continue; }
         decoded = all.slice(from - 1, to).join("\n");
         lines = ` lines="${from}-${to}"`;
       }
       const bytes = Buffer.byteLength(decoded);
-      if (bytes > maxMentionBytes || total + bytes > maxTotalMentionBytes) continue;
+      if (bytes > maxMentionBytes) { skip(mention, `larger than ${maxMentionBytes / 1024} KB; mention a shorter line range`); continue; }
+      if (total + bytes > maxTotalMentionBytes) { skip(mention, `attachments are limited to ${maxTotalMentionBytes / 1024} KB a prompt`); continue; }
       total += bytes;
       attachments.push(`<file path="${file}"${lines}>\n${decoded}${decoded.endsWith("\n") ? "" : "\n"}</file>`);
-    } catch {
+    } catch (error) {
       // Not a readable workspace text file; keep the mention as written.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (error instanceof TypeError) skip(mention, "not UTF-8 text");
+      else if (code === "ELOOP") skip(mention, "a link, which mentions don't follow");
+      else if (mention.pathLike) skip(mention, code === "ENOENT" || code === "ENOTDIR" ? "no such file in the workspace" : code ? "could not be read" : "not a path inside the workspace");
     }
   }
-  if (!attachments.length) return text;
-  return `${text}\n\nFiles mentioned with @ (current contents from the host workspace):\n${attachments.join("\n")}`;
+  for (const mention of mentions.slice(maxMentionedFiles)) skip(mention, `only the first ${maxMentionedFiles} mentioned files are attached`);
+  if (!attachments.length) return { text, skipped };
+  return { text: `${text}\n\nFiles mentioned with @ (current contents from the host workspace):\n${attachments.join("\n")}`, skipped };
 }
 
 /** Fill in the next turn to undo when a request from the host's own CLI or terminal names none. */

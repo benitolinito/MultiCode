@@ -1103,6 +1103,17 @@ describe("mentions", () => {
     expect(document.activeElement).toBe(byId("prompt"));
   });
 
+  it("quotes a path a bare mention can't hold, keeping a line range after the quote", async () => {
+    const m = await mountRoom();
+    byId("prompt").blur();
+    await settle();
+    m.view.insertMention("docs/My Notes.md#L3-5");
+    await settle();
+    m.view.insertMention("src/café.ts");
+    await settle();
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe('@"docs/My Notes.md"#L3-5 @src/café.ts ');
+  });
+
   it("ignores a mention while not connected", async () => {
     await mount();
     await deliver({ type: "insertMention", file: "src/x.ts" });
