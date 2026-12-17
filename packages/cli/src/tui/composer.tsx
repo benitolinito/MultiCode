@@ -7,12 +7,26 @@ import { oneLine, policyNotice, type SessionState, type SlashCommand } from "../
 import { colorFor, nextCursor, previousCursor } from "./text.js";
 import { accent } from "./theme.js";
 
-export interface Draft { text: string; cursor: number }
+/** The composer's text and cursor. `anchor`, when set and not at the cursor, is the other end of a selection (shift+arrows). */
+export interface Draft { text: string; cursor: number; anchor?: number }
 
 export const emptyDraft: Draft = { text: "", cursor: 0 };
 
 /** The keys the composer reads; ink's Key satisfies it. */
-type DraftKey = Partial<Pick<Key, "leftArrow" | "rightArrow" | "home" | "end" | "ctrl" | "meta" | "backspace" | "delete">>;
+type DraftKey = Partial<Pick<Key, "leftArrow" | "rightArrow" | "home" | "end" | "ctrl" | "meta" | "shift" | "backspace" | "delete">>;
+
+/** The selected range, start first, or undefined when nothing is selected. */
+export function selection({ cursor, anchor }: Draft): [start: number, end: number] | undefined {
+  if (anchor === undefined || anchor === cursor) return undefined;
+  return cursor < anchor ? [cursor, anchor] : [anchor, cursor];
+}
+
+/** `typed` put in at the cursor, in place of the selection if there is one. Pasting goes through this too. */
+export function insertText(draft: Draft, typed: string): Draft {
+  const [start, end] = selection(draft) ?? [draft.cursor, draft.cursor];
+  const text = typed.replace(/\r\n?/g, "\n");
+  return { text: draft.text.slice(0, start) + text + draft.text.slice(end), cursor: start + text.length };
+}
 
 /**
  * Applies one editing key to the draft. Returns the same `draft` reference when
@@ -22,7 +36,7 @@ type DraftKey = Partial<Pick<Key, "leftArrow" | "rightArrow" | "home" | "end" | 
 export function editDraft(draft: Draft, input: string, key: DraftKey): Draft | undefined {
   const next = editedDraft(draft, input, key);
   if (!next) return undefined;
-  return next.text === draft.text && next.cursor === draft.cursor ? draft : next;
+  return next.text === draft.text && next.cursor === draft.cursor && next.anchor === draft.anchor ? draft : next;
 }
 
 /**
@@ -42,38 +56,83 @@ export function verticalCursor({ text, cursor }: Draft, direction: -1 | 1): numb
   return Math.min(end + 1 + column, after === -1 ? text.length : after);
 }
 
-function editedDraft({ text, cursor }: Draft, input: string, key: DraftKey): Draft | undefined {
-  if (key.leftArrow) return { text, cursor: previousCursor(text, cursor) };
-  if (key.rightArrow) return { text, cursor: nextCursor(text, cursor) };
-  if (key.home || (key.ctrl && input === "a")) return { text, cursor: 0 };
-  if (key.end || (key.ctrl && input === "e")) return { text, cursor: text.length };
-  if (key.ctrl && input === "u") return { text: text.slice(cursor), cursor: 0 };
-  if (key.ctrl && input === "w") {
-    const start = text.slice(0, cursor).replace(/\S+\s*$/, "").length;
-    return { text: text.slice(0, start) + text.slice(cursor), cursor: start };
+const isWordCharacter = (character: string | undefined): boolean => character !== undefined && /[\p{L}\p{N}_]/u.test(character);
+
+/** The start of the word before the cursor, as Option+← and Option+Backspace find it: past any spaces and punctuation, then the word. */
+export function wordStart(text: string, cursor: number): number {
+  let index = cursor;
+  while (index > 0 && !isWordCharacter(text[index - 1])) index -= 1;
+  while (index > 0 && isWordCharacter(text[index - 1])) index -= 1;
+  return index;
+}
+
+/** The end of the word after the cursor, as Option+→ and Option+D find it. */
+export function wordEnd(text: string, cursor: number): number {
+  let index = cursor;
+  while (index < text.length && !isWordCharacter(text[index])) index += 1;
+  while (index < text.length && isWordCharacter(text[index])) index += 1;
+  return index;
+}
+
+const lineStart = (text: string, cursor: number): number => text.lastIndexOf("\n", cursor - 1) + 1;
+const lineEnd = (text: string, cursor: number): number => { const end = text.indexOf("\n", cursor); return end === -1 ? text.length : end; };
+
+/** Where a movement key takes the cursor, or undefined for a key that doesn't move it. Option or Ctrl with an arrow moves by word. */
+function movedCursor(text: string, cursor: number, input: string, key: DraftKey): number | undefined {
+  const byWord = key.meta || key.ctrl;
+  if (key.leftArrow) return byWord ? wordStart(text, cursor) : previousCursor(text, cursor);
+  if (key.rightArrow) return byWord ? wordEnd(text, cursor) : nextCursor(text, cursor);
+  // Terminals that send Option+← and Option+→ as Esc b and Esc f (macOS Terminal, with "Use Option as Meta").
+  if (key.meta && !key.ctrl && input === "b") return wordStart(text, cursor);
+  if (key.meta && !key.ctrl && input === "f") return wordEnd(text, cursor);
+  if (key.home || (key.ctrl && input === "a")) return lineStart(text, cursor);
+  if (key.end || (key.ctrl && input === "e")) return lineEnd(text, cursor);
+  return undefined;
+}
+
+function editedDraft(draft: Draft, input: string, key: DraftKey): Draft | undefined {
+  const { text, cursor } = draft;
+  const selected = selection(draft);
+  const remove = (start: number, end: number): Draft => ({ text: text.slice(0, start) + text.slice(end), cursor: start });
+  const moved = movedCursor(text, cursor, input, key);
+  if (moved !== undefined) {
+    // Shift extends the selection; a plain ← or → first collapses one to its near end, as editors do.
+    if (key.shift) return { text, cursor: moved, anchor: draft.anchor ?? cursor };
+    if (selected && !key.meta && !key.ctrl && (key.leftArrow || key.rightArrow)) return { text, cursor: key.leftArrow ? selected[0] : selected[1] };
+    return { text, cursor: moved };
   }
-  if (key.backspace || key.delete) {
-    const start = previousCursor(text, cursor);
-    return cursor > 0 ? { text: text.slice(0, start) + text.slice(cursor), cursor: start } : { text, cursor };
-  }
-  if (input && !key.ctrl && !key.meta) {
-    const typed = input.replace(/\r\n?/g, "\n");
-    return { text: text.slice(0, cursor) + typed + text.slice(cursor), cursor: cursor + typed.length };
-  }
+  // A deleting key takes the selection, whatever it would delete otherwise.
+  const deleting = key.backspace || key.delete || (key.ctrl && (input === "w" || input === "u" || input === "k")) || (key.meta && input === "d");
+  if (deleting && selected) return remove(...selected);
+  // Ctrl+U and Ctrl+K: to the start or end of the line (Cmd+Backspace sends Ctrl+U in most macOS terminals).
+  // At the very start or end of a line they take the line break instead, so repeating them keeps going.
+  if (key.ctrl && input === "u") { const start = lineStart(text, cursor); return remove(start === cursor ? Math.max(0, cursor - 1) : start, cursor); }
+  if (key.ctrl && input === "k") { const end = lineEnd(text, cursor); return remove(cursor, end === cursor ? Math.min(text.length, cursor + 1) : end); }
+  if (key.ctrl && input === "w") return remove(text.slice(0, cursor).replace(/\S+\s*$/, "").length, cursor);
+  // Option+Backspace and Option+D (Esc d): the word before or after the cursor.
+  if (key.backspace && key.meta) return remove(wordStart(text, cursor), cursor);
+  if (key.meta && !key.ctrl && input === "d") return remove(cursor, wordEnd(text, cursor));
+  if (key.backspace) return cursor > 0 ? remove(previousCursor(text, cursor), cursor) : { text, cursor };
+  // Delete (fn+Backspace on a Mac) removes the character after the cursor.
+  if (key.delete) return cursor < text.length ? remove(cursor, nextCursor(text, cursor)) : { text, cursor };
+  if (input && !key.ctrl && !key.meta) return insertText(draft, input);
   return undefined;
 }
 
 export function Composer({ draft, placeholder, active, hint }: { draft: Draft; placeholder: string; active: boolean; hint?: string | undefined }): React.JSX.Element {
-  const before = draft.text.slice(0, draft.cursor);
-  const end = nextCursor(draft.text, draft.cursor);
-  const at = draft.text.slice(draft.cursor, end);
+  const selected = selection(draft);
+  const before = draft.text.slice(0, selected ? selected[0] : draft.cursor);
+  const end = selected ? selected[1] : nextCursor(draft.text, draft.cursor);
+  const at = draft.text.slice(selected ? selected[0] : draft.cursor, end);
   const after = draft.text.slice(end);
+  // A selection shows inverted, with no separate cursor block; otherwise the character under the cursor is inverted.
+  const highlighted = selected ? at : at === "\n" || !at ? " " : at;
   return (
     <Box borderStyle="single" borderLeft={false} borderRight={false} borderColor="gray">
       <Box flexShrink={0}><Text bold color={active ? accent : "gray"}>› </Text></Box>
       <Box flexGrow={1}>
         {draft.text
-          ? <Text>{before}<Text inverse>{at === "\n" || !at ? " " : at}</Text>{at === "\n" ? "\n" : ""}{after}</Text>
+          ? <Text>{before}<Text inverse>{highlighted}</Text>{!selected && at === "\n" ? "\n" : ""}{after}</Text>
           : <Text>{active ? <Text inverse> </Text> : null}<Text dimColor>{placeholder}</Text></Text>}
       </Box>
       {!draft.text && hint ? <Text dimColor>{hint}</Text> : null}

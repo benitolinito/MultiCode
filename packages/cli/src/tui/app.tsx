@@ -4,7 +4,7 @@ import { agentModesOf, canRun, extractInvite, joinInviteEnv, type AgentProvider,
 import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { append, availableCommands, initialSession, latestThinking, liveThinking, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
-import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, verticalCursor, type Draft } from "./composer.js";
+import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
 import { LiveTools, PlanList, WorkingLine } from "./live.js";
@@ -301,8 +301,8 @@ export function InteractiveCli({
     if (!draft.text) draftStartedAt.current = at;
     // Pasting is typing for the composer: an approval's highlight goes back to Deny and a first press is dropped.
     if (approval) { setApprovalChoice(1); setConfirmingApproval(undefined); }
-    const typed = pasted.replace(/\r\n?/g, "\n");
-    setDraft(({ text, cursor }) => ({ text: text.slice(0, cursor) + typed + text.slice(cursor), cursor: cursor + typed.length }));
+    // A paste replaces the selection, as typing does.
+    setDraft((current) => insertText(current, pasted));
   });
 
   const handleLauncherKey = (input: string, key: Key): void => {
@@ -452,7 +452,7 @@ export function InteractiveCli({
     }
 
     if (key.return) {
-      if (key.shift || key.meta) { applyDraftKey("\n", { ...key, return: false }); return; }
+      if (key.shift || key.meta) { setDraft(insertText(draft, "\n")); return; }
       // A backslash before enter asks for a new line, for terminals where shift+enter is a plain enter.
       if (draft.cursor > 0 && draft.text[draft.cursor - 1] === "\\") {
         setDraft({ text: `${draft.text.slice(0, draft.cursor - 1)}\n${draft.text.slice(draft.cursor)}`, cursor: draft.cursor });
@@ -467,7 +467,7 @@ export function InteractiveCli({
     // In a draft of several lines, ↑↓ move between its lines; past the first or last, a recalled prompt gives way to the next.
     if ((key.upArrow || key.downArrow) && draft.text.includes("\n")) {
       const cursor = verticalCursor(draft, key.upArrow ? -1 : 1);
-      if (cursor !== undefined) { setDraft({ ...draft, cursor }); return; }
+      if (cursor !== undefined) { setDraft({ text: draft.text, cursor }); return; }
       // A draft being written stays: only one recalled from history gives way to the next.
       if (historyIndex === undefined) return;
     }

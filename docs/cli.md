@@ -57,6 +57,14 @@ connected. Type `/` for commands, press Esc to stop the agent, and press Ctrl+C
 twice to leave. The existing subcommands remain available for scripts and direct
 invocation.
 
+The prompt box edits like a shell or Claude Code's: Option+← and Option+→ (or Ctrl
+with an arrow) move by word, Option+Backspace and Ctrl+W delete the word before the
+cursor, Option+D the word after, Ctrl+U and Ctrl+K delete to the start or end of the
+line (Cmd+Backspace sends Ctrl+U in most macOS terminals), and Ctrl+A and Ctrl+E (or
+Home and End) jump there. Hold Shift with any of those movements to select text;
+Backspace, typing or pasting then replaces the selection. Shift+Enter, or a `\`
+before Enter, starts a new line.
+
 ```bash
 multicode
 ```
