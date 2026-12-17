@@ -4,6 +4,8 @@ export interface RepositoryInfo {
   head: string;
   branch: string | null;
   dirty: boolean;
+  /** Up to `maxListedChanges` of the uncommitted paths that make it dirty, for messages that say which. */
+  changedPaths: string[];
   operationInProgress: boolean;
 }
 

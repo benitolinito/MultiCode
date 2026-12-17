@@ -272,7 +272,9 @@ async function copyReviewerInvite(c: MultiCodeController): Promise<void> {
  * folder: git status would run filter drivers from the folder's own .git.
  */
 export async function doctor(c: MultiCodeController, provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex")): Promise<void> {
-  c.output.clear();
+  // The output also holds a live room's log: keep it, and set this run apart instead.
+  if (c.idle) c.output.clear();
+  else c.output.appendLine(`\n──── MultiCode: Check Setup (${new Date().toLocaleTimeString()}) ────`);
   c.output.show(true);
   const trusted = vscode.workspace.isTrusted;
   const { args: authArgs, credentials } = await c.signIn.doctorLaunch(provider);
@@ -287,7 +289,7 @@ export async function doctor(c: MultiCodeController, provider = vscode.workspace
   }
   const configuredExecutable = agentExecutable(provider);
   const args = [...command.prefixArgs, "doctor", "--agent", provider, ...authArgs, ...(configuredExecutable ? ["--agent-executable", configuredExecutable] : []), ...(trusted ? [] : ["--no-repository"])];
-  const child = spawn(command.executable, args, { cwd: trusted ? c.workspaceDirectory(false) : homedir(), env: c.cli.environment(credentials) });
+  const child = spawn(command.executable, args, { cwd: trusted ? c.workspaceDirectory() : homedir(), env: c.cli.environment(credentials) });
   child.stdout.on("data", (data: Buffer) => c.output.append(data.toString()));
   child.stderr.on("data", (data: Buffer) => c.output.append(data.toString()));
   child.once("error", (error) => c.reportLaunchError(error));

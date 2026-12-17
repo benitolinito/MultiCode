@@ -117,6 +117,29 @@ describe("joinRoom", () => {
     expect(errors.join("\n")).not.toContain(outdatedHint);
   });
 
+  it("exits with a failure when it is never let in, and not when a room it joined ends", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => { logs.push(String(line)); });
+    const previous = process.exitCode;
+    cleanups.push(() => { process.exitCode = previous; });
+    const wrong = await startTestHost(randomBytes(32).toString("base64url"));
+    cleanups.push(wrong.close);
+    process.exitCode = undefined;
+    await joinRoom(directInvite(wrong.url), { name: "Mallory", viewer: true, credit: false });
+    expect(process.exitCode).toBe(1);
+
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    process.exitCode = undefined;
+    const joining = joinRoom(directInvite(host.url), { name: "Grace", viewer: true, credit: false });
+    await vi.waitFor(() => expect(logs.join("\n")).toContain("Joined room"));
+    await host.sendText(JSON.stringify({ t: "error", message: "The host ended the room", fatal: true, code: closeCode.ended }));
+    host.closeLatest(closeCode.ended, "The host ended the room");
+    await joining;
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it("says how to update when this MultiCode is too old for the room", async () => {
     const errors: string[] = [];
     const logs: string[] = [];

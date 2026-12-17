@@ -1,13 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { hostUiEnv, joinInviteEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
+import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
 import type { AgentCredentials, CliCommand, MultiCodeCli } from "./cli.js";
 
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
 const unknownOption = /unknown option '(--[a-z0-9-]+)'/;
-/** What a CLI that predates `joinInviteEnv` says when join gets its invite that way. */
-const missingInvite = /missing required argument 'full-token'/;
 
 /**
  * `multicode host` flags for multicode.codexMode: none for the default mode
@@ -34,22 +32,9 @@ export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDoma
   return ["--claude-sandbox", ...domains.flatMap((domain) => ["--claude-sandbox-allow-domain", domain.trim()])];
 }
 
-/**
- * `multicode join` for the bootstrap that checks the room and hands the connection to this window.
- * The invite goes in `env`, not `args`: a command line can be read by other users of the machine,
- * and the output channel shows it. With multicode.creditInPullRequests off it passes --no-credit,
- * so a CLI named by multicode.executable never sends the git name and email either.
- */
-export function bootstrapJoin(invite: string, name: string, options: { relay?: string | undefined; credit: boolean }): { args: string[]; env: NodeJS.ProcessEnv } {
-  return {
-    args: ["join", "--name", name, "--bootstrap-only", ...(options.relay ? ["--relay", options.relay] : []), ...(options.credit ? [] : ["--no-credit"])],
-    env: { [joinInviteEnv]: invite },
-  };
-}
-
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
-/** The `multicode host`/`join` child of the current room. Imports nothing from vscode. */
+/** The `multicode host` child of the current room (a window joins rooms itself). Imports nothing from vscode. */
 export class RoomProcess {
   private child: ChildProcess | undefined;
   private stopping = false;
@@ -67,7 +52,7 @@ export class RoomProcess {
    * host is asked for a loopback listener for this window's own room view
    * (`hostUiEnv`); a CLI that predates it ignores the variable.
    */
-  start(mode: "host" | "join", args: readonly string[], cwd: string, options: { credentials?: AgentCredentials | undefined; env?: NodeJS.ProcessEnv } = {}): void {
+  start(mode: "host", args: readonly string[], cwd: string, options: { credentials?: AgentCredentials | undefined; env?: NodeJS.ProcessEnv } = {}): void {
     let command: CliCommand;
     try {
       command = this.cli.command();
@@ -87,18 +72,16 @@ export class RoomProcess {
     // The CLI reports the room's state as JSON lines on fd 3 (see `sessionStatusFdEnv`); stdout and stderr are its text log.
     const child = spawn(command.executable, [...command.prefixArgs, ...args], {
       cwd,
-      env: { ...this.cli.environment(options.credentials), ...(mode === "host" ? { [hostUiEnv]: "loopback" } : {}), ...options.env, [sessionStatusFdEnv]: "3" },
+      env: { ...this.cli.environment(options.credentials), [hostUiEnv]: "loopback", ...options.env, [sessionStatusFdEnv]: "3" },
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     this.child = child;
     const log = (data: Buffer) => this.output.append(data.toString());
     let refusedOption: string | undefined;
-    let refusedInvite = false;
     child.stdout?.on("data", log);
     child.stderr?.on("data", (data: Buffer) => {
       log(data);
       refusedOption ??= unknownOption.exec(data.toString())?.[1];
-      refusedInvite ||= mode === "join" && missingInvite.test(data.toString());
     });
     createInterface({ input: child.stdio[3] as Readable }).on("line", (line) => {
       const event = parseSessionStatusEvent(line);
@@ -110,7 +93,6 @@ export class RoomProcess {
       this.child = undefined;
       this.output.append(`\nMultiCode ${mode} session ended (${signal ?? `code ${code ?? "unknown"}`}).\n`);
       if (refusedOption) this.output.append(`This MultiCode CLI does not support ${refusedOption}, which a MultiCode setting turned on. Update the CLI that multicode.executable names, or turn the setting off.\n`);
-      if (refusedInvite) this.output.append("This MultiCode CLI is too old to take the room token privately. Update the CLI that multicode.executable names, or clear that setting to use the bundled one.\n");
       this.events.onExit({ code, signal, stopping: this.stopping });
     });
   }

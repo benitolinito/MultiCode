@@ -1131,6 +1131,24 @@ describe("usage and context", () => {
     expect(panel.hidden).toBe(true);
   });
 
+  it("closes the usage panel on Escape without stopping the running turn", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    await m.room(turnStarted("t1"));
+    await m.room(roomUsage([{ name: "Ada", prompts: 1, tokens: 500 }]));
+    // From the / menu, focus stays in the composer while the panel is open.
+    await type("/usage");
+    await key(byId("prompt"), "Enter");
+    const panel = byId("usagePanel");
+    expect(panel.hidden).toBe(false);
+    await key(byId("prompt"), "Escape");
+    expect(panel.hidden).toBe(true);
+    expect(postedOf(m, "interrupt")).toHaveLength(0);
+    // With nothing open, Escape in an empty composer stops the turn, as before.
+    byId<HTMLTextAreaElement>("prompt").focus();
+    await key(byId("prompt"), "Escape");
+    expect(postedOf(m, "interrupt")).toHaveLength(1);
+  });
+
   it("shows the context chip from half full", async () => {
     const m = await mountRoom();
     await m.room(contextUsage(80_000, 200_000));

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 import { type AgentVersionCheck, CodexAppServerAdapter, agentVersionContracts } from "@multicode/agent-adapters";
 import { type AgentProvider, productVersion } from "@multicode/protocol";
-import { git, inspectRepository } from "@multicode/workspace";
+import { git, hostingBlockers, inspectHosting, sensitiveFilesSummary } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, claudeAuthDetail, versionOf } from "./agent.js";
@@ -57,10 +57,14 @@ interface DoctorCheck {
  * The agent CLI line: its version against the contract. An older binary is a
  * warning with the update command; a newer one is noted for bug reports.
  */
-function agentCliCheck(provider: AgentProvider, executable: string, check: (AgentVersionCheck & { output: string }) | undefined): DoctorCheck {
+function agentCliCheck(provider: AgentProvider, executable: string, check: (AgentVersionCheck & { output: string }) | undefined, picked = false): DoctorCheck {
   const name = `${provider === "claude" ? "Claude" : "Codex"} CLI`;
   const contract = agentVersionContracts[provider];
-  if (!check) return { name, ok: false, detail: `not found (${executable})` };
+  if (!check) {
+    const install = provider === "claude" ? "Install Claude Code (see https://code.claude.com/docs/en/setup)" : `Install Codex with ${contract.update}`;
+    // Hosting needs one agent, and joining none: say so rather than leave a bare ✗.
+    return { name, ok: false, detail: `not found (${executable})`, hint: `${install}${picked ? ", or Claude Code (then run multicode doctor --agent claude)" : ""}. Only the host needs an agent; joining a room doesn't.` };
+  }
   if (check.status === "older") return { name, ok: true, warn: true, detail: `${check.output} · ${chalk.yellow(`older than supported (min ${contract.minimum})`)}`, ...(check.message ? { hint: check.message } : {}) };
   if (check.status === "newer") return { name, ok: true, detail: `${check.output} · newer than tested (≤ ${contract.testedThrough})` };
   return { name, ok: true, detail: check.output };
@@ -106,15 +110,24 @@ const untrustedFolderSkip = "skipped: this folder is not trusted";
  */
 export async function doctor(options: { agent?: string; agentExecutable?: string; claudeAuth?: string; repository?: boolean } = {}): Promise<void> {
   const inFolder = options.repository !== false;
-  const provider = agentProvider(options.agent ?? "codex");
-  const configured = agentExecutable(provider, options.agentExecutable);
-  const executable = !inFolder && /[\\/]/.test(configured) ? path.resolve(configured) : configured;
+  const resolve = (configured: string) => !inFolder && /[\\/]/.test(configured) ? path.resolve(configured) : configured;
+  // With no --agent, check the agent that's installed: Codex when both or neither are, as hosting defaults to it.
+  // An --agent-executable alone keeps meaning Codex, as before.
+  const picked = options.agent === undefined && options.agentExecutable === undefined;
+  const codexExecutable = resolve(agentExecutable("codex", picked ? undefined : options.agentExecutable));
   if (!inFolder) process.chdir(homedir());
-  const [versionLine, gitVersion, agentCheck] = await Promise.all([
+  const [versionLine, gitVersion, codexCheck] = await Promise.all([
     productVersionLine(),
     versionOf("git", ["--version"]),
-    agentVersionCheck(provider, executable),
+    picked || agentProvider(options.agent ?? "codex") === "codex" ? agentVersionCheck("codex", picked ? codexExecutable : resolve(agentExecutable("codex", options.agentExecutable))) : Promise.resolve(undefined),
   ]);
+  let provider = agentProvider(options.agent ?? "codex");
+  if (picked && !codexCheck) {
+    const claudeCheck = await agentVersionCheck("claude", resolve(agentExecutable("claude")));
+    if (claudeCheck) provider = "claude";
+  }
+  const executable = resolve(agentExecutable(provider, picked ? undefined : options.agentExecutable));
+  const agentCheck = provider === "codex" ? codexCheck : await agentVersionCheck(provider, executable);
   const agentVersion = agentCheck?.output ?? null;
   console.log(out.label(versionLine));
 
@@ -151,7 +164,7 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
     gitVersionCheck(gitVersion),
-    agentCliCheck(provider, executable, agentCheck),
+    agentCliCheck(provider, executable, agentCheck, picked),
     ...(loginCheck ? [loginCheck] : []),
     ...(sandboxCheck ? [sandboxCheck] : []),
   ];
@@ -163,12 +176,15 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   }
 
   if (inFolder) {
+    // Only hosting needs a repository, so none (or one that can't host yet) is a warning: joiners run doctor anywhere.
     try {
-      const repository = await inspectRepository(process.cwd());
-      console.log(out.success(`${out.label("Repository")} ${out.value(repository.root)}`));
-      console.log(`  ${out.muted("HEAD")} ${repository.head.slice(0, 12)}${repository.dirty ? out.muted(" (uncommitted changes excluded)") : ""}`);
+      const { repository, sensitivePaths } = await inspectHosting(process.cwd());
+      const blockers = hostingBlockers(repository);
+      console.log(`${blockers.length ? chalk.yellow("!") : chalk.green("✓")} ${out.label("Repository")} ${out.value(repository.root)} ${out.muted(`HEAD ${repository.head.slice(0, 12)}`)}`);
+      for (const blocker of blockers) console.log(`  ${out.muted(`Needed to host: ${blocker}`)}`);
+      if (sensitivePaths.length) console.log(`  ${out.muted(`${sensitiveFilesSummary(sensitivePaths)} Hosting asks you to confirm (--include-sensitive).`)}`);
     } catch (error) {
-      console.log(`${chalk.red("✗")} ${out.label("Repository")} ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`${chalk.yellow("!")} ${out.label("Repository")} ${out.muted(`${error instanceof Error ? error.message : String(error)} Only hosting needs one.`)}`);
     }
   } else {
     console.log(`${chalk.yellow("!")} ${out.label("Repository")} ${out.muted(untrustedFolderSkip)}`);

@@ -243,11 +243,15 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
     root = path.resolve(await git(cwd, ["rev-parse", "--show-toplevel"]));
   } catch (error) {
     if (error instanceof GitConfigChangedError) throw error;
-    throw new Error(`${cwd} is not inside a Git repository`);
+    throw new Error(`${cwd} is not inside a Git repository. Open a repository, or run git init there and make a first commit.`);
   }
 
   const [head, branch, status, gitDir] = await Promise.all([
-    git(root, ["rev-parse", "HEAD"]),
+    git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch((error: unknown) => {
+      if (error instanceof GitConfigChangedError) throw error;
+      // A repository from git init: HEAD names a branch with no commit yet.
+      throw new Error(`${root} has no commits yet. Make a first commit (git add -A, then git commit -m "Initial commit"), then try again.`);
+    }),
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ""),
     // Status hashes changed files through their clean filters, so it reads attributes as undo and capture do.
     git(root, [...committedAttributesArgs, "status", "--porcelain=v1"]),
@@ -266,8 +270,32 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
     head,
     branch: branch || null,
     dirty: status.length > 0,
+    changedPaths: statusPaths(status).slice(0, maxListedChanges),
     operationInProgress,
   };
+}
+
+/** How many uncommitted paths `inspectRepository` keeps for messages. */
+export const maxListedChanges = 1000;
+
+/** The paths in `git status --porcelain=v1` output (a rename's new path), for display: quoted names keep their escapes. */
+export function statusPaths(status: string): string[] {
+  return status.split("\n").flatMap((line) => {
+    // The first line may have lost its leading space to trimming.
+    const entry = line.replace(/^[ MADRCTU?!]{1,2}\s+/, "");
+    if (!entry || entry === line) return [];
+    const renamed = entry.lastIndexOf(" -> ");
+    const pathText = renamed >= 0 ? entry.slice(renamed + 4) : entry;
+    return [pathText.length > 1 && pathText.startsWith('"') && pathText.endsWith('"') ? pathText.slice(1, -1) : pathText];
+  });
+}
+
+/** "a, b, c and 4 more": a list for a message, cut at `shown`. */
+export function listForMessage(items: readonly string[], shown = 5, total = items.length): string {
+  const listed = items.slice(0, shown);
+  const more = total - listed.length;
+  if (more <= 0) return listed.length > 1 ? `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1]}` : listed.join("");
+  return `${listed.join(", ")} and ${more} more`;
 }
 
 export async function inspectManagedRoomWorktree(cwd: string): Promise<ManagedRoomWorktree | null> {
