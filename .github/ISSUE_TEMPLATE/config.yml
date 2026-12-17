@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/benitolinito/MultiCode/discussions
+    about: Questions, ideas and sessions you want to show off. Use an issue for bugs.
   - name: Join a room
     url: https://multicode.party/join/
     about: How to join a room from VS Code, Cursor, Windsurf or a terminal.
