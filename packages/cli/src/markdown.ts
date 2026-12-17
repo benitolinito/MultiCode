@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import MarkdownIt from "markdown-it";
 import { sanitizeTerminalText as safe } from "./terminal-text.js";
+import { accent } from "./tui/theme.js";
 
 /** Render untrusted chat Markdown as readable, ANSI-styled terminal text. */
 export function renderTerminalMarkdown(source: string): string {
@@ -34,7 +35,8 @@ export function renderTerminalMarkdown(source: string): string {
   parser.renderer.rules.softbreak = () => "\n" + quotePrefix();
   parser.renderer.rules.hardbreak = () => "\n" + quotePrefix();
   parser.renderer.rules.hr = () => `${chalk.dim("─".repeat(36))}\n\n`;
-  parser.renderer.rules.code_inline = (tokens, index) => chalk.inverse(safe(tokens[index]?.content ?? ""));
+  // Coloured, as Claude Code shows inline code; an inverse block was the loudest thing on screen.
+  parser.renderer.rules.code_inline = (tokens, index) => chalk.hex(accent)(safe(tokens[index]?.content ?? ""));
   parser.renderer.rules.fence = (tokens, index) => {
     const token = tokens[index];
     const language = safe(token?.info.trim().split(/\s+/)[0] ?? "");

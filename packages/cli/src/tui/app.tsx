@@ -522,7 +522,7 @@ export function InteractiveCli({
         <Box flexDirection="column" width={width}>
           <Box flexDirection="column" paddingX={1}>
             {session.room.streams.filter((stream) => stream.stream === "message").map((message) => (
-              <AgentReply key={message.itemId} text={message.text} />
+              <AgentReply key={message.itemId} text={message.text} width={width - 2} />
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}

@@ -9,7 +9,7 @@ import type { AgentLogin } from "../agent-login.js";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
-import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./text.js";
+import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput, wrapText } from "./text.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
@@ -941,5 +941,11 @@ describe("terminal UI helpers", () => {
     expect(outputPreview("a\nb\nc\nd\ne\n", false)).toEqual({ lines: ["a", "b", "c"], hidden: 2 });
     expect(outputPreview("a\nb\nc\nd\ne\n", true)).toEqual({ lines: ["c", "d", "e"], hidden: 2 });
     expect(colorFor("Grace")).toBe(colorFor("Grace"));
+  });
+
+  it("wraps without starting a line on the space after a word that filled the one before", () => {
+    expect(wrapText("aaaa bbbb cccc dddd", 9)).toBe("aaaa bbbb\ncccc \ndddd");
+    expect(wrapText("\u001b[1maaaa bbbb cccc\u001b[22m", 9).replace(/\u001b\[[0-9;]*m/g, "")).toBe("aaaa bbbb\ncccc");
+    expect(wrapText("  • kept indent", 40)).toBe("  • kept indent");
   });
 });

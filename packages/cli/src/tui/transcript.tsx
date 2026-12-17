@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import stringWidth from "string-width";
 import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { pasteInviteLabel } from "../room-common.js";
@@ -8,15 +9,15 @@ import type { TranscriptItem } from "../session-model.js";
 import { Gutter, Result, ToolLabel } from "./gutter.js";
 import { Header, type Tip } from "./header.js";
 import { PlanList } from "./live.js";
-import { colorFor, formatDuration, outputPreview, truncate } from "./text.js";
+import { colorFor, formatDuration, outputPreview, truncate, wrapText } from "./text.js";
 import { accent, mark } from "./theme.js";
 
 /** The agent's reply, after Claude Code's ⏺; the same while it streams and once it is in the scrollback. */
-export function AgentReply({ text }: { text: string }): React.JSX.Element {
+export function AgentReply({ text, width }: { text: string; width: number }): React.JSX.Element {
   return (
     <Box marginTop={1}>
       <Gutter symbol={mark} />
-      <Box flexGrow={1}><Text>{renderTerminalMarkdown(text)}</Text></Box>
+      <Box flexGrow={1}><Text>{wrapText(renderTerminalMarkdown(text), width - 2)}</Text></Box>
     </Box>
   );
 }
@@ -59,19 +60,20 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       );
     case "prompt": {
       const color = colorFor(item.author);
+      const name = item.self ? "You" : item.author;
       return (
         <Box marginTop={1} flexDirection="column">
           <Box>
             <Gutter symbol="›" color={color} />
-            <Box flexShrink={0} marginRight={2}><Text color={color} bold>{item.self ? "You" : item.author}</Text></Box>
-            <Box flexGrow={1}><Text>{item.text}</Text></Box>
+            <Box flexShrink={0} marginRight={2}><Text color={color} bold>{name}</Text></Box>
+            <Box flexGrow={1}><Text>{wrapText(item.text, width - 4 - stringWidth(name))}</Text></Box>
           </Box>
           {item.steered ? <Box paddingLeft={2}><Text dimColor>↳ steered this turn</Text></Box> : null}
         </Box>
       );
     }
     case "message":
-      return <AgentReply text={item.text} />;
+      return <AgentReply text={item.text} width={width} />;
     case "thinking": {
       // Folded to one line, as in Claude Code; /thinking prints the whole thought.
       const heading = `${item.full ? "Thinking" : "Thought"}${item.durationMs !== undefined ? ` for ${formatDuration(item.durationMs)}` : ""}${item.headline ? ` · ${item.headline}` : ""}`;
