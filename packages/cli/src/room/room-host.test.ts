@@ -1532,6 +1532,42 @@ describe("RelayTransport resume", () => {
     return { transport, lost };
   }
 
+  it("says nothing is lost when the host stops while resuming, and does not take the room back", async () => {
+    let answerResume: (() => void) | undefined;
+    const relay = await fakeRelay((socket) => { answerResume = () => socket.send(JSON.stringify({ t: "resumed", code: "K7MNP-4XQ2R", conns: [] })); });
+    const transport = new RelayTransport(relay.url, () => undefined, 30_000);
+    const states: string[] = [];
+    let lostError: Error | undefined;
+    transport.onLost((error) => { lostError = error; });
+    transport.onConnectionChange((state) => states.push(state));
+    await transport.open();
+    relay.dropHost();
+    await vi.waitFor(() => expect(relay.resumes()).toBe(1));
+    const stopped = transport.pause();
+    answerResume?.();
+    await stopped;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(states).toEqual(["reconnecting"]);
+    expect(lostError).toBeUndefined();
+    expect(transport.connected).toBe(false);
+  });
+
+  it("stops waiting between resume attempts at once when the host stops, without reporting the room lost", async () => {
+    const relay = await fakeRelay((socket) => socket.terminate());
+    const transport = new RelayTransport(relay.url, () => undefined, 30_000);
+    let lostError: Error | undefined;
+    transport.onLost((error) => { lostError = error; });
+    await transport.open();
+    relay.dropHost();
+    await vi.waitFor(() => expect(relay.resumes()).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await transport.pause();
+    // Past the first retry's 1 s wait, after which a resume that ignored the stop would report the room lost.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(lostError).toBeUndefined();
+    expect(relay.resumes()).toBe(1);
+  });
+
   it("stops after one attempt when the relay has dropped the room", async () => {
     const relay = new RelayServer({ logger: () => undefined });
     const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
