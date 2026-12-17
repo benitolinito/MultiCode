@@ -29,9 +29,46 @@ npm run lint       # Build, then oxlint with type-aware rules
 npm test           # Build, then run the Vitest suite
 ```
 
-To run one test file, build first, then run `npx vitest run <file>`. `npm test` includes the end-to-end tests in `packages/e2e`, which are skipped on Windows.
+To run one test file, build first, then run `npx vitest run <file>`. `npm test` includes the end-to-end tests in `packages/e2e`, which are skipped on Windows; run only those with `npx vitest run packages/e2e`. `npm run clean` removes the TypeScript build output.
 
-The packages import each other through their compiled `dist/` output. Keep `npx tsc -b -w` running in another terminal so edits in one package reach the others. The README's [Development](README.md#development) section covers running the CLI from source, debugging the VS Code extension with <kbd>F5</kbd> and running the relay locally.
+CI runs `npm run typecheck` and `npm run lint`, then packages the VSIX, while the
+suite runs in jobs of its own: two shards on Linux and three each on macOS and
+Windows, balanced by `scripts/test-durations.json`. Refresh that file with
+`node scripts/test-durations.mjs` after adding or splitting a slow test file.
+
+## Run it from source
+
+The packages import each other through their compiled `dist/` output, so an edit in one package is invisible to the others until it is rebuilt. For live development, keep TypeScript watching in one terminal:
+
+```bash
+npx tsc -b -w
+```
+
+Then, in another:
+
+- **CLI:** `npm run dev -w packages/cli -- <command> [options]` runs the CLI
+  from source with `tsx`, for example
+  `npm run dev -w packages/cli -- host --agent claude`. (The shorter
+  `npm run dev -- <command>` works only for a command without options: npm
+  keeps the options for itself.) In VS Code, the **Debug CLI** launch
+  configuration runs `multicode doctor` from `packages/cli/dist` under the
+  debugger.
+- **VS Code extension:** press <kbd>F5</kbd> (**Run MultiCode extension**). It
+  bundles the extension with sourcemaps
+  (`npm run bundle:dev -w multicode`) and opens an Extension Development Host in which the
+  development build takes precedence over an installed MultiCode. The extension
+  runs its bundled CLI, `apps/vscode/dist/multicode-cli.mjs`, when it exists, so
+  re-run the dev bundle (or <kbd>F5</kbd> again) after changing CLI code.
+- **Relay:** `npm run relay:dev` runs the Cloudflare relay locally (see
+  [Run your own relay](docs/self-hosting.md#run-your-own-relay)).
+
+Package the extension as a VSIX in `apps/vscode`:
+
+```bash
+npm run package -w multicode
+```
+
+To install the CLI you built on your `PATH`, see [From source](docs/cli.md#from-source). To install the extension you built, see [Build from this checkout](docs/vscode.md#build-from-this-checkout).
 
 ## Where things live
 
@@ -49,6 +86,7 @@ The packages import each other through their compiled `dist/` output. Keep `npx 
 | [`apps/relay-worker`](apps/relay-worker) | The relay on Cloudflare Workers |
 | [`compat-fixtures`](compat-fixtures) | Recorded output of earlier versions, replayed by the tests |
 | [`website`](website) | The site at [multicode.party](https://multicode.party/). See [website/README.md](website/README.md) |
+| [`docs`](docs) | The user guides the README links to |
 | [`docs/design`](docs/design) | Design records that explain past decisions |
 | [`scripts`](scripts) | Release, packaging, relay deploy and smoke-test scripts |
 
@@ -60,7 +98,7 @@ Hosts, clients and relays update on their own schedules. A change to the wire pr
 
 - Keep each pull request to one change, and explain what it fixes and how you tested it.
 - Add or update tests for behavior you change.
-- Update the README or the website when you change what users see or type.
+- Update the README, the guides in [`docs`](docs) or the website when you change what users see or type.
 - For a change users will notice, add a line under `## Unreleased` in [apps/vscode/CHANGELOG.md](apps/vscode/CHANGELOG.md). Create the section if it isn't there.
 
 Maintainers handle releases and relay deploys. See [RELEASING.md](RELEASING.md).
