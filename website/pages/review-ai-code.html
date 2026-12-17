@@ -11,7 +11,7 @@
 <p>Check that the diff uses the ID as the key. Verify that a replay leaves one copy, two distinct messages survive, and their order stays the same. Ask for the actual test output and inspect any unrelated changes.</p>
 
 <h2>Decide what to publish</h2>
-<p>Review requested commands before approving them. If a change goes too far, pause the work and review the <a href="https://github.com/benitolinito/MultiCode#git-safety-model">Git safety model</a> before undoing a turn.</p>
+<p>Review requested commands before approving them. If a change goes too far, pause the work and review the <a href="https://github.com/benitolinito/MultiCode/blob/main/docs/how-it-works.md#git-safety-model">Git safety model</a> before undoing a turn.</p>
 <p>In MultiCode 0.5.5 or later, the host can inspect the proposed title and description from a second terminal in the same checkout.</p>
 <pre><code>multicode pr --preview</code></pre>
 <p>Check the prompt excerpts and contributor details for anything private. If they’re appropriate for the repository, run <strong>MultiCode: Open Pull Request</strong> in VS Code or <code>multicode pr</code> in the terminal. This pushes a new branch. With GitHub CLI configured, it also opens a draft.</p>

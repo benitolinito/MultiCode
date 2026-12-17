@@ -714,9 +714,10 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
 ];
 
 /**
- * The README's "What the agent may do" table, generated from
+ * The "What the agent may do without approval" table in
+ * docs/agents-and-approvals.md, generated from
  * agentPolicySummary so the documentation cannot drift from what hosts
- * publish; policy-readme.test.ts keeps README.md in step with it.
+ * publish; policy-docs.test.ts keeps the page in step with it.
  */
 export function agentPolicyMarkdown(): string {
   const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";

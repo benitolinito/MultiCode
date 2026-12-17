@@ -103,12 +103,12 @@ for local setup.
 
 ## More
 
-- [Documentation](https://github.com/benitolinito/MultiCode#readme): approvals,
+- [Documentation](https://github.com/benitolinito/MultiCode#documentation): the terminal guide, approvals,
   agent modes, sandboxing, the VS Code extension, and self-hosting a relay.
 - [Issues](https://github.com/benitolinito/MultiCode/issues)
 - To work on MultiCode, or to run an unreleased commit, install the CLI from a
   clone instead: see
-  [CLI setup](https://github.com/benitolinito/MultiCode#from-source).
+  [From source](https://github.com/benitolinito/MultiCode/blob/main/docs/cli.md#from-source).
 
 If MultiCode helps your team, a
 [GitHub star](https://github.com/benitolinito/MultiCode) helps others find it.

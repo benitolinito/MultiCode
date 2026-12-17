@@ -1,0 +1,147 @@
+# The terminal (CLI)
+
+Host and join rooms from a terminal, and control a running room from any shell. If you only use VS Code, you can skip the install: the [extension](vscode.md) includes the CLI.
+
+## Install
+
+The MultiCode CLI needs Node.js 22.5 or newer. Install it from npm:
+
+```bash
+npm i -g @benitolinito/multicode
+multicode --version
+```
+
+To run it once without installing, use `npx @benitolinito/multicode <command>`. To update, run `npm i -g @benitolinito/multicode@latest`. The package is scoped: don't run `npm install -g multicode` or `npx multicode`, because the unscoped `multicode` package on npm is an unrelated project. The npm package is a single bundled file with no dependencies, built from the same source as the CLI in the VS Code extension. It does not include the agents: hosting needs Codex or Claude Code installed separately (see [Requirements](../README.md#requirements)).
+
+### From source
+
+To work on MultiCode, or to run an unreleased commit, install the CLI from a clone of this repository instead:
+
+```bash
+git clone https://github.com/benitolinito/MultiCode
+cd MultiCode
+npm install
+npm run build
+npm link --workspace packages/cli
+```
+
+Or, from the clone, run the install, build, and link as one command:
+
+```bash
+npm run setup:cli
+```
+
+`npm link` puts `multicode` on your `PATH`, pointing at this checkout (uninstall the npm package first, or the two compete for the name). Without it, run `node /path/to/MultiCode/packages/cli/dist/index.js` wherever these docs say `multicode`, or use `npm run multicode -- <command>` inside the clone. To update, run `git pull`, then `npm install && npm run build`. `multicode --version` prints the version, and the first line of `multicode doctor` says which install is running (npm, the VS Code extension, or a source checkout).
+
+## First run
+
+Check the hosting environment from the repository you want the agent to modify:
+
+```bash
+multicode doctor
+ANTHROPIC_API_KEY=... multicode doctor --agent claude
+```
+
+`multicode doctor --no-repository` is for a folder you do not trust. It skips the repository and Codex sandbox checks, which read the current folder (`git status` there would run any filter programs that folder's own `.git` config names), and runs Git and the agent's version and sign-in checks from your home directory instead.
+
+Run `multicode` with no arguments to open the interactive terminal UI. Use the
+launcher to host with Codex or Claude, or paste a room token to join. Inside a room,
+everyone's prompts are labelled with who sent them, the agent's replies render as
+Markdown, and each command or tool call collapses to a short result. Approvals and
+agent questions appear as prompts you answer with a key. A key only decides once the
+prompt has been on screen and you've stopped typing for a moment, so keys meant for
+your next prompt never answer one. Typing puts an approval back on Deny, and Enter
+alone denies an approval. Queued prompts wait in an
+"Up next" tray, and a status line shows the agent, model, room code, and who is
+connected. Type `/` for commands, press Esc to stop the agent, and press Ctrl+C
+twice to leave. The existing subcommands remain available for scripts and direct
+invocation.
+
+```bash
+multicode
+```
+
+## Start a room
+
+From the Git repository you want to work on:
+
+```bash
+multicode
+# Or start a room directly:
+multicode host
+ANTHROPIC_API_KEY=... multicode host --agent claude
+multicode host --agent claude --agent-mode plan     # start read-only until a plan is approved
+multicode host --agent-mode ask                     # Codex, asking before every edit and command
+multicode host --agent claude --resume              # continue this workspace's previous Claude or Codex conversation
+multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain registry.npmjs.org   # sandboxed shell commands that can reach only npm
+```
+
+Without `--claude-auth`, MultiCode detects how Claude is signed in, as described in [Signing in and who pays](agents-and-approvals.md#signing-in-and-who-pays); in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.
+
+The checkout must have no uncommitted changes (commit or stash them first). MultiCode leases it, starts the selected agent there, connects outbound to the untrusted relay, and prints the command to join and one complete invite token:
+
+```text
+npx @benitolinito/multicode join
+Paste this when it asks (keep it private):
+K7MNP-4XQ2R.<room-secret>
+```
+
+Type prompts into the host terminal at any time.
+
+## Join a room
+
+The other person runs `multicode join` (or the `npx` command above) and pastes the complete token when it asks. It stays hidden and out of shell history:
+
+```bash
+multicode join
+```
+
+`multicode join K7MNP-4XQ2R.<room-secret>` works too, but then the token is on the command line, where other users of the same computer can read it while you are in the room.
+
+Participants can submit prompts and follow encrypted agent activity. VS Code opens a separate managed workspace containing the host's latest verified version as the participant window's sole root; the terminal CLI remains conversation-only. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to leave or stop the room.
+
+Use names when desired:
+
+```bash
+multicode host --name "Ada"
+multicode join --name "Grace"
+```
+
+> [!WARNING]
+> Share the complete token, not only its locator. The secret after the dot is the end-to-end encryption key and is never sent to the public relay.
+
+A program that starts `multicode join` for someone, as the VS Code extension and the terminal UI do, can leave the token out of the command line and set `MULTICODE_JOIN_INVITE` to it instead. Other users of the same computer can read a running process's command line, but not its environment.
+
+## Room commands
+
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full.
+
+In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
+
+Use `multicode pr --preview` or `/pr --preview` to inspect the draft locally. The normal `multicode pr` and `/pr` commands push immediately. MultiCode 0.5.5 hosts omit the project link unless you explicitly use `multicode pr --credit-multicode`. Add that flag to the preview too if you want to see the exact attribution.
+
+The same controls are available as authenticated thin-client commands:
+
+```bash
+multicode status [room-id]
+multicode prompt "implement the next step" --session <room-id>
+multicode interrupt --session <room-id>
+multicode mode auto-edit --session <room-id>   # ask, auto-edit, plan, or (Codex) sandboxed
+multicode answer <request> '<JSON answers>' --session <room-id>   # or "cancel"
+multicode undo --session <room-id>             # put back the files the latest turn changed; repeat to go further back
+multicode revert <path> --session <room-id>    # discard one file's uncommitted changes
+multicode accept <path> --session <room-id>    # stage one file
+multicode participants --session <room-id>
+multicode grant <participant> reviewer --session <room-id>
+multicode approve <request> accept-session --session <room-id>   # allow this exact command for the session
+multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
+multicode usage --session <room-id>            # prompts, tokens, and cost per person
+multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
+multicode pr --preview --session <room-id>   # preview the text locally without pushing
+multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
+multicode end --session <room-id>             # end the room, running or paused
+multicode export <room-id> --format patch|branch|commit
+multicode leave <room-id>
+```
+
+`multicode --help` lists the commands, and `multicode <command> --help` lists a command's options.
