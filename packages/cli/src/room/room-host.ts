@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
+  agentStatus,
   approvalView,
   decisionDigest,
   decisionKey,
@@ -149,7 +150,19 @@ export interface RoomHostSnapshot {
   usage: ParticipantUsage[];
   promptRecords: PromptRecord[];
   promptLimit: number | null;
+  /** Git identities of queued prompts' authors, by prompt ID, so credit survives the author leaving. Absent from rooms saved before it. */
+  promptAuthors?: Array<[string, GitAuthor]>;
 }
+
+/**
+ * Why the queue is holding its prompts: the agent's usage limit was reached
+ * (until it resets, when known), or the agent exited. Sending the next prompt
+ * would only fail, and each failure would cost its author a prompt.
+ */
+export type QueueHold = { reason: "rate-limited"; until?: number } | { reason: "agent-exited" };
+
+/** Longest a timer can wait (about 24.8 days); a later reset is rechecked then. */
+const maxTimerMs = 2 ** 31 - 1;
 
 /** A prompt that ran in the room, for the pull request description and co-author credit. */
 export interface PromptRecord { name: string; text: string; author?: GitAuthor }
@@ -211,8 +224,15 @@ export class RoomHost {
   private readonly connections = new Map<number, Connection>();
   private readonly queue: QueuedPrompt[] = [];
   private readonly steeringPromptIds = new Set<string>();
+  /** The git identity each queued prompt's author had when it was submitted, by prompt ID. Host-only: never broadcast. */
+  private readonly promptAuthors = new Map<string, GitAuthor>();
+  private queueHold: (QueueHold & { timer?: ReturnType<typeof setTimeout> }) | undefined;
+  /** The agent's thread, for the room notices the host itself adds to the conversation. */
+  private threadId = "";
   private readonly seenPromptIds = new Set<string>();
   private activePrompt: QueuedPrompt | null = null;
+  /** The active prompt while the agent is still taking it: not yet counted in usage, so the prompt limit counts it here. */
+  private startingPrompt: QueuedPrompt | null = null;
   private latestDiff: WorkspaceDiff | null = null;
   private latestPreview: CollaborationEvent | undefined;
   private currentStatus: AgentStatusEvent | undefined;
@@ -267,10 +287,13 @@ export class RoomHost {
       this.promptRecords.push(...restore.promptRecords.slice(-maxPromptRecords));
       // The saved queue is held to the same limits as live submissions.
       let dropped = 0;
+      const authors = new Map(restore.promptAuthors ?? []);
       for (const prompt of restore.queue) {
         if (prompt.participantId !== "host" && this.queueRefusal(prompt)) { dropped += 1; continue; }
         this.queue.push(prompt);
         this.seenPromptIds.add(prompt.promptId);
+        const author = authors.get(prompt.promptId);
+        if (author) this.promptAuthors.set(prompt.promptId, { ...author });
       }
       if (dropped) options.onWarning?.(`Dropped ${dropped === 1 ? "1 queued prompt" : `${dropped} queued prompts`} from the saved room: the queue was over its limit.`);
       this.endUnfinishedTurns();
@@ -300,12 +323,32 @@ export class RoomHost {
       usage: [...this.usage.values()].map((entry) => ({ ...entry })),
       promptRecords: this.promptHistory(),
       promptLimit: this.promptLimit,
+      promptAuthors: [...this.promptAuthors].map(([promptId, author]) => [promptId, { ...author }]),
     };
   }
 
   /** The model and reasoning level the room has chosen, which may differ from the agent's defaults. */
   agentSettings(): { model?: string; effort?: string } {
     return { ...(this.agentConfig?.model ? { model: this.agentConfig.model } : {}), ...(this.agentConfig?.effort ? { effort: this.agentConfig.effort } : {}) };
+  }
+
+  /** Why the queue is holding its prompts, or undefined while prompts start as usual. */
+  queueHoldState(): QueueHold | undefined {
+    const hold = this.queueHold;
+    if (!hold) return undefined;
+    return hold.reason === "rate-limited" ? { reason: hold.reason, ...(hold.until !== undefined ? { until: hold.until } : {}) } : { reason: hold.reason };
+  }
+
+  /**
+   * Start queued prompts again after a usage limit, before it resets by
+   * itself (the host knows their plan best). A queue held because the agent
+   * exited stays held: only restarting the room brings the agent back.
+   */
+  resumeQueue(byName = this.host.name): { resumed: boolean; reason?: string } {
+    if (!this.queueHold) return { resumed: false, reason: "The queue isn't paused." };
+    if (this.queueHold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. Restart the room to carry on: reload the VS Code window, or stop the host and run multicode host --resume." };
+    this.releaseQueue(`${byName} resumed the queue.`);
+    return { resumed: true };
   }
 
   /** Start running queued prompts (a restored room's included). Call once the agent has started. */
@@ -353,6 +396,7 @@ export class RoomHost {
       this.broadcastUsage();
       return;
     }
+    if ("threadId" in event && typeof event.threadId === "string" && event.threadId) this.threadId = event.threadId;
     if (event.type === "turn.started") {
       const owner = this.activePrompt?.participantName ?? this.lastPromptOwner;
       if (owner) this.turnOwners.set(event.turnId, owner);
@@ -367,12 +411,62 @@ export class RoomHost {
     }));
     if (this.openDecisions.size > 500) this.openDecisions.delete(this.openDecisions.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
+    if (event.type === "agent.status" && event.kind === "rate-limited") {
+      // A transient status with no text: the agent is allowed again.
+      if (event.text) this.holdQueue({ reason: "rate-limited", ...(event.until !== undefined ? { until: event.until } : {}) });
+      else if (this.queueHold?.reason === "rate-limited") this.releaseQueue("The usage limit has lifted, so the queue is running again.");
+    }
     if (event.type === "turn.completed") {
       this.activePrompt = null;
-      this.dispatchNext();
+      // The agent's process is gone and agent.exited follows: the next prompt would only fail.
+      if (event.status !== "process-exited") this.dispatchNext();
     } else if (event.type === "agent.exited") {
       this.activePrompt = null;
+      this.holdQueue({ reason: "agent-exited" });
+    } else if (event.type === "agent.started" && this.queueHold?.reason === "agent-exited") {
+      this.releaseQueue("The agent is back, so the queue is running again.");
     }
+  }
+
+  /** Stop starting prompts until the hold is released; see `QueueHold`. An exited agent outranks a usage limit. */
+  private holdQueue(hold: QueueHold): void {
+    const current = this.queueHold;
+    if (current?.reason === "agent-exited") return;
+    const until = hold.reason === "rate-limited" ? hold.until : undefined;
+    if (current && current.reason === hold.reason && current.until === until) return;
+    if (current?.timer) clearTimeout(current.timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (until !== undefined) {
+      const delay = until - Date.now();
+      if (delay > 0) {
+        timer = setTimeout(() => {
+          if (this.queueHold?.timer !== timer) return;
+          if (Date.now() < until) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }); return; }
+          this.releaseQueue("The usage limit has reset, so the queue is running again.");
+        }, Math.min(delay, maxTimerMs));
+        timer.unref?.();
+      }
+    }
+    // A limit that has already reset (or a clock that disagrees) holds until the agent is allowed again or the host resumes.
+    this.queueHold = { ...hold, ...(timer ? { timer } : {}) };
+    const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
+    const text = hold.reason === "agent-exited"
+      ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reload the VS Code window, or stop the host and run multicode host --resume).`
+      : `The host's usage limit was reached, so the queue is paused. ${waiting}${until !== undefined && until > Date.now() ? ` and start again ${resetPhrase(until - Date.now())}` : " until the host resumes it"}.`;
+    this.notice("queue-paused", text, "warning");
+  }
+
+  private releaseQueue(text: string): void {
+    if (!this.queueHold) return;
+    if (this.queueHold.timer) clearTimeout(this.queueHold.timer);
+    this.queueHold = undefined;
+    this.notice("queue-resumed", text, "muted");
+    this.dispatchNext();
+  }
+
+  /** A line in the room's conversation from the host itself, which every client shows (unknown status kinds included). */
+  private notice(kind: string, text: string, tone: "muted" | "warning"): void {
+    this.broadcast({ type: "agent.event", event: agentStatus(this.threadId, kind, text, { tone }) });
   }
 
   /**
@@ -770,13 +864,13 @@ export class RoomHost {
       case "agent.settings.update": {
         if (!can("prompter")) return;
         if (!this.agentConfig) { fail("Agent settings are not available yet"); return; }
-        const selectedModel = this.agentConfig.models.find((model) => model.model === message.model);
-        if (this.agentConfig.models.length && !selectedModel) { fail("Selected model is not available in this room"); return; }
-        if (selectedModel?.supportedReasoningEfforts.length && !selectedModel.supportedReasoningEfforts.some((option) => option.reasoningEffort === message.effort)) {
-          fail("Selected reasoning level is not available for this model");
-          return;
-        }
-        this.publishAgentConfig({ ...this.agentConfig, model: message.model, effort: message.effort });
+        const refusal = this.settingsRefusal(message.model, message.effort);
+        if (refusal) { fail(refusal); return; }
+        const before = this.agentConfig;
+        this.publishAgentConfig({ ...before, model: message.model, effort: message.effort });
+        // Everyone's prompts run on the host's account: say who changed what they cost.
+        const changed = settingsChange(before, message.model, message.effort);
+        if (changed) this.notice("settings-changed", `${participant.name} ${changed}.`, "muted");
         return;
       }
       case "prompt.update":
@@ -788,6 +882,8 @@ export class RoomHost {
         if (!queued) { fail("Queued prompt was not found"); return; }
         if (this.steeringPromptIds.has(queued.promptId)) { fail("That prompt is already steering the active turn"); return; }
         if (message.type === "prompt.update") {
+          const refusal = this.settingsRefusal(message.model, message.effort, true);
+          if (refusal) { fail(refusal); return; }
           const updated: QueuedPrompt = { ...queued, text: message.text, ...(message.model ? { model: message.model } : {}), ...(message.effort ? { effort: message.effort } : {}) };
           // Only an edit that grows the prompt can be refused: the host's prompts may already have taken the queue past its bytes.
           if (queuedBytes(updated) > queuedBytes(queued) && this.queuedBytes() - queuedBytes(queued) + queuedBytes(updated) > this.queueLimits.bytes) { fail(queueFullMessage); return; }
@@ -797,6 +893,7 @@ export class RoomHost {
         }
         if (message.type === "prompt.remove") {
           this.queue.splice(index, 1);
+          this.promptAuthors.delete(queued.promptId);
           this.broadcast({ type: "prompt.removed", promptId: queued.promptId });
           return;
         }
@@ -822,9 +919,12 @@ export class RoomHost {
         const limit = this.promptLimit;
         if (limit !== null && !participant.capabilities.includes("reviewer")) {
           const key = participant.name.toLocaleLowerCase();
-          const used = (this.usage.get(key)?.prompts ?? 0) + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
+          const starting = this.startingPrompt?.participantName.toLocaleLowerCase() === key ? 1 : 0;
+          const used = (this.usage.get(key)?.prompts ?? 0) + starting + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
           if (used >= limit) { fail(`You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`); return; }
         }
+        const settingsRefused = this.settingsRefusal(message.model, message.effort, true);
+        if (settingsRefused) { fail(settingsRefused); return; }
         const prompt: QueuedPrompt = {
           promptId: message.promptId,
           participantId: participant.id,
@@ -836,10 +936,28 @@ export class RoomHost {
         };
         const refusal = this.queueRefusal(prompt);
         if (refusal) { fail(refusal); return; }
+        if (connection.author) this.promptAuthors.set(prompt.promptId, { ...connection.author });
         this.enqueue(prompt);
         return;
       }
     }
+  }
+
+  /**
+   * Why a model and reasoning level can't be used in this room, or undefined
+   * when they can. The same check holds for the room's setting and for one
+   * prompt's (`perPrompt`, where both are optional): either way the host pays
+   * for it, so a prompt can't name a model the room doesn't offer.
+   */
+  private settingsRefusal(model: string | undefined, effort: string | undefined, perPrompt = false): string | undefined {
+    if (perPrompt && !model && !effort) return undefined;
+    if (!this.agentConfig) return "Agent settings are not available yet";
+    const { models } = this.agentConfig;
+    const selectedModel = models.find((option) => option.model === (model ?? this.agentConfig?.model));
+    if (model && models.length && !selectedModel) return "Selected model is not available in this room";
+    if (perPrompt && !effort) return undefined;
+    if (selectedModel?.supportedReasoningEfforts.length && !selectedModel.supportedReasoningEfforts.some((option) => option.reasoningEffort === effort)) return "Selected reasoning level is not available for this model";
+    return undefined;
   }
 
   /**
@@ -907,16 +1025,20 @@ export class RoomHost {
   }
 
   private dispatchNext(): void {
-    if (!this.ready || this.closed || this.activePrompt || this.queue.length === 0) return;
+    if (!this.ready || this.closed || this.queueHold || this.activePrompt || this.queue.length === 0) return;
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
     const prompt = this.queue.shift();
     if (!prompt) return;
     this.activePrompt = prompt;
     this.broadcast({ type: "prompt.started", prompt });
-    this.recordPrompt(prompt);
-    void this.options.onPrompt(prompt).catch((error: unknown) => {
+    this.startingPrompt = prompt;
+    const settled = () => { if (this.startingPrompt === prompt) this.startingPrompt = null; };
+    // Counted once the agent has it: a prompt that never started costs its author nothing.
+    void this.options.onPrompt(prompt).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
+      settled();
+      this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
-      this.activePrompt = null;
+      if (this.activePrompt?.promptId === prompt.promptId) this.activePrompt = null;
       this.dispatchNext();
     });
   }
@@ -932,8 +1054,10 @@ export class RoomHost {
   private recordPrompt(prompt: QueuedPrompt): void {
     this.lastPromptOwner = prompt.participantName;
     this.usageFor(prompt.participantName).prompts += 1;
-    const connection = prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection;
-    this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(connection?.author ? { author: { ...connection.author } } : {}) });
+    // The identity the author had when they submitted it: they may have left by the time it runs.
+    const author = this.promptAuthors.get(prompt.promptId) ?? (prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection.author);
+    this.promptAuthors.delete(prompt.promptId);
+    this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(author ? { author: { ...author } } : {}) });
     if (this.promptRecords.length > maxPromptRecords) this.promptRecords.shift();
     this.broadcastUsage();
   }
@@ -1013,6 +1137,26 @@ export class RoomHost {
     }
     this.options.transport.broadcast(frame);
   }
+}
+
+/** What a settings update changed, as "switched the model to X", or undefined when it changed nothing. */
+function settingsChange(before: AgentConfig, model: string, effort: string | undefined): string | undefined {
+  const name = before.models.find((option) => option.model === model)?.displayName || model;
+  const modelChanged = model !== before.model;
+  const effortChanged = (effort ?? "") !== (before.effort ?? "");
+  if (modelChanged && effort) return `switched the model to ${name} (${effort} reasoning)`;
+  if (modelChanged) return `switched the model to ${name}`;
+  if (effortChanged) return effort ? `set reasoning to ${effort}` : "reset reasoning to the model's default";
+  return undefined;
+}
+
+/** "in about 40 minutes", from the host's clock: participants' clocks and time zones may differ, so no time of day. */
+export function resetPhrase(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (minutes < 60) return `in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `in about ${hours === 1 ? "an hour" : `${hours} hours`}`;
+  return `in about ${Math.round(hours / 24)} days`;
 }
 
 const queueFullMessage = "The room's prompt queue is full. Wait for a prompt to run, or remove one.";

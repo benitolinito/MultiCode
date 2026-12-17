@@ -72,6 +72,8 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("end") }),
   /** Drop every session grant. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("revoke-grants") }),
+  /** Start queued prompts again after the queue paused for a usage limit. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("resume-queue") }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 export type HostCommandType = HostCommand["type"];
@@ -136,6 +138,8 @@ export interface HostCommandResults {
   /** `ended`: set when the host was still taking a resumed room back on the relay, so it ended the room there before answering; false if the relay could not, and its saved state is kept. Hosts before it omit it. */
   end: { ending: true; ended?: boolean };
   "revoke-grants": { revoked: number };
+  /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
+  "resume-queue": { resumed: boolean; reason?: string };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
 

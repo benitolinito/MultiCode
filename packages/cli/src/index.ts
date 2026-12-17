@@ -168,6 +168,10 @@ program.command("revoke-grants").description("Drop every command allowed for the
   const result = await control(options).request({ type: "revoke-grants" });
   console.log(result.revoked ? out.success(`${out.label("Session grants revoked")} ${out.muted(String(result.revoked))}`) : out.muted("There are no session grants to revoke."));
 });
+program.command("resume-queue").description("Start queued prompts again after the queue paused for the agent's usage limit").option("--session <room-id>").action(async (options: { session?: string }) => {
+  const result = await control(options).request({ type: "resume-queue" });
+  console.log(result.resumed ? out.success("Queue resumed") : out.muted(result.reason ?? "The queue isn't paused."));
+});
 program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => {
   const parsed = parseSlashCommand(`/answer ${requestId} ${answers}`);
   if (!("command" in parsed)) throw new Error("error" in parsed ? parsed.error : "Answers must be a JSON object or cancel");

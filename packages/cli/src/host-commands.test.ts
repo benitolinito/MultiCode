@@ -22,6 +22,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
       participants: record("participants", people),
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
+      resumeQueue: record("resumeQueue", { resumed: true }),
     },
     status: record("status", { roomId: "R", mode: "local", workspacePath: "/w", participants: people }),
     interrupt: record("interrupt", Promise.resolve()),
@@ -57,6 +58,7 @@ describe("parseSlashCommand", () => {
     ["/approve toolu_01 decline", { command: { type: "approval.resolve", requestId: "toolu_01", decision: "decline" } }],
     ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
     ["/revoke-grants", { command: { type: "revoke-grants" } }],
+    ["/resume-queue", { command: { type: "resume-queue" } }],
     ["/answer q1 cancel", { command: { type: "input.resolve", requestId: "q1", answers: null } }],
     ['/answer q1 {"color":"blue"}', { command: { type: "input.resolve", requestId: "q1", answers: { color: "blue" } } }],
     ["/usage", { command: { type: "usage" } }],
@@ -152,6 +154,8 @@ describe("renderForTerminal", () => {
   it("says when there were no session grants to revoke, and leaves a real revoke to the room's announcement", () => {
     expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 0 }).join("")).toContain("no session grants");
     expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
+    expect(renderForTerminal({ type: "resume-queue" }, { resumed: false, reason: "The queue isn't paused." }).join("")).toContain("isn't paused");
+    expect(renderForTerminal({ type: "resume-queue" }, { resumed: true })).toEqual([]);
   });
 
   it("passes on the room's warning about a role change, and prints it on the host's terminal", async () => {
