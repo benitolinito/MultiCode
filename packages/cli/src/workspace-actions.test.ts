@@ -288,6 +288,23 @@ describe("expandFileMentions", () => {
     expect((await expandFileMentionsWithReport(root, "See @a.txt#L5-9")).skipped).toEqual(["@a.txt#L5-9 (the file has 1 line)"]);
   });
 
+  it("gives the same reason for a sensitive mention whether or not the file exists, so the room can't probe for one", async () => {
+    const root = await repository();
+    const mentions = "Read @.env.local, @secrets/prod.key and @secrets/id_rsa";
+    const missing = (await expandFileMentionsWithReport(root, mentions)).skipped;
+    await writeFile(path.join(root, ".env.local"), "TOKEN=1\n");
+    await mkdir(path.join(root, "secrets"));
+    await writeFile(path.join(root, "secrets", "prod.key"), "key\n");
+    await writeFile(path.join(root, "secrets", "id_rsa"), "key\n");
+    const present = (await expandFileMentionsWithReport(root, mentions)).skipped;
+    expect(present).toEqual(missing);
+    expect(present).toEqual([
+      "@.env.local (it is a sensitive file or git data)",
+      "@secrets/prod.key (it is a sensitive file or git data)",
+      "@secrets/id_rsa (it is a sensitive file or git data)",
+    ]);
+  });
+
   it.skipIf(process.platform === "win32")("leaves a FIFO in the workspace unattached instead of waiting for a writer", async () => {
     const root = await repository();
     await run("mkfifo", [path.join(root, "notes")]);

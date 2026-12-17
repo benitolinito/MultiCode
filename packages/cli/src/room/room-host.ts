@@ -163,6 +163,14 @@ export type QueueHold = { reason: "rate-limited"; until?: number } | { reason: "
 
 /** Longest a timer can wait (about 24.8 days); a later reset is rechecked then. */
 const maxTimerMs = 2 ** 31 - 1;
+/**
+ * A usage limit that came with no reset time (Codex's spend limits, or a
+ * reset already past by this host's clock) is tried again after this long,
+ * doubling up to `maxLimitRetryMs` while the limit holds, so a room whose
+ * host is away doesn't wait forever on a limit that has lifted.
+ */
+const firstLimitRetryMs = 5 * 60_000;
+const maxLimitRetryMs = 60 * 60_000;
 
 /** A prompt that ran in the room, for the pull request description and co-author credit. */
 export interface PromptRecord { name: string; text: string; author?: GitAuthor }
@@ -227,6 +235,8 @@ export class RoomHost {
   /** The git identity each queued prompt's author had when it was submitted, by prompt ID. Host-only: never broadcast. */
   private readonly promptAuthors = new Map<string, GitAuthor>();
   private queueHold: (QueueHold & { timer?: ReturnType<typeof setTimeout> }) | undefined;
+  /** How long the next usage-limit hold with no reset time waits before trying again. */
+  private limitRetryMs = firstLimitRetryMs;
   /** The agent's thread, for the room notices the host itself adds to the conversation. */
   private threadId = "";
   private readonly seenPromptIds = new Set<string>();
@@ -418,8 +428,12 @@ export class RoomHost {
     }
     if (event.type === "turn.completed") {
       this.activePrompt = null;
-      // The agent's process is gone and agent.exited follows: the next prompt would only fail.
-      if (event.status !== "process-exited") this.dispatchNext();
+      // A turn the usage limit didn't stop: the next limit with no reset time starts from the first wait again.
+      if (!this.queueHold) this.limitRetryMs = firstLimitRetryMs;
+      // The agent's process is gone, or its input is (Codex's stdin failing without an exit), so the next prompt
+      // would only fail. agent.exited usually follows; holding here as well covers the times it doesn't.
+      if (event.status === "process-exited") this.holdQueue({ reason: "agent-exited" });
+      else this.dispatchNext();
     } else if (event.type === "agent.exited") {
       this.activePrompt = null;
       this.holdQueue({ reason: "agent-exited" });
@@ -436,23 +450,24 @@ export class RoomHost {
     if (current && current.reason === hold.reason && current.until === until) return;
     if (current?.timer) clearTimeout(current.timer);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (until !== undefined) {
-      const delay = until - Date.now();
-      if (delay > 0) {
-        timer = setTimeout(() => {
-          if (this.queueHold?.timer !== timer) return;
-          if (Date.now() < until) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }); return; }
-          this.releaseQueue("The usage limit has reset, so the queue is running again.");
-        }, Math.min(delay, maxTimerMs));
-        timer.unref?.();
-      }
+    // A limit that resets later lifts then. One with no reset time, or one already past (a clock that disagrees),
+    // is tried again after limitRetryMs; the agent holds the queue again if the limit is still there.
+    const resets = until !== undefined && until > Date.now();
+    const retryMs = this.limitRetryMs;
+    if (hold.reason === "rate-limited") {
+      timer = setTimeout(() => {
+        if (this.queueHold?.timer !== timer) return;
+        if (resets && Date.now() < (until as number)) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }); return; }
+        if (!resets) this.limitRetryMs = Math.min(retryMs * 2, maxLimitRetryMs);
+        this.releaseQueue(resets ? "The usage limit has reset, so the queue is running again." : "Trying the queue again in case the usage limit has lifted.");
+      }, Math.min(resets ? (until as number) - Date.now() : retryMs, maxTimerMs));
+      timer.unref?.();
     }
-    // A limit that has already reset (or a clock that disagrees) holds until the agent is allowed again or the host resumes.
     this.queueHold = { ...hold, ...(timer ? { timer } : {}) };
     const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
     const text = hold.reason === "agent-exited"
       ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reload the VS Code window, or stop the host and run multicode host --resume).`
-      : `The host's usage limit was reached, so the queue is paused. ${waiting}${until !== undefined && until > Date.now() ? ` and start again ${resetPhrase(until - Date.now())}` : " until the host resumes it"}.`;
+      : `The host's usage limit was reached, so the queue is paused. ${waiting}. ${resets ? `The queue starts again ${resetPhrase((until as number) - Date.now())}` : `MultiCode tries the queue again ${resetPhrase(retryMs)} in case the limit has lifted`}, or sooner if the host resumes it.`;
     this.notice("queue-paused", text, "warning");
   }
 
@@ -951,7 +966,8 @@ export class RoomHost {
    */
   private settingsRefusal(model: string | undefined, effort: string | undefined, perPrompt = false): string | undefined {
     if (perPrompt && !model && !effort) return undefined;
-    if (!this.agentConfig) return "Agent settings are not available yet";
+    // A prompt can name its model before the agent has said which it offers; dispatchNext checks it then.
+    if (!this.agentConfig) return perPrompt ? undefined : "Agent settings are not available yet";
     const { models } = this.agentConfig;
     const selectedModel = models.find((option) => option.model === (model ?? this.agentConfig?.model));
     if (model && models.length && !selectedModel) return "Selected model is not available in this room";
@@ -1033,8 +1049,10 @@ export class RoomHost {
     this.broadcast({ type: "prompt.started", prompt });
     this.startingPrompt = prompt;
     const settled = () => { if (this.startingPrompt === prompt) this.startingPrompt = null; };
+    // A prompt queued before the agent published its settings has its model and reasoning level checked now.
+    const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
     // Counted once the agent has it: a prompt that never started costs its author nothing.
-    void this.options.onPrompt(prompt).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
+    void (refused ? Promise.reject(new Error(refused)) : this.options.onPrompt(prompt)).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
       this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });

@@ -114,20 +114,27 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   // With no --agent, check the agent that's installed: Codex when both or neither are, as hosting defaults to it.
   // An --agent-executable alone keeps meaning Codex, as before.
   const picked = options.agent === undefined && options.agentExecutable === undefined;
-  const codexExecutable = resolve(agentExecutable("codex", picked ? undefined : options.agentExecutable));
+  const requested = agentProvider(options.agent ?? "codex");
+  // Every path is resolved here, before the move to the home directory: a relative one names a file in this folder.
+  const executables: Record<AgentProvider, string> = {
+    codex: resolve(agentExecutable("codex", !picked && requested === "codex" ? options.agentExecutable : undefined)),
+    claude: resolve(agentExecutable("claude", !picked && requested === "claude" ? options.agentExecutable : undefined)),
+  };
   if (!inFolder) process.chdir(homedir());
   const [versionLine, gitVersion, codexCheck] = await Promise.all([
     productVersionLine(),
     versionOf("git", ["--version"]),
-    picked || agentProvider(options.agent ?? "codex") === "codex" ? agentVersionCheck("codex", picked ? codexExecutable : resolve(agentExecutable("codex", options.agentExecutable))) : Promise.resolve(undefined),
+    picked || requested === "codex" ? agentVersionCheck("codex", executables.codex) : Promise.resolve(undefined),
   ]);
-  let provider = agentProvider(options.agent ?? "codex");
+  let provider = requested;
+  let agentCheck = codexCheck;
   if (picked && !codexCheck) {
-    const claudeCheck = await agentVersionCheck("claude", resolve(agentExecutable("claude")));
-    if (claudeCheck) provider = "claude";
+    const claudeCheck = await agentVersionCheck("claude", executables.claude);
+    if (claudeCheck) { provider = "claude"; agentCheck = claudeCheck; }
+  } else if (provider === "claude") {
+    agentCheck = await agentVersionCheck("claude", executables.claude);
   }
-  const executable = resolve(agentExecutable(provider, picked ? undefined : options.agentExecutable));
-  const agentCheck = provider === "codex" ? codexCheck : await agentVersionCheck(provider, executable);
+  const executable = executables[provider];
   const agentVersion = agentCheck?.output ?? null;
   console.log(out.label(versionLine));
 

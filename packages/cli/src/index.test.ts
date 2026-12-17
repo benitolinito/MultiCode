@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -232,5 +232,13 @@ describe.skipIf(process.platform === "win32")("doctor --no-repository", () => {
     await doctor();
     expect(await readFile(marker, "utf8")).toContain("ran");
     expect(await readFile(agentLog, "utf8")).toMatch(/app-server/);
+
+    // A relative path that means something else from home is still read from the folder, for either agent.
+    await mkdir(path.join(folder, "tools"));
+    await copyFile(executable, path.join(folder, "tools", "codex"));
+    for (const args of [["--agent-executable", path.join("tools", "codex")], ["--agent", "codex", "--agent-executable", path.join("tools", "codex")]]) {
+      const { stdout: nested } = await execFileAsync(process.execPath, [cli, "doctor", ...args, "--no-repository"], { cwd: folder, env });
+      expect(nested).toMatch(/Codex CLI .*0\.157\.0/);
+    }
   }, 30_000);
 });

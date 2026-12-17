@@ -118,7 +118,7 @@ describe("RoomHost over the relay", () => {
   const cleanups: Array<() => unknown> = [];
   afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-  async function setUp(extraOptions: Partial<RoomHostOptions> = {}) {
+  async function setUp(extraOptions: Partial<RoomHostOptions> = {}, { config = true } = {}) {
     const relay = new RelayServer({ logger: () => undefined });
     const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
     const relayUrl = `ws://127.0.0.1:${port}`;
@@ -127,7 +127,7 @@ describe("RoomHost over the relay", () => {
     const key = sessionKey(secret, code);
     const { calls, options, finishTurn } = callbacks();
     const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport, ...options, ...extraOptions });
-    room.publishAgentConfig(agentConfig);
+    if (config) room.publishAgentConfig(agentConfig);
     transport.onResumed(() => room.resync());
     const join = async (name: string, role?: "viewer", author?: { name: string; email: string }, extra: HelloExtra = {}) => {
       const client = await Client.join(roomJoinUrl(relayUrl, code), key, name, role, author, extra);
@@ -388,21 +388,63 @@ describe("RoomHost over the relay", () => {
       room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
       room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { turnId: "turn-1", transient: true, tone: "warning", until: Date.now() + 300 }));
       room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "error_during_execution" });
-      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/usage limit was reached.*start again in about a minute/);
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/usage limit was reached.*The queue starts again in about a minute, or sooner if the host resumes it\./);
       expect(calls.prompts).toHaveLength(1);
       expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "The usage limit has reset, so the queue is running again." });
       await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
 
-      // With no reset time, only the agent or the host lifts it.
+      // With no reset time, MultiCode tries again later, and the host can resume sooner.
       room.publishAgentEvent(agentStatus("t", "rate-limited", "Codex usage limit reached", { transient: true, tone: "warning" }));
       room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-2", status: "failed" });
-      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/until the host resumes it/);
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 5 minutes in case the limit has lifted, or sooner if the host resumes it\./);
       grace.send({ type: "prompt.submit", promptId: "g3", text: "Third" });
       await grace.next("prompt.queued");
       expect(room.resumeQueue()).toEqual({ resumed: true });
       expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "Ada resumed the queue." });
       await grace.next("prompt.started", (message) => message.prompt.promptId === "g3");
       expect(room.resumeQueue()).toMatchObject({ resumed: false });
+    });
+
+    it("tries again after a usage limit with no reset time, waiting longer while it holds", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const { room, calls, join } = await setUp();
+        const grace = await join("Grace");
+        grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+        await grace.next("prompt.started");
+        grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+        await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+        // A reset time already past by this host's clock counts as none.
+        room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { transient: true, tone: "warning", until: Date.now() - 1_000 }));
+        room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "failed" });
+        expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 5 minutes/);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "Trying the queue again in case the usage limit has lifted." });
+        await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+        expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1", "g2"]);
+        // Still limited: the next wait is twice as long.
+        room.publishAgentEvent(agentStatus("t", "rate-limited", "Codex usage limit reached", { transient: true, tone: "warning" }));
+        room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-2", status: "failed" });
+        expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/tries the queue again in about 10 minutes/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds the queue when a turn ends because the agent's process failed, even with no exit event", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+      // Codex's stdin failing without an exit settles the turn as process-exited and sends no agent.exited.
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "process-exited" });
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/The queued prompt waits.*restarts the room/);
+      expect(room.queueHoldState()).toEqual({ reason: "agent-exited" });
+      expect(room.resumeQueue()).toMatchObject({ resumed: false, reason: expect.stringMatching(/agent has stopped/) });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
     });
 
     it("keeps running after an ordinary failed or stopped turn", async () => {
@@ -446,6 +488,21 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
     await vi.waitFor(() => expect(room.promptHistory()).toContainEqual({ name: "Grace", text: "Grace's turn", author: { name: "Grace Hopper", email: "grace@example.com" } }));
     expect(room.snapshot().promptAuthors).toEqual([]);
+  });
+
+  it("queues a prompt that names a model before the agent has published its settings, and checks it when it starts", async () => {
+    const { room, calls, join } = await setUp({ holdDispatch: true }, { config: false });
+    const grace = await join("Grace");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Remembered model", model: "m1", effort: "high" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    grace.send({ type: "prompt.submit", promptId: "g2", text: "Gone model", model: "retired-model" });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+    room.publishAgentConfig(agentConfig);
+    room.startDispatch();
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "g1");
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+    expect((await grace.next("room.error")).message).toBe("Could not start prompt: Selected model is not available in this room");
+    expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
   });
 
   it("refuses a prompt's own model or reasoning level the room doesn't offer, and names who changed the room's", async () => {
