@@ -65,11 +65,17 @@ interface RoomSession {
   setSession: Dispatch<SetStateAction<SessionState>>;
   /** Writes one line of input (a prompt or slash command) to the room process. */
   send(text: string): void;
-  /** Resets the session to `initial` and spawns the room process with `args` (and `env` added to its environment). */
-  start(args: string[], initial: SessionState, env?: Record<string, string>): void;
-  /** Asks the room process to leave the room, or exits when none is running. */
+  /**
+   * Resets the session to `initial` and spawns the room process with `args` (and `env` added to its environment). When
+   * it exits, `ended` decides what follows: true keeps the TUI open (to try again, say); otherwise the TUI exits.
+   */
+  start(args: string[], initial: SessionState, env?: Record<string, string>, ended?: (code: number) => boolean): void;
+  /** Asks the room process to leave the room (a host's ends it for everyone), or exits when none is running. */
   leave(): void;
 }
+
+/** How long a room process gets to leave cleanly before it is stopped with a signal. */
+export const leaveGraceMs = 5_000;
 
 /**
  * The room process behind the TUI: spawns it, folds its log lines and UI events
@@ -84,6 +90,7 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
 }): RoomSession {
   const [session, setSession] = useState<SessionState>(() => initialSession());
   const child = useRef<SessionProcess | undefined>(undefined);
+  const hosting = useRef(false);
 
   useEffect(() => () => {
     if (child.current?.exitCode === null && child.current.signalCode === null) child.current.kill("SIGTERM");
@@ -91,8 +98,9 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
 
   const send = (text: string): void => { child.current?.stdin.write(encodeUiInput(text)); };
 
-  const start = (args: string[], initial: SessionState, env?: Record<string, string>): void => {
+  const start = (args: string[], initial: SessionState, env?: Record<string, string>, ended?: (code: number) => boolean): void => {
     setSession(initial);
+    hosting.current = args[0] === "host";
     const running = env ? spawnSession(args, env) : spawnSession(args);
     child.current = running;
     const logs = (lines: string[]): void => setSession((current) => lines.reduce((state, line) => applyLogLine(state, sanitizeTerminalOutput(line)), current));
@@ -110,15 +118,26 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
     const finish = (code: number, text: string): void => {
       setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", room: { ...current.room, activePrompt: null, activeTurns: [], streams: [], tools: [], approvals: [], questions: [] }, outputs: {} }));
       child.current = undefined;
-      onExit?.(code);
-      setTimeout(() => exit(), 50);
+      // After a render, so `ended` sees the lines the process printed last (why a join failed, say).
+      setTimeout(() => {
+        if (ended?.(code)) return;
+        onExit?.(code);
+        exit();
+      }, 50);
     };
     running.once("error", (error) => finish(1, error.message));
     running.once("exit", (code, signal) => finish(code ?? (signal === "SIGINT" || signal === "SIGTERM" ? 0 : 1), `Session ended${code && code !== 0 ? ` (exit ${code})` : ""}`));
   };
 
+  // A host is told to end the room and a participant's input ends, which each takes as leaving. A signal would do, but
+  // on Windows Node kills the process outright: the room isn't ended, so participants wait out the host's away window,
+  // and the checkout stays locked. The signal is kept for a process that hasn't left by the time the grace runs out.
   const leave = (): void => {
-    if (child.current) child.current.kill("SIGINT"); else exit();
+    const running = child.current;
+    if (!running) { exit(); return; }
+    if (hosting.current) running.stdin.write(encodeUiInput("/end"));
+    running.stdin.end();
+    setTimeout(() => { if (child.current === running) running.kill("SIGINT"); }, leaveGraceMs).unref?.();
   };
 
   return { session, setSession, send, start, leave };

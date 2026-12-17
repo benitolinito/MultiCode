@@ -1,32 +1,37 @@
 import React from "react";
 import { Box, Text } from "ink";
+import stringWidth from "string-width";
 import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { pasteInviteLabel } from "../room-common.js";
 import { roleName } from "@multicode/protocol/room-reducer";
 import type { TranscriptItem } from "../session-model.js";
-import { Gutter, Result } from "./gutter.js";
+import { Gutter, Result, ToolLabel } from "./gutter.js";
+import { Header, type Tip } from "./header.js";
 import { PlanList } from "./live.js";
-import { colorFor, formatDuration, outputPreview, truncate } from "./text.js";
+import { colorFor, formatDuration, outputPreview, truncate, wrapText } from "./text.js";
+import { accent, mark } from "./theme.js";
 
-function ToolHeader({ name, detail, width, color, symbol }: { name: string; detail: string; width: number; color: string; symbol: string }): React.JSX.Element {
+/** The agent's reply, after Claude Code's ⏺; the same while it streams and once it is in the scrollback. */
+export function AgentReply({ text, width }: { text: string; width: number }): React.JSX.Element {
   return (
-    <Box>
-      <Gutter symbol={symbol} color={color} />
-      <Text><Text bold>{name}</Text>{detail ? <Text>({truncate(detail, Math.max(20, width - name.length - 6))})</Text> : null}</Text>
+    <Box marginTop={1}>
+      <Gutter symbol={mark} />
+      <Box flexGrow={1}><Text>{wrapText(renderTerminalMarkdown(text), width - 2)}</Text></Box>
     </Box>
   );
 }
 
-export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: number }): React.JSX.Element {
+/** The welcome box's keys: what the host and a participant most need first. */
+const tips: Record<"host" | "join", Tip[]> = {
+  host: [["/invite", "show the invite again"], ["shift+tab", "switch the approval mode"], ["esc", "stop the agent"], ["/", "every command"]],
+  join: [["esc", "stop the agent"], ["/", "every command"], ["ctrl+c twice", "leave the room"]],
+};
+
+export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptItem; width: number; afterTool: boolean }): React.JSX.Element {
   switch (item.kind) {
     case "banner":
-      return (
-        <Box borderStyle="round" borderColor="cyan" paddingX={1} flexDirection="column">
-          <Text><Text color="cyan">✻</Text> <Text bold>MultiCode</Text> <Text dimColor>· {item.title}</Text></Text>
-          <Text dimColor>  /help for commands{item.cwd ? ` · cwd: ${item.cwd}` : ""}</Text>
-        </Box>
-      );
+      return <Header cwd={item.cwd} title={item.title} width={width} tips={item.mode ? tips[item.mode] : []} />;
     case "log": {
       const color = item.level === "success" ? "green" : item.level === "warning" ? "yellow" : item.level === "error" ? "red" : undefined;
       const symbol = item.level === "success" ? "✓" : item.level === "warning" ? "!" : item.level === "error" ? "✗" : "·";
@@ -39,35 +44,36 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
     }
     case "invite":
       return (
-        <Box borderStyle="round" borderColor="green" paddingX={1} flexDirection="column" marginTop={1}>
-          <Text bold>Invite teammates</Text>
-          <Text color="cyan">{item.command}</Text>
+        <Box flexDirection="column" marginTop={1}>
+          <Box><Gutter symbol={mark} color={accent} /><Text><Text bold>Invite teammates</Text>{!item.expanded ? <Text dimColor> · /invite for details</Text> : null}</Text></Box>
+          <Box flexDirection="column" paddingLeft={2}>
+          <Text color={accent}>{item.command}</Text>
           <Text dimColor>{pasteInviteLabel}</Text>
           <Text bold>{item.invite}</Text>
-          <Text dimColor>Or in VS Code, run "MultiCode: Join Room" and paste the token. Share it privately.</Text>
-          <Text dimColor>Joining guide: https://multicode.party/join/</Text>
+          {item.expanded ? <>
+            <Text dimColor>In VS Code, run "MultiCode: Join Room" and paste the invite.</Text>
+            <Text dimColor>Joining guide: https://multicode.party/join/</Text>
+          </> : null}
           {item.localOnly ? <Text color="yellow">Only this machine can reach this room. Host without --local to invite people elsewhere.</Text> : null}
+          </Box>
         </Box>
       );
     case "prompt": {
       const color = colorFor(item.author);
+      const name = item.self ? "You" : item.author;
       return (
-        <Box marginTop={1}>
-          <Gutter symbol="›" color={color} />
-          <Box flexDirection="column" flexGrow={1}>
-            <Text><Text color={color} bold>{item.self ? "You" : item.author}</Text>{item.steered ? <Text dimColor> · added to the running turn</Text> : null}</Text>
-            <Text>{item.text}</Text>
+        <Box marginTop={1} flexDirection="column">
+          <Box>
+            <Gutter symbol="›" color={color} />
+            <Box flexShrink={0} marginRight={2}><Text color={color} bold>{name}</Text></Box>
+            <Box flexGrow={1}><Text>{wrapText(item.text, width - 4 - stringWidth(name))}</Text></Box>
           </Box>
+          {item.steered ? <Box paddingLeft={2}><Text dimColor>↳ steered this turn</Text></Box> : null}
         </Box>
       );
     }
     case "message":
-      return (
-        <Box marginTop={1}>
-          <Gutter symbol="⏺" />
-          <Box flexGrow={1}><Text>{renderTerminalMarkdown(item.text)}</Text></Box>
-        </Box>
-      );
+      return <AgentReply text={item.text} width={width} />;
     case "thinking": {
       // Folded to one line, as in Claude Code; /thinking prints the whole thought.
       const heading = `${item.full ? "Thinking" : "Thought"}${item.durationMs !== undefined ? ` for ${formatDuration(item.durationMs)}` : ""}${item.headline ? ` · ${item.headline}` : ""}`;
@@ -83,11 +89,14 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
       const { lines, hidden } = outputPreview(item.output, item.status === "failed");
       const timing = item.durationMs !== undefined && item.durationMs >= 1_000 ? ` · ${formatDuration(item.durationMs)}` : "";
       return (
-        <Box marginTop={1} flexDirection="column">
-          <ToolHeader name={item.name} detail={item.detail} width={width} color={color} symbol="⏺" />
+        <Box marginTop={afterTool ? 0 : 1} flexDirection="column">
+          <Box>
+            <Gutter symbol={mark} color={color} />
+            <ToolLabel name={item.name} detail={item.detail} />
+          </Box>
           <Result>
             {lines.length
-              ? lines.map((line, index) => <Text key={index} dimColor={item.status !== "failed"} {...(item.status === "failed" ? { color: "red" } : {})}>{truncate(line, width - 6)}</Text>)
+              ? lines.map((line, index) => <Text key={index} wrap="truncate-end" dimColor={item.status !== "failed"} {...(item.status === "failed" ? { color: "red" } : {})}>{line}</Text>)
               : <Text dimColor>{item.status === "completed" ? "Done" : item.status === "failed" ? "Failed" : "Interrupted"}{timing}</Text>}
             {hidden ? <Text dimColor>… +{hidden} line{hidden === 1 ? "" : "s"}{timing}</Text> : null}
           </Result>
@@ -108,7 +117,7 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
       return (
         <Box marginTop={1} flexDirection="column">
           <Box>
-            <Gutter symbol="⏺" color="cyan" />
+            <Gutter symbol={mark} />
             <Text><Text bold>Changed {item.files.length} file{item.files.length === 1 ? "" : "s"}</Text> <Text color="green">+{item.additions}</Text> <Text color="red">−{item.deletions}</Text></Text>
           </Box>
           <Result>
@@ -122,7 +131,7 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
     case "plan":
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box><Gutter symbol="☰" color="cyan" /><Text bold>Tasks</Text><Text dimColor> · {item.items.filter((entry) => entry.status === "completed").length}/{item.items.length} done</Text></Box>
+          <Box><Gutter symbol={mark} /><Text bold>Tasks</Text><Text dimColor> · {item.items.filter((entry) => entry.status === "completed").length}/{item.items.length} done</Text></Box>
           <Result><PlanList items={item.items} width={width - 6} /></Result>
         </Box>
       );
@@ -142,17 +151,17 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
     case "participants":
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box><Gutter symbol="⏺" color="cyan" /><Text bold>{item.participants.length} in the room</Text></Box>
+          <Box><Gutter symbol={mark} color={accent} /><Text bold>{item.participants.length} in the room</Text></Box>
           <Result>{item.participants.map((participant) => <ParticipantLine key={participant.id} participant={participant} self={participant.id === item.selfId} />)}</Result>
         </Box>
       );
     case "usage": {
-      if (!item.usage.length) return <Box marginTop={1}><Gutter symbol="⏺" color="cyan" /><Text>No prompts have run yet.</Text></Box>;
+      if (!item.usage.length) return <Box marginTop={1}><Gutter symbol={mark} color={accent} /><Text>No prompts have run yet.</Text></Box>;
       const width = Math.max(...item.usage.map((entry) => entry.name.length));
       const totals = usageTotals(item.usage);
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box><Gutter symbol="⏺" color="cyan" /><Text bold>Usage in this room</Text></Box>
+          <Box><Gutter symbol={mark} color={accent} /><Text bold>Usage in this room</Text></Box>
           <Result>
             {item.usage.map((entry) => <Text key={entry.name}><Text color={colorFor(entry.name)}>{entry.name.padEnd(width)}</Text>  <Text dimColor>{describeUsage(entry, item.promptLimit)}</Text></Text>)}
             <Text><Text bold>{"Total".padEnd(width)}</Text>  <Text dimColor>{describeUsage(totals)}</Text></Text>
@@ -165,10 +174,10 @@ export function TranscriptEntry({ item, width }: { item: TranscriptItem; width: 
     case "help":
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box><Gutter symbol="⏺" color="cyan" /><Text bold>Commands</Text></Box>
+          <Box><Gutter symbol={mark} color={accent} /><Text bold>Commands</Text></Box>
           <Result>
-            {item.commands.map((command) => <Text key={command.name}><Text color="cyan">{command.name}</Text>{command.args ? <Text dimColor> {command.args}</Text> : null} <Text dimColor>— {command.description}</Text></Text>)}
-            <Text dimColor>esc stops the agent · ctrl+c twice leaves · ↑ recalls earlier prompts</Text>
+            {item.commands.map((command) => <Text key={command.name}><Text color={accent}>{command.name}</Text>{command.args ? <Text dimColor> {command.args}</Text> : null} <Text dimColor>— {command.description}</Text></Text>)}
+            <Text dimColor>esc or ctrl+c stops the agent · ctrl+c twice leaves · shift+tab switches mode (host) · \ then enter or ctrl+j adds a line · ↑ recalls earlier prompts</Text>
           </Result>
         </Box>
       );

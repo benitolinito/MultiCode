@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editDraft, emptyDraft, type Draft } from "./composer.js";
+import { editDraft, emptyDraft, verticalCursor, type Draft } from "./composer.js";
 
 const at = (text: string, cursor = text.length): Draft => ({ text, cursor });
 
@@ -44,5 +44,19 @@ describe("editDraft", () => {
 
   it("normalizes CRLF and CR to LF", () => {
     expect(editDraft(at("a"), "b\r\nc\rd", {})).toEqual(at("ab\nc\nd"));
+  });
+});
+
+describe("verticalCursor", () => {
+  it("moves to the same column on the line above or below, or that line's end", () => {
+    expect(verticalCursor(at("abc\nde\nfghi", 9), -1)).toBe(6);
+    expect(verticalCursor(at("abc\nde", 6), -1)).toBe(2);
+    expect(verticalCursor(at("abcd\nef", 3), 1)).toBe(7);
+    expect(verticalCursor(at("ab\ncdef", 1), 1)).toBe(4);
+  });
+
+  it("gives nothing past the first or last line, where ↑↓ recall prompts", () => {
+    expect(verticalCursor(at("abc\nde", 1), -1)).toBeUndefined();
+    expect(verticalCursor(at("abc\nde", 5), 1)).toBeUndefined();
   });
 });

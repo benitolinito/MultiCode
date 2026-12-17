@@ -2,13 +2,14 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import React from "react";
 import { render } from "ink-testing-library";
+import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import type { RoomAlert } from "@multicode/protocol";
 import type { AgentLogin } from "../agent-login.js";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
-import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput } from "./text.js";
+import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput, wrapText } from "./text.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
@@ -27,6 +28,9 @@ class FakeSessionProcess extends EventEmitter {
 const host = { id: "host", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] as Array<"viewer" | "prompter" | "reviewer" | "host"> };
 const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], model: "opus", permissionMode: "ask" as const, capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
 
+/** No paused room: tests never read the real ~/.multicode. */
+const noPausedRoom = async () => undefined;
+
 const apiKey: AgentLogin = { provider: "claude", kind: "api-key", label: "Anthropic API key", claudeAuth: "api-key" };
 const maxPlan: AgentLogin = { provider: "claude", kind: "plan", label: "Claude Max plan", claudeAuth: "subscription" };
 
@@ -42,7 +46,7 @@ function launch(login: AgentLogin, consented = false) {
   const acceptPlan = vi.fn(async () => undefined);
   const alerts: RoomAlert[] = [];
   const clock = fakeClock();
-  const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now }));
+  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now }));
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
@@ -61,9 +65,17 @@ async function startHost() {
 /** Lets ink handle a key before the next one, so each sees the clock as it was when it was typed. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+function resize(instance: ReturnType<typeof render>, columns: number, rows = 24): void {
+  Object.defineProperties(instance.stdout, {
+    columns: { value: columns, configurable: true },
+    rows: { value: rows, configurable: true },
+  });
+  instance.stdout.emit("resize");
+}
+
 describe("InteractiveCli", () => {
   it("renders the launcher", () => {
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => new FakeSessionProcess() }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => new FakeSessionProcess() }));
     const frame = instance.lastFrame();
     expect(frame).toContain("MultiCode");
     expect(frame).toContain("1. Host with Codex");
@@ -78,12 +90,20 @@ describe("InteractiveCli", () => {
     // The command holds no secret; the token is on its own line, for the command's hidden prompt.
     const rows = frame.split("\n");
     const command = rows.findIndex((row) => row.includes("npx @benitolinito/multicode join"));
-    expect(rows[command]).toMatch(/multicode join +│/);
+    expect(rows[command]?.trim()).toBe("npx @benitolinito/multicode join");
     expect(rows[command + 1]).toContain("Paste this when it asks (keep it private):");
-    expect(rows[command + 2]).toMatch(/│ TEST1-ROOM2\.secret +│/);
-    expect(frame).toContain("https://multicode.party/join/");
+    expect(rows[command + 2]?.trim()).toBe("TEST1-ROOM2.secret");
+    expect(frame).toContain("/invite for details");
+    expect(frame).not.toContain("https://multicode.party/join/");
     expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
     expect(frame).toContain("TEST1-ROOM2");
+
+    instance.stdin.write("/invite");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Show the invite again"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("https://multicode.party/join/"));
+    expect(instance.lastFrame()).toContain("MultiCode: Join Room");
+    expect(instance.lastFrame()?.match(/TEST1-ROOM2\.secret/g)).toHaveLength(2);
 
     instance.stdin.write("Fix the tests");
     await waitFor(() => expect(instance.lastFrame()).toContain("Fix the tests"));
@@ -94,6 +114,70 @@ describe("InteractiveCli", () => {
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "tool.started", threadId: "t", turnId: "u", itemId: "i", toolName: "Bash", displayName: "Bash", summary: "npm test" } } });
     await waitFor(() => expect(instance.lastFrame()).toContain("Claude is working on your prompt"));
     expect(instance.lastFrame()).toContain("Bash(npm test)");
+    instance.cleanup();
+  });
+
+  it("fits the launcher to a split pane and keeps keyboard selection on resize", async () => {
+    const { instance } = launch(apiKey);
+    resize(instance, 52);
+    instance.stdin.write("\u001b[B");
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 2. Host with Claude"));
+    expect(instance.lastFrame()).not.toContain("experimental");
+    expect(instance.lastFrame()?.split("\n").every((line) => stringWidth(line) <= 52)).toBe(true);
+    resize(instance, 80);
+    await waitFor(() => expect(instance.lastFrame()).toContain("experimental"));
+    expect(instance.lastFrame()).toContain("❯ 2. Host with Claude");
+    instance.cleanup();
+  });
+
+  it("keeps the agent, mode and teammates legible as the room resizes", async () => {
+    const { instance, child } = await startHost();
+    const teammate = { ...host, id: "luis", name: "路易", host: false };
+    child.emitUi({ kind: "room", message: { type: "participant.joined", participant: teammate } });
+    child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p", participantId: "luis", participantName: "路易", text: "Fix the tests", submittedAt: "" } } });
+    const footer = () => instance.lastFrame()?.split("\n").slice(-2) ?? [];
+    resize(instance, 52);
+    await waitFor(() => expect(footer()[0]).toMatch(/● connected · Claude .*ask mode/));
+    expect(footer()[1]).toMatch(/Ben · 路易 +TEST1-ROOM2/);
+    expect(footer().every((line) => stringWidth(line) <= 52)).toBe(true);
+    expect(instance.lastFrame()).toMatch(/Working · 路易 .*esc to stop/);
+    resize(instance, 80);
+    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*ask mode {2,}Ben · 路易 · TEST1-ROOM2/));
+    expect(instance.lastFrame()).toContain("Claude is working on 路易's prompt");
+    instance.cleanup();
+  });
+
+  it("labels steering and keeps one agent reply as a stream finishes", async () => {
+    const { instance, child } = await startHost();
+    const prompt = { promptId: "p", participantId: "luis", participantName: "Luis", text: "Use message IDs.", submittedAt: "" };
+    child.emitUi({ kind: "room", message: { type: "prompt.steered", prompt } });
+    const message = (type: "agent.message.delta" | "agent.message.completed", text: string) =>
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type, threadId: "t", turnId: "u", itemId: "m", text } } });
+    message("agent.message.delta", "Working on it.");
+    await waitFor(() => expect(instance.lastFrame()).toContain("⏺ Working on it."));
+    expect(instance.lastFrame()).toMatch(/› Luis +Use message IDs\.\n +↳ steered this turn/);
+    message("agent.message.completed", "All tests pass.");
+    await waitFor(() => expect(instance.lastFrame()).toContain("⏺ All tests pass."));
+    expect(instance.lastFrame()).not.toContain("Working on it.");
+    instance.cleanup();
+  });
+
+  it("windows slash results, wraps selection and completes a command off the first page", async () => {
+    const { instance } = await startHost();
+    resize(instance, 52);
+    instance.stdin.write("/");
+    const menu = () => instance.lastFrame()?.split("\n").filter((line) => /^ (?:❯ |  )\/[\w-]+ /.test(line)) ?? [];
+    await waitFor(() => expect(menu()).toHaveLength(5));
+    expect(menu()[0]).toContain("❯ /help");
+    expect(menu().every((line) => stringWidth(line) <= 52)).toBe(true);
+    instance.stdin.write("\u001b[A");
+    await waitFor(() => expect(menu().at(-1)).toContain("❯ /quit"));
+    resize(instance, 52, 12);
+    await waitFor(() => expect(menu()).toHaveLength(3));
+    expect(menu().at(-1)).toContain("❯ /quit");
+    instance.stdin.write("\t");
+    await waitFor(() => expect(instance.lastFrame()).toContain("› /quit"));
+    expect(menu()).toHaveLength(1);
     instance.cleanup();
   });
 
@@ -254,7 +338,7 @@ describe("InteractiveCli", () => {
 
   it("arms an approval only once this user can decide it, not when it first showed", async () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -363,7 +447,7 @@ describe("InteractiveCli", () => {
 
   it("asks twice before allowing a request a participant hasn't seen all of, and tells the host so", async () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -584,7 +668,7 @@ describe("InteractiveCli", () => {
     const reasoning = (type: "agent.reasoning.delta" | "agent.reasoning.completed", text: string) =>
       child.emitUi({ kind: "room", message: { type: "agent.event", event: { type, threadId: "t", turnId: "u", itemId: "r", text } } });
     reasoning("agent.reasoning.delta", "**Planning the fix**\n\nRelease the lease when the terminal closes.");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Planning the fix… (0s)"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Planning the fix… (0s · esc to stop)"));
     reasoning("agent.reasoning.completed", "");
     await waitFor(() => expect(instance.lastFrame()).toContain("Thought · Planning the fix"));
     expect(instance.lastFrame()).not.toContain("Release the lease");
@@ -597,7 +681,7 @@ describe("InteractiveCli", () => {
 
   it("offers a reviewer /undo, and sends it for the turn the host names", async () => {
     const child = new FakeSessionProcess();
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -675,7 +759,7 @@ describe("InteractiveCli", () => {
   it("masks a pasted join token and passes the complete token to the session in its environment, not its command line", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.super-secret-room-key");
@@ -690,7 +774,7 @@ describe("InteractiveCli", () => {
   it("takes a whole pasted invite message and joins with only its token", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     const token = `K7MNP-4XQ2R.${"s".repeat(43)}`;
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
@@ -705,7 +789,7 @@ describe("InteractiveCli", () => {
 
   it("says when pasted text holds no room token, and stays on the join screen", async () => {
     const spawnSession = vi.fn(() => new FakeSessionProcess());
-    const instance = render(React.createElement(InteractiveCli, { options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("\u001B[200~Join my MultiCode room.\nRoom token (keep it private):\u001B[201~");
@@ -713,6 +797,106 @@ describe("InteractiveCli", () => {
     instance.stdin.write("\r");
     await waitFor(() => expect(instance.lastFrame()).toContain("No room token found"));
     expect(spawnSession).not.toHaveBeenCalled();
+    instance.cleanup();
+  });
+
+  it("offers this checkout's paused room first, resumes it with --resume, and says hosting would end it", async () => {
+    const child = new FakeSessionProcess();
+    const spawnSession = vi.fn(() => child);
+    const findPausedRoom = async () => ({ code: "PAUSE-ROOM1", provider: "claude" as const, local: false });
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login: apiKey, consented: false }) }));
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 1. Resume room PAUSE-ROOM1"));
+    expect(instance.lastFrame()).toContain("2. Host with Codex");
+    expect(instance.lastFrame()).toContain("Ends paused room PAUSE-ROOM1");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--resume", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Resuming room PAUSE-ROOM1 with Claude"));
+    instance.cleanup();
+  });
+
+  it("goes back to the join screen with the reason when a join never gets in, keeping the invite", async () => {
+    const child = new FakeSessionProcess();
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Joining a room"));
+    child.stderr.write("✗ Room not found. Check the invite.\n");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Room not found"));
+    child.emit("exit", 0, null);
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
+    expect(instance.lastFrame()).toContain("Room not found. Check the invite.");
+    expect(instance.lastFrame()).toContain("ABCDE-FGHIJ.");
+    instance.cleanup();
+  });
+
+  it("goes back to the menu with the reason when a room can't be hosted", async () => {
+    const { child, instance } = launch(apiKey);
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Hosting with Claude"));
+    child.stderr.write("✗ /repo has uncommitted changes.\n");
+    await waitFor(() => expect(instance.lastFrame()).toContain("uncommitted changes"));
+    child.emit("exit", 1, null);
+    await waitFor(() => expect(instance.lastFrame()).toContain("What would you like to do?"));
+    expect(instance.lastFrame()).toContain("/repo has uncommitted changes.");
+    instance.cleanup();
+  });
+
+  it("asks a host before /quit ends the room for others, then ends it over stdin, not with a signal", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "participant.joined", participant: { ...host, id: "luis", name: "Luis", host: false } } });
+    instance.stdin.write("/qu");
+    await waitFor(() => expect(instance.lastFrame()).toContain("End the room for everyone"));
+    instance.stdin.write("it");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Run /quit again to confirm"));
+    expect(lines).toEqual([]);
+    instance.stdin.write("/end");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/end"]));
+    expect(child.stdin.writableEnded).toBe(true);
+    expect(child.kill).not.toHaveBeenCalled();
+    instance.cleanup();
+  });
+
+  it("stops a running turn on the first Ctrl+C, as Claude Code does, and leaves on the second", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p", participantId: "host", participantName: "Ben", text: "Fix", submittedAt: "" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("esc to stop"));
+    instance.stdin.write("\u0003");
+    await waitFor(() => expect(lines).toEqual(["/stop"]));
+    expect(instance.lastFrame()).toContain("Press Ctrl+C again to end the room for everyone.");
+    instance.stdin.write("\u0003");
+    await waitFor(() => expect(lines).toEqual(["/stop", "/end"]));
+    instance.cleanup();
+  });
+
+  it("switches the approval mode on Shift+Tab, as Claude Code does", async () => {
+    const { instance, lines } = await startHost();
+    instance.stdin.write("\u001B[Z");
+    await waitFor(() => expect(lines).toEqual(["/mode auto-edit"]));
+    expect(instance.lastFrame()).toContain("Switching to auto-edit mode");
+    instance.cleanup();
+  });
+
+  it("takes a backslash before enter as a new line, and moves between a draft's lines with ↑↓", async () => {
+    const { instance, lines } = await startHost();
+    instance.stdin.write("first\\");
+    await settle();
+    instance.stdin.write("\r");
+    await settle();
+    instance.stdin.write("second");
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/› first\n +second/));
+    instance.stdin.write("\u001B[A");
+    await settle();
+    instance.stdin.write("!");
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/› first!\n +second/));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["first!\nsecond"]));
     instance.cleanup();
   });
 });
@@ -757,5 +941,11 @@ describe("terminal UI helpers", () => {
     expect(outputPreview("a\nb\nc\nd\ne\n", false)).toEqual({ lines: ["a", "b", "c"], hidden: 2 });
     expect(outputPreview("a\nb\nc\nd\ne\n", true)).toEqual({ lines: ["c", "d", "e"], hidden: 2 });
     expect(colorFor("Grace")).toBe(colorFor("Grace"));
+  });
+
+  it("wraps without starting a line on the space after a word that filled the one before", () => {
+    expect(wrapText("aaaa bbbb cccc dddd", 9)).toBe("aaaa bbbb\ncccc \ndddd");
+    expect(wrapText("\u001b[1maaaa bbbb cccc\u001b[22m", 9).replace(/\u001b\[[0-9;]*m/g, "")).toBe("aaaa bbbb\ncccc");
+    expect(wrapText("  • kept indent", 40)).toBe("  • kept indent");
   });
 });

@@ -1,9 +1,24 @@
 import stripAnsi from "strip-ansi";
+import wrapAnsi from "wrap-ansi";
 import { extractInvite, type RoomAlert } from "@multicode/protocol";
 import { sanitizeTerminalText } from "../terminal-text.js";
 
-export const personColors = ["cyan", "magenta", "yellow", "green", "blue", "redBright"] as const;
+/** Name colours. Red, yellow and green are left out: elsewhere they mean failed, warning and done. */
+export const personColors = ["cyan", "magenta", "blueBright", "magentaBright", "cyanBright"] as const;
 export const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/**
+ * Wraps text to `columns` before Ink sees it. Ink wraps without trimming, so
+ * when a word ends exactly at the edge the space after it starts the next line;
+ * here that space is dropped. Lines the text already breaks keep their indent.
+ */
+export function wrapText(text: string, columns: number): string {
+  if (columns < 1) return text;
+  return text.split("\n").map((line) => wrapAnsi(line, columns, { trim: false, hard: true })
+    .split("\n")
+    .map((part, index) => index ? part.replace(/^((?:\u001B\[[0-9;]*m)*) /, "$1") : part)
+    .join("\n")).join("\n");
+}
 
 /**
  * Rings the terminal bell, or posts a desktop notification in terminals that

@@ -4,6 +4,7 @@ import { fileLine, hiddenCharactersWarning, outsideSandboxWarning, type AgentQue
 import { renderTerminalMarkdown } from "../markdown.js";
 import type { PendingQuestion } from "@multicode/protocol/room-reducer";
 import { outputPreview } from "./text.js";
+import { accent } from "./theme.js";
 
 /** Lines of a pending command, or of a tool's arguments, shown before the rest is summarized. */
 const maxCommandLines = 20;
@@ -78,11 +79,11 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
   return (
     <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
       <Text bold color="yellow">{approval.heading}</Text>
-      {shown.lines.map((line, index) => <Text key={index} color="cyan">  {line}</Text>)}
+      {shown.lines.map((line, index) => <Text key={index} color={accent}>  {line}</Text>)}
       {approval.outsideSandbox ? <Text bold color="red">  ⚠ {outsideSandboxWarning}</Text> : null}
       {approval.runNotes?.map((note, index) => <Text key={`run-${index}`} color="yellow">  {note}</Text>)}
       {shown.arguments.length ? <Text dimColor>  Arguments:</Text> : null}
-      {shown.arguments.map((line, index) => <Text key={`argument-${index}`} color="cyan">  {line}</Text>)}
+      {shown.arguments.map((line, index) => <Text key={`argument-${index}`} color={accent}>  {line}</Text>)}
       {approval.hiddenCharacters ? <Text color="yellow">  {hiddenCharactersWarning}</Text> : null}
       {approval.truncated ? <Text color="yellow">  Part of this request{approval.omittedBytes ? ` (≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB)` : ""} was too large to show. You haven't seen all of it.</Text> : null}
       {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}
@@ -103,7 +104,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       <Box flexDirection="column" marginTop={1}>
         {actionable
           ? options.map((option, index) => (
-            <Text key={option.session ? "session" : option.decision} {...(index === selected ? { color: "cyan" as const } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
+            <Text key={option.session ? "session" : option.decision} {...(index === selected ? { color: accent } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
@@ -128,7 +129,7 @@ export function QuestionPrompt({ pending, progress, actionable }: { pending: Pen
             const mark = question.multiSelect ? (progress.picked.includes(index) ? "◉ " : "○ ") : "";
             return (
               <Box key={option.label} flexDirection="column">
-                <Text {...(active ? { color: "cyan" as const } : {})} bold={active}>{active ? "❯ " : "  "}{mark}{index + 1}. {option.label}</Text>
+                <Text {...(active ? { color: accent } : {})} bold={active}>{active ? "❯ " : "  "}{mark}{index + 1}. {option.label}</Text>
                 {option.description ? <Text dimColor>      {option.description}</Text> : null}
               </Box>
             );
