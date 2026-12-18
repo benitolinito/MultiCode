@@ -99,6 +99,8 @@ export class HostedRoom implements HostEngine {
   private readonly publicUrl: string | undefined;
   private boundPort: number;
   private threadId: string | undefined;
+  /** A conversation rewind under way: a second one waits for no one, it is refused. */
+  private rewindingConversation = false;
   private reconnecting = 0;
   /** Set while `start` saves a resumed room and takes it back on the relay. */
   private reopening = false;
@@ -589,6 +591,18 @@ export class HostedRoom implements HostEngine {
     const parsed = workspaceActionSchema.parse(action);
     // An agent that can't forget turns gets the files-only rewind a client that never asked would get.
     const conversation = parsed.action === "rewind" && parsed.conversation === true && this.adapter.rewindConversation !== undefined && this.adapter.configuration().capabilities.conversationRewind === true;
+    // Refused before any file moves, so the files never go back without the conversation for it. (turns.apply refuses
+    // a rewind during a turn; one that starts after the files went back is the adapter's refusal, reported as kept.)
+    if (conversation && this.rewindingConversation) throw new Error("The agent's conversation is already being rewound.");
+    if (conversation) this.rewindingConversation = true;
+    try {
+      return await this.applyParsed(parsed, conversation, actorName);
+    } finally {
+      if (conversation) this.rewindingConversation = false;
+    }
+  }
+
+  private async applyParsed(parsed: ReturnType<typeof workspaceActionSchema.parse>, conversation: boolean, actorName: string): ReturnType<HostEngine["applyWorkspaceAction"]> {
     let event: WorkspaceActionAppliedEvent;
     try {
       event = await this.turns.apply(parsed.action === "rewind" && !conversation ? { action: "rewind", turnId: parsed.turnId } : parsed, actorName);

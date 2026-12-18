@@ -129,7 +129,8 @@ export async function pickConversation(provider: AgentProvider, conversations: r
     { label: "$(add) Start a new conversation", id: null },
     { label: "Earlier conversations", kind: vscode.QuickPickItemKind.Separator, id: null },
     ...conversations.map((conversation) => ({
-      label: conversation.title ?? "Untitled conversation",
+      // A title is any participant's prompt: $(name) in it must not render as an icon.
+      label: conversation.title ? conversation.title.replaceAll("$(", "$\u200b(") : "Untitled conversation",
       description: [conversationAge(conversation.updatedAt, now), conversation.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · "),
       id: conversation.id,
     })),
@@ -195,9 +196,11 @@ export async function rewindToPrompt(c: MultiCodeController, promptId: string): 
     detail: `${agent} forgets this prompt and everything after it, for everyone in the room. Files ${agent} changed in this turn and in every later one go back to how they were before it; files someone edited since are left alone. The prompt goes back in your message box, to edit and send again.`,
   }, "Rewind");
   if (choice !== "Rewind") return;
+  // Set before sending: the host's own room reports the rewind before the request resolves.
+  c.chat.refillAfterRewind(prompt.turnId, prompt.text);
   const result = await c.actions.workspace({ action: "rewind", turnId: prompt.turnId, conversation: true });
+  if (!result.ok) c.chat.cancelRefill();
   await c.chatAction(result);
-  if (result.ok) c.chat.fillComposer(prompt.text);
 }
 
 export async function openPullRequest(c: MultiCodeController): Promise<void> {

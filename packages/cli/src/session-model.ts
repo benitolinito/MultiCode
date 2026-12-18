@@ -78,6 +78,8 @@ export interface SessionState {
   changedTurns: ChangedTurn[];
   /** The host's latest workspace diff: where /discard finds a file's hunks. */
   latestDiff?: LatestDiff;
+  /** The last conversation rewind the room reported: the turn asked for, the turns the agent forgot (none: it kept them), and when (a transcript ID). */
+  conversationRewind?: { turnId: string; forgotten: string[]; at: number };
 }
 
 export interface TurnPrompt { author: string; self: boolean; text: string }
@@ -409,7 +411,8 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return appendDiff(noteDiff(state, fact.diff, fact.files, fact.turnId), fact.files, fact.diff.additions, fact.diff.deletions);
     case "workspaceAction": {
       const { latestDiff } = state, paths = fact.event.action === "accept-file" ? [] : fact.event.paths;
-      const next = latestDiff && paths.length ? { ...state, latestDiff: { ...latestDiff, stale: [...new Set([...latestDiff.stale, ...paths])] } } : state;
+      let next = latestDiff && paths.length ? { ...state, latestDiff: { ...latestDiff, stale: [...new Set([...latestDiff.stale, ...paths])] } } : state;
+      if (fact.event.action === "undo-turn" && (fact.event.conversation || fact.event.conversationKept !== undefined)) next = { ...next, conversationRewind: { turnId: fact.event.turnId ?? "", forgotten: fact.event.conversation?.turnIds ?? [], at: next.nextId } };
       return append(next, { kind: "event", tone: "muted", text: workspaceActionText(fact.event) });
     }
     case "streamCompleted": {

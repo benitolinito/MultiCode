@@ -111,6 +111,8 @@ export function InteractiveCli({
   /** /rewind's or /discard's list, or its confirmation, in place of the composer. */
   const [picker, setPicker] = useState<Picker | undefined>(undefined);
   const sentDecisions = useRef(new Set<string>());
+  /** A prompt /rewind took back, to put in the draft when the room reports the agent forgot its turn. */
+  const pendingRefill = useRef<{ turnId: string; text: string; after: number } | undefined>(undefined);
   const leaveArmedAt = useRef(0), quitArmedAt = useRef(0);
   /** The room process got as far as a room: after that, its ending ends the TUI; before, it goes back to the menu. */
   const reachedRoom = useRef(false);
@@ -149,6 +151,14 @@ export function InteractiveCli({
   // An approval starts on Deny with no first press, even one the user could act on before (a role taken and given back).
   if (armedDecision !== shownDecision) { setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false; }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
+  useEffect(() => {
+    const pending = pendingRefill.current, rewind = session.conversationRewind;
+    if (!pending || !rewind || rewind.at < pending.after) return;
+    if (rewind.forgotten.includes(pending.turnId)) {
+      pendingRefill.current = undefined;
+      setDraft((current) => { const text = current.text.trimEnd() ? `${current.text.trimEnd()}\n\n${pending.text}` : pending.text; return { text, cursor: text.length }; });
+    } else if (rewind.turnId === pending.turnId) pendingRefill.current = undefined;
+  }, [session.conversationRewind]);
   useEffect(() => {
     // Resuming comes first in the menu, so it is what enter picks.
     findPausedRoom(options.cwd ?? process.cwd()).then((room) => { if (room) { setPaused(room); setSelected(0); } }, () => undefined);
@@ -387,9 +397,9 @@ export function InteractiveCli({
       const refused = rewindRefusal(session);
       if (refused || !rewindChoices(session).some((turn) => turn.turnId === step.turn.turnId)) { setNotice(refused ?? "That turn was rewound since."); return; }
       if (action === "files") { send(`/rewind ${step.turn.turnId}`); setNotice("Rewinding the files…"); return; }
+      // As Claude Code does: the rewound prompt comes back to edit, after any draft, once the agent has forgotten it.
+      pendingRefill.current = step.turn.text ? { turnId: step.turn.turnId, text: step.turn.text, after: session.nextId } : undefined;
       send(`/rewind ${step.turn.turnId} --conversation`);
-      // As Claude Code does: the rewound prompt comes back to edit, after any draft.
-      if (step.turn.text) setDraft((current) => { const text = current.text.trimEnd() ? `${current.text.trimEnd()}\n\n${step.turn.text}` : step.turn.text; return { text, cursor: text.length }; });
       setNotice("Rewinding the conversation and files…");
       return;
     }

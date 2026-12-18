@@ -192,14 +192,14 @@ describe("ClaudeAgentAdapter.rewindConversation", () => {
     await turn(adapter, () => run.latest().query, () => run.latest().prompts, events, uuid(1), uuid(101));
     const second = await turn(adapter, () => run.latest().query, () => run.latest().prompts, events, uuid(2), uuid(102));
     const { turnId } = await adapter.sendPrompt({ promptId: uuid(3), text: "busy" });
-    await expect(adapter.rewindConversation(second)).rejects.toThrow(/Wait for the current turn to finish/);
+    await expect(adapter.rewindConversation(second)).resolves.toEqual({ rewound: false, reason: "a turn started before Claude's conversation could be rewound" });
     run.latest().query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
     for (;;) { const { value } = await events.next(); if (value?.type === "turn.completed" && value.turnId === turnId) break; }
 
     const rewinding = adapter.rewindConversation(second);
     await new Promise((resolve) => setTimeout(resolve, 10));
     const sending = adapter.sendPrompt({ promptId: uuid(4), text: "after" });
-    await expect(adapter.rewindConversation(second)).rejects.toThrow(/already being rewound/);
+    await expect(adapter.rewindConversation(second)).resolves.toEqual({ rewound: false, reason: "Claude's conversation was already being rewound" });
     release?.();
     await expect(rewinding).resolves.toMatchObject({ rewound: true });
     await expect(sending).resolves.toEqual({ turnId: expect.any(String) });

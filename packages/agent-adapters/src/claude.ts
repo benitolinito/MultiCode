@@ -2040,9 +2040,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * exited.
    */
   async rewindConversation(turnId: string): Promise<ConversationRewind> {
-    if (this.relaunching) throw new Error("Claude's conversation is already being rewound.");
-    if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
-    if (this.activeTurnId) throw new Error("Wait for the current turn to finish before rewinding.");
+    // Refusals, not errors: a throw means the relaunch failed and the agent is gone.
+    if (this.relaunching) return { rewound: false, reason: "Claude's conversation was already being rewound" };
+    if (!this.query || !this.threadId) return { rewound: false, reason: "Claude isn't running" };
+    if (this.activeTurnId) return { rewound: false, reason: "a turn started before Claude's conversation could be rewound" };
     const index = this.conversation.findIndex((turn) => turn.turnId === turnId);
     if (index < 0) return { rewound: false, reason: `the host has no record of that turn in Claude's conversation (it keeps the last ${maxConversationTurns})` };
     const target = this.conversation[index] as AgentConversationTurn;

@@ -2024,8 +2024,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * A Codex that predates thread/revert (before 0.178) refuses, and the conversation is kept.
    */
   async rewindConversation(turnId: string): Promise<ConversationRewind> {
-    if (!this.threadId) throw new Error("Codex adapter is not started");
-    if (this.activeTurnId || this.held || this.continuing) throw new Error("Wait for the current turn to finish before rewinding.");
+    // Refusals, not errors, as Claude's: the room reports them as the conversation kept.
+    if (!this.threadId) return { rewound: false, reason: "Codex isn't running" };
+    if (this.activeTurnId || this.held || this.continuing) return { rewound: false, reason: "a turn started before Codex's conversation could be rewound" };
     try {
       await this.request("thread/revert", { threadId: this.threadId, beforeTurnId: turnId } satisfies ThreadRevertParams);
     } catch (error) {

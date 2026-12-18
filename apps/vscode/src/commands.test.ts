@@ -52,6 +52,8 @@ describe("pickConversation", () => {
     await expect(pickConversation("claude", conversations, now)).resolves.toBeNull();
     showQuickPick.mockImplementationOnce(() => Promise.resolve(undefined));
     await expect(pickConversation("claude", conversations, now)).resolves.toBeUndefined();
+    showQuickPick.mockImplementationOnce((items: Array<{ label: string }>) => { expect(items[2]?.label).toBe("Use $\u200b(alert) here"); return Promise.resolve(undefined); });
+    await pickConversation("claude", [{ id: "a", updatedAt: now, title: "Use $(alert) here" }], now);
     expect(conversationAge(now - 3 * 3_600_000, now)).toBe("3 h ago");
   });
 });

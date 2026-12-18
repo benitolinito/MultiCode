@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { listAgentConversations, readAgentConversation, readLastAgentConversation, recentConversationLimit, recordAgentSession } from "./agent-session.js";
+import { conversationTitle, listAgentConversations, readAgentConversation, readLastAgentConversation, recentConversationLimit, recordAgentSession } from "./agent-session.js";
 
 const claudeId = "00000000-0000-4000-8000-000000000001";
 
@@ -109,6 +109,7 @@ describe("recent agent conversations", () => {
     const listed = await listAgentConversations("claude", workspace, data);
     expect(listed.map((conversation) => conversation.sessionId)).toEqual([second, first]);
     expect(listed[1]).toEqual({ sessionId: first, updatedAt: 3, title: "Fix the [2Jparser", claudeSandbox: { allowedDomains: ["example.com"] } });
+    expect(conversationTitle("\u202eevil\u202c \u200bname\u2066")).toBe("evil name");
     expect(listed[0]?.title).toHaveLength(120);
     expect(listed[0]?.title?.endsWith("…")).toBe(true);
     // The last one is still what --resume continues; the earlier one, with its sandbox, what --resume-conversation does.

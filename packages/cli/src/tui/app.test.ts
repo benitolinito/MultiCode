@@ -849,9 +849,32 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("1. Rewind the conversation and files"));
     instance.stdin.write("1");
     await waitFor(() => expect(lines).toEqual(["/rewind t2", "/rewind t1 --conversation"]));
-    await waitFor(() => expect(instance.lastFrame()).toContain("Explain the parser"));
-    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1", "t2"] } } } });
-    await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound the conversation by 2 turns; the agent no longer remembers them"));
+    // The agent kept its conversation: the prompt does not come back, so the empty draft sends nothing.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: [], paths: [], skipped: [], conversationKept: "Claude Code could not resume the conversation at that turn" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("the agent's conversation was kept"));
+    // A later report of the same turn forgotten is someone else's rewind: still nothing.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ada rewound the conversation"));
+    instance.stdin.write("\r");
+    await settle();
+    expect(lines).toEqual(["/rewind t2", "/rewind t1 --conversation"]);
+
+    // Asked again, and the agent forgets the turn: its prompt comes back to edit and send.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t3" } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t3" } } });
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("1. Rewind the conversation"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines.at(-1)).toBe("/rewind t3 --conversation"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t3", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t3"] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound the conversation by 1 turn"));
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines.at(-1)).toBe("Now fix it"));
     instance.cleanup();
   });
 

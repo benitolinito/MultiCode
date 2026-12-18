@@ -174,6 +174,28 @@ describe("MultiCodeChatView", () => {
     expect(timeline.find((item) => item.kind === "diff")?.diffHtml).toContain('class="diff-line diff-add"');
   });
 
+  it("puts a rewound prompt back only once the room says the agent forgot its turn", () => {
+    const posted: Array<{ type: string; text?: string }> = [];
+    const view = new MultiCodeChatView({} as never, actions);
+    (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(message); return Promise.resolve(true); } } };
+    view.start("join");
+    const fills = () => posted.filter((message) => message.type === "fillComposer").map((message) => message.text);
+    const applied = (extra: object) => ({ type: "agent.event" as const, event: { type: "workspace.action.applied" as const, action: "undo-turn" as const, actorName: "Ada", turnId: "t1", turnIds: [], paths: [], skipped: [], ...extra } });
+
+    // The agent kept its conversation: the files went back, the prompt does not come back.
+    view.refillAfterRewind("t1", "Fix the parser");
+    view.handle(applied({ conversationKept: "Claude Code could not resume the conversation at that turn" }));
+    // Someone else's rewind of the same turn later is not this one.
+    view.handle(applied({ conversation: { turnIds: ["t1", "t2"] } }));
+    expect(fills()).toEqual([]);
+
+    view.refillAfterRewind("t1", "Fix the parser");
+    view.handle(applied({ turnId: "t0", conversationKept: "unrelated" }));
+    view.handle(applied({ conversation: { turnIds: ["t1", "t2"] } }));
+    view.handle(applied({ conversation: { turnIds: ["t1"] } }));
+    expect(fills()).toEqual(["Fix the parser"]);
+  });
+
   it("builds a unified diff from approval patches, adding a hunk where Codex sent bare content", () => {
     expect(approvalPatchSource([
       { path: "gone.ts", change: "patch", operation: "delete", diff: "a\nb\n" },

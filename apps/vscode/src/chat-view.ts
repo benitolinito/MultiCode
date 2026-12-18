@@ -94,6 +94,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private view: vscode.WebviewView | undefined;
   private disposed = false;
   private pendingMention: string | undefined;
+  /** A rewound prompt to put back in the message box once the room says the agent forgot its turn. */
+  private pendingRefill: { turnId: string; text: string } | undefined;
   /** HTML rendered for the retained timeline, by item and part, with the source it came from. */
   private rendered = new Map<string, { source: string; html: string }>();
   /** The source of each item part whose HTML the webview holds from the last state posted to it. */
@@ -118,11 +120,11 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
   reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
-  stopped(message?: string): void { this.model.stopped(message); this.publish(); }
-  reset(): void { this.model.reset(); this.publish(); }
+  stopped(message?: string): void { this.pendingRefill = undefined; this.model.stopped(message); this.publish(); }
+  reset(): void { this.pendingRefill = undefined; this.model.reset(); this.publish(); }
   fail(message: string): void { this.model.fail(message); this.publish(); }
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void { this.model.previewWorkspaceDiff(turnId, revision, diff); this.publish(); }
-  handle(message: RoomServerMessage): void { this.model.handle(message); this.publish(); }
+  handle(message: RoomServerMessage): void { this.model.handle(message); this.refillFrom(message); this.publish(); }
 
   /** Whether a room message needs the person using this window. Call before `handle`. */
   alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
@@ -131,6 +133,19 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   rewindablePrompt(promptId: string): { turnId: string; text: string } | undefined { return this.model.rewindablePrompt(promptId); }
   /** Put a rewound prompt back in the message box, after any draft there. */
   fillComposer(text: string): void { this.post({ type: "fillComposer", text }); }
+  /**
+   * Put `text` back in the message box when the room reports the agent forgot `turnId`. A request that was sent is
+   * not one that worked: a reviewer's goes to the host, which may refuse it or keep the conversation.
+   */
+  refillAfterRewind(turnId: string, text: string): void { this.pendingRefill = { turnId, text }; }
+  cancelRefill(): void { this.pendingRefill = undefined; }
+  private refillFrom(message: RoomServerMessage): void {
+    const pending = this.pendingRefill;
+    if (!pending || message.type !== "agent.event" || message.event.type !== "workspace.action.applied" || message.event.action !== "undo-turn") return;
+    const event = message.event;
+    if (event.conversation?.turnIds.includes(pending.turnId)) { this.pendingRefill = undefined; this.fillComposer(pending.text); }
+    else if (event.turnId === pending.turnId && event.conversationKept !== undefined) this.pendingRefill = undefined;
+  }
   usageReport(): UsageReport { return this.model.usageReport(); }
 
   /** True while the MultiCode sidebar is on screen. */

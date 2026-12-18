@@ -118,8 +118,9 @@ const titleOf = (conversations: (RecentAgentConversation | undefined)[], session
 /** A prompt's first line, trimmed to a title; empty when it has no text. */
 export function conversationTitle(prompt: string): string {
   const line = prompt.split(/\r?\n/).map((text) => text.trim()).find(Boolean) ?? "";
-  // Control characters would rewrite the terminal that lists it.
-  const clean = line.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ");
+  // Control characters would rewrite the terminal that lists it; bidi controls and invisible characters would make it
+  // read as something else (any participant's prompt can name a conversation).
+  const clean = line.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
   return clean.length > titleLength ? `${clean.slice(0, titleLength - 1).trimEnd()}…` : clean;
 }
 
