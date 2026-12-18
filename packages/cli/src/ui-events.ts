@@ -1,5 +1,6 @@
 import { Socket } from "node:net";
-import { sessionStatusFdEnv, type AgentConfig, type RoomParticipant, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { z } from "zod";
+import { imageMatchesType, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, sessionStatusFdEnv, type AgentConfig, type PromptImage, type RoomParticipant, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 
 /**
  * The interactive terminal UI runs each room in a child process. The child
@@ -74,16 +75,30 @@ export function emitUiEvent(event: UiEvent): void {
   target.write(`${JSON.stringify(event)}\n`);
 }
 
-/** The UI sends each composer submission as one JSON string per line, so prompts keep their line breaks. */
-export function encodeUiInput(text: string): string {
-  return `${JSON.stringify(text)}\n`;
+/**
+ * The UI sends each composer submission as one JSON string per line, so prompts keep their line breaks. A prompt with
+ * images goes as `{ text, images }` instead.
+ */
+export function encodeUiInput(text: string, images?: readonly PromptImage[]): string {
+  return `${JSON.stringify(images?.length ? { text, images } : text)}\n`;
 }
 
-export function decodeUiInput(line: string): string {
-  try {
-    const value = JSON.parse(line) as unknown;
-    return typeof value === "string" ? value : line;
-  } catch {
-    return line;
-  }
+const uiPromptSchema = z.object({
+  text: z.string(),
+  images: z.array(z.object({ mediaType: z.enum(promptImageMediaTypes), data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/) })).min(1).max(maxPromptImages),
+});
+
+/**
+ * One line from the UI: its text, and a prompt's images. Images that aren't what they say, or more than one prompt
+ * takes, come back as `error` instead, so the prompt is never sent without them.
+ */
+export function decodeUiInput(line: string): { text: string; images?: PromptImage[]; error?: string } {
+  let value: unknown;
+  try { value = JSON.parse(line); } catch { return { text: line }; }
+  if (typeof value === "string") return { text: value };
+  const prompt = uiPromptSchema.safeParse(value);
+  if (!prompt.success) return { text: line };
+  const { text, images } = prompt.data;
+  if (images.reduce((total, image) => total + image.data.length, 0) > promptImageBudgetBytes || !images.every(imageMatchesType)) return { text, error: "The attached images couldn't be sent: one isn't an image, or together they are too large." };
+  return { text, images };
 }

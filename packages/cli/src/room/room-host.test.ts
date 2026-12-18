@@ -481,6 +481,18 @@ describe("RoomHost over the relay", () => {
     expect(room.snapshot().queue).toEqual([]);
   });
 
+  it("hands the host's own prompt's images to the agent, telling the room only what is attached", async () => {
+    const taken: Array<{ promptId: string; images?: unknown }> = [];
+    const { room, join } = await setUp({ onPrompt: async (prompt, images) => { taken.push({ promptId: prompt.promptId, images }); } });
+    const grace = await join("Grace");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+    const promptId = room.submitHostPrompt("This screen", {}, [{ mediaType: "image/png", data: png }]);
+    const queued = await grace.next("prompt.queued", (message) => message.prompt.promptId === promptId);
+    expect(queued.prompt.attachments).toEqual([{ kind: "image", mediaType: "image/png", bytes: 12 }]);
+    expect(JSON.stringify(queued)).not.toContain(png);
+    await vi.waitFor(() => expect(taken).toEqual([{ promptId, images: [{ mediaType: "image/png", data: png }] }]));
+  });
+
   it("counts a prompt only once the agent takes it", async () => {
     let refuse = true;
     const { room, join } = await setUp({ onPrompt: async () => { if (refuse) throw new Error("adapter is not started"); } });

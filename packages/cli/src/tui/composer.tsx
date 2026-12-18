@@ -119,7 +119,8 @@ function editedDraft(draft: Draft, input: string, key: DraftKey): Draft | undefi
   return undefined;
 }
 
-export function Composer({ draft, placeholder, active, hint }: { draft: Draft; placeholder: string; active: boolean; hint?: string | undefined }): React.JSX.Element {
+/** `images`: how many images are attached, shown as Claude Code's CLI shows them, `[Image #1]`, above the text. */
+export function Composer({ draft, placeholder, active, hint, images = 0 }: { draft: Draft; placeholder: string; active: boolean; hint?: string | undefined; images?: number }): React.JSX.Element {
   const selected = selection(draft);
   const before = draft.text.slice(0, selected ? selected[0] : draft.cursor);
   const end = selected ? selected[1] : nextCursor(draft.text, draft.cursor);
@@ -128,14 +129,22 @@ export function Composer({ draft, placeholder, active, hint }: { draft: Draft; p
   // A selection shows inverted, with no separate cursor block; otherwise the character under the cursor is inverted.
   const highlighted = selected ? at : at === "\n" || !at ? " " : at;
   return (
-    <Box borderStyle="single" borderLeft={false} borderRight={false} borderColor="gray">
-      <Box flexShrink={0}><Text bold color={active ? accent : "gray"}>› </Text></Box>
-      <Box flexGrow={1}>
-        {draft.text
-          ? <Text>{before}<Text inverse>{highlighted}</Text>{!selected && at === "\n" ? "\n" : ""}{after}</Text>
-          : <Text>{active ? <Text inverse> </Text> : null}<Text dimColor>{placeholder}</Text></Text>}
+    <Box flexDirection="column" borderStyle="single" borderLeft={false} borderRight={false} borderColor="gray">
+      {images ? (
+        <Text wrap="truncate-end">
+          {Array.from({ length: images }, (_, index) => <Text key={index} color={accent}>{index ? " " : ""}[Image #{index + 1}]</Text>)}
+          {!draft.text ? <Text dimColor> · backspace removes</Text> : null}
+        </Text>
+      ) : null}
+      <Box>
+        <Box flexShrink={0}><Text bold color={active ? accent : "gray"}>› </Text></Box>
+        <Box flexGrow={1}>
+          {draft.text
+            ? <Text>{before}<Text inverse>{highlighted}</Text>{!selected && at === "\n" ? "\n" : ""}{after}</Text>
+            : <Text>{active ? <Text inverse> </Text> : null}<Text dimColor>{placeholder}</Text></Text>}
+        </Box>
+        {!draft.text && hint ? <Text dimColor>{hint}</Text> : null}
       </Box>
-      {!draft.text && hint ? <Text dimColor>{hint}</Text> : null}
     </Box>
   );
 }

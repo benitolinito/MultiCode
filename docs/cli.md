@@ -65,6 +65,15 @@ Home and End) jump there. Hold Shift with any of those movements to select text;
 Backspace, typing or pasting then replaces the selection. Shift+Enter, or a `\`
 before Enter, starts a new line.
 
+Press Ctrl+V (Alt+V on Windows) to attach the image on the clipboard to your next
+prompt, as in Claude Code. It shows as `[Image #1]` above the prompt; Backspace in an
+empty prompt takes the last one off, and Esc clears the prompt and its images. A
+prompt takes up to 4 images, which must fit one encrypted message together. On macOS
+a large image is scaled down and sent as a JPEG (with `sips`); elsewhere one too large
+is refused, so paste a smaller or cropped one. Linux needs `wl-paste` (wl-clipboard)
+or `xclip`. Only the host and the agent see an image; everyone else sees how many a
+prompt carried. It needs a host on this version.
+
 ```bash
 multicode
 ```
@@ -124,6 +133,13 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 ## Room commands
 
 Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
+
+The terminal UI also has two commands for the host and reviewers, with a host on this version:
+
+- `/rewind` lists the earlier turns that changed files, newest first, each with who prompted it, how the prompt began and how many files it changed. Pick one and confirm to restore the files to before that turn: it and every later turn are undone in one step, as that many `/undo`s would. Files someone edited since are left alone, and the conversation itself is not rewound. It is offered only while no turn is running, and lists only turns this terminal saw end (not ones from before you joined). The host keeps snapshots of its last 20 turns.
+- `/discard [file]` discards one change (hunk) in a file instead of the whole file. It lists the files in the host's latest diff, then that file's changes, each with its first line number, how many lines it adds and removes, and its first changed line; the confirmation shows the change. The host refuses if the file changed since. After a discard, undo or rewind, that file's other changes can be discarded one at a time again once the agent's next turn ends, when the host sends a new diff. A renamed file's changes can only be discarded whole (`multicode revert <path>`).
+
+Both ask for confirmation, starting on Cancel, since neither can be undone.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 

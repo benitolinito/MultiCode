@@ -3,7 +3,10 @@ import {
   approvalOutcome,
   sessionGrantText,
   canRun,
+  currentHostFeatures,
   describeAgentPolicy,
+  diffHunks,
+  hostFeature,
   describeMcpServers,
   reasoningHeadline,
   type AgentConfig,
@@ -16,7 +19,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { canCompact, decisionExpiryNotice, historyTruncatedNotice, hostingView, createRoomView, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { canCompact, decisionExpiryNotice, filesFromPatch, historyTruncatedNotice, hostingView, createRoomView, isWorking, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -69,7 +72,22 @@ export interface SessionState {
   invite?: { token: string; command: string; invite: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
+  /** Who prompted what started last, for the turns that follow it: how /rewind names a turn. */
+  turnPrompt?: TurnPrompt;
+  /** Turns whose end changed the room's diff, oldest first: what /rewind offers. */
+  changedTurns: ChangedTurn[];
+  /** The host's latest workspace diff: where /discard finds a file's hunks. */
+  latestDiff?: LatestDiff;
 }
+
+export interface TurnPrompt { author: string; self: boolean; text: string }
+/** A turn that changed files: who prompted it and with what, and how many files changed in the diff it ended with. */
+export interface ChangedTurn extends TurnPrompt { turnId: string; files: number }
+/**
+ * `stale`: files an undo, rewind or discard changed since, whose hunks the host would no longer match (a hunk's ID
+ * hashes its line numbers, and the host sends no new diff until the next turn ends).
+ */
+export interface LatestDiff { text: string; truncated: boolean; files: WorkspaceDiffFile[]; stale: string[] }
 
 /** `command`: the room command it runs, whose role (protocol's roomCommands) says who may use it; none for what stays in this terminal. */
 export interface SlashCommand { name: string; args?: string; description: string; command?: RoomCommandId }
@@ -78,6 +96,8 @@ const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn", command: "stop" },
   { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", command: "undo" },
+  { name: "/rewind", description: "Restore the files to before an earlier turn, undoing it and every later one", command: "undo" },
+  { name: "/discard", args: "[file]", description: "Discard one change the agent made in a file", command: "revert" },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", command: "mode" },
   { name: "/participants", description: "List who is in the room and what they can do", command: "participants" },
   { name: "/thinking", description: "Show the agent's latest thinking in full" },
@@ -169,10 +189,20 @@ function policyItems(previous: AgentConfig | undefined, next: AgentConfig | unde
   ];
 }
 
-/** The commands this participant can use now; /mode lists the modes the room's agent takes. */
+/** Whether the room's host takes `feature` (see `hostFeature`). A host's own room process is this build or newer, so it does. */
+export function hostOffers(room: RoomView, feature: string): boolean {
+  return room.localRole === "host" ? currentHostFeatures.includes(feature) : Boolean(room.hostFeatures?.includes(feature));
+}
+
+/**
+ * The commands this participant can use now; /mode lists the modes the room's agent takes. /rewind and /discard need
+ * a host that takes them, and /rewind is offered only while nothing runs.
+ */
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
   return slashCommands.filter((command) => {
     if (command.command && !canRun(room, command.command)) return false;
+    if (command.name === "/rewind") return hostOffers(room, hostFeature.rewind) && !isWorking(room);
+    if (command.name === "/discard") return hostOffers(room, hostFeature.revertHunk);
     return command.name === "/mode" ? Boolean(room.agentConfig?.permissionMode) : command.name !== "/compact" || canCompact(room);
   }).map((command) => command.name === "/mode" ? { ...command, args: agentModesOf(room.agentConfig).join("|") }
     : command.name === "/quit" && room.localRole === "host" ? hostQuit
@@ -180,7 +210,7 @@ export function availableCommands({ room }: Pick<SessionState, "room">): SlashCo
 }
 
 export function initialSession(banner?: { title: string; cwd?: string; mode?: "host" | "join" }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting" };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting", changedTurns: [] };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -200,6 +230,67 @@ const tail = (value: string): string => value.length > maxToolOutput ? value.sli
 export function undoRequest({ room }: Pick<SessionState, "room">): { line?: string; notice: string } {
   const turnId = undoableTurnId(room), author = turnId && undoAuthor(room, turnId);
   return turnId ? { line: `/undo ${turnId}`, notice: author ? `Undoing the turn ${author} prompted…` : "Undoing the last turn…" } : { notice: "Nothing to undo" };
+}
+
+/** The most turns /rewind lists: the host keeps snapshots of its last 20 turns only. */
+const maxChangedTurns = 20;
+
+/** Why /rewind can't be offered now, or undefined when it can. */
+export function rewindRefusal({ room }: Pick<SessionState, "room">): string | undefined {
+  if (!canRun(room, "undo")) return "Only the host and reviewers can rewind files.";
+  if (!hostOffers(room, hostFeature.rewind)) return "The host runs an older MultiCode that can't rewind. /undo goes back one turn at a time.";
+  if (isWorking(room)) return "Wait for the agent's turn to finish before rewinding.";
+  return undefined;
+}
+
+/** The turns /rewind offers, newest first: those that changed files and are not undone. */
+export function rewindChoices({ room, changedTurns }: Pick<SessionState, "room" | "changedTurns">): ChangedTurn[] {
+  return changedTurns.filter((turn) => !room.undoneTurnIds.includes(turn.turnId)).reverse();
+}
+
+/** One hunk /discard offers: its ID, header, how many lines it adds and removes, and its lines to show. */
+export interface HunkChoice { id: string; path: string; header: string; additions: number; deletions: number; lines: string[] }
+
+/**
+ * The files /discard offers, with their hunks, from the host's latest diff, in its order. A hunk the diff's cut may
+ * have ended early is left out (its ID would not match the host's), and so are files changed since (`stale`).
+ */
+export function discardChoices({ latestDiff }: Pick<SessionState, "latestDiff">): Array<{ path: string; hunks: HunkChoice[] }> {
+  if (!latestDiff) return [];
+  const lines = latestDiff.text.split("\n");
+  const hunks = diffHunks(latestDiff.text);
+  if (latestDiff.truncated) hunks.pop();
+  const files = new Map<string, HunkChoice[]>();
+  for (const hunk of hunks) {
+    if (latestDiff.stale.includes(hunk.path)) continue;
+    const body = lines.slice(hunk.start + 1, hunk.end).map((line) => line.replace(/\r$/, ""));
+    const choice = { id: hunk.id, path: hunk.path, header: hunk.header, additions: body.filter((line) => line.startsWith("+")).length, deletions: body.filter((line) => line.startsWith("-")).length, lines: body };
+    files.set(hunk.path, [...files.get(hunk.path) ?? [], choice]);
+  }
+  return [...files].map(([path, choices]) => ({ path, hunks: choices }));
+}
+
+/** How many files changed between two diffs: added, dropped, or with other line counts. */
+function changedBetween(before: readonly WorkspaceDiffFile[], after: readonly WorkspaceDiffFile[]): number {
+  const counts = (file: WorkspaceDiffFile) => `${file.additions}:${file.deletions}:${file.binary ? 1 : 0}`;
+  const old = new Map(before.map((file) => [file.path, counts(file)]));
+  const paths = new Set(after.map((file) => file.path));
+  return after.filter((file) => old.get(file.path) !== counts(file)).length + [...old.keys()].filter((path) => !paths.has(path)).length;
+}
+
+/**
+ * A new diff from the host. Each is the whole workspace's, so a turn changed files when its diff differs from the one
+ * before it; that turn is what /rewind offers, labeled by the prompt that started it.
+ */
+function noteDiff(state: SessionState, diff: { text?: string; truncated?: boolean }, files: WorkspaceDiffFile[], turnId: string | undefined): SessionState {
+  const previous = state.latestDiff, text = diff.text ?? "";
+  const latestDiff: LatestDiff = { text, truncated: Boolean(diff.truncated), files, stale: [] };
+  if (!turnId) return { ...state, latestDiff };
+  const changed = Math.max(changedBetween(previous?.files ?? [], files), text !== (previous?.text ?? "") ? 1 : 0);
+  if (!changed) return { ...state, latestDiff };
+  const prompt = state.turnPrompt ?? { author: "Someone", self: false, text: "" };
+  const turn: ChangedTurn = { turnId, ...prompt, files: changed };
+  return { ...state, latestDiff, changedTurns: [...state.changedTurns.filter((entry) => entry.turnId !== turnId), turn].slice(-maxChangedTurns) };
 }
 
 /** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. Text only: the connection state comes from `connection` events. */
@@ -257,10 +348,11 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "muted", text: historyTruncatedNotice });
     case "replaySettled":
       // A truncated replay can lose the running prompt's start; a reconnect has already shown it.
-      return fact.activePrompt && !fact.promptShown ? append(state, promptItem(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId)) : state;
+      return fact.activePrompt && !fact.promptShown ? append({ ...state, turnPrompt: turnPrompt(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId) }, promptItem(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId)) : state;
     case "promptStarted":
+      return append({ ...state, turnPrompt: turnPrompt(fact.prompt, fact.self) }, promptItem(fact.prompt, fact.self));
     case "promptSteered":
-      return append(state, promptItem(fact.prompt, fact.self, fact.kind === "promptSteered"));
+      return append(state, promptItem(fact.prompt, fact.self, true));
     case "interruptRequested":
       return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
     case "turnEnded":
@@ -301,9 +393,12 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     case "agentConfigChanged":
       return append(state, ...policyItems(fact.previous, fact.config, fact.newWarnings));
     case "diff":
-      return appendDiff(state, fact.files, fact.diff.additions, fact.diff.deletions);
-    case "workspaceAction":
-      return append(state, { kind: "event", tone: "muted", text: workspaceActionText(fact.event) });
+      return appendDiff(noteDiff(state, fact.diff, fact.files, fact.turnId), fact.files, fact.diff.additions, fact.diff.deletions);
+    case "workspaceAction": {
+      const { latestDiff } = state, paths = fact.event.action === "accept-file" ? [] : fact.event.paths;
+      const next = latestDiff && paths.length ? { ...state, latestDiff: { ...latestDiff, stale: [...new Set([...latestDiff.stale, ...paths])] } } : state;
+      return append(next, { kind: "event", tone: "muted", text: workspaceActionText(fact.event) });
+    }
     case "streamCompleted": {
       // A thought a turn end cut off is dropped; a cut-off message is kept as far as it got.
       const text = fact.text.trim(), durationMs = fact.at - fact.startedAt, headline = fact.stream === "reasoning" ? reasoningHeadline(text) : undefined;
@@ -327,11 +422,17 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   }
 }
 
+const turnPrompt = (prompt: QueuedPrompt, self: boolean): TurnPrompt => ({ author: prompt.participantName, self, text: prompt.text });
 const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {
   if (message.type === "room.error") return append(state, { kind: "log", level: "error", text: message.message });
+  // A welcome carries the latest diff, which a late joiner's /discard reads; its history replays no older one.
+  if (message.type === "room.welcome" && message.latestDiff) {
+    const { latestDiff: diff } = message;
+    return { ...state, latestDiff: { text: diff.text ?? "", truncated: Boolean(diff.truncated), files: diff.files?.length ? diff.files : filesFromPatch(diff.text ?? ""), stale: [] } };
+  }
   const event = message.type === "agent.event" ? message.event : undefined;
   if (event?.type !== "agent.status" || typeof event.text !== "string") return state;
   const { status: _previous, ...rest } = state;

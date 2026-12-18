@@ -12,6 +12,9 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - After an undo, rewind or discard, the agent's next prompt tells it which files room members changed, so it reads them again instead of working from what it remembers.
 - Discard one change in a file instead of the whole file: open a file in the newest changes card, hover a hunk's header and choose the discard button, then confirm. The host undoes only that hunk, and refuses if the file changed since. A renamed file's changes can only be discarded whole. Needs a host on this version.
 - The changes card now shows the diff of a file whose name has accented or other non-ASCII letters.
+- In the terminal UI, Ctrl+V (Alt+V on Windows) attaches the image on the clipboard to your next prompt, as in Claude Code, shown as `[Image #1]` above the prompt. Works when hosting and when joining. On macOS a large image is shrunk to fit; elsewhere one too large to send is refused. Linux needs `wl-paste` or `xclip`. Needs a host on this version.
+- In the terminal UI, `/rewind` lists the earlier turns that changed files, with who prompted each and how many files it changed, and restores the files to before the one you pick, after you confirm. Needs a host on this version.
+- In the terminal UI, `/discard [file]` discards one change in a file: pick the file, then the change, and confirm. Needs a host on this version.
 - Find text in the conversation with Ctrl/Cmd+F, or **Find in conversation** in the room menu. In the terminal UI, `/find <text>` lists the matching prompts, replies and commands.
 - The terminal prompt edits by word (Option+←/→, Option+Backspace, Option+D), Ctrl+K deletes to the end of the line, and Shift with any movement selects text to delete or replace.
 - Pressing Ctrl+C while the host was reconnecting to the relay no longer flashes "disconnected".
