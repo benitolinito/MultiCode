@@ -15,6 +15,10 @@ permissions:
   pages: write
   id-token: write
 
+env:
+  # Public by design: IndexNow checks it against https://multicode.party/<key>.txt.
+  INDEXNOW_KEY: 25a81efef610a621ed08542af6861968
+
 concurrency:
   group: website-pages
   cancel-in-progress: false
@@ -56,3 +60,15 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      # Bing, DuckDuckGo, Yandex and others share IndexNow submissions. Google ignores them; it reads the sitemap.
+      - name: Submit the sitemap to IndexNow
+        continue-on-error: true
+        run: |
+          sleep 60
+          curl -fsS --retry 3 https://multicode.party/sitemap.xml \
+            | grep -o '<loc>[^<]*' | sed 's/<loc>//' \
+            | jq -R . | jq -sc --arg key "$INDEXNOW_KEY" \
+              '{host: "multicode.party", key: $key, keyLocation: "https://multicode.party/\($key).txt", urlList: .}' \
+            | curl -fsS --retry 3 -X POST https://api.indexnow.org/indexnow \
+                -H "Content-Type: application/json; charset=utf-8" --data-binary @- -w "IndexNow HTTP %{http_code}\n"

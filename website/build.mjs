@@ -34,6 +34,12 @@ home = home.replace("\n  </head>", `\n${analytics}  </head>`);
 write("index.html", home);
 write(".nojekyll", "");
 write("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${base}sitemap.xml\n`);
+// IndexNow proves site ownership with a public key file. The publish workflow then submits the sitemap.
+const indexNowKey = process.env.INDEXNOW_KEY;
+if (indexNowKey) {
+  if (!/^[0-9a-f]{32}$/.test(indexNowKey)) throw new Error("Expected a 32-character hex IndexNow key.");
+  write(`${indexNowKey}.txt`, indexNowKey);
+}
 
 // Each article starts with a plain-text title and summary for search and link previews.
 const pages = readdirSync(join(source, "pages")).filter(file => file.endsWith(".html")).map(file => {
@@ -64,6 +70,12 @@ for (const { path, content, heading, description } of pages) {
     <title>${title}</title>
     <meta name="description" content="${description}" />
     <link rel="canonical" href="${base}${path}" />
+    <script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [["MultiCode", base], ...(path.startsWith("guides/") ? [["Docs", base + "docs/"]] : []), [heading, base + path]]
+        .map(([name, item], index) => ({ "@type": "ListItem", position: index + 1, name, item })),
+    })}</script>
     <meta property="og:type" content="article" />
     <meta property="og:site_name" content="MultiCode" />
     <meta property="og:url" content="${base}${path}" />
@@ -96,6 +108,29 @@ ${script}${analytics}  </head>
 </html>
 `);
 }
+// A plain-text map for AI assistants that answer questions about tools (https://llmstxt.org/).
+write("llms.txt", `# MultiCode
+
+> Share one Codex or Claude Code session with your team. Teammates join from VS Code, Cursor, Windsurf or a terminal to queue prompts, steer the agent while it works and review its diffs together. Anyone with a read-only link can watch in a browser. Free, MIT licensed and end-to-end encrypted.
+
+- The host runs the agent on their own machine and account. Guests need no repository clone and no agent account.
+- Install the VS Code extension \`benitolinito.multicode\` from the Visual Studio Marketplace, or from Open VSX in Cursor and Windsurf. The CLI is \`npm i -g @benitolinito/multicode\`.
+- Rooms go through a public relay that cannot read their contents. Teams can run their own relay.
+
+## Guides
+
+${guides.map(page => `- [${page.heading}](${base}${page.path}): ${page.description}`).join("\n")}
+
+## Links
+
+- [Interactive demo](${base}demo/): a scripted example room that runs in the browser
+- [Docs](${base}docs/)
+- [Changelog](${base}changelog/)
+- [Source code](https://github.com/benitolinito/MultiCode)
+- [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=benitolinito.multicode)
+- [Open VSX](https://open-vsx.org/extension/benitolinito/multicode)
+- [npm](https://www.npmjs.com/package/@benitolinito/multicode)
+`);
 write("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${["", "demo/", ...pages.map(page => page.path)].map(path => `  <url><loc>${base}${path}</loc></url>`).join("\n")}
