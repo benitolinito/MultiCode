@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.6.0
 
 - Claude Code support is no longer experimental.
 - Continue any of a workspace's recent conversations, not only the last one: **MultiCode: Host Room** lists the last 20 conversations with the agent you chose, each named by its first prompt, newest first. The terminal launcher (`multicode`) asks the same when you host; `multicode conversations` lists them and `multicode host --resume-conversation <id>` continues one. A Claude conversation keeps the sandbox it ran in. Conversations from before this version are listed without a name, and only the last one.
