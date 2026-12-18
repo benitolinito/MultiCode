@@ -19,7 +19,7 @@ import {
   type RoomParticipant,
   type WorkspaceDiffFile,
 } from "@multicode/protocol";
-import { canCompact, decisionExpiryNotice, filesFromPatch, historyTruncatedNotice, hostingView, createRoomView, isWorking, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { canCompact, canRewindConversation, decisionExpiryNotice, filesFromPatch, historyTruncatedNotice, hostingView, createRoomView, isWorking, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
 
@@ -74,14 +74,14 @@ export interface SessionState {
   billing?: string;
   /** Who prompted what started last, for the turns that follow it: how /rewind names a turn. */
   turnPrompt?: TurnPrompt;
-  /** Turns whose end changed the room's diff, oldest first: what /rewind offers. */
+  /** Turns that ended, oldest first, with how many files each changed in the room's diff: what /rewind offers. */
   changedTurns: ChangedTurn[];
   /** The host's latest workspace diff: where /discard finds a file's hunks. */
   latestDiff?: LatestDiff;
 }
 
 export interface TurnPrompt { author: string; self: boolean; text: string }
-/** A turn that changed files: who prompted it and with what, and how many files changed in the diff it ended with. */
+/** A turn that ended: who prompted it and with what, and how many files changed in the diff it ended with (0 for none). */
 export interface ChangedTurn extends TurnPrompt { turnId: string; files: number }
 /**
  * `stale`: files an undo, rewind or discard changed since, whose hunks the host would no longer match (a hunk's ID
@@ -96,7 +96,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
   { name: "/stop", description: "Stop the agent's current turn", command: "stop" },
   { name: "/undo", description: "Undo the files the agent changed in its latest turn; repeat to go further back", command: "undo" },
-  { name: "/rewind", description: "Restore the files to before an earlier turn, undoing it and every later one", command: "undo" },
+  { name: "/rewind", description: "Go back to before an earlier turn: its files, and the agent's conversation when it can", command: "undo" },
   { name: "/discard", args: "[file]", description: "Discard one change the agent made in a file", command: "revert" },
   { name: "/mode", args: "ask|auto-edit|plan", description: "Change the agent's approval mode", command: "mode" },
   { name: "/participants", description: "List who is in the room and what they can do", command: "participants" },
@@ -237,15 +237,19 @@ const maxChangedTurns = 20;
 
 /** Why /rewind can't be offered now, or undefined when it can. */
 export function rewindRefusal({ room }: Pick<SessionState, "room">): string | undefined {
-  if (!canRun(room, "undo")) return "Only the host and reviewers can rewind files.";
+  if (!canRun(room, "undo")) return "Only the host and reviewers can rewind.";
   if (!hostOffers(room, hostFeature.rewind)) return "The host runs an older MultiCode that can't rewind. /undo goes back one turn at a time.";
   if (isWorking(room)) return "Wait for the agent's turn to finish before rewinding.";
   return undefined;
 }
 
-/** The turns /rewind offers, newest first: those that changed files and are not undone. */
+/**
+ * The turns /rewind offers, newest first. When the agent's conversation can go back too, every turn it still
+ * remembers; otherwise those that changed files and are not undone.
+ */
 export function rewindChoices({ room, changedTurns }: Pick<SessionState, "room" | "changedTurns">): ChangedTurn[] {
-  return changedTurns.filter((turn) => !room.undoneTurnIds.includes(turn.turnId)).reverse();
+  const conversation = canRewindConversation(room);
+  return changedTurns.filter((turn) => conversation ? !room.forgottenTurnIds?.includes(turn.turnId) : turn.files > 0 && !room.undoneTurnIds.includes(turn.turnId)).reverse();
 }
 
 /** One hunk /discard offers: its ID, header, how many lines it adds and removes, and its lines to show. */
@@ -288,9 +292,18 @@ function noteDiff(state: SessionState, diff: { text?: string; truncated?: boolea
   if (!turnId) return { ...state, latestDiff };
   const changed = Math.max(changedBetween(previous?.files ?? [], files), text !== (previous?.text ?? "") ? 1 : 0);
   if (!changed) return { ...state, latestDiff };
-  const prompt = state.turnPrompt ?? { author: "Someone", self: false, text: "" };
-  const turn: ChangedTurn = { turnId, ...prompt, files: changed };
-  return { ...state, latestDiff, changedTurns: [...state.changedTurns.filter((entry) => entry.turnId !== turnId), turn].slice(-maxChangedTurns) };
+  return noteTurn({ ...state, latestDiff }, turnId, changed);
+}
+
+/** Records that `turnId` ended (and how many files it changed), named by the prompt that started it. */
+function noteTurn(state: SessionState, turnId: string, files: number): SessionState {
+  const known = state.changedTurns.find((entry) => entry.turnId === turnId);
+  // A turn keeps the prompt it was first noted with: a diff may arrive after the next prompt has started.
+  const prompt = known ? { author: known.author, self: known.self, text: known.text } : state.turnPrompt ?? { author: "Someone", self: false, text: "" };
+  const turn: ChangedTurn = { turnId, ...prompt, files: Math.max(files, known?.files ?? 0) };
+  // In place when known, so a late diff doesn't move its turn after later ones.
+  if (known) return { ...state, changedTurns: state.changedTurns.map((entry) => entry === known ? turn : entry) };
+  return { ...state, changedTurns: [...state.changedTurns, turn].slice(-maxChangedTurns) };
 }
 
 /** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. Text only: the connection state comes from `connection` events. */
@@ -357,7 +370,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
     case "turnEnded":
       // Its streams and tools were settled just before; show its plan, then mark its end.
-      return append(endTurn(state, fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
+      return append(endTurn(noteTurn(state, fact.turnId, 0), fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
     case "agentExited": {
       const { plan } = state.room, settled = endTurn(state, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (fact.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });

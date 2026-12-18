@@ -48,6 +48,7 @@ describe("parseSlashCommand", () => {
     ["/undo t1", { command: { type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } } }],
     ["/undo is a word", { prompt: "/undo is a word" }],
     ["/rewind t1", { command: { type: "workspace.action", action: { action: "rewind", turnId: "t1" } } }],
+    ["/rewind t1 --conversation", { command: { type: "workspace.action", action: { action: "rewind", turnId: "t1", conversation: true } } }],
     ["/rewind", { error: rewindUsage }],
     ["/rewind two words", { error: rewindUsage }],
     ["/discard abcdefghijklmnopqrstuv src/my notes.md", { command: { type: "workspace.action", action: { action: "revert-hunk", hunk: "abcdefghijklmnopqrstuv", path: "src/my notes.md" } } }],

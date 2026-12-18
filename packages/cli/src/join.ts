@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
 import { canRun, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
-import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
+import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
-import { discardPattern, discardUsage, rewindUsage } from "./host-commands.js";
+import { discardPattern, discardUsage, rewindPattern, rewindUsage } from "./host-commands.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -35,7 +35,12 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
     const turnId = match[1] ?? undoableTurnId(view);
     return refused("undo") ?? (turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" });
   }
-  if ((match = /^\/rewind\s+(\S+)$/.exec(text))) return refused("undo") ?? older(hostFeature.rewind, "rewind") ?? { type: "workspace.action", action: { action: "rewind", turnId: match[1] as string } };
+  if ((match = rewindPattern.exec(text))) {
+    const conversation = Boolean(match[2]);
+    return refused("undo") ?? older(hostFeature.rewind, "rewind")
+      ?? (conversation && !canRewindConversation(view) ? { error: "This room's host or agent can't rewind the conversation; /rewind without --conversation rewinds the files." } : undefined)
+      ?? { type: "workspace.action", action: { action: "rewind", turnId: match[1] as string, ...(conversation ? { conversation: true as const } : {}) } };
+  }
   if (/^\/rewind(?:\s|$)/.test(text)) return { error: rewindUsage };
   if ((match = discardPattern.exec(text))) return refused("revert") ?? older(hostFeature.revertHunk, "discard one change") ?? { type: "workspace.action", action: { action: "revert-hunk", hunk: match[1] as string, path: match[2] as string } };
   if (/^\/discard(?:\s|$)/.test(text)) return { error: discardUsage };

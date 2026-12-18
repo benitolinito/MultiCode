@@ -9,9 +9,9 @@ import { accent } from "./theme.js";
  * can be undone. A confirmation starts on Cancel, so enter pressed twice never sends.
  */
 export type PickerStep =
-  | { kind: "rewind"; turns: ChangedTurn[] }
-  /** `later`: how many later turns the rewind undoes too. */
-  | { kind: "rewind-confirm"; turn: ChangedTurn; later: number }
+  | { kind: "rewind"; turns: ChangedTurn[]; conversation: boolean }
+  /** `later`: how many later turns the rewind undoes too. `conversation`: the agent's conversation can go back too. */
+  | { kind: "rewind-confirm"; turn: ChangedTurn; later: number; conversation: boolean }
   | { kind: "discard-file"; files: Array<{ path: string; hunks: HunkChoice[] }> }
   | { kind: "discard-hunk"; path: string; hunks: HunkChoice[] }
   | { kind: "discard-confirm"; hunk: HunkChoice };
@@ -20,8 +20,14 @@ export interface Picker { step: PickerStep; selected: number }
 
 /** A confirmation's choices: the action, then Cancel. */
 export const confirming = (step: PickerStep): boolean => step.kind === "rewind-confirm" || step.kind === "discard-confirm";
-/** A step as it opens: a confirmation on Cancel, a list on its first entry. */
-export const pickerAt = (step: PickerStep): Picker => ({ step, selected: confirming(step) ? 1 : 0 });
+/** A step as it opens: a confirmation on Cancel (its last choice), a list on its first entry. */
+export const pickerAt = (step: PickerStep): Picker => ({ step, selected: confirming(step) ? pickerOptions(step, 80).length - 1 : 0 });
+
+/** What a rewind confirmation's choices do, in order; Cancel is the last. */
+export function rewindActions(step: Extract<PickerStep, { kind: "rewind-confirm" }>): Array<"conversation" | "files"> {
+  if (!step.conversation) return ["files"];
+  return step.turn.files > 0 || step.later > 0 ? ["conversation", "files"] : ["conversation"];
+}
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 /** The new file's first line in a hunk's `@@ -a,b +c,d @@` header. */
@@ -29,7 +35,7 @@ const hunkLine = (header: string): string | undefined => /^@@ -\d+(?:,\d+)? \+(\
 
 export function turnLabel(turn: ChangedTurn, latest: boolean, width: number): string {
   const who = turn.self ? "You" : oneLine(turn.author);
-  const files = plural(turn.files, "file");
+  const files = turn.files ? plural(turn.files, "file") : "no file changes";
   const prompt = oneLine(turn.text);
   const room = Math.max(12, width - who.length - files.length - 16);
   return `${who} · ${prompt ? `“${truncate(prompt, room)}”` : "a prompt"} · ${files}${latest ? " (latest)" : ""}`;
@@ -48,7 +54,7 @@ export function pickerOptions(step: PickerStep, width: number): string[] {
     case "rewind": return step.turns.map((turn, index) => turnLabel(turn, index === 0, width));
     case "discard-file": return step.files.map((file) => `${truncate(file.path, Math.max(12, width - 24))} · ${plural(file.hunks.length, "change")}`);
     case "discard-hunk": return step.hunks.map((hunk) => hunkLabel(hunk, width));
-    case "rewind-confirm": return ["Rewind the files", "Cancel"];
+    case "rewind-confirm": return [...rewindActions(step).map((action) => action === "conversation" ? (step.turn.files || step.later ? "Rewind the conversation and files" : "Rewind the conversation") : step.conversation ? "Rewind only the files" : "Rewind the files"), "Cancel"];
     case "discard-confirm": return ["Discard this change", "Cancel"];
   }
 }
@@ -63,14 +69,14 @@ export function PickerPanel({ picker, agent, width }: { picker: Picker; agent: s
   const options = pickerOptions(step, width - 8);
   const destructive = confirming(step);
   const title = {
-    rewind: "Rewind the files to before which turn?",
+    rewind: step.kind === "rewind" && step.conversation ? "Rewind to before which turn?" : "Rewind the files to before which turn?",
     "discard-file": "Discard a change in which file?",
     "discard-hunk": `Discard which change in ${step.kind === "discard-hunk" ? step.path : ""}?`,
-    "rewind-confirm": "Rewind the files to before this turn?",
+    "rewind-confirm": step.kind === "rewind-confirm" && step.conversation ? "Rewind to before this turn?" : "Rewind the files to before this turn?",
     "discard-confirm": `Discard this change to ${step.kind === "discard-confirm" ? step.hunk.path : ""}?`,
   }[step.kind];
   const detail = step.kind === "rewind-confirm"
-    ? `${turnLabel(step.turn, step.later === 0, width - 8)}\nFiles ${agent} changed in this turn${step.later ? ` and the ${plural(step.later, "later turn")}` : ""} go back to how they were before it. Files someone edited since are left alone. The conversation stays as it is; ${agent} is told with the next prompt. This can't be undone.`
+    ? `${turnLabel(step.turn, step.later === 0, width - 8)}\nFiles ${agent} changed in this turn${step.later ? ` and the ${plural(step.later, "later turn")}` : ""} go back to how they were before it. Files someone edited since are left alone. ${step.conversation ? `With the conversation, ${agent} also forgets this prompt and everything after it, for everyone in the room, and the prompt comes back to your message box to edit.` : `The conversation stays as it is; ${agent} is told with the next prompt.`} This can't be undone.`
     : step.kind === "discard-confirm"
       ? `The host puts back what was there before this change, and refuses if the file changed since. This can't be undone.`
       : undefined;

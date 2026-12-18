@@ -772,7 +772,7 @@ describe("InteractiveCli", () => {
     turn("t22", "Fix the docs", { id: "p2", name: "Grace" }, ["a.ts", "README.md"]);
     await waitFor(() => expect(instance.lastFrame()).toContain("Changed 2 files"));
     instance.stdin.write("/rewind");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Restore the files to before an earlier turn"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
     instance.stdin.write("\r");
     await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before which turn?"));
     expect(instance.lastFrame()).toContain("1. Grace · “Fix the docs” · 2 files (latest)");
@@ -787,7 +787,7 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).not.toContain("Rewind the files to before this turn?"));
     expect(lines).toEqual([]);
     instance.stdin.write("/rewind");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Restore the files to before an earlier turn"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
     instance.stdin.write("\r");
     await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before which turn?"));
     instance.stdin.write("2");
@@ -798,7 +798,7 @@ describe("InteractiveCli", () => {
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: ["t22", "t1"], paths: ["a.ts", "README.md"], skipped: [] } } });
     await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound 2 turns, restoring 2 files"));
     instance.stdin.write("/rewind");
-    await waitFor(() => expect(instance.lastFrame()).toContain("Restore the files to before an earlier turn"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
     instance.stdin.write("\r");
     await waitFor(() => expect(instance.lastFrame()).toContain("No turn that changed files is left to rewind"));
     // While a turn runs it is not offered, and says why when typed.
@@ -806,9 +806,49 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("esc to stop"));
     instance.stdin.write("/rewind");
     await waitFor(() => expect(instance.lastFrame()).toContain("/rewind"));
-    expect(instance.lastFrame()).not.toContain("Restore the files to before an earlier turn");
+    expect(instance.lastFrame()).not.toContain("Go back to before an earlier turn");
     instance.stdin.write("\r");
     await waitFor(() => expect(instance.lastFrame()).toContain("Wait for the agent's turn to finish before rewinding."));
+    instance.cleanup();
+  });
+
+  it("rewinds the conversation to a turn, even one that changed no files, and puts its prompt back to edit", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.config", config: { ...agentConfig, capabilities: { ...agentConfig.capabilities, conversationRewind: true } } } });
+    const turn = (turnId: string, text: string, files: string[]) => {
+      child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: turnId, participantId: host.id, participantName: host.name, text, submittedAt: "" } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId } } });
+      if (files.length) child.emitUi({ kind: "room", message: { type: "workspace.diff", diff: { revision: turnId, text: files.map((path) => `diff --git a/${path} b/${path}\n+${turnId}`).join("\n"), truncated: false, createdAt: "", files: files.map((path) => ({ path, additions: 1, deletions: 0 })) } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId } } });
+    };
+    turn("t1", "Explain the parser", []);
+    turn("t2", "Now fix it", ["a.ts"]);
+    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 1 file"));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    expect(instance.lastFrame()).toContain("2. You · “Explain the parser” · no file changes");
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before this turn?"));
+    expect(instance.lastFrame()).toContain("1. Rewind the conversation and files");
+    expect(instance.lastFrame()).toContain("2. Rewind only the files");
+    expect(instance.lastFrame()).toContain("❯ 3. Cancel");
+    instance.stdin.write("\x1b[A");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/rewind t2"]));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("1. Rewind the conversation and files"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines).toEqual(["/rewind t2", "/rewind t1 --conversation"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Explain the parser"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1", "t2"] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound the conversation by 2 turns; the agent no longer remembers them"));
     instance.cleanup();
   });
 

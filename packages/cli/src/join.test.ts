@@ -373,6 +373,11 @@ describe("participantCommand", () => {
     const reviewer = as(["viewer", "reviewer"], ["rewind-v1", "revert-hunk-v1"]);
     const hunk = "abcdefghijklmnopqrstuv";
     expect(participantCommand("/rewind t1", reviewer)).toEqual({ type: "workspace.action", action: { action: "rewind", turnId: "t1" } });
+    // The conversation too, only with a host and an agent that can.
+    expect(participantCommand("/rewind t1 --conversation", reviewer)).toEqual({ error: expect.stringContaining("can't rewind the conversation") });
+    const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], capabilities: { modelSelection: false, effortSelection: false, steering: true, interruption: true, approvals: true, structuredQuestions: true, conversationRewind: true } };
+    const conversational = reduceRoom(as(["viewer", "reviewer"], ["rewind-v1", "rewind-conversation-v1"]), { type: "agent.config", config: agentConfig }, 2).view;
+    expect(participantCommand("/rewind t1 --conversation", conversational)).toEqual({ type: "workspace.action", action: { action: "rewind", turnId: "t1", conversation: true } });
     expect(participantCommand(`/discard ${hunk} src/my notes.md`, reviewer)).toEqual({ type: "workspace.action", action: { action: "revert-hunk", hunk, path: "src/my notes.md" } });
     expect(participantCommand("/rewind t1", as(["viewer", "reviewer"]))).toEqual({ error: "The host runs an older MultiCode that can't rewind." });
     expect(participantCommand(`/discard ${hunk} a.ts`, as(["viewer", "reviewer"]))).toEqual({ error: "The host runs an older MultiCode that can't discard one change." });

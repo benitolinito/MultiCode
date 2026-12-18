@@ -74,7 +74,9 @@ type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: strin
 
 /** `/discard <hunk-id> <path>`: the ID first, since a path may hold spaces. */
 export const discardPattern = /^\/discard\s+([A-Za-z0-9_-]{22})\s+(\S[\s\S]*)$/;
-export const rewindUsage = "Usage: /rewind <turn-id>. The terminal UI's /rewind lists the turns to choose from.";
+export const rewindUsage = "Usage: /rewind <turn-id> [--conversation]. The terminal UI's /rewind lists the turns to choose from.";
+/** `/rewind <turn-id>`, and `--conversation` to take the agent's conversation back too. */
+export const rewindPattern = /^\/rewind\s+(\S+)(\s+--conversation)?$/;
 export const discardUsage = "Usage: /discard <hunk-id> <path>. The terminal UI's /discard lists a file's changes to choose from.";
 
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
@@ -89,7 +91,7 @@ export function parseSlashCommand(text: string): SlashCommand {
   let match = /^\/undo(?:\s+(\S+))?$/.exec(text);
   if (match) return { command: { type: "workspace.action", action: { action: "undo-turn", ...(match[1] ? { turnId: match[1] } : {}) } } };
   // The terminal UI's /rewind and /discard pick a turn or a hunk from what it shows, then send its ID.
-  if ((match = /^\/rewind\s+(\S+)$/.exec(text))) return { command: { type: "workspace.action", action: { action: "rewind", turnId: match[1] as string } } };
+  if ((match = rewindPattern.exec(text))) return { command: { type: "workspace.action", action: { action: "rewind", turnId: match[1] as string, ...(match[2] ? { conversation: true as const } : {}) } } };
   if (/^\/rewind(?:\s|$)/.test(text)) return { error: rewindUsage };
   if ((match = discardPattern.exec(text))) return { command: { type: "workspace.action", action: { action: "revert-hunk", hunk: match[1] as string, path: match[2] as string } } };
   if (/^\/discard(?:\s|$)/.test(text)) return { error: discardUsage };

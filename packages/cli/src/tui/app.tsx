@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPromptImages, type AgentProvider, type RoomAlert } from "@multicode/protocol";
-import { can, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
+import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import type { AgentLogin } from "../agent-login.js";
 import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
@@ -10,7 +10,7 @@ import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, de
 import { LiveTools, PlanList, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
 import { defaultShrinkImage, fitImages, readClipboardImage as defaultReadClipboardImage, type Attachment, type ReadClipboardImage, type ShrinkImage } from "./images.js";
-import { PickerPanel, confirming, pickerAt, pickerOptions, type Picker } from "./pickers.js";
+import { PickerPanel, confirming, pickerAt, pickerOptions, rewindActions, type Picker } from "./pickers.js";
 import { terminalAlert } from "./text.js";
 import { Result } from "./gutter.js";
 import { AgentReply, TranscriptEntry } from "./transcript.js";
@@ -285,8 +285,8 @@ export function InteractiveCli({
       case "/rewind": {
         const refused = rewindRefusal(session), turns = rewindChoices(session);
         if (refused) setNotice(refused);
-        else if (!turns.length) setNotice("No turn that changed files is left to rewind. Turns from before you joined aren't listed.");
-        else setPicker(pickerAt({ kind: "rewind", turns }));
+        else if (!turns.length) setNotice(canRewindConversation(session.room) ? "No turn is left to rewind. Turns from before you joined aren't listed." : "No turn that changed files is left to rewind. Turns from before you joined aren't listed.");
+        else setPicker(pickerAt({ kind: "rewind", turns, conversation: canRewindConversation(session.room) }));
         return;
       }
       case "/discard": {
@@ -349,19 +349,24 @@ export function InteractiveCli({
   /** A pick in /rewind's or /discard's list goes to its confirmation; a confirmation sends, or cancels. */
   const choose = (current: Picker, index: number): void => {
     const { step } = current;
-    if (step.kind === "rewind") { const turn = step.turns[index]; if (turn) setPicker(pickerAt({ kind: "rewind-confirm", turn, later: index })); return; }
+    if (step.kind === "rewind") { const turn = step.turns[index]; if (turn) setPicker(pickerAt({ kind: "rewind-confirm", turn, later: index, conversation: step.conversation })); return; }
     if (step.kind === "discard-file") { const file = step.files[index]; if (file) setPicker(pickerAt({ kind: "discard-hunk", path: file.path, hunks: file.hunks })); return; }
     if (step.kind === "discard-hunk") { const hunk = step.hunks[index]; if (hunk) setPicker(pickerAt({ kind: "discard-confirm", hunk })); return; }
     setPicker(undefined);
-    if (index !== 0) return;
     // The room may have moved on while the confirmation was up: a turn started, a role was taken, a file changed.
     if (step.kind === "rewind-confirm") {
+      const action = rewindActions(step)[index];
+      if (!action) return;
       const refused = rewindRefusal(session);
-      if (refused || !rewindChoices(session).some((turn) => turn.turnId === step.turn.turnId)) { setNotice(refused ?? "That turn was undone since."); return; }
-      send(`/rewind ${step.turn.turnId}`);
-      setNotice("Rewinding the files…");
+      if (refused || !rewindChoices(session).some((turn) => turn.turnId === step.turn.turnId)) { setNotice(refused ?? "That turn was rewound since."); return; }
+      if (action === "files") { send(`/rewind ${step.turn.turnId}`); setNotice("Rewinding the files…"); return; }
+      send(`/rewind ${step.turn.turnId} --conversation`);
+      // As Claude Code does: the rewound prompt comes back to edit, after any draft.
+      if (step.turn.text) setDraft((current) => { const text = current.text.trimEnd() ? `${current.text.trimEnd()}\n\n${step.turn.text}` : step.turn.text; return { text, cursor: text.length }; });
+      setNotice("Rewinding the conversation and files…");
       return;
     }
+    if (index !== 0) return;
     const { hunk } = step;
     if (!canRun(session.room, "revert")) { setNotice("Only the host and reviewers can discard changes."); return; }
     if (!discardChoices(session).some((file) => file.hunks.some((candidate) => candidate.id === hunk.id))) { setNotice(`${hunk.path} changed since; run /discard again.`); return; }
