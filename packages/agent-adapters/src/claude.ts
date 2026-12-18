@@ -47,7 +47,7 @@ import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactS
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, parseSandboxDomains, type PolicyAccess, type PolicyVerdict } from "./policy.js";
 import { mcpToolServer } from "./mcp-servers.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
-import { compareVersions } from "./versions.js";
+import { agentVersionContracts, compareVersions } from "./versions.js";
 import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
 
 type JsonObject = Record<string, unknown>;
@@ -302,7 +302,7 @@ export type ClaudeSteering = "interrupt" | "inject";
  * advertise; this floor covers the fold behaviour that none does. It must not
  * be lower than agentVersionContracts.claude.minimum (versions.ts).
  */
-export const claudeInjectSteeringSince = "2.1.239";
+export const claudeInjectSteeringSince = "2.1.327";
 
 /** How long a steer may wait for Claude Code's queued acknowledgement before injection is turned off. */
 const injectAckTimeoutMs = 3_000;
@@ -1260,9 +1260,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Sent over stdin (the SDK's default), so a server's env and headers stay off the command line. That needs
       // Claude Code 2.1.326 or newer: an older one exits at startup, and start() says why.
       ...(this.options.mcpServers && Object.keys(this.options.mcpServers).length ? { mcpServers: { ...this.options.mcpServers }, mcpServersDelivery: "initialize" as const } : {}),
-      // The settings above hold no credentials, and the command line works with every Claude Code MultiCode supports
-      // (stdin needs 2.1.327). Set, because the SDK's default is moving to stdin.
-      settingsDelivery: "argv",
+      // Over stdin, off the command line other users of the machine can read, as the SDK's next default does. Needs
+      // Claude Code 2.1.327 (the supported minimum); an older one exits at startup, and start() says to update.
+      settingsDelivery: "initialize",
       // snapshot: false renders the system prompt fresh on every request. The workspace CLAUDE.md above is read at
       // each launch, but with the SDK's default Claude Code records the prompt at a session's first request and
       // reuses it on resume until compaction, so a resumed room would keep a CLAUDE.md the host has since edited.
@@ -1311,7 +1311,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       await this.consumeTask.catch(() => undefined);
       this.query = undefined;
       const message = this.redact(error instanceof Error ? error.message : String(error));
-      throw new Error(this.sharesMcpServers() ? `${message} (Sharing MCP servers needs Claude Code 2.1.326 or newer: run \`claude update\`, or host without them.)` : message);
+      // Most often an older Claude Code refusing the settings or servers sent over stdin.
+      throw new Error(`${message} (MultiCode needs Claude Code ${agentVersionContracts.claude.minimum} or newer; if yours is older, run \`claude update\`.)`);
     } finally {
       if (timeout) clearTimeout(timeout);
     }

@@ -4,7 +4,7 @@ How MultiCode runs Codex and Claude Code for a room: who pays for prompts, the a
 
 ## Signing in and who pays
 
-MultiCode runs the Claude Code CLI you install (2.1.239 or newer); it is not bundled. Install it, choose Claude when you host a room, and set `multicode.claudeExecutable` if `claude` is not on your `PATH`.
+MultiCode runs the Claude Code CLI you install (2.1.327 or newer); it is not bundled. Install it, choose Claude when you host a room, and set `multicode.claudeExecutable` if `claude` is not on your `PATH`.
 
 Before a room starts, MultiCode checks how the agent CLI is signed in, because that decides who pays for every teammate's prompt:
 

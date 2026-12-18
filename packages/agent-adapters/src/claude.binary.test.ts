@@ -61,7 +61,7 @@ async function plainReply(binary: BinaryInfo): Promise<void> {
 /*
  * In-loop steering (claude-steering-priority). The spike drives the SDK
  * directly so it can see Claude Code's raw frames; the adapter checks then run
- * ClaudeAgentAdapter with steering 'inject'. Findings on 2.1.239 (the floor,
+ * ClaudeAgentAdapter with steering 'inject'. Findings on 2.1.239 (the floor until the minimum rose to 2.1.327;
  * claudeInjectSteeringSince) and 2.1.345:
  *  1-3. A steer queued with priority 'next' during a tool call reaches the
  *       next main-loop request, the tool result is kept, and there is one result.
