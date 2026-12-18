@@ -14,7 +14,7 @@ import { closeFind, installFindListeners, openFind, refreshFind } from "./find.j
 import { insertMention, installMentionListeners, receiveFileResults } from "./mentions.js";
 import { installPeopleListeners, renderPeople, resetPeopleSeen, resetPeopleSignature } from "./people.js";
 import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
-import { finishSubmit, resetPrompt } from "./prompt.js";
+import { fillPrompt, finishSubmit, resetPrompt } from "./prompt.js";
 import { finishQueueUpdate, renderQueue, resetQueueSeen, resetQueueSignature } from "./queue.js";
 import { agentName, replaceState, state } from "./state.js";
 import { installUsageListeners } from "./usage.js";
@@ -152,6 +152,7 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
   switch (message?.type) {
     case 'fileResults': receiveFileResults(message.requestId, message.files); return;
     case 'insertMention': if (typeof message.file === 'string') insertMention(message.file); return;
+    case 'fillComposer': if (typeof message.text === 'string') fillPrompt(message.text); return;
     // The approval mode the picker shows was not applied; put it back to the room's mode.
     case 'actionFailed':
       if (message.action === 'agentMode') refreshModelControls();

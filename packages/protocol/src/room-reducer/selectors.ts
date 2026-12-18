@@ -1,4 +1,4 @@
-import { canCompactAgent } from "../agent-config.js";
+import { canCompactAgent, canRewindConversation as agentCanRewindConversation } from "../agent-config.js";
 import type { AlertContext } from "../alerts.js";
 import type { ParticipantUsage, RoomParticipant } from "../index.js";
 import type { RoomView } from "./types.js";
@@ -45,6 +45,9 @@ export const alertContext = (view: RoomView): AlertContext => ({ selfId: view.se
 
 /** Whether /compact is offered: the agent can compact and this person can prompt. */
 export const canCompact = (view: RoomView): boolean => canCompactAgent(view.agentConfig) && can(view, "prompter");
+
+/** Whether you may rewind the agent's conversation, not only the files: a reviewer, with a host and agent that can. */
+export const canRewindConversation = (view: RoomView): boolean => can(view, "reviewer") && agentCanRewindConversation(view.agentConfig, new Set(view.hostFeatures ?? []));
 
 /** The agent's context window, with how full it is as a whole percentage (0 to 100). */
 export function contextView(view: RoomView): { usedTokens: number; windowTokens: number; percentUsed: number } | undefined {

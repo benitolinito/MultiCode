@@ -130,6 +130,24 @@ export async function workspaceAction(c: MultiCodeController, action: WorkspaceA
   await c.chatAction(c.actions.workspace(action));
 }
 
+/**
+ * Takes the agent's conversation and the files back to before a prompt's turn, for everyone in the room, then puts the
+ * prompt in the message box to edit and send again, as Claude Code's rewind does.
+ */
+export async function rewindToPrompt(c: MultiCodeController, promptId: string): Promise<void> {
+  const prompt = c.chat.rewindablePrompt(promptId);
+  if (!prompt) return;
+  const agent = c.agentProvider === "claude" ? "Claude" : "Codex";
+  const choice = await vscode.window.showWarningMessage("Rewind to before this prompt?", {
+    modal: true,
+    detail: `${agent} forgets this prompt and everything after it, for everyone in the room. Files ${agent} changed in this turn and in every later one go back to how they were before it; files someone edited since are left alone. The prompt goes back in your message box, to edit and send again.`,
+  }, "Rewind");
+  if (choice !== "Rewind") return;
+  const result = await c.actions.workspace({ action: "rewind", turnId: prompt.turnId, conversation: true });
+  await c.chatAction(result);
+  if (result.ok) c.chat.fillComposer(prompt.text);
+}
+
 export async function openPullRequest(c: MultiCodeController): Promise<void> {
   if (!report(c.actions.host())) return;
   const title = await vscode.window.showInputBox({

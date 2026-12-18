@@ -175,6 +175,7 @@ export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOption
     ...requested,
     agent: provider,
     ...(agent?.threadId ? { resumeSessionId: agent.threadId } : {}),
+    ...(agent?.threadId && agent.conversation?.length ? { conversationTurns: agent.conversation } : {}),
     ...(agent?.model && !requested.model ? { model: agent.model } : {}),
     ...(agent?.effort && !requested.effort ? { effort: agent.effort } : {}),
     ...(mode ? { agentMode: mode } : {}),

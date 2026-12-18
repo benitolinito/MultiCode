@@ -27,6 +27,7 @@ import type {
 import type {
   AgentAdapter,
   AgentConfig,
+  AgentConversationTurn,
   AgentPermissionMode,
   AgentEvent,
   AgentInputAnswers,
@@ -38,6 +39,7 @@ import type {
   ApprovalDecision,
   ApprovalFileChange,
   ApprovalRequest,
+  ConversationRewind,
   PromptImage,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
@@ -342,6 +344,8 @@ export interface ClaudeAgentAdapterOptions {
    * session ID, so a previous room's thread ID resumes its conversation.
    */
   resumeSessionId?: string;
+  /** The resumed session's turns as conversationTurns() gave them, so rewindConversation reaches turns of earlier runs. */
+  conversationTurns?: readonly AgentConversationTurn[];
   /**
    * The host-local log for Claude Code's stderr and the full text of exit
    * errors. None of it is ever sent to the room. Without one, notices go to stderr.
@@ -457,6 +461,24 @@ function shellCommand(toolName: string, input: JsonObject): string | undefined {
 const sandboxNetworkRefusal = (domains: readonly string[]) => `This room's sandbox ${domains.length ? `lets commands reach only ${domains.join(", ")}` : "gives commands no network"}. To reach another host, run the command outside the sandbox (dangerouslyDisableSandbox), which asks the room.`;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** How many of the room's turns rewindConversation can reach. */
+const maxConversationTurns = 64;
+
+/** A saved conversation turn as it was written, or nothing when any part of it is not. */
+function validConversationTurn(turn: AgentConversationTurn): AgentConversationTurn[] {
+  if (typeof turn?.turnId !== "string" || !turn.turnId || turn.turnId.length > 256) return [];
+  for (const id of [turn.start, turn.end]) if (id !== undefined && (typeof id !== "string" || !uuidPattern.test(id))) return [];
+  return [{ turnId: turn.turnId, ...(turn.start ? { start: turn.start } : {}), ...(turn.end ? { end: turn.end } : {}), ...(turn.steered === true ? { steered: true as const } : {}), ...(turn.first === true ? { first: true as const } : {}) }];
+}
+
+/**
+ * Claude Code refused a shortened resume because the part it would drop holds entries not of the turn being dropped
+ * (resumeDropsTurn). The refusal is deterministic: the conversation is resumed whole, not retried.
+ */
+function resumeRefused(message: string): boolean {
+  return message.includes("Resume rejected by --resume-drops-turn:");
+}
 
 /** Largest CLAUDE.md MultiCode appends to the system prompt. */
 const maximumProjectInstructionsBytes = 64 * 1024;
@@ -1076,7 +1098,8 @@ interface PendingInput {
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly provider = "claude" as const;
   private readonly eventQueue = new AsyncQueue<AgentEvent>("Claude input stream is closed");
-  private readonly inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
+  /** Replaced on each launch: a query closes the queue it was given. */
+  private inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
   private readonly normalizer = createClaudeNormalizationState();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private readonly pendingInputs = new Map<string, PendingInput>();
@@ -1100,6 +1123,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** True while the run of a steer cancelled by an interrupt is being interrupted again; none of it reaches the room. */
   private droppingRun = false;
   private stopped = false;
+  /** What each launch of Claude Code shares: set by start(), so rewindConversation can launch it again. */
+  private launchBase: { factory: ClaudeQueryFactory; options: Options; timeoutMs: number } | undefined;
+  /** The room's turns in Claude's conversation, oldest first, for rewindConversation; the last maxConversationTurns. */
+  private readonly conversation: AgentConversationTurn[] = [];
+  /** The UUID of the newest entry of the conversation's main chain Claude Code reported: where the next prompt goes. */
+  private chainEnd: string | undefined;
+  /** The session has had no prompt yet, so the next turn opens it. */
+  private sessionFresh = false;
+  /** Set while rewindConversation launches Claude Code again; prompts wait for it. */
+  private relaunching: Promise<void> | undefined;
+  /** Queries whose exit the room must not see: one being replaced, or one being launched in its place. */
+  private readonly quietQueries = new WeakSet<ClaudeQuery>();
   private cwd = "";
   private policy: AgentPolicy | undefined;
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
@@ -1144,12 +1179,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private modesSinceInit = new Set<string>();
   private config: AgentConfig = {
     provider: "claude", displayName: "Claude", models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
   };
 
   constructor(private readonly options: ClaudeAgentAdapterOptions = {}) {
     this.permissionMode = options.permissionMode ?? "ask";
     if (options.resumeSessionId !== undefined && !uuidPattern.test(options.resumeSessionId)) throw new Error("Claude resume session ID must be a UUID");
+    // Only for the session they came from; anything malformed is dropped, which leaves those turns out of reach.
+    if (options.resumeSessionId) this.conversation.push(...(options.conversationTurns ?? []).flatMap(validConversationTurn).slice(-maxConversationTurns));
+    this.chainEnd = this.conversation.at(-1)?.end;
     this.sandboxDomains = parseSandboxDomains(options.policy?.claudeSandboxAllowedDomains ?? []);
   }
 
@@ -1231,12 +1269,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // pass that one's entrypoint on, and Claude Code changes some behaviour by entrypoint.
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
     };
-    const effort = options.effort && options.effort !== "none" ? claudeEffort(options.effort) : undefined;
     const sdkOptions: Options = {
       cwd: this.cwd,
       env: environment,
       includePartialMessages: true,
-      permissionMode: sdkPermissionModes[this.permissionMode],
       canUseTool,
       hooks: {
         PreToolUse: [{ hooks: [workspaceGuard] }],
@@ -1278,26 +1314,47 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
       ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
-      ...(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }),
-      ...(options.model ? { model: options.model } : {}),
-      ...(effort ? { effort } : {}),
       ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
     };
-    this.query = queryFactory({ prompt: this.inputQueue, options: sdkOptions });
-
-    // The SDK does not emit its init frame until the first user message, while
-    // MultiCode must finish room startup before accepting that message.
+    this.launchBase = { factory: queryFactory, options: sdkOptions, timeoutMs: this.options.initializationTimeoutMs ?? 15_000 };
     this.threadId = threadId;
     this.normalizer.threadId = threadId;
-    this.consumeTask = this.consume();
+    this.sessionFresh = !resumeSessionId;
+    await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
+    return { threadId };
+  }
+
+  /**
+   * Starts Claude Code on `session` and waits until it is ready for a prompt. start() runs it once;
+   * rewindConversation runs it again, `quiet`: an exit while it starts then reaches the room only if
+   * rewindConversation gives up, and the room is not told the agent started again.
+   */
+  private async launch(session: Pick<Options, "resume" | "sessionId" | "resumeSessionAt" | "resumeDropsTurn">, selection: { model?: string | undefined; effort?: string | undefined }, quiet = false): Promise<void> {
+    const base = this.launchBase;
+    if (!base || this.stopped) throw new Error("Claude adapter is not started");
+    const effort = selection.effort && selection.effort !== "none" ? claudeEffort(selection.effort) : undefined;
+    this.inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
+    const query = base.factory({ prompt: this.inputQueue, options: {
+      ...base.options,
+      permissionMode: sdkPermissionModes[this.permissionMode],
+      ...session,
+      ...(selection.model ? { model: selection.model } : {}),
+      ...(effort ? { effort } : {}),
+    } });
+    if (quiet) this.quietQueries.add(query);
+    this.query = query;
+    const threadId = this.threadId ?? "";
+    // The SDK does not emit its init frame until the first user message, while
+    // MultiCode must finish room startup before accepting that message.
+    this.consumeTask = this.consume(query);
     // Streaming-input queries defer spawning until they receive input or a
     // control request. Model discovery is a harmless control request that
     // starts the subprocess and allows the init frame to arrive before the
     // first user turn.
-    const modelsPromise = this.query.supportedModels();
-    const timeoutMs = this.options.initializationTimeoutMs ?? 15_000;
+    const modelsPromise = query.supportedModels();
+    const timeoutMs = base.timeoutMs;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let discoveredModels: ModelInfo[];
     try {
@@ -1307,10 +1364,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ]);
     } catch (error) {
       this.inputQueue.close();
-      this.query?.close();
+      query.close();
       await this.consumeTask.catch(() => undefined);
-      this.query = undefined;
+      if (this.query === query) this.query = undefined;
       const message = this.redact(error instanceof Error ? error.message : String(error));
+      if (resumeRefused(message)) throw new Error(message);
       // Most often an older Claude Code refusing the settings or servers sent over stdin.
       throw new Error(`${message} (MultiCode needs Claude Code ${agentVersionContracts.claude.minimum} or newer; if yours is older, run \`claude update\`.)`);
     } finally {
@@ -1318,40 +1376,42 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
     // Claude can answer model discovery and then exit before startup resumes;
     // consume() has already reported the exit and closed the event stream.
-    if (!this.query) throw new Error("Claude exited during startup");
+    if (this.query !== query) throw new Error("Claude exited during startup");
     // One deadline for the rest of startup: the initialize answer, skill shell and the mode check below.
     const deadline = Date.now() + timeoutMs;
-    const initialization = await this.initializationResult(this.query, deadline);
-    if (!this.query) throw new Error("Claude exited during startup");
+    const initialization = await this.initializationResult(query, deadline);
+    if (this.query !== query) throw new Error("Claude exited during startup");
+    this.mcpServersUnapplied = false;
     if (this.sharesMcpServers() && typeof initialization === "object" && initialization.mcp_servers_applied === false) {
       this.mcpServersUnapplied = true;
       this.diagnose({ level: "notice", text: "Claude Code didn't take the shared MCP servers at launch, so the room runs without them." });
     }
     // Before start returns, so no prompt can load a skill while this is decided.
-    await this.enableSkillShell(this.query, initialization, deadline);
+    await this.enableSkillShell(query, initialization, deadline);
     this.checkComposedPrompts(initialization);
-    if (!this.query) throw new Error("Claude exited during startup");
+    if (this.query !== query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
-    const selectedModel = options.model ?? models.find((model) => model.isDefault)?.model;
+    const selectedModel = selection.model ?? models.find((model) => model.isDefault)?.model;
     const selected = models.find((model) => model.model === selectedModel);
-    const selectedEffort = options.effort ?? selected?.defaultReasoningEffort;
+    const selectedEffort = selection.effort ?? selected?.defaultReasoningEffort;
     this.config = {
       provider: "claude", displayName: "Claude", models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort && selectedEffort !== "none" ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
+      capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
     };
-    this.eventQueue.push({ type: "agent.started", threadId });
+    if (!quiet) this.eventQueue.push({ type: "agent.started", threadId });
     // Settled before any prompt can run, so the room's first config shows the mode Claude Code is in; after
     // agent.started, so a warning has a thread to go to. The init frame at each turn's start checks it again.
     const reported = initialization === "late" ? undefined : text(initialization?.current_permission_mode);
     const settled = await this.withinDeadline(this.checkStartMode(reported), deadline);
-    if (!this.query) throw new Error("Claude exited during startup");
+    if (this.query !== query) throw new Error("Claude exited during startup");
     const restore = this.modeRestore;
     if (settled === "late" && restore) {
       this.modeWarning(`Claude Code did not answer MultiCode's request for ${restore.mode} mode in time${this.unsafeMode === undefined ? "" : "; MultiCode refuses Claude's tool calls until it does"}.`);
     }
-    return { threadId };
+    // Started: from here an exit is the room's to see.
+    this.quietQueries.delete(query);
   }
 
   /**
@@ -1591,6 +1651,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
+    if (this.relaunching) await this.relaunching;
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
     if (prompt.text.trim() !== compactCommand) this.refuseCommandPrompt(prompt.text);
@@ -1607,6 +1668,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
     if (prompt.text.trim() === compactCommand) this.pushCompact(prompt.promptId);
     else this.pushUserMessage(prompt.text, prompt.promptId, undefined, prompt.images);
+    this.conversation.push({ turnId, ...(uuidPattern.test(prompt.promptId) ? { start: prompt.promptId } : {}), ...(this.sessionFresh ? { first: true as const } : {}) });
+    if (this.conversation.length > maxConversationTurns) this.conversation.shift();
+    this.sessionFresh = false;
     return { turnId };
   }
 
@@ -1622,6 +1686,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
     this.refuseCommandPrompt(prompt.text);
     const turnId = this.activeTurnId;
+    const record = this.conversation.find((turn) => turn.turnId === turnId);
+    if (record) record.steered = true;
     if (this.canInject()) {
       this.injectSteer(prompt);
       return { turnId };
@@ -1840,6 +1906,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       return;
     }
     if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
+    this.endConversationTurn(event.turnId);
     this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
     for (const [uuid, state] of this.injected) if (state === "folded") this.injected.delete(uuid);
     this.cancelPending("Turn completed before the request was answered");
@@ -1959,9 +2026,99 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
   }
 
+  /** The room's turns in Claude's conversation, for the host to save with the room; see rewindConversation. */
+  conversationTurns(): AgentConversationTurn[] {
+    return this.conversation.map((turn) => ({ ...turn }));
+  }
+
+  /**
+   * Takes Claude's conversation back to before `turnId` by launching Claude Code again on the same session, resumed
+   * at the last entry of the turn before it (resumeSessionAt); for the session's first turn, on a new session. When
+   * one plain turn goes, Claude Code checks that everything it drops belongs to that turn (resumeDropsTurn) and
+   * refuses otherwise. Whenever the truncated launch fails, Claude Code is launched again on the whole conversation
+   * and the room is told the conversation was kept. Rejects only if that fails too, after telling the room Claude
+   * exited.
+   */
+  async rewindConversation(turnId: string): Promise<ConversationRewind> {
+    if (this.relaunching) throw new Error("Claude's conversation is already being rewound.");
+    if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
+    if (this.activeTurnId) throw new Error("Wait for the current turn to finish before rewinding.");
+    const index = this.conversation.findIndex((turn) => turn.turnId === turnId);
+    if (index < 0) return { rewound: false, reason: `the host has no record of that turn in Claude's conversation (it keeps the last ${maxConversationTurns})` };
+    const target = this.conversation[index] as AgentConversationTurn;
+    const kept = this.conversation[index - 1];
+    const dropped = this.conversation.slice(index);
+    let session: Pick<Options, "resume" | "sessionId" | "resumeSessionAt" | "resumeDropsTurn">;
+    if (index === 0 && target.first) session = { sessionId: randomUUID() };
+    else if (kept?.end) session = { resume: this.threadId, resumeSessionAt: kept.end, ...(dropped.length === 1 && target.start && !target.steered ? { resumeDropsTurn: target.start } : {}) };
+    else return { rewound: false, reason: "the host doesn't know where Claude's conversation stood before that turn" };
+    const done = this.relaunch(session, dropped.map((turn) => turn.turnId));
+    this.relaunching = done.then(() => undefined, () => undefined);
+    try {
+      return await done;
+    } finally {
+      this.relaunching = undefined;
+    }
+  }
+
+  private async relaunch(session: Pick<Options, "resume" | "sessionId" | "resumeSessionAt" | "resumeDropsTurn">, turnIds: string[]): Promise<ConversationRewind> {
+    const previous = this.query as ClaudeQuery;
+    const threadId = this.threadId as string;
+    const selection = { model: this.config.model, effort: this.config.effort };
+    this.quietQueries.add(previous);
+    this.inputQueue.close();
+    previous.close();
+    await this.consumeTask?.catch(() => undefined);
+    this.query = undefined;
+    const rewoundThreadId = session.sessionId ?? threadId;
+    this.threadId = this.normalizer.threadId = rewoundThreadId;
+    try {
+      await this.launch(session, selection, true);
+      this.conversation.splice(this.conversation.length - turnIds.length);
+      this.chainEnd = session.resumeSessionAt;
+      this.sessionFresh = session.sessionId !== undefined;
+      return { rewound: true, threadId: rewoundThreadId, turnIds };
+    } catch (error) {
+      const message = this.redact(error instanceof Error ? error.message : String(error));
+      this.diagnose({ level: "notice", text: `Claude Code could not resume the shortened conversation: ${message}` });
+      this.threadId = this.normalizer.threadId = threadId;
+      try {
+        await this.launch({ resume: threadId }, selection, true);
+      } catch (resumeError) {
+        // Claude is gone: the room is told, as when Claude Code exits on its own.
+        if (!this.stopped) {
+          this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
+          this.inputQueue.close();
+          this.eventQueue.close();
+        }
+        throw resumeError;
+      }
+      return { rewound: false, reason: resumeRefused(message) ? "Claude Code found entries in that part of its conversation that the room hasn't seen" : "Claude Code could not resume the conversation at that turn" };
+    }
+  }
+
+  /** Remembers where the conversation's main chain ends: the messages Claude Code writes to it, not a subagent's. */
+  private noteChainEntry(message: unknown): void {
+    const frame = object(message);
+    const uuid = text(frame?.uuid);
+    if (!frame || !uuid || !uuidPattern.test(uuid) || (frame.parent_tool_use_id !== undefined && frame.parent_tool_use_id !== null)) return;
+    if (frame.type === "assistant" || frame.type === "user" || (frame.type === "system" && frame.subtype === "compact_boundary")) this.chainEnd = uuid;
+  }
+
+  private endConversationTurn(turnId: string): void {
+    const record = this.conversation.find((turn) => turn.turnId === turnId);
+    if (record && this.chainEnd) record.end = this.chainEnd;
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    if (this.relaunching) {
+      // launch() refuses to start once stopped; let the one under way finish or fail first.
+      this.inputQueue.close();
+      this.query?.close();
+      await this.relaunching;
+    }
     this.cancelPending("Claude adapter stopped");
     this.inputQueue.close();
     this.query?.close();
@@ -1970,11 +2127,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.eventQueue.close();
   }
 
-  private async consume(): Promise<void> {
+  private async consume(query: ClaudeQuery): Promise<void> {
     try {
-      const query = this.query;
-      if (!query) return;
       for await (const message of query) {
+        this.noteChainEntry(message);
         this.checkInitMode(message);
         this.trackInjected(message);
         const normalized = normalizeClaudeMessage(message, this.normalizer);
@@ -2006,7 +2162,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // gets only the head; the whole message goes to the host's log.
       const message = this.redact(error instanceof Error ? error.message : String(error));
       const stderrAt = message.search(/\. stderr: /);
-      this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
+      // launch() reports the failure of a quiet query, which rewindConversation answers for.
+      if (!this.quietQueries.has(query)) this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
       this.diagnose({ level: "notice", text: message });
     } finally {
       // Claude Code's last stderr line may not end in a newline.
@@ -2018,9 +2175,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.heldCompletion = undefined;
       this.injected.clear();
       this.droppingRun = false;
-      const exitedThreadId = this.stopped ? undefined : this.threadId;
+      if (this.query === query && this.quietQueries.has(query)) this.query = undefined;
+      const exitedThreadId = this.stopped || this.quietQueries.has(query) ? undefined : this.threadId;
       if (exitedThreadId) {
         if (this.activeTurnId) {
+          this.endConversationTurn(this.activeTurnId);
           this.pendingSteers.length = 0;
           this.eventQueue.push({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
           this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;

@@ -221,6 +221,14 @@ function savedRoomSchema(warnings: string[]) {
       model: optional(z.string(), "agent model"),
       effort: optional(z.string(), "agent effort"),
       mode: optional(z.string(), "agent mode"),
+      // The adapter checks each turn's IDs again; a damaged list only loses conversation rewind for the saved turns.
+      conversation: optional(z.array(z.object({
+        turnId: z.string(),
+        start: z.string().exactOptional(),
+        end: z.string().exactOptional(),
+        steered: z.literal(true).exactOptional(),
+        first: z.literal(true).exactOptional(),
+      })).max(256), "agent conversation turns"),
       // An approval mode this build does not know (one a newer build added) is dropped; the agent starts in its default.
       permissionMode: z.enum(["ask", "auto-edit", "plan", "sandboxed"]).exactOptional().catch((context) => {
         if (context.value !== undefined) warnings.push(`ignored the saved approval mode ${JSON.stringify(context.value)}, which this version does not know`);

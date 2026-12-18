@@ -184,6 +184,15 @@ export const chatViewStyles = `
     /* The time stays in the page for screen readers and shows on hover, like Claude Code's message actions. */
     .byline time { flex: none; font-size: 11px; margin-left: auto; opacity: 0; transition: opacity var(--fast) ease; }
     .item.user:hover .byline time, .item.user:focus-within .byline time { opacity: 1; }
+    /* Rewind to here: one quiet icon beside the time, shown with it on hover or focus. */
+    .byline .rewind-prompt { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0; color: var(--muted); background: transparent; border: 0; border-radius: 4px; cursor: pointer; opacity: 0; transition: opacity var(--fast) ease; }
+    .byline .rewind-prompt svg.i { width: 13px; height: 13px; }
+    .byline .rewind-prompt:hover { color: var(--fg); background: var(--vscode-toolbar-hoverBackground); }
+    .byline .rewind-prompt:focus-visible { opacity: 1; outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    .item.user:hover .byline .rewind-prompt, .item.user:focus-within .byline .rewind-prompt { opacity: 1; }
+    .byline .forgotten-label { flex: none; font-size: 11px; }
+    /* A rewound turn stays readable for the room's record, but steps back: the agent no longer remembers it. */
+    .item.forgotten { opacity: .55; }
     .steered { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--accent); }
     .steered svg.i { width: 13px; height: 13px; }
     .label-verb { color: var(--muted); }

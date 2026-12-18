@@ -61,6 +61,10 @@ describe("TurnHistory", () => {
     expect(await read(root, "c.txt")).toBe("teammate\n");
     expect(turns.undoTarget()?.turnId).toBe("t1");
     await expect(turns.apply({ action: "rewind", turnId: "t2" }, "Aiko")).rejects.toThrow(/already undone/);
+    // With the conversation, a rewind whose files are already back is not refused: the agent's part is still to do.
+    await expect(turns.apply({ action: "rewind", turnId: "t2", conversation: true }, "Aiko")).resolves.toEqual({ type: "workspace.action.applied", action: "undo-turn", actorName: "Aiko", turnId: "t2", turnIds: [], paths: [], skipped: [] });
+    expect(turns.turnsFrom("t2")).toEqual(["t2", "t3", "t4"]);
+    expect(turns.turnsFrom("t0")).toEqual([]);
   });
 
   it("undoes the last turn but keeps files someone changed afterwards", async () => {

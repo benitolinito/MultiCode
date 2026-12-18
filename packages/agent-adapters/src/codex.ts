@@ -17,6 +17,7 @@ import type {
   AgentStartOptions,
   ApprovalDecision,
   ApprovalRequest,
+  ConversationRewind,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, planItemStatus, productVersion, shellCommand } from "@multicode/protocol";
@@ -36,6 +37,7 @@ import type {
   ServerRequest,
   ThreadCompactStartParams,
   ThreadResumeParams,
+  ThreadRevertParams,
   ThreadStartParams,
   TurnInterruptParams,
   TurnStartParams,
@@ -1444,7 +1446,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     provider: "codex",
     displayName: "Codex",
     models: [],
-    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
+    capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
   };
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {
@@ -1946,7 +1948,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       models,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(selectedEffort ? { effort: selectedEffort } : {}),
-      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true },
+      capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
     };
     this.eventQueue.push({ type: "agent.started", threadId });
     return { threadId };
@@ -2005,7 +2007,35 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const turnId = string(turn?.id);
     if (!turnId) throw new Error("Codex turn/start returned no turn ID");
     if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
+    this.noteRoomTurn(turnId);
     return { turnId };
+  }
+
+  /** The room's turns this run started, oldest first, for rewindConversation's report; the last 64. */
+  private readonly roomTurns: string[] = [];
+  private noteRoomTurn(turnId: string): void {
+    if (!this.roomTurns.includes(turnId)) this.roomTurns.push(turnId);
+    if (this.roomTurns.length > 64) this.roomTurns.shift();
+  }
+
+  /**
+   * Takes Codex's conversation back to before `turnId` (thread/revert): Codex drops that turn, the turns that
+   * continued it, and every later one from the thread's history. A room turn's ID is its first Codex turn's.
+   * A Codex that predates thread/revert (before 0.178) refuses, and the conversation is kept.
+   */
+  async rewindConversation(turnId: string): Promise<ConversationRewind> {
+    if (!this.threadId) throw new Error("Codex adapter is not started");
+    if (this.activeTurnId || this.held || this.continuing) throw new Error("Wait for the current turn to finish before rewinding.");
+    try {
+      await this.request("thread/revert", { threadId: this.threadId, beforeTurnId: turnId } satisfies ThreadRevertParams);
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error), this.options.environment ?? process.env).slice(0, 300);
+      this.diagnose({ level: "notice", text: `Codex did not rewind its conversation: ${message}` });
+      return { rewound: false, reason: /unknown variant|method not found|not supported/i.test(message) ? "this Codex can't rewind its conversation (it needs Codex 0.178 or newer)" : `Codex refused: ${message}` };
+    }
+    const index = this.roomTurns.indexOf(turnId);
+    const turnIds = index < 0 ? [turnId] : this.roomTurns.splice(index);
+    return { rewound: true, threadId: this.threadId, turnIds };
   }
 
   /**
@@ -2065,7 +2095,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       await this.request("thread/compact/start", { threadId } satisfies ThreadCompactStartParams);
       // handleLine has already marked the turn active, and cleared it again if it has finished.
-      return { turnId: await started };
+      const turnId = await started;
+      this.noteRoomTurn(turnId);
+      return { turnId };
     } finally {
       clearTimeout(timer);
       this.turnStartWaiter = undefined;

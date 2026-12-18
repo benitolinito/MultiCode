@@ -59,6 +59,8 @@ export interface ChatActions {
   undoTurn(turnId: string): void | Promise<void>;
   /** Restore the files to before `turnId`: undo it and every later turn. */
   rewindTurn(turnId: string): void | Promise<void>;
+  /** Take the conversation and the files back to before this prompt's turn, then put the prompt in the message box. */
+  rewindToPrompt(promptId: string): void | Promise<void>;
   revertFile(file: string): void | Promise<void>;
   /** `hunk`: the `diffHunkId` the diff preview tagged the hunk with. */
   revertHunk(file: string, hunk: string): void | Promise<void>;
@@ -125,6 +127,10 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   /** Whether a room message needs the person using this window. Call before `handle`. */
   alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
   undoAuthor(turnId: string): string | undefined { return this.model.undoAuthor(turnId); }
+  /** The turn a prompt started and its text, when a rewind to it is on offer. */
+  rewindablePrompt(promptId: string): { turnId: string; text: string } | undefined { return this.model.rewindablePrompt(promptId); }
+  /** Put a rewound prompt back in the message box, after any draft there. */
+  fillComposer(text: string): void { this.post({ type: "fillComposer", text }); }
   usageReport(): UsageReport { return this.model.usageReport(); }
 
   /** True while the MultiCode sidebar is on screen. */
@@ -174,6 +180,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "interrupt": await this.actions.interrupt(); break;
       case "undoTurn": if (message.turnId) await this.actions.undoTurn(message.turnId); break;
       case "rewindTurn": if (message.turnId) await this.actions.rewindTurn(message.turnId); break;
+      case "rewindToPrompt": if (message.promptId) await this.actions.rewindToPrompt(message.promptId); break;
       case "revertFile": if (message.file?.trim()) await this.actions.revertFile(message.file.trim()); break;
       case "revertHunk": if (message.file?.trim() && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file.trim(), message.hunk); break;
       case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;

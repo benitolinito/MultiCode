@@ -34,6 +34,7 @@ const actions: ChatActions = {
   interrupt: () => undefined,
   undoTurn: () => undefined,
   rewindTurn: () => undefined,
+  rewindToPrompt: () => undefined,
   revertFile: () => undefined,
   revertHunk: () => undefined,
   acceptFile: () => undefined,

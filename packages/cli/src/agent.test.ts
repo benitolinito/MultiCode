@@ -227,7 +227,7 @@ describe("claudeSteering", () => {
 
     /**
      * Starts Claude through a stand-in binary that records its arguments and
-     * exits; returns them, the adapter's configuration after the start, and
+     * the initialize request it reads, then exits; returns them, the adapter's configuration after the start, and
      * the sandbox notices. `record` is this workspace's conversation record
      * beforehand, as written; `remember` records a conversation with the
      * adapter afterwards, returned as `recorded`.
@@ -242,7 +242,8 @@ describe("claudeSteering", () => {
         await writeFile(path.join(directory, `${createHash("sha256").update(await realpath(process.cwd())).digest("hex")}.json`), JSON.stringify(setup.record));
       }
       const executable = path.join(home, "claude");
-      await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nexit 1\n`);
+      // Its settings come over stdin, in the SDK's initialize request (settingsDelivery), so that is recorded too.
+      await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nhead -n 1 >> "${path.join(home, "arguments")}"\nexit 1\n`);
       await chmod(executable, 0o755);
       const notices = { info: [] as string[], warn: [] as string[] };
       const sink: LaunchNotices = { info: (line) => notices.info.push(line), warn: (line) => notices.warn.push(line) };

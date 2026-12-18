@@ -519,6 +519,37 @@ describe("normalizeCodexMessage", () => {
     await adapter.stop();
   });
 
+  it("rewinds its conversation with thread/revert, and keeps it when Codex can't", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    expect(adapter.configuration().capabilities.conversationRewind).toBe(true);
+    const turnIds: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const sent = adapter.sendPrompt({ promptId: `prompt_${n}`, text: `step ${n}` });
+      const request = await fake.nextWrite();
+      fake.send({ id: request.id as number, result: { turn: { id: `turn_${n}`, status: "inProgress" } } });
+      turnIds.push((await sent).turnId);
+      if (n === 3) {
+        await expect(adapter.rewindConversation("turn_2")).rejects.toThrow(/Wait for the current turn to finish/);
+      }
+      fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: `turn_${n}`, status: "completed" } } });
+      await fake.flush();
+    }
+
+    const rewound = adapter.rewindConversation("turn_2");
+    const request = await fake.nextWrite();
+    expect(request).toMatchObject({ method: "thread/revert", params: { threadId: "thr_1", beforeTurnId: "turn_2" } });
+    fake.send({ id: request.id as number, result: { thread: { id: "thr_1" }, turnsBackwardsCursor: null, itemsBackwardsCursor: null } });
+    await expect(rewound).resolves.toEqual({ rewound: true, threadId: "thr_1", turnIds: ["turn_2", "turn_3"] });
+
+    // A Codex from before thread/revert answers that it does not know the method.
+    const older = adapter.rewindConversation("turn_1");
+    const refused = await fake.nextWrite();
+    fake.send({ id: refused.id as number, error: { code: -32600, message: "Invalid request: unknown variant `thread/revert`" } });
+    await expect(older).resolves.toEqual({ rewound: false, reason: "this Codex can't rewind its conversation (it needs Codex 0.178 or newer)" });
+    await adapter.stop();
+  });
+
   it("continues a previous thread, and starts a new one when Codex no longer has it", async () => {
     // A stand-in app-server that knows one thread.
     const directory = await mkdtemp(path.join(tmpdir(), "multicode-fake-codex-"));

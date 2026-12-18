@@ -3,7 +3,7 @@ import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
-import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
+import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, ConversationRewind, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
@@ -21,7 +21,7 @@ import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
-import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, type RoomStateStore, type SavedRoom } from "./room-state.js";
+import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
 
@@ -507,7 +507,7 @@ export class HostedRoom implements HostEngine {
       workspace: this.workspacePath,
       baseCommit: (this.hosted as DirectHostedWorkspace).baseCommit,
       // The sandbox the agent runs in, one adapterFor kept from the conversation --resume continued included.
-      agent: { provider, ...(this.threadId ? { threadId: this.threadId } : {}), ...room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, launchedClaudeSandbox(this.adapter, options)) },
+      agent: { provider, ...(this.threadId ? { threadId: this.threadId } : {}), ...room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, launchedClaudeSandbox(this.adapter, options)), ...savedConversation(this.adapter) },
       hostName: options.name,
       pid: process.pid,
       checkpoint: this.checkpoints.state,
@@ -584,16 +584,41 @@ export class HostedRoom implements HostEngine {
     this.room.publishAgentEvent({ type: "workspace.undoable", turnId: target?.turnId ?? null, ...(target?.author ? { author: target.author } : {}) });
   }
   private async applyAction(action: unknown, actorName: string): ReturnType<HostEngine["applyWorkspaceAction"]> {
+    const parsed = workspaceActionSchema.parse(action);
+    // An agent that can't forget turns gets the files-only rewind a client that never asked would get.
+    const conversation = parsed.action === "rewind" && parsed.conversation === true && this.adapter.rewindConversation !== undefined && this.adapter.configuration().capabilities.conversationRewind === true;
     let event: WorkspaceActionAppliedEvent;
     try {
-      event = await this.turns.apply(workspaceActionSchema.parse(action), actorName);
+      event = await this.turns.apply(parsed.action === "rewind" && !conversation ? { action: "rewind", turnId: parsed.turnId } : parsed, actorName);
     } catch (error) {
       // A rewind that stopped partway: the turns it did undo are reported, so everyone's undo state stays true.
       if (error instanceof PartialRewindError) this.applied(error.applied);
       throw error;
     }
+    // The files first, so a rewind that fails leaves the agent remembering the turns whose files are still there.
+    if (conversation && parsed.action === "rewind") event = { ...event, ...await this.rewindConversation(parsed.turnId) };
     this.applied(event);
     return event;
+  }
+
+  /** Takes the agent's conversation back to before `turnId`, for the applied event: which turns it forgot, or why it kept them. */
+  private async rewindConversation(turnId: string): Promise<Pick<WorkspaceActionAppliedEvent, "conversation" | "conversationKept">> {
+    const forgettable = this.turns.turnsFrom(turnId);
+    let result: ConversationRewind;
+    try {
+      result = await (this.adapter.rewindConversation as (turnId: string) => Promise<ConversationRewind>).call(this.adapter, turnId);
+    } catch (error) {
+      // The adapter has told the room the agent exited.
+      return { conversationKept: `the agent stopped while restarting: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+    }
+    if (!result.rewound) return { conversationKept: result.reason };
+    if (result.threadId !== this.threadId) {
+      this.threadId = result.threadId;
+      await rememberAgentSession(this.adapter, result.threadId);
+    }
+    // The host's record and the agent's together: either may know turns the other has forgotten.
+    const turnIds = [...new Set([...forgettable, ...result.turnIds])];
+    return { conversation: { turnIds } };
   }
   private applied(event: WorkspaceActionAppliedEvent): void {
     this.room.publishAgentEvent(event);

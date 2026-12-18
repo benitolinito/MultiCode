@@ -451,6 +451,20 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: ["b.ts"] })).toBe("Grace undid the last turn, restoring 1 file; kept 1 file changed since then (b.ts)");
   });
 
+  it("records the turns a rewind took out of the agent's conversation, and says so", () => {
+    const rewound = agentEvent({ type: "workspace.action.applied", action: "undo-turn", actorName: "Grace", turnId: "t2", turnIds: ["t3"], paths: ["a.ts"], skipped: [], conversation: { turnIds: ["t2", "t3"] } });
+    const { view } = run([[rewound], [rewound]]);
+    expect(view.undoneTurnIds).toEqual(["t3"]);
+    expect(view.forgottenTurnIds).toEqual(["t2", "t3"]);
+    // Nothing to restore: only the conversation went back.
+    const conversationOnly = agentEvent({ type: "workspace.action.applied", action: "undo-turn", actorName: "Grace", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } });
+    expect(run([[conversationOnly]], view).view.forgottenTurnIds).toEqual(["t2", "t3", "t1"]);
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: ["t3"], paths: ["a.ts"], skipped: [], conversation: { turnIds: ["t2", "t3"] } })).toBe("Grace rewound the conversation by 2 turns, restoring 1 file; the agent no longer remembers them");
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } })).toBe("Grace rewound the conversation by 1 turn; the agent no longer remembers it");
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: ["t2", "t1"], paths: ["a.ts"], skipped: [], conversationKept: "this Codex can't rewind its conversation" })).toBe("Grace rewound 2 turns, restoring 1 file; the agent's conversation was kept: this Codex can't rewind its conversation");
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: [], paths: [], skipped: [], conversationKept: "no record" })).toBe("Grace tried to rewind the conversation, but the agent's conversation was kept: no record");
+  });
+
   it("attributes a diff to the running turn its revision names, and counts files from the patch for older hosts", () => {
     const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new\n+more\n";
     const diff = (revision: string, files?: Array<{ path: string; additions: number; deletions: number }>) => ({ type: "workspace.diff", diff: { revision, text: patch, truncated: false, createdAt: "2026-01-01T00:00:00.000Z", ...(files ? { files } : {}) } }) as RoomServerMessage;

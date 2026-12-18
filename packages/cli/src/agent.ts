@@ -2,6 +2,7 @@ import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, cre
 import {
   type AgentAdapter,
   type AgentEvent,
+  type AgentConversationTurn,
   type AgentInputAnswers,
   type AgentPermissionMode,
   type AgentProvider,
@@ -123,6 +124,8 @@ export interface AgentLaunchOptions {
   resumeClaude?: boolean;
   /** Continue this conversation, as saved with a paused room. Takes precedence over `resume`. */
   resumeSessionId?: string;
+  /** The saved room's turns in that conversation (SavedRoom.agent.conversation), for rewinding it. */
+  conversationTurns?: AgentConversationTurn[];
   /** Tell the room which mode the agent started in: a resumed room saved before its agent had modes (see legacyModeNotice). */
   announceMode?: boolean;
 }
@@ -288,6 +291,8 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     claude: {
       ...(launch.claudeProjectSettings ? { loadProjectSettings: true } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
+      // Only with the conversation they were saved with, never one --resume found.
+      ...(resumeSessionId && resumeSessionId === options.resumeSessionId && options.conversationTurns?.length ? { conversationTurns: options.conversationTurns } : {}),
       ...(shared.length ? { mcpServers } : {}),
       steering,
     },
