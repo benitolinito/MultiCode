@@ -205,6 +205,8 @@ export class HostedRoom implements HostEngine {
         const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
+        // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
+        if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
       },
       onSteer: async (prompt, images) => {
         const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));

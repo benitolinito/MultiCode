@@ -52,7 +52,8 @@ export const canCompact = (view: RoomView): boolean => canCompactAgent(view.agen
  * host's own view has no welcome to list features: it has this build's.
  */
 export const canRewindConversation = (view: RoomView): boolean =>
-  can(view, "reviewer") && agentCanRewindConversation(view.agentConfig, new Set(view.localRole === "host" ? currentHostFeatures : view.hostFeatures ?? []));
+  // The terminal host's own view has no welcome to read features from: its host is this build.
+  can(view, "reviewer") && agentCanRewindConversation(view.agentConfig, new Set(view.hostFeatures ?? (view.localRole === "host" ? currentHostFeatures : [])));
 
 /** The agent's context window, with how full it is as a whole percentage (0 to 100). */
 export function contextView(view: RoomView): { usedTokens: number; windowTokens: number; percentUsed: number } | undefined {

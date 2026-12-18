@@ -367,6 +367,25 @@ describe("claudeSteering", () => {
       });
     });
 
+    describe("--resume-conversation", () => {
+      const earlierId = "00000000-0000-4000-8000-0000000000cc";
+      const record = { sessionId: resumedId, updatedAt: 2, recent: [{ sessionId: resumedId, updatedAt: 2 }, { sessionId: earlierId, updatedAt: 1, title: "Earlier", claudeSandbox: { allowedDomains: ["example.com"] } }] };
+      beforeEach(() => { delete process.env[claudeSteeringVariable]; });
+
+      it("continues an earlier recorded conversation in the sandbox it ran in, and makes it the last one", async () => {
+        const { args, recorded } = await claudeStart({ resumeConversation: earlierId, resume: true }, { record, remember: earlierId });
+        expect(args).toContain(`--resume=${earlierId}`);
+        expect(args).toContain("\"network\":{\"allowedDomains\":[\"example.com\"],\"strictAllowlist\":true");
+        expect(recorded).toEqual({ sessionId: earlierId, claudeSandbox: { allowedDomains: ["example.com"] } });
+      });
+
+      it("refuses a conversation this workspace never hosted", async () => {
+        const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-unknown-")));
+        process.env.HOME = home;
+        await expect(adapterFor({ agent: "claude", agentExecutable: "/bin/false", claudeAuth: "api-key", resumeConversation: earlierId })).rejects.toThrow(/hosted no Claude conversation .*multicode conversations --agent claude/);
+      });
+    });
+
     it("prints a warning after the Claude sandbox line for a wildcard over shared hosting", async () => {
       delete process.env[claudeSteeringVariable];
       const printed: string[] = [];

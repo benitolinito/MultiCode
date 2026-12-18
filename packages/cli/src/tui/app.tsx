@@ -6,7 +6,8 @@ import type { AgentLogin } from "../agent-login.js";
 import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
-import { CheckingLogin, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
+import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, defaultListConversations, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
+import type { RecentAgentConversation } from "../agent-session.js";
 import { LiveTools, PlanList, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
 import { defaultShrinkImage, fitImages, readClipboardImage as defaultReadClipboardImage, type Attachment, type ReadClipboardImage, type ShrinkImage } from "./images.js";
@@ -49,6 +50,7 @@ export function InteractiveCli({
   checkLogin = defaultCheckLogin,
   acceptPlan = defaultAcceptPlan,
   findPausedRoom = defaultFindPausedRoom,
+  listConversations = defaultListConversations,
   onAlert = terminalAlert,
   onExit,
   now = Date.now,
@@ -61,6 +63,8 @@ export function InteractiveCli({
   acceptPlan?: AcceptPlan;
   /** The paused room this checkout could resume, offered first on the launcher. */
   findPausedRoom?: FindPausedRoom;
+  /** The conversations this checkout hosted before, offered to continue when hosting. */
+  listConversations?: ListConversations;
   onAlert?: (alert: RoomAlert) => void;
   onExit?: (code: number) => void;
   /** The clock decision keys are armed by. */
@@ -80,6 +84,9 @@ export function InteractiveCli({
   const [paused, setPaused] = useState<PausedRoom | undefined>(undefined);
   const choices = useMemo(() => launcherChoices(paused), [paused]);
   const [consentChoice, setConsentChoice] = useState(1);
+  /** The earlier conversations offered before hosting, and which is picked (0: a new one). */
+  const [conversations, setConversations] = useState<RecentAgentConversation[]>([]);
+  const [conversationChoice, setConversationChoice] = useState(0);
   const [launcherNotice, setLauncherNotice] = useState<string | undefined>(undefined);
   const room = useRoomSession({ spawnSession, onAlert, onExit, exit });
   const { session, setSession, send } = room;
@@ -170,11 +177,11 @@ export function InteractiveCli({
         setConsentChoice(1);
         setScreen("consent");
       } else {
-        startSession(choice, undefined, login);
+        offerConversations(choice, login);
       }
     }, (error: unknown) => {
       // Codex can run on a custom model provider that its login status does not know about.
-      if (provider === "codex") { startSession(choice); return; }
+      if (provider === "codex") { offerConversations(choice); return; }
       setLauncherNotice(`Could not check how ${name} is signed in: ${error instanceof Error ? error.message : String(error)}`);
       setScreen("launcher");
     });
@@ -185,10 +192,30 @@ export function InteractiveCli({
     if (!pending?.login) return;
     if (!accepted) { setPendingHost(undefined); setScreen("launcher"); return; }
     const login = pending.login;
-    acceptPlan(pending.provider).catch(() => undefined).finally(() => startSession(pending.resume ? "resume" : pending.provider === "claude" ? "host-claude" : "host-codex", undefined, login));
+    acceptPlan(pending.provider).catch(() => undefined).finally(() => offerConversations(pending.resume ? "resume" : pending.provider === "claude" ? "host-claude" : "host-codex", login));
   };
 
-  const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin): void => {
+  /** A new room asks which of the checkout's earlier conversations to continue, if it has any; a paused room carries on its own. */
+  const offerConversations = (choice: SessionChoice, login?: AgentLogin): void => {
+    if (choice !== "host-claude" && choice !== "host-codex") { startSession(choice, undefined, login); return; }
+    const provider = choice === "host-claude" ? "claude" : "codex";
+    listConversations(provider, options.cwd ?? process.cwd()).then((listed) => {
+      if (!listed.length) { startSession(choice, undefined, login); return; }
+      setPendingHost({ provider, ...(login ? { login } : {}) });
+      setConversations(listed);
+      setConversationChoice(0);
+      setScreen("conversation");
+    }, () => startSession(choice, undefined, login));
+  };
+
+  const pickConversation = (index: number): void => {
+    const pending = pendingHost;
+    if (!pending) return;
+    const conversation = index > 0 ? conversations[index - 1] : undefined;
+    startSession(pending.provider === "claude" ? "host-claude" : "host-codex", undefined, pending.login, conversation?.sessionId);
+  };
+
+  const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin, conversation?: string): void => {
     let args: string[];
     let title: string;
     let env: Record<string, string> | undefined;
@@ -200,8 +227,8 @@ export function InteractiveCli({
     } else {
       const resume = choice === "resume" ? pendingHost?.resume ?? paused : undefined;
       const provider = resume?.provider ?? (choice === "host-claude" ? "claude" : "codex");
-      args = ["host", ...(resume ? ["--resume", ...(resume.local ? ["--local"] : [])] : []), "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
-      title = resume ? `Resuming room ${resume.code} with ${provider === "claude" ? "Claude" : "Codex"}` : `Hosting with ${provider === "claude" ? "Claude" : "Codex"}`;
+      args = ["host", ...(resume ? ["--resume", ...(resume.local ? ["--local"] : [])] : []), ...(conversation ? ["--resume-conversation", conversation] : []), "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
+      title = resume ? `Resuming room ${resume.code} with ${provider === "claude" ? "Claude" : "Codex"}` : `Hosting with ${provider === "claude" ? "Claude" : "Codex"}${conversation ? ", continuing a conversation" : ""}`;
     }
     setPendingHost(undefined);
     setDraft(emptyDraft);
@@ -428,6 +455,15 @@ export function InteractiveCli({
     if (key.return) answerConsent(consentChoice === 0);
   };
 
+  const handleConversationKey = (input: string, key: Key): void => {
+    if (key.ctrl && input === "c") { exit(); return; }
+    if (key.escape) { setPendingHost(undefined); setScreen("launcher"); return; }
+    const count = conversations.length + 1;
+    if (key.upArrow) { setConversationChoice((current) => (current + count - 1) % count); return; }
+    if (key.downArrow) { setConversationChoice((current) => (current + 1) % count); return; }
+    if (key.return) pickConversation(conversationChoice);
+  };
+
   const handleJoinKey = (input: string, key: Key): void => {
     if (key.escape) { setToken(""); setJoinError(undefined); setScreen("launcher"); return; }
     if (key.ctrl && input === "c") { exit(); return; }
@@ -612,6 +648,7 @@ export function InteractiveCli({
     if (screen === "launcher") handleLauncherKey(input, key);
     else if (screen === "checking") { if (key.ctrl && input === "c") exit(); }
     else if (screen === "consent") handleConsentKey(input, key);
+    else if (screen === "conversation") handleConversationKey(input, key);
     else if (screen === "join") handleJoinKey(input, key);
     else handleSessionKey(input, key);
   });
@@ -619,6 +656,7 @@ export function InteractiveCli({
   if (screen === "launcher") return <Launcher choices={choices} selected={Math.min(selected, choices.length - 1)} cwd={options.cwd} notice={launcherNotice} />;
   if (screen === "checking") return <CheckingLogin provider={pendingHost?.provider ?? "codex"} cwd={options.cwd} />;
   if (screen === "consent" && pendingHost?.login) return <PlanConsent login={pendingHost.login} selected={consentChoice} cwd={options.cwd} />;
+  if (screen === "conversation" && pendingHost) return <ConversationPicker provider={pendingHost.provider} conversations={conversations} selected={conversationChoice} cwd={options.cwd} now={now()} />;
   if (screen === "join") return <JoinPrompt token={token} error={joinError} cwd={options.cwd} />;
 
   const agent = session.room.agentConfig?.displayName ?? "Agent";

@@ -30,7 +30,7 @@ import {
   type ClaudeAuthMode,
 } from "./claude-auth.js";
 import { emitSessionStatus, uiEventsEnabled } from "./ui-events.js";
-import { type LastAgentSession, readLastAgentConversation, recordAgentSession } from "./agent-session.js";
+import { type LastAgentSession, readAgentConversation, readLastAgentConversation, recordAgentSession } from "./agent-session.js";
 import { err, out } from "./output.js";
 
 export function agentProvider(value: string): AgentProvider {
@@ -122,6 +122,8 @@ export interface AgentLaunchOptions {
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
   resumeClaude?: boolean;
+  /** Continue this earlier conversation from the workspace (--resume-conversation), as `multicode conversations` lists it. Takes precedence over `resume`. */
+  resumeConversation?: string;
   /** Continue this conversation, as saved with a paused room. Takes precedence over `resume`. */
   resumeSessionId?: string;
   /** The saved room's turns in that conversation (SavedRoom.agent.conversation), for rewinding it. */
@@ -245,8 +247,9 @@ export function launchedClaudeSandbox(adapter: AgentAdapter, launch: Pick<AgentL
  * Starts the room's agent. `diagnostics.roomId` labels its lines in the
  * host's agent log, where its stderr goes instead of the room.
  *
- * --resume continues the workspace's recorded conversation (a paused room
- * passes its own as `resumeSessionId` instead); for Claude it also keeps the
+ * --resume continues the workspace's recorded conversation, and
+ * --resume-conversation one of its earlier ones (a paused room passes its own
+ * as `resumeSessionId` instead); for Claude it also keeps the
  * sandbox recorded with it (see keptClaudeSandbox), decided here with the
  * conversation so the adapter and the room's policy statement both have it.
  */
@@ -258,7 +261,13 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   let resumeSessionId = options.resumeSessionId;
   let recorded: LastAgentSession | undefined;
   if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
-  else if (options.resume || options.resumeClaude) {
+  else if (options.resumeConversation) {
+    recorded = await readAgentConversation(provider, process.cwd(), options.resumeConversation);
+    // Only a recorded one: its sandbox is kept with it, and an unrecorded conversation's is unknown.
+    if (!recorded) throw new Error(`This workspace hosted no ${name} conversation ${options.resumeConversation}; \`multicode conversations --agent ${provider}\` lists the ones it did`);
+    resumeSessionId = recorded.sessionId;
+    console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
+  } else if (options.resume || options.resumeClaude) {
     recorded = await readLastAgentConversation(provider, process.cwd());
     resumeSessionId = recorded?.sessionId;
     if (resumeSessionId) console.log(out.success(`${out.label(`Resuming ${name} conversation`)} ${out.muted(resumeSessionId)}`));
@@ -314,10 +323,14 @@ export function claudeSteering(environment: NodeJS.ProcessEnv = process.env): "i
   return environment[claudeSteeringVariable]?.trim().toLowerCase() === "inject" ? "inject" : "interrupt";
 }
 
-/** Records a started conversation, with the Claude sandbox its adapter runs in, so `--resume` can continue it in that sandbox. */
-export async function rememberAgentSession(adapter: AgentAdapter, threadId: string): Promise<void> {
+/**
+ * Records a started conversation, with the Claude sandbox its adapter runs in,
+ * so `--resume` can continue it in that sandbox; `title`, a prompt it ran,
+ * names it in `multicode conversations` until it has a name.
+ */
+export async function rememberAgentSession(adapter: AgentAdapter, threadId: string, title?: string): Promise<void> {
   const domains = adapterSandboxes.get(adapter);
-  await recordAgentSession(adapter.provider, process.cwd(), threadId, domains ? { claudeSandbox: { allowedDomains: domains } } : {}).catch((error: unknown) => {
+  await recordAgentSession(adapter.provider, process.cwd(), threadId, { ...(domains ? { claudeSandbox: { allowedDomains: domains } } : {}), ...(title ? { title } : {}) }).catch((error: unknown) => {
     console.error(err.warning(`Could not record the conversation for --resume: ${error instanceof Error ? error.message : String(error)}`));
   });
 }

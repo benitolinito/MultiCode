@@ -70,6 +70,7 @@ function resumableAgentMode(provider: AgentProvider, agent: SavedRoom["agent"]):
 /** Why `saved` can't be carried on with these options, if it can't. */
 export function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): string | undefined {
   if (requested.agent && agentProvider(requested.agent) !== saved.agent.provider) return `the paused room runs ${saved.agent.provider === "claude" ? "Claude" : "Codex"}, not ${requested.agent}`;
+  if (requested.resumeConversation && requested.resumeConversation !== saved.agent.threadId) return "the paused room runs a different conversation";
   if (requested.local && saved.transport.kind !== "local") return "the paused room uses the relay, not --local";
   if (!requested.local && requested.relay && (saved.transport.kind !== "relay" || saved.transport.url !== requested.relay)) return "the paused room uses a different relay";
   return undefined;

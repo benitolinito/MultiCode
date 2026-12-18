@@ -45,7 +45,9 @@ ANTHROPIC_API_KEY=... multicode doctor --agent claude
 `multicode doctor --no-repository` is for a folder you do not trust. It skips the repository and Codex sandbox checks, which read the current folder (`git status` there would run any filter programs that folder's own `.git` config names), and runs Git and the agent's version and sign-in checks from your home directory instead.
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
-launcher to host with Codex or Claude, or paste a room token to join. Inside a room,
+launcher to host with Codex or Claude, or paste a room token to join. If this checkout
+hosted that agent before, the launcher then offers its recent conversations to continue,
+newest first, or a new one. Inside a room,
 everyone's prompts are labelled with who sent them, the agent's replies render as
 Markdown, and each command or tool call collapses to a short result. Approvals and
 agent questions appear as prompts you answer with a key. A key only decides once the
@@ -90,6 +92,8 @@ ANTHROPIC_API_KEY=... multicode host --agent claude
 multicode host --agent claude --agent-mode plan     # start read-only until a plan is approved
 multicode host --agent-mode ask                     # Codex, asking before every edit and command
 multicode host --agent claude --resume              # continue this workspace's previous Claude or Codex conversation
+multicode conversations                             # list this workspace's recent conversations, newest first, with their IDs
+multicode host --agent claude --resume-conversation <id>   # continue an earlier one in a new room
 multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain registry.npmjs.org   # sandboxed shell commands that can reach only npm
 multicode host --agent claude --mcp-server docs   # let the room use your Claude Code MCP server "docs"; each call asks the room
 ```

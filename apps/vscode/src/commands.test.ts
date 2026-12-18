@@ -1,6 +1,6 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { copyInvite, openPullRequest } from "./commands.js";
+import { conversationAge, copyInvite, openPullRequest, parseConversations, pickConversation } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
@@ -12,7 +12,49 @@ vi.mock("vscode", () => ({
   workspace: { getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (settings.has(key) ? settings.get(key) : fallback) as T }) },
   window: { showQuickPick, showInformationMessage: vi.fn(), showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
   ProgressLocation: { Notification: 15 },
+  QuickPickItemKind: { Separator: -1, Default: 0 },
 }));
+
+describe("pickConversation", () => {
+  beforeEach(() => { showQuickPick.mockReset(); });
+  const now = Date.UTC(2026, 11, 17, 12);
+
+  it("reads the CLI's list for one agent and refuses anything else", () => {
+    const json = JSON.stringify([
+      { agent: "claude", id: "a", updatedAt: now - 5 * 60_000, title: "Fix the parser", sandboxed: true },
+      { agent: "codex", id: "b", updatedAt: now },
+      { agent: "claude", id: "", updatedAt: now },
+      { agent: "claude", id: "c", updatedAt: now - 2 * 86_400_000, title: "" },
+      null,
+    ]);
+    expect(parseConversations(json, "claude")).toEqual([
+      { id: "a", updatedAt: now - 5 * 60_000, title: "Fix the parser", sandboxed: true },
+      { id: "c", updatedAt: now - 2 * 86_400_000 },
+    ]);
+    // An older CLI prints usage or an error, not a list: the caller falls back to asking about the last conversation only.
+    expect(parseConversations("error: unknown command 'conversations'", "claude")).toBeUndefined();
+    expect(parseConversations("{}", "claude")).toBeUndefined();
+  });
+
+  it("offers a new conversation first, then the earlier ones newest first, and returns the choice", async () => {
+    const conversations = [{ id: "a", updatedAt: now - 5 * 60_000, title: "Fix the parser", sandboxed: true as const }, { id: "c", updatedAt: now - 2 * 86_400_000 }];
+    showQuickPick.mockImplementationOnce((items: Array<{ label: string; description?: string; id: string | null }>) => {
+      expect(items.map((item) => [item.label, item.description])).toEqual([
+        ["$(add) Start a new conversation", undefined],
+        ["Earlier conversations", undefined],
+        ["Fix the parser", "5 min ago · sandboxed"],
+        ["Untitled conversation", "2 d ago"],
+      ]);
+      return Promise.resolve(items[3]);
+    });
+    await expect(pickConversation("claude", conversations, now)).resolves.toBe("c");
+    showQuickPick.mockImplementationOnce((items: Array<{ id: string | null }>) => Promise.resolve(items[0]));
+    await expect(pickConversation("claude", conversations, now)).resolves.toBeNull();
+    showQuickPick.mockImplementationOnce(() => Promise.resolve(undefined));
+    await expect(pickConversation("claude", conversations, now)).resolves.toBeUndefined();
+    expect(conversationAge(now - 3 * 3_600_000, now)).toBe("3 h ago");
+  });
+});
 
 describe("copyInvite", () => {
   beforeEach(() => { showQuickPick.mockReset(); writeText.mockReset(); });

@@ -4,8 +4,12 @@ import { sessionEndpoint } from "@multicode/session-core";
 // The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
 import { RelayServer, loadViewerAssets, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
+import type { AgentProvider } from "@multicode/protocol";
+import { agentProvider } from "./agent.js";
+import { conversationAge, listAgentConversations, type RecentAgentConversation } from "./agent-session.js";
 import { err, out } from "./output.js";
 import { installStopHandlers, parsePort } from "./room-common.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 interface ServeRelayOptions {
   host: string;
@@ -81,4 +85,27 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
   const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`);
   await writeFile(output, patchText, "utf8");
   console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
+}
+
+/** The rows `multicode conversations` prints, one per conversation, with how to continue them. */
+export function conversationLines(conversations: readonly (RecentAgentConversation & { provider: AgentProvider })[], now = Date.now()): string[] {
+  if (!conversations.length) return [out.muted("This workspace hasn't hosted an agent conversation yet.")];
+  const lines = conversations.map(({ provider, sessionId, updatedAt, title, claudeSandbox }) => {
+    const name = provider === "claude" ? "Claude" : "Codex";
+    return `${out.label(name.padEnd(6))} ${out.muted(conversationAge(updatedAt, now).padEnd(13))} ${title ? sanitizeTerminalText(title) : out.muted("(no prompt yet)")}${claudeSandbox ? out.muted(" · sandboxed") : ""}\n       ${out.muted(sessionId)}`;
+  });
+  return [...lines, "", out.muted("Continue one in a new room with `multicode host --agent <agent> --resume-conversation <id>`.")];
+}
+
+/** `multicode conversations`: the agent conversations hosted from this workspace, newest first. */
+export async function listConversations(options: { agent?: string; json?: boolean }): Promise<void> {
+  const providers: AgentProvider[] = options.agent ? [agentProvider(options.agent)] : ["claude", "codex"];
+  const conversations = (await Promise.all(providers.map(async (provider) => (await listAgentConversations(provider, process.cwd())).map((conversation) => ({ provider, ...conversation })))))
+    .flat()
+    .sort((left, right) => right.updatedAt - left.updatedAt);
+  if (options.json) {
+    console.log(JSON.stringify(conversations.map(({ provider, sessionId, updatedAt, title, claudeSandbox }) => ({ agent: provider, id: sessionId, updatedAt, ...(title ? { title } : {}), ...(claudeSandbox ? { sandboxed: true } : {}) }))));
+    return;
+  }
+  for (const line of conversationLines(conversations)) console.log(line);
 }

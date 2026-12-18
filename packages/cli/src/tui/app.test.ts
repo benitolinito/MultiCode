@@ -28,6 +28,9 @@ class FakeSessionProcess extends EventEmitter {
 const host = { id: "host", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] as Array<"viewer" | "prompter" | "reviewer" | "host"> };
 const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], model: "opus", permissionMode: "ask" as const, capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
 
+// Nor its recorded conversations, unless a test passes its own.
+vi.mock("../agent-session.js", async (original) => ({ ...await original<typeof import("../agent-session.js")>(), listAgentConversations: async () => [] }));
+
 /** No paused room: tests never read the real ~/.multicode. */
 const noPausedRoom = async () => undefined;
 
@@ -992,6 +995,44 @@ describe("InteractiveCli", () => {
     instance.stdin.write("\r");
     await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--resume", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
     await waitFor(() => expect(instance.lastFrame()).toContain("Resuming room PAUSE-ROOM1 with Claude"));
+    instance.cleanup();
+  });
+
+  it("offers this checkout's earlier conversations before hosting, and continues the one picked", async () => {
+    const day = 86_400_000;
+    const listConversations = vi.fn(async () => [
+      { sessionId: "00000000-0000-4000-8000-000000000001", updatedAt: 1_000_000 - 5 * 60_000, title: "Fix the parser", claudeSandbox: { allowedDomains: [] } },
+      { sessionId: "00000000-0000-4000-8000-000000000002", updatedAt: 1_000_000 - 2 * day },
+    ]);
+    const { spawnSession, instance } = launch(apiKey, false, { listConversations });
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    expect(listConversations).toHaveBeenCalledWith("claude", "/repo");
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("❯ Start a new conversation");
+    expect(frame).toMatch(/Fix the parser\s+5 min ago · sandboxed/);
+    expect(frame).toMatch(/Untitled conversation\s+2 d ago/);
+    // Esc goes back to the launcher without hosting.
+    instance.stdin.write("\u001b");
+    await waitFor(() => expect(instance.lastFrame()).toContain("What would you like to do?"));
+    expect(spawnSession).not.toHaveBeenCalled();
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    instance.stdin.write("\u001b[B");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--resume-conversation", "00000000-0000-4000-8000-000000000001", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Hosting with Claude, continuing a conversation"));
+    instance.cleanup();
+  });
+
+  it("starts a new conversation from the picker's first choice", async () => {
+    const listConversations = async () => [{ sessionId: "00000000-0000-4000-8000-000000000001", updatedAt: 1, title: "Old" }];
+    const { spawnSession, instance } = launch(apiKey, false, { listConversations });
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
     instance.cleanup();
   });
 
