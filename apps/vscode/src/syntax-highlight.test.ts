@@ -27,7 +27,7 @@ describe("syntax highlighting", () => {
   it("highlights in time linear in the source's length", () => {
     const time = (source: string) => {
       let best = Infinity;
-      for (let run = 0; run < 3; run += 1) {
+      for (let run = 0; run < 5; run += 1) {
         const started = performance.now();
         highlightCode(source, "js");
         best = Math.min(best, performance.now() - started);
@@ -36,11 +36,13 @@ describe("syntax highlighting", () => {
     };
     // Plain identifiers, and openers that never close (each one would otherwise scan to the end again).
     for (const unit of ["a ", '"\\', "/* ", "<!-- "]) {
-      const small = time(unit.repeat(Math.ceil(60_000 / unit.length)));
-      const large = time(unit.repeat(Math.ceil(240_000 / unit.length)));
-      expect(large).toBeLessThan(500);
-      // Four times the input: about four times the time, where quadratic work would take sixteen.
-      expect(large / Math.max(small, 2)).toBeLessThan(10);
+      const small = time(unit.repeat(Math.ceil(40_000 / unit.length)));
+      const large = time(unit.repeat(Math.ceil(320_000 / unit.length)));
+      expect(large).toBeLessThan(1_000);
+      // Eight times the input: about eight to thirteen times the time (small inputs run disproportionately fast), where
+      // quadratic work would take sixty-four. A 4x input with a limit of 10 left too little room: busy macOS runners
+      // measured 10.3 and 12.1.
+      expect(large / Math.max(small, 1)).toBeLessThan(32);
     }
   });
 
@@ -102,7 +104,7 @@ describe("syntax highlighting", () => {
     const time = (separators: number) => {
       const source = `diff --git a/x${" b/".repeat(separators)}\rq\n@@ -1 +1 @@\n+x`;
       let best = Infinity;
-      for (let run = 0; run < 3; run += 1) {
+      for (let run = 0; run < 5; run += 1) {
         const started = performance.now();
         renderWorkspaceDiff(source);
         best = Math.min(best, performance.now() - started);
