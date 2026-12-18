@@ -1,0 +1,113 @@
+import { randomBytes } from "node:crypto";
+import { lstat, readdir, realpath, rename } from "node:fs/promises";
+import path from "node:path";
+import type { CodexSandboxCause } from "./policy.js";
+
+/**
+ * How much of MultiCode's policy Codex enforces in this process. Host-local:
+ * the room sees only `enforcement`, through the policy statement.
+ */
+export interface CodexSandboxStatus {
+  /** `full` once the MultiCode profile is active on the thread and passed its self-test. */
+  enforcement: "full" | "partial";
+  cause?: CodexSandboxCause;
+  /** Why enforcement is partial. */
+  reason?: string;
+  /** Gaps that do not make enforcement partial, such as a workspace scan that stopped early. */
+  warnings: string[];
+}
+
+export const sandboxReasons: Record<CodexSandboxCause, string> = {
+  "not-configured": "MultiCode's permission profile is not configured for this Codex adapter",
+  unsupported: "Codex does not offer MultiCode's permission profile, so its commands can read MultiCode's room secrets and the host's credentials",
+  rejected: "Codex did not start with MultiCode's permission profile, so MultiCode restarted it with its older sandbox, whose commands can read MultiCode's room secrets. Codex's output in the host's agent log says why; a Codex too old for permission profiles needs an update",
+  "command-line-too-long": "Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows, so MultiCode started it with its older sandbox, whose commands can read MultiCode's room secrets",
+  "thread-mismatch": "Codex did not apply MultiCode's permission profile to the conversation and runs with its older sandbox, so its commands can read MultiCode's room secrets",
+  "self-test": "Codex can't keep commands from reading MultiCode's room secrets or changing protected files on this system",
+  unverified: "MultiCode can't check Codex's sandbox on Windows, so Codex's commands may be able to read MultiCode's room secrets or change protected files",
+};
+
+/** Why a workspace walk can stop early: scanWorkspaceSensitivePaths' caps, or an error. */
+const scanUnfinished = "MultiCode could not finish checking the workspace (too many files, too slow, or an error)";
+
+export const scanTruncatedWarning = `${scanUnfinished}, so some credential-like files may not be protected from Codex's commands, and it won't look for protected names such as .git that Codex's commands move into subfolders. Check new folders before you open them or run git there`;
+
+/** What a notice adds when MultiCode will rename new protected names it finds after commands (checkNestedArrivals). */
+const quarantineClause = (watching: boolean) => watching ? "; MultiCode renames any new one it finds after each command, and the existing ones stay read-only" : "; the existing ones stay read-only";
+
+export const nestedUnguardedWarning = (names: readonly string[], watching: boolean) =>
+  `The workspace already has ${names.join(", ")} in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking${quarantineClause(watching)}`;
+
+export const nestedUncheckedWarning = (detail: string, watching: boolean) =>
+  `Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (${detail}), so sandboxed commands may create them without asking${quarantineClause(watching)}`;
+
+/**
+ * A workspace path a command chose, as a notice shows it: control characters escaped, so the name can't move the
+ * host's cursor, start a terminal escape sequence or add a line, and a long name cut short.
+ */
+const noticePath = (file: string) => {
+  const capped = file.length > 200 ? `${file.slice(0, 200)}…` : file;
+  return capped.replace(/[\u0000-\u001f\u007f-\u009f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+};
+
+const shownPaths = (files: readonly string[]) => files.slice(0, 5).map(noticePath).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+
+// Neutral about who made them: the walk can't tell a command's copy from one the host made meanwhile, such as a `git clone` in a terminal.
+export const nestedArrivedWarning = (files: readonly string[]) =>
+  `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in), and MultiCode could not rename them. Check them before you open those folders or run git there: ${shownPaths(files)}`;
+
+export const nestedQuarantinedWarning = (moves: ReadonlyArray<readonly [from: string, to: string]>) =>
+  `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in). MultiCode renamed them so that git and VS Code don't use them; check what one holds before you rename it back: ${shownPaths(moves.map(([from, to]) => `${from} (now ${path.basename(to)})`))}`;
+
+/** What MultiCode adds to a name it renames: random, so a command can't make the rename fail by taking the name first. */
+const quarantineSuffix = () => `.multicode-quarantined-${randomBytes(4).toString("hex")}`;
+
+/**
+ * Renames the `HEAD` of a folder git takes for a repository's own directory (isGitDirectory in workspace-scan.ts), the one
+ * entry git can't do without, so that git, and VS Code through it, no longer take the folder for a repository and
+ * what its config names never runs. Returns the workspace-relative renames (none when the HEAD is already gone), or
+ * undefined when one failed or the folder is no longer where the walk saw it: a command still running could have
+ * swapped a folder on the way for a symlink since, and a HEAD outside the workspace must never be renamed instead.
+ */
+export async function quarantineHead(workspace: string, folder: string): Promise<Array<[from: string, to: string]> | undefined> {
+  if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
+  // A case-insensitive volume opens `head` as `HEAD`.
+  const heads = (await readdir(folder).catch(() => undefined))?.filter((entry) => entry.toLowerCase() === "head");
+  if (!heads) return undefined;
+  const moves: Array<[from: string, to: string]> = [];
+  for (const head of heads) {
+    const from = path.join(folder, head);
+    const to = `${from}${quarantineSuffix()}`;
+    try { await rename(from, to); } catch { return undefined; }
+    moves.push([path.relative(workspace, from), path.relative(workspace, to)]);
+  }
+  return moves;
+}
+
+/**
+ * Renames a protected name that arrived in a subfolder during the room (checkNestedArrivals), such as `sub/.git` to
+ * `sub/.git.multicode-quarantined-1a2b3c4d`: git and VS Code look for the name itself, and VS Code opens a nested
+ * repository it finds the next time the folder is opened, running that repository's config (core.fsmonitor and the
+ * like) as the host user. Only names the launch walk did not find are passed here, so nothing that was there when the
+ * room started is touched. Returns the new workspace-relative path, or undefined when the name could not be renamed.
+ */
+export async function quarantineArrival(workspace: string, file: string): Promise<string | undefined> {
+  const target = path.join(workspace, file);
+  const folder = path.dirname(target);
+  // The walk follows no symlinks, but a command still running could have swapped a folder on the way for one since:
+  // rename only where the path still leads, so a `.git` outside the workspace is never renamed instead.
+  if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
+  const renamed = `${target}${quarantineSuffix()}`;
+  try {
+    await rename(target, renamed);
+  } catch {
+    return undefined;
+  }
+  // Under its new name a `.git` folder is still a repository to git run inside it, as VS Code does in a folder it scans
+  // deeper than its default, so its HEAD is renamed too. Should that fail, the next walk finds it as a repository.
+  if ((await lstat(renamed).catch(() => undefined))?.isDirectory()) await quarantineHead(workspace, renamed);
+  return path.relative(workspace, renamed);
+}
+
+export const nestedUncheckableWarning = (heldBack: boolean) =>
+  `${scanUnfinished}, so it has stopped looking for protected names such as .git, and for repositories, that Codex's commands move into subfolders${heldBack ? ". So that this can't be used to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file" : ""}. Check new folders before you open them or run git there${heldBack ? ", and before you change the mode back" : ""}`;

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { roomAlert, type RoomAlert } from "@multicode/protocol";
+import { roomAlert, type PromptImage, type RoomAlert } from "@multicode/protocol";
 import { alertContext } from "@multicode/protocol/room-reducer";
 import { append, applyLogLine, applyUiEvent, initialSession, type SessionState } from "../session-model.js";
 import { encodeUiInput, uiEventsFdEnv, type UiEvent } from "../ui-events.js";
@@ -63,8 +63,8 @@ export function lineReader(onLines: (lines: string[]) => void): (chunk: unknown)
 interface RoomSession {
   session: SessionState;
   setSession: Dispatch<SetStateAction<SessionState>>;
-  /** Writes one line of input (a prompt or slash command) to the room process. */
-  send(text: string): void;
+  /** Writes one line of input (a prompt or slash command) to the room process; `images` go with a prompt. */
+  send(text: string, images?: readonly PromptImage[]): void;
   /**
    * Resets the session to `initial` and spawns the room process with `args` (and `env` added to its environment). When
    * it exits, `ended` decides what follows: true keeps the TUI open (to try again, say); otherwise the TUI exits.
@@ -96,7 +96,7 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
     if (child.current?.exitCode === null && child.current.signalCode === null) child.current.kill("SIGTERM");
   }, []);
 
-  const send = (text: string): void => { child.current?.stdin.write(encodeUiInput(text)); };
+  const send = (text: string, images?: readonly PromptImage[]): void => { child.current?.stdin.write(encodeUiInput(text, images)); };
 
   const start = (args: string[], initial: SessionState, env?: Record<string, string>, ended?: (code: number) => boolean): void => {
     setSession(initial);

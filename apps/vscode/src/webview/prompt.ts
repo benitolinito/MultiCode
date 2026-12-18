@@ -15,6 +15,16 @@ export function insertPromptWord(text: string, start = elements.prompt.selection
   elements.prompt.focus();
   insertPromptText(start, end, (before && !/\s$/.test(before) ? ' ' : '') + text);
 }
+/** Puts a rewound prompt in the message box to edit: after the draft there, never in place of it. */
+export function fillPrompt(text: string) {
+  if (state.connection !== 'connected') return;
+  const draft = elements.prompt.value.trimEnd();
+  elements.prompt.value = draft ? draft + '\n\n' + text : text;
+  elements.prompt.focus();
+  const caret = elements.prompt.value.length;
+  elements.prompt.setSelectionRange(caret, caret);
+  elements.prompt.dispatchEvent(new Event('input'));
+}
 export function clearPrompt() {
   elements.prompt.value = ''; elements.prompt.style.height = ''; clearAttachments(); updateSendButton();
 }

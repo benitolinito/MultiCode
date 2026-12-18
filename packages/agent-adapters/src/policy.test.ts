@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, codexRoomProfile, credentialPathNames, maxSandboxAllowedDomains, nestedExceptGlobs, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, sandboxDomainWarnings, scanWorkspaceSensitivePaths, tomlString } from "./policy.js";
+import { codexRoomProfile, nestedExceptGlobs, tomlString } from "./codex-profile.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, sandboxDomainWarnings } from "./policy.js";
+import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
 const run = promisify(execFile);

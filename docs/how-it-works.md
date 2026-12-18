@@ -32,7 +32,7 @@ VS Code participants receive encrypted, self-contained workspace checkpoints in 
 
 ## Current limitations
 
-- Claude support is experimental and needs the Claude Code CLI installed separately. Platform-specific Claude binaries are not bundled in the VSIX.
+- Claude support needs the Claude Code CLI installed separately. Platform-specific Claude binaries are not bundled in the VSIX.
 - Hosting on a Claude.ai plan needs Anthropic's approval for third-party tools; MultiCode asks before using one, and API keys, cloud providers, or a company gateway avoid the question.
 - Claude steering interrupts the current step rather than injecting text mid-step, so a tool call that was running when the steer arrived is cancelled.
 - Only one agent turn runs at a time; other prompts wait in the queue.

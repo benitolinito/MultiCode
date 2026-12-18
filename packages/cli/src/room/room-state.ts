@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { isAgentPermissionMode, productVersion, type AgentConfig, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
+import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
 import { z } from "zod";
@@ -57,6 +57,11 @@ export interface SavedRoom {
      * older CLIs refuse instead of resuming it unsandboxed.
      */
     claudeSandbox?: { allowedDomains: string[] };
+    /**
+     * Where the room's turns sit in the agent's conversation, as the adapter's conversationTurns() gave them (Claude
+     * only), so a rewind after a restart can take the conversation back too. Older CLIs ignore it.
+     */
+    conversation?: AgentConversationTurn[];
   };
   hostName: string;
   /** The host process that saved it, so a restarted host can wait for it to exit. Missing or damaged means not running. */
@@ -86,6 +91,12 @@ export function savedAgentModeFields(provider: AgentProvider, permissionMode: Ag
 export function savedClaudeSandbox(provider: AgentProvider, options: Pick<AgentLaunchOptions, "claudeSandbox" | "claudeSandboxAllowDomain">): Pick<SavedRoom["agent"], "claudeSandbox"> {
   if (provider !== "claude" || !options.claudeSandbox) return {};
   return { claudeSandbox: { allowedDomains: parseSandboxDomains(options.claudeSandboxAllowDomain ?? []) } };
+}
+
+/** The saved form of where the room's turns sit in the agent's conversation; nothing when the agent keeps no such record. */
+export function savedConversation(adapter: Pick<AgentAdapter, "conversationTurns">): Pick<SavedRoom["agent"], "conversation"> {
+  const turns = adapter.conversationTurns?.() ?? [];
+  return turns.length ? { conversation: turns } : {};
 }
 
 /**

@@ -194,7 +194,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
           <Box><Gutter symbol={mark} color={accent} /><Text bold>Commands</Text></Box>
           <Result>
             {item.commands.map((command) => <Text key={command.name}><Text color={accent}>{command.name}</Text>{command.args ? <Text dimColor> {command.args}</Text> : null} <Text dimColor>— {command.description}</Text></Text>)}
-            <Text dimColor>esc or ctrl+c stops the agent · ctrl+c twice leaves · shift+tab switches mode (host) · \ then enter or ctrl+j adds a line · ↑ recalls earlier prompts</Text>
+            <Text dimColor>esc or ctrl+c stops the agent · ctrl+c twice leaves · shift+tab switches mode (host) · \ then enter or ctrl+j adds a line · ↑ recalls earlier prompts · {process.platform === "win32" ? "alt+v" : "ctrl+v"} pastes an image</Text>
           </Result>
         </Box>
       );

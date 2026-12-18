@@ -6,7 +6,7 @@
 
 [![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
-Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+Free, MIT licensed and end-to-end encrypted. Works with Codex and Claude Code. The host’s agent usage rates apply.
 
 [Try in browser](https://multicode.party/demo/) · [Docs](https://multicode.party/docs/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/)
 
@@ -26,7 +26,7 @@ take only the room token). You need Node.js 22.5 or newer.
 ```bash
 npm i -g @benitolinito/multicode
 multicode host                     # in a clean Git repository; prints the room token
-multicode host --agent claude      # same, with Claude Code (experimental)
+multicode host --agent claude      # same, with Claude Code
 multicode join                     # on each teammate's machine; paste the token when asked
 ```
 
@@ -82,7 +82,7 @@ multicode doctor                   # check Node.js, Git, the agent CLI and its s
 multicode doctor --agent claude
 multicode doctor --no-repository   # in a folder you do not trust: skip the repository and Codex sandbox checks, run the rest from home
 multicode host                     # host a room with Codex
-multicode host --agent claude      # host a room with Claude Code (experimental)
+multicode host --agent claude      # host a room with Claude Code
 multicode join                     # join a room; paste the token when asked
 multicode viewer-invite            # create a one-hour read-only browser link in the hosted checkout
 multicode viewer-invite --patches  # replace the link and include workspace diffs

@@ -176,6 +176,8 @@ describe("resumeConflict", () => {
     ["--local for a local room", localRoom, { local: true }, undefined],
     ["another relay", relayRoom("wss://r.example"), { relay: "wss://other.example" }, "the paused room uses a different relay"],
     ["--relay for a local room", localRoom, { relay: "wss://r.example" }, "the paused room uses a different relay"],
+    ["another conversation", { ...localRoom, agent: { provider: "claude", threadId: "t1" } } as unknown as SavedRoom, { resumeConversation: "t2" }, "the paused room runs a different conversation"],
+    ["its own conversation", { ...localRoom, agent: { provider: "claude", threadId: "t1" } } as unknown as SavedRoom, { resumeConversation: "t1" }, undefined],
   ])("%s", (_name, saved, flags, expected) => {
     expect(resumeConflict(saved, { ...base, ...flags })).toBe(expected);
   });

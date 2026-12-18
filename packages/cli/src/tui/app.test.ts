@@ -28,6 +28,9 @@ class FakeSessionProcess extends EventEmitter {
 const host = { id: "host", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] as Array<"viewer" | "prompter" | "reviewer" | "host"> };
 const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], model: "opus", permissionMode: "ask" as const, capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
 
+// Nor its recorded conversations, unless a test passes its own.
+vi.mock("../agent-session.js", async (original) => ({ ...await original<typeof import("../agent-session.js")>(), listAgentConversations: async () => [] }));
+
 /** No paused room: tests never read the real ~/.multicode. */
 const noPausedRoom = async () => undefined;
 
@@ -40,18 +43,18 @@ function fakeClock() {
   return clock;
 }
 
-function launch(login: AgentLogin, consented = false) {
+function launch(login: AgentLogin, consented = false, extra: Partial<React.ComponentProps<typeof InteractiveCli>> = {}) {
   const child = new FakeSessionProcess();
   const spawnSession = vi.fn(() => child);
   const acceptPlan = vi.fn(async () => undefined);
   const alerts: RoomAlert[] = [];
   const clock = fakeClock();
-  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now }));
+  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now, ...extra }));
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
-async function startHost() {
-  const { child, spawnSession, alerts, instance, clock } = launch(apiKey);
+async function startHost(extra: Partial<React.ComponentProps<typeof InteractiveCli>> = {}) {
+  const { child, spawnSession, alerts, instance, clock } = launch(apiKey, false, extra);
   const lines: string[] = [];
   child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
   instance.stdin.write("2");
@@ -122,10 +125,10 @@ describe("InteractiveCli", () => {
     resize(instance, 52);
     instance.stdin.write("\u001b[B");
     await waitFor(() => expect(instance.lastFrame()).toContain("❯ 2. Host with Claude"));
-    expect(instance.lastFrame()).not.toContain("experimental");
+    expect(instance.lastFrame()).not.toContain("Claude Code session");
     expect(instance.lastFrame()?.split("\n").every((line) => stringWidth(line) <= 52)).toBe(true);
     resize(instance, 80);
-    await waitFor(() => expect(instance.lastFrame()).toContain("experimental"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude Code session"));
     expect(instance.lastFrame()).toContain("❯ 2. Host with Claude");
     instance.cleanup();
   });
@@ -710,6 +713,210 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("pastes clipboard images with Ctrl+V, shows them in the prompt, and sends them with it", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    let clipboard: Buffer | undefined;
+    const { instance, lines } = await startHost({ readClipboardImage: async () => clipboard, shrinkImage: null });
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toContain("There's no image on the clipboard"));
+    clipboard = png;
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toContain("[Image #1]"));
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toContain("[Image #1] [Image #2] · backspace removes"));
+    instance.stdin.write("\x7f");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("[Image #2]"));
+    instance.stdin.write("What is this?");
+    await waitFor(() => expect(instance.lastFrame()).toContain("What is this?"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual([{ text: "What is this?", images: [{ mediaType: "image/png", data: png.toString("base64") }] }]));
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+    // Images alone go with words saying what they are.
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toContain("[Image #1]"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines.at(-1)).toEqual({ text: "See the attached image.", images: [{ mediaType: "image/png", data: png.toString("base64") }] }));
+    instance.cleanup();
+  });
+
+  it("refuses to paste an image for a host that can't take images, or one too large to send", async () => {
+    const child = new FakeSessionProcess();
+    const big = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200_000)]);
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, readClipboardImage: async () => big, shrinkImage: null }));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    const me = { id: "me", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter"] as Array<"viewer" | "prompter"> };
+    const welcome = { type: "room.welcome" as const, roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, me], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], agentConfig };
+    child.emitUi({ kind: "room", message: welcome });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Joined room"));
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toContain("The host runs an older MultiCode that can't take images."));
+    // The host is back on a version that takes images (Lin shows when its welcome has arrived).
+    child.emitUi({ kind: "room", message: { ...welcome, participants: [host, me, { ...me, id: "lin", name: "Lin" }], host: { version: "0.6.0", features: ["prompt-images-v1"] } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Lin"));
+    instance.stdin.write("\x16");
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/That image is too large to send \(\d+ KB\)/));
+    expect(instance.lastFrame()).not.toContain("[Image #1]");
+    instance.cleanup();
+  });
+
+  it("rewinds the files to before a turn picked from a list, after confirming", async () => {
+    const { child, instance, lines } = await startHost();
+    const turn = (turnId: string, text: string, by: { id: string; name: string }, files: string[]) => {
+      child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: turnId, participantId: by.id, participantName: by.name, text, submittedAt: "" } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId } } });
+      child.emitUi({ kind: "room", message: { type: "workspace.diff", diff: { revision: turnId, text: files.map((path) => `diff --git a/${path} b/${path}\n+${turnId}`).join("\n"), truncated: false, createdAt: "", files: files.map((path) => ({ path, additions: turnId.length, deletions: 0 })) } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId } } });
+    };
+    turn("t1", "Add the parser", host, ["a.ts"]);
+    turn("t22", "Fix the docs", { id: "p2", name: "Grace" }, ["a.ts", "README.md"]);
+    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 2 files"));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before which turn?"));
+    expect(instance.lastFrame()).toContain("1. Grace · “Fix the docs” · 2 files (latest)");
+    expect(instance.lastFrame()).toContain("2. You · “Add the parser” · 1 file");
+    instance.stdin.write("\x1b[B");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before this turn?"));
+    expect(instance.lastFrame()).toContain("and the 1 later turn go back");
+    // The confirmation starts on Cancel: enter alone sends nothing.
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("Rewind the files to before this turn?"));
+    expect(lines).toEqual([]);
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before which turn?"));
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind the files to before this turn?"));
+    instance.stdin.write("y");
+    await waitFor(() => expect(lines).toEqual(["/rewind t1"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewinding the files…"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: ["t22", "t1"], paths: ["a.ts", "README.md"], skipped: [] } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound 2 turns, restoring 2 files"));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("No turn that changed files is left to rewind"));
+    // While a turn runs it is not offered, and says why when typed.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t3" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("esc to stop"));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/rewind"));
+    expect(instance.lastFrame()).not.toContain("Go back to before an earlier turn");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Wait for the agent's turn to finish before rewinding."));
+    instance.cleanup();
+  });
+
+  it("rewinds the conversation to a turn, even one that changed no files, and puts its prompt back to edit", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.config", config: { ...agentConfig, capabilities: { ...agentConfig.capabilities, conversationRewind: true } } } });
+    const turn = (turnId: string, text: string, files: string[]) => {
+      child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: turnId, participantId: host.id, participantName: host.name, text, submittedAt: "" } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId } } });
+      if (files.length) child.emitUi({ kind: "room", message: { type: "workspace.diff", diff: { revision: turnId, text: files.map((path) => `diff --git a/${path} b/${path}\n+${turnId}`).join("\n"), truncated: false, createdAt: "", files: files.map((path) => ({ path, additions: 1, deletions: 0 })) } } });
+      child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId } } });
+    };
+    turn("t1", "Explain the parser", []);
+    turn("t2", "Now fix it", ["a.ts"]);
+    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 1 file"));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    expect(instance.lastFrame()).toContain("2. You · “Explain the parser” · no file changes");
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before this turn?"));
+    expect(instance.lastFrame()).toContain("1. Rewind the conversation and files");
+    expect(instance.lastFrame()).toContain("2. Rewind only the files");
+    expect(instance.lastFrame()).toContain("❯ 3. Cancel");
+    instance.stdin.write("\x1b[A");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/rewind t2"]));
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("1. Rewind the conversation and files"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines).toEqual(["/rewind t2", "/rewind t1 --conversation"]));
+    // The agent kept its conversation: the prompt does not come back, so the empty draft sends nothing.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t1", turnIds: [], paths: [], skipped: [], conversationKept: "Claude Code could not resume the conversation at that turn" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("the agent's conversation was kept"));
+    // A later report of the same turn forgotten is someone else's rewind: still nothing.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ada rewound the conversation"));
+    instance.stdin.write("\r");
+    await settle();
+    expect(lines).toEqual(["/rewind t2", "/rewind t1 --conversation"]);
+
+    // Asked again, and the agent forgets the turn: its prompt comes back to edit and send.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "t3" } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "t3" } } });
+    instance.stdin.write("/rewind");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Rewind to before which turn?"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("1. Rewind the conversation"));
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines.at(-1)).toBe("/rewind t3 --conversation"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ben", turnId: "t3", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t3"] } } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ben rewound the conversation by 1 turn"));
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines.at(-1)).toBe("Now fix it"));
+    instance.cleanup();
+  });
+
+  it("discards one change in a file, picked from the host's latest diff, after confirming", async () => {
+    const { child, instance, lines } = await startHost();
+    const text = ["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1,2 +1,2 @@", "-const old = 1;", "+const fresh = 2;", " same", "@@ -10,1 +10,2 @@", " ten", "+eleven", "diff --git a/b.ts b/b.ts", "--- a/b.ts", "+++ b/b.ts", "@@ -3,1 +3,1 @@", "-gone", "+here"].join("\n");
+    child.emitUi({ kind: "room", message: { type: "workspace.diff", diff: { revision: "r", text, truncated: false, createdAt: "" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 2 files"));
+    instance.stdin.write("/discard");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard one change the agent made"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard a change in which file?"));
+    expect(instance.lastFrame()).toContain("1. a.ts · 2 changes");
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard which change in a.ts?"));
+    expect(instance.lastFrame()).toContain("1. Line 1 · +1 −1 · const old = 1;");
+    expect(instance.lastFrame()).toContain("2. Line 10 · +1 −0 · eleven");
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard this change to a.ts?"));
+    expect(instance.lastFrame()).toContain("+const fresh = 2;");
+    instance.stdin.write("\x1b");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("Discard this change to a.ts?"));
+    expect(lines).toEqual([]);
+    instance.stdin.write("/discard b.ts");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/discard b.ts"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard which change in b.ts?"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Discard this change to b.ts?"));
+    instance.stdin.write("\x1b[A");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual([expect.stringMatching(/^\/discard [A-Za-z0-9_-]{22} b\.ts$/)]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "workspace.action.applied", action: "revert-file", hunk: true, actorName: "Ben", paths: ["b.ts"], skipped: [] } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ben discarded a change in b.ts"));
+    instance.stdin.write("/discard b.ts");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/discard b.ts"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("b.ts changed since the host's latest diff"));
+    instance.cleanup();
+  });
+
   it("suggests slash commands and runs local ones", async () => {
     const { instance } = await startHost();
     instance.stdin.write("/pa");
@@ -811,6 +1018,44 @@ describe("InteractiveCli", () => {
     instance.stdin.write("\r");
     await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--resume", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
     await waitFor(() => expect(instance.lastFrame()).toContain("Resuming room PAUSE-ROOM1 with Claude"));
+    instance.cleanup();
+  });
+
+  it("offers this checkout's earlier conversations before hosting, and continues the one picked", async () => {
+    const day = 86_400_000;
+    const listConversations = vi.fn(async () => [
+      { sessionId: "00000000-0000-4000-8000-000000000001", updatedAt: 1_000_000 - 5 * 60_000, title: "Fix the parser", claudeSandbox: { allowedDomains: [] } },
+      { sessionId: "00000000-0000-4000-8000-000000000002", updatedAt: 1_000_000 - 2 * day },
+    ]);
+    const { spawnSession, instance } = launch(apiKey, false, { listConversations });
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    expect(listConversations).toHaveBeenCalledWith("claude", "/repo");
+    const frame = instance.lastFrame() ?? "";
+    expect(frame).toContain("❯ Start a new conversation");
+    expect(frame).toMatch(/Fix the parser\s+5 min ago · sandboxed/);
+    expect(frame).toMatch(/Untitled conversation\s+2 d ago/);
+    // Esc goes back to the launcher without hosting.
+    instance.stdin.write("\u001b");
+    await waitFor(() => expect(instance.lastFrame()).toContain("What would you like to do?"));
+    expect(spawnSession).not.toHaveBeenCalled();
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    instance.stdin.write("\u001b[B");
+    await settle();
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--resume-conversation", "00000000-0000-4000-8000-000000000001", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Hosting with Claude, continuing a conversation"));
+    instance.cleanup();
+  });
+
+  it("starts a new conversation from the picker's first choice", async () => {
+    const listConversations = async () => [{ sessionId: "00000000-0000-4000-8000-000000000001", updatedAt: 1, title: "Old" }];
+    const { spawnSession, instance } = launch(apiKey, false, { listConversations });
+    instance.stdin.write("2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Continue an earlier Claude conversation"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
     instance.cleanup();
   });
 

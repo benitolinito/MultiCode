@@ -65,6 +65,7 @@ export const hostOptions = (command: Command) => command
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")
+  .option("--resume-conversation <id>", "continue this earlier agent conversation from this workspace in a new room; `multicode conversations` lists them")
   .option("--prompt <prompt>", "queue an initial prompt")
   .option("--model <model>", "override the configured agent model")
   .option("--effort <effort>", "override the configured reasoning effort")

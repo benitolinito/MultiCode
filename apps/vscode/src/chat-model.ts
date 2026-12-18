@@ -1,6 +1,6 @@
 import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, hostFeature, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
-import { activeTurnIds, alertContext, can, canCompact, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
@@ -128,6 +128,12 @@ export class ChatModel {
         for (const warning of fact.newWarnings) this.upsert(at, `policy:${at}:${Math.random()}`, "system", warning, undefined, "warning");
         break;
       case "promptStarted": case "promptSteered": this.addPrompt(fact.prompt, at, fact.kind === "promptSteered"); break;
+      case "turnStarted": {
+        // The prompt the room was running when the turn started is that turn's: a rewind to the prompt names the turn.
+        const prompt = this.room.activePrompt && this.find(`prompt:${this.room.activePrompt.promptId}`);
+        if (prompt?.kind === "user" && !prompt.turnId && prompt.status !== "steered") prompt.turnId = fact.turnId;
+        break;
+      }
       case "interruptRequested": this.add("system", `${fact.name} stopped the turn`, undefined, at); break;
       // The turn's streams and tools were settled just before; its thinking is over.
       case "turnEnded": this.agentStatus = undefined; this.renderReasoning(at, fact.turnId, true); break;
@@ -224,6 +230,11 @@ export class ChatModel {
 
   /** Who prompted the turn an undo would revert, when the host says. */
   undoAuthor(turnId: string): string | undefined { return undoAuthor(this.room, turnId); }
+  rewindablePrompt(promptId: string): { turnId: string; text: string } | undefined {
+    const item = this.find(`prompt:${promptId}`);
+    if (item?.kind !== "user" || !item.turnId || item.status === "steered" || this.room.forgottenTurnIds?.includes(item.turnId)) return undefined;
+    return { turnId: item.turnId, text: item.text };
+  }
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
   usageReport(): UsageReport {
@@ -270,11 +281,13 @@ export class ChatModel {
       canAttachImages: can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.promptImages)),
       canRevertHunks: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.revertHunk)),
       canRewind: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.rewind)),
+      canRewindConversation: canRewindConversation(room),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
       ...(this.queuePaused ? { queuePaused: true as const } : {}),
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...room.undoneTurnIds],
+      forgottenTurnIds: [...(room.forgottenTurnIds ?? [])],
       acceptedFiles: [...room.acceptedFiles],
       ...(plan ? { plan } : {}),
       ...(this.agentStatus ? { agentStatus: { ...this.agentStatus } } : {}),

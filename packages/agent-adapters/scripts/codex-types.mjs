@@ -49,6 +49,8 @@ export const ROOTS = [
   "v2/TurnSteerResponse",
   "v2/TurnInterruptParams",
   "v2/ThreadCompactStartParams",
+  "v2/ThreadRevertParams",
+  "v2/ThreadRevertResponse",
   "v2/ModelListResponse",
   "v2/CommandExecutionRequestApprovalResponse",
   "v2/FileChangeRequestApprovalResponse",

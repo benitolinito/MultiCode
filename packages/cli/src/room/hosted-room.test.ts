@@ -64,7 +64,9 @@ function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: Age
     },
     stop: async () => finish(),
   };
-  return { adapter, log, finish };
+  /** Sends an event from the agent, as if it had happened. */
+  const emit = (event: AgentEvent) => { pending.push(event); wake(); };
+  return { adapter, log, finish, emit };
 }
 
 describe("HostedRoom", () => {
@@ -262,6 +264,47 @@ describe("HostedRoom", () => {
     expect(again.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
     // End it on the relay, which counts paused rooms against this address's limit. Its saved pid is this test's.
     await expect(endPausedRoom(store, again, () => false)).resolves.toBe(true);
+  });
+
+  it("(rewind) takes the agent's conversation back with the files, saves where its turns sit, and follows a new thread", async () => {
+    await freshRepo();
+    const agent = scriptedAgent(Promise.resolve(), { ...config, capabilities: { ...config.capabilities, conversationRewind: true } });
+    const rewinds: string[] = [];
+    let saved = [{ turnId: "turn-1", start: "s1", end: "e1", first: true as const }, { turnId: "turn-2", start: "s2", end: "e2" }];
+    agent.adapter.conversationTurns = () => saved;
+    agent.adapter.rewindConversation = async (turnId) => {
+      rewinds.push(turnId);
+      saved = [];
+      return { rewound: true, threadId: "thread-2", turnIds: ["turn-1", "turn-2"] };
+    };
+    const room = await open(agent);
+    await room.start();
+    for (const text of ["first", "second"]) {
+      await room.execute({ type: "prompt", text });
+      await vi.waitFor(() => expect(agent.log.at(-1)).toBe(`prompt:${text}`), { timeout: 5_000 });
+      const turnId = `turn-${text === "first" ? 1 : 2}`;
+      await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started" && entry.message.event.turnId === turnId)).toBe(true), { timeout: 5_000 });
+      agent.emit({ type: "turn.completed", threadId: "thread-1", turnId, status: "completed" });
+      await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.completed" && entry.message.event.turnId === turnId)).toBe(true), { timeout: 5_000 });
+    }
+    await room.pause();
+    expect((await savedRoom()).agent.conversation).toEqual([{ turnId: "turn-1", start: "s1", end: "e1", first: true }, { turnId: "turn-2", start: "s2", end: "e2" }]);
+    await room.done;
+
+    const resumed = await open(agent, await savedRoom());
+    await resumed.start();
+    // Nothing changed files, so only the conversation goes back.
+    const event = await resumed.execute({ type: "workspace.action", action: { action: "rewind", turnId: "turn-1", conversation: true } });
+    expect(rewinds).toEqual(["turn-1"]);
+    expect(event).toMatchObject({ action: "undo-turn", turnId: "turn-1", turnIds: [], paths: [], conversation: { turnIds: ["turn-1", "turn-2"] } });
+    await resumed.pause();
+    const after = await savedRoom();
+    expect(after.agent.threadId).toBe("thread-2");
+    expect(after.agent.conversation).toBeUndefined();
+    // Not left open on the shared relay, which takes only so many rooms from one network.
+    const last = await open(agent, after);
+    await last.start();
+    await last.end();
   });
 
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {

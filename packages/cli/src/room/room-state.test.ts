@@ -47,7 +47,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
     transport: { kind: "local", listen: "0.0.0.0", port: 4321, publicUrl: "https://tunnel.example" },
     workspace,
     baseCommit: "a".repeat(64),
-    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit", permissionMode: "auto-edit", claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] } },
+    agent: { provider: "claude", threadId: "session-1", model: "opus", effort: "high", mode: "auto-edit", permissionMode: "auto-edit", claudeSandbox: { allowedDomains: ["registry.npmjs.org", "*.example.com"] }, conversation: [{ turnId: "t1", start: "11111111-1111-4111-8111-111111111111", end: "22222222-2222-4222-8222-222222222222", steered: true, first: true }] },
     hostName: "Ada",
     pid: 4242,
     checkpoint: { sequence: 12, parent: "b".repeat(40) },

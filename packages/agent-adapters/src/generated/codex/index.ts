@@ -16,6 +16,8 @@ export type { TurnSteerParams } from "./v2/TurnSteerParams.js";
 export type { TurnSteerResponse } from "./v2/TurnSteerResponse.js";
 export type { TurnInterruptParams } from "./v2/TurnInterruptParams.js";
 export type { ThreadCompactStartParams } from "./v2/ThreadCompactStartParams.js";
+export type { ThreadRevertParams } from "./v2/ThreadRevertParams.js";
+export type { ThreadRevertResponse } from "./v2/ThreadRevertResponse.js";
 export type { ModelListResponse } from "./v2/ModelListResponse.js";
 export type { CommandExecutionRequestApprovalResponse } from "./v2/CommandExecutionRequestApprovalResponse.js";
 export type { FileChangeRequestApprovalResponse } from "./v2/FileChangeRequestApprovalResponse.js";

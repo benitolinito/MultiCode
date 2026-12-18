@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { executeHostCommand, parseSlashCommand, renderForTerminal, type HostEngine } from "./host-commands.js";
+import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, type HostEngine } from "./host-commands.js";
 
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
@@ -47,6 +47,14 @@ describe("parseSlashCommand", () => {
     ["/undo", { command: { type: "workspace.action", action: { action: "undo-turn" } } }],
     ["/undo t1", { command: { type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } } }],
     ["/undo is a word", { prompt: "/undo is a word" }],
+    ["/rewind t1", { command: { type: "workspace.action", action: { action: "rewind", turnId: "t1" } } }],
+    ["/rewind t1 --conversation", { command: { type: "workspace.action", action: { action: "rewind", turnId: "t1", conversation: true } } }],
+    ["/rewind", { error: rewindUsage }],
+    ["/rewind two words", { error: rewindUsage }],
+    ["/discard abcdefghijklmnopqrstuv src/my notes.md", { command: { type: "workspace.action", action: { action: "revert-hunk", hunk: "abcdefghijklmnopqrstuv", path: "src/my notes.md" } } }],
+    ["/discard src/a.ts", { error: discardUsage }],
+    ["/discard", { error: discardUsage }],
+    ["/discarded is a word", { prompt: "/discarded is a word" }],
     ["/end", { command: { type: "end" } }],
     ["/viewer-invite", { command: { type: "viewer-invite", action: "share" } }],
     ["/viewer-invite patches", { command: { type: "viewer-invite", action: "share-patches" } }],

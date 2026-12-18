@@ -13,7 +13,7 @@ import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } fr
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
-import { cleanupRoomWorkspace, exportRoom, serveRelay } from "./session-commands.js";
+import { cleanupRoomWorkspace, exportRoom, listConversations, serveRelay } from "./session-commands.js";
 import { sanitizeTerminalText } from "./terminal-text.js";
 
 // Before anything is spawned: on Windows, a program named without a path (git, gh, node, an agent) is otherwise looked
@@ -52,6 +52,7 @@ room
   .option("--claude-sandbox-allow-domain <domain>", "with --claude-sandbox: let sandboxed commands reach this domain, such as registry.npmjs.org or *.example.com (repeatable)", sandboxDomainArgument)
   .option("--resume", "continue the previous Claude or Codex conversation hosted from this workspace")
   .option("--resume-claude", "same as --resume (older spelling)")
+  .option("--resume-conversation <id>", "continue this earlier agent conversation from this workspace; `multicode conversations` lists them")
   .option("--prompt <prompt>", "send an initial prompt")
   .option("--model <model>", "override the configured agent model")
   .option("--effort <effort>", "override the configured reasoning effort")
@@ -99,6 +100,7 @@ program
 const control = (options: { session?: string }) => HostControlClient.forSession(options.session);
 const workspaceAction = async (options: { session?: string }, action: Extract<HostCommand, { type: "workspace.action" }>["action"]) => { console.log(out.success(workspaceActionSummary(await control(options).request({ type: "workspace.action", action })))); };
 // `[room-id]` predates `--session`, which every other control command takes; both still work.
+program.command("conversations").description("List the agent conversations hosted from this workspace, to continue one with --resume-conversation").option("--agent <agent>", "only this agent's: claude or codex").option("--json", "print JSON").action(listConversations);
 program.command("status").description("Show a live room's daemon status").argument("[room-id]").option("--session <room-id>").action(async (positional: string | undefined, options: { session?: string }) => {
   const session = options.session ?? positional;
   const status = await control({ ...(session ? { session } : {}) }).request({ type: "status" });

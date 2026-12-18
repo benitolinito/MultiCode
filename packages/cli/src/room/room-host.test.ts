@@ -283,7 +283,7 @@ describe("RoomHost over the relay", () => {
   it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
     const { join } = await setUp({ hostVersion: "0.5.0" });
     const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });
-    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1"] });
+    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1", "rewind-conversation-v1"] });
     expect((await grace.welcome).participants.find((participant) => participant.name === "Grace")).toMatchObject({ version: "0.5.1-beta.1", protocolCapabilities: [] });
     const lin = await join("Lin", undefined, undefined, { protocolCapabilities: ["agent-config-v1"], client: { version: "0.5.0" } });
     expect((await grace.next("participant.joined")).participant).toMatchObject({ name: "Lin", version: "0.5.0", protocolCapabilities: ["agent-config-v1"] });
@@ -479,6 +479,18 @@ describe("RoomHost over the relay", () => {
     await vi.waitFor(() => expect(taken.map((call) => call.promptId)).toContain("g1"));
     expect(taken.find((call) => call.promptId === "g1")?.images).toEqual([{ mediaType: "image/png", data: png }]);
     expect(room.snapshot().queue).toEqual([]);
+  });
+
+  it("hands the host's own prompt's images to the agent, telling the room only what is attached", async () => {
+    const taken: Array<{ promptId: string; images?: unknown }> = [];
+    const { room, join } = await setUp({ onPrompt: async (prompt, images) => { taken.push({ promptId: prompt.promptId, images }); } });
+    const grace = await join("Grace");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+    const promptId = room.submitHostPrompt("This screen", {}, [{ mediaType: "image/png", data: png }]);
+    const queued = await grace.next("prompt.queued", (message) => message.prompt.promptId === promptId);
+    expect(queued.prompt.attachments).toEqual([{ kind: "image", mediaType: "image/png", bytes: 12 }]);
+    expect(JSON.stringify(queued)).not.toContain(png);
+    await vi.waitFor(() => expect(taken).toEqual([{ promptId, images: [{ mediaType: "image/png", data: png }] }]));
   });
 
   it("counts a prompt only once the agent takes it", async () => {

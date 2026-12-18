@@ -19,6 +19,8 @@ export type WebviewState = Omit<ChatSnapshot, "timeline"> & { timeline: WebviewT
 export type HostToWebview =
   | { type: "state"; state: WebviewState }
   | { type: "insertMention"; file: string }
+  /** A rewound prompt, back in the message box to edit and send again. */
+  | { type: "fillComposer"; text: string }
   | { type: "fileResults"; requestId?: number; files: string[] }
   | { type: "sendResult"; action: "submit" | "queueUpdate"; requestId: number; sent: boolean }
   | { type: "actionFailed"; action: "agentMode" | "setRole" };
@@ -33,6 +35,7 @@ export type WebviewMessage =
   | { type: "interrupt" }
   | { type: "undoTurn"; turnId?: string | undefined }
   | { type: "rewindTurn"; turnId?: string | undefined }
+  | { type: "rewindToPrompt"; promptId?: string | undefined }
   | { type: "revertFile"; file?: string | undefined }
   | { type: "revertHunk"; file?: string | undefined; hunk?: string | undefined }
   | { type: "acceptFile"; file?: string | undefined }

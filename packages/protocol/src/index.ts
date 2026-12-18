@@ -283,6 +283,10 @@ export interface WorkspaceActionAppliedEvent {
   paths: string[];
   /** Files an undo left alone because someone changed them after the turn. */
   skipped: string[];
+  /** A rewind that took the agent's conversation back too: the turns the agent no longer remembers, oldest first. */
+  conversation?: { turnIds: string[] };
+  /** A rewind asked to take the conversation back, but the agent kept it: why, for the room. */
+  conversationKept?: string;
 }
 
 export interface AgentStartOptions {
@@ -323,6 +327,30 @@ export interface AgentAdapter {
   stop(): Promise<void>;
   /** Present when the host can change the approval policy at runtime. */
   setPermissionMode?(mode: AgentPermissionMode): Promise<void>;
+  /**
+   * Present when the agent can forget turns (AgentCapabilities.conversationRewind): takes its conversation back to
+   * before `turnId`, so the agent no longer remembers that turn or any later one. Only between turns. Resolves with
+   * `rewound: false` and the reason when the agent kept its conversation; rejects only when the agent could not go on.
+   */
+  rewindConversation?(turnId: string): Promise<ConversationRewind>;
+  /** The turns rewindConversation can reach, for the host to save and hand a restarted adapter. */
+  conversationTurns?(): AgentConversationTurn[];
+}
+
+/** What rewindConversation did. `threadId` changes when the rewind went back to the start of the conversation. */
+export type ConversationRewind = { rewound: true; threadId: string; turnIds: string[] } | { rewound: false; reason: string };
+
+/** Where one turn sits in the agent's own conversation. The fields other than `turnId` are the adapter's own. */
+export interface AgentConversationTurn {
+  turnId: string;
+  /** The agent's ID for the turn's prompt. */
+  start?: string;
+  /** The agent's ID for the turn's last entry in its conversation. */
+  end?: string;
+  /** More than one message went into the turn (a steer). */
+  steered?: true;
+  /** The turn opened its conversation. */
+  first?: true;
 }
 
 /**

@@ -126,9 +126,9 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     // The room is up: warn about an outdated agent CLI without holding up prompts.
     void reportAgentVersion().catch(() => undefined);
     const reportError = (error: unknown) => reporter.error(error instanceof Error ? error.message : String(error));
-    input = promptInput((text) => {
+    input = promptInput((text, images) => {
       const slash = parseSlashCommand(text);
-      if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt); return; }
+      if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt, {}, images); return; }
       if ("error" in slash) { reportError(slash.error); return; }
       if (slash.command.type === "pr") console.error(err.info("◆", "Opening a pull request…"));
       void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view)) console.error(line); }).catch(reportError);
