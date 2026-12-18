@@ -16,7 +16,9 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
-import { AgentPolicy, codexRoomProfile, codexRoomProfileId, scanWorkspaceSensitivePaths } from "./policy.js";
+import { codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
+import { AgentPolicy } from "./policy.js";
+import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 import { codexAdapterAgainst, codexBinary } from "./test-support/binary-agents.js";
 import { startFakeModelServer } from "./test-support/fake-models.js";
 
