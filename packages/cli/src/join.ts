@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, displayNameRule, extractInvite, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
+import { discardPattern, discardUsage, rewindUsage } from "./host-commands.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -19,9 +20,11 @@ export const outdatedHint = updateHint();
  * [--partial]` always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
  * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names. Once the room has
  * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
+ * `/rewind <turn-id>` and `/discard <hunk-id> <path>` (the terminal UI's) go only to a host that lists their feature.
  */
 export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
   const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
+  const older = (feature: string, what: string): { error: string } | undefined => view.hostFeatures?.includes(feature) ? undefined : { error: `The host runs an older MultiCode that can't ${what}.` };
   let match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
   if (match) {
     const session = match[2] === "accept-session", decision = session ? "accept" : match[2] as ApprovalDecision;
@@ -32,6 +35,10 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
     const turnId = match[1] ?? undoableTurnId(view);
     return refused("undo") ?? (turnId ? { type: "workspace.action", action: { action: "undo-turn", turnId } } : { error: "No turn to undo" });
   }
+  if ((match = /^\/rewind\s+(\S+)$/.exec(text))) return refused("undo") ?? older(hostFeature.rewind, "rewind") ?? { type: "workspace.action", action: { action: "rewind", turnId: match[1] as string } };
+  if (/^\/rewind(?:\s|$)/.test(text)) return { error: rewindUsage };
+  if ((match = discardPattern.exec(text))) return refused("revert") ?? older(hostFeature.revertHunk, "discard one change") ?? { type: "workspace.action", action: { action: "revert-hunk", hunk: match[1] as string, path: match[2] as string } };
+  if (/^\/discard(?:\s|$)/.test(text)) return { error: discardUsage };
   if (!text.startsWith("/answer ")) return refused("prompt") ?? { prompt: text };
   const denied = refused("answer");
   if (denied) return denied;
@@ -41,6 +48,15 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * A prompt to send, with the images the terminal UI attached. An older host would drop them and run the prompt
+ * without them, so a prompt with images goes only to a host that lists `hostFeature.promptImages`.
+ */
+export function promptSubmit(text: string, images: readonly PromptImage[] | undefined, view: RoomView): Extract<RoomClientMessage, { type: "prompt.submit" }> | { error: string } {
+  if (images?.length && !view.hostFeatures?.includes(hostFeature.promptImages)) return { error: "The host runs an older MultiCode that can't take images, so the prompt was not sent. Send it without them." };
+  return { type: "prompt.submit", promptId: randomUUID(), text, ...(images?.length ? { images: [...images] } : {}) };
 }
 
 /**
@@ -198,10 +214,14 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
 
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
-    input = promptInput((text) => {
+    input = promptInput((text, images) => {
       const command = participantCommand(text, view);
       if ("error" in command) console.error(err.error(command.error));
-      else send("prompt" in command ? { type: "prompt.submit", promptId: randomUUID(), text: command.prompt } : command);
+      else if (!("prompt" in command)) send(command);
+      else {
+        const submit = promptSubmit(command.prompt, images, view);
+        if ("error" in submit) console.error(err.error(submit.error)); else send(submit);
+      }
     });
   };
 
