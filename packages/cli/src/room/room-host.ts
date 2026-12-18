@@ -379,9 +379,13 @@ export class RoomHost {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
   }
 
-  submitHostPrompt(text: string, settings: { model?: string; effort?: string } = {}): string {
+  /** `images`: what the host's terminal UI attached (already checked against their types), kept as a participant's are. */
+  submitHostPrompt(text: string, settings: { model?: string; effort?: string } = {}, images: readonly PromptImage[] = []): string {
     const promptId = randomUUID();
-    this.enqueue({ promptId, participantId: this.host.id, participantName: this.host.name, text: text.trim(), ...settings, submittedAt: new Date().toISOString() });
+    const attachments = images.map((image) => ({ kind: "image" as const, mediaType: image.mediaType, bytes: Buffer.byteLength(image.data, "base64") }));
+    // Kept before it is queued, which may start it at once; an empty prompt is refused there, keeping nothing.
+    if (images.length && text.trim()) this.promptImages.set(promptId, images.map((image) => ({ mediaType: image.mediaType, data: image.data })));
+    this.enqueue({ promptId, participantId: this.host.id, participantName: this.host.name, text: text.trim(), ...settings, submittedAt: new Date().toISOString(), ...(attachments.length ? { attachments } : {}) });
     return promptId;
   }
 

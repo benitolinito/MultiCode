@@ -74,6 +74,8 @@ export interface RoomView {
   /** What the host last said an undo would revert (`turnId` null: nothing); absent from hosts that predate saying so. */
   undoTarget?: { turnId: string | null; author?: string };
   undoneTurnIds: string[];
+  /** Turns a rewind took out of the agent's conversation, so the agent no longer remembers them; absent until one does. */
+  forgottenTurnIds?: string[];
   /** Files someone accepted (staged) since the current turn started. */
   acceptedFiles: string[];
   /** Set while a welcome's `room.history` replay is still arriving. */

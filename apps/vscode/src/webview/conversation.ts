@@ -2,7 +2,7 @@
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { renderChanges, renderPlainDiff } from "./changes.js";
 import { answerByKey, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
-import { chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
+import { actionButton, chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
 import { agentName, agentStatus, state, type AgentStatusView } from "./state.js";
 import { post } from "./vscode-api.js";
@@ -162,8 +162,13 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
   const role = author?.self ? 'You' : author?.host ? 'Host' : '';
   const wrap = node('article', 'item ' + item.kind + (item.kind === 'system' && item.status === 'warning' ? ' warning' : ''));
   wrap.dataset.timelineKey = item.id;
-  signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove,
+  const forgotten = Boolean(item.turnId && state.forgottenTurnIds?.includes(item.turnId));
+  // A rewind to a prompt goes back to before its turn: offered once the turn is over, while nothing runs.
+  const rewindable = item.kind === 'user' && Boolean(item.turnId) && item.status !== 'steered' && !forgotten && state.canRewindConversation
+    && state.connection === 'connected' && !state.activeTurnIds?.length;
+  signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, forgotten, rewindable,
     item.kind === 'diff' ? [state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : null]);
+  if (forgotten) wrap.classList.add('forgotten');
   enterOnce(wrap, seenTimelineItems, item.id);
   if (item.kind === 'input') { wrap.append(renderInput(item)); return wrap; }
   if (item.kind === 'approval') { wrap.append(renderApproval(item, expandedSteps.has(item.id))); return wrap; }
@@ -190,6 +195,12 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
     const time = node('time', '', formatted.short);
     time.dateTime = item.timestamp; time.title = formatted.full;
     byline.append(time);
+    if (forgotten) byline.append(node('span', 'forgotten-label', 'Forgotten'));
+    else if (rewindable) {
+      const promptId = item.id.replace(/^prompt:/, '');
+      byline.append(actionButton('rewind-prompt', 'undo', 'Rewind to before this prompt', 'Rewind the conversation and files to before this prompt, then edit it', () => post('rewindToPrompt', { promptId })));
+    }
+    if (forgotten) wrap.title = agentName() + ' no longer remembers this turn: it was rewound';
     wrap.append(byline, body);
     // Only the host and the agent see an attached image; everyone else learns that there was one.
     if (item.images) {

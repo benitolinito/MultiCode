@@ -179,6 +179,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     interrupt: () => undefined,
     undoTurn: () => undefined,
     rewindTurn: () => undefined,
+    rewindToPrompt: () => undefined,
     revertFile: () => undefined,
     revertHunk: () => undefined,
     acceptFile: () => undefined,
@@ -1067,6 +1068,29 @@ describe("changes", () => {
     const older2 = await mountRoom();
     await older2.room(...changedTurn(), ...second());
     expect($$("button.rewind")).toHaveLength(0);
+  });
+
+  it("rewinds to a prompt once its turn is over, and marks the turns the agent forgot", async () => {
+    const config = claudeConfig();
+    const agentConfig = { ...config, capabilities: { ...config.capabilities, conversationRewind: true } };
+    const prompt = queuedPrompt("p1", "Fix the docs");
+    const m = await mountRoom({ welcome: { agentConfig, host: { features: ["rewind-v1", "rewind-conversation-v1"] } } });
+    await m.room(promptStarted(prompt), turnStarted("t1"));
+    // Not while the turn runs.
+    expect($$("#conversation .item.user button.rewind-prompt")).toHaveLength(0);
+    await m.room(agentMessage("t1", "a", "Done."), turnCompleted("t1"));
+    await click($("#conversation .item.user button.rewind-prompt"));
+    expect(m.actions.rewindToPrompt).toHaveBeenCalledWith("p1");
+    await m.room({ type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } } });
+    expect($$("#conversation .item.forgotten").length).toBeGreaterThanOrEqual(2);
+    expect(text($("#conversation .item.user .forgotten-label"))).toBe("Forgotten");
+    expect($$("#conversation .item.user button.rewind-prompt")).toHaveLength(0);
+    unmount();
+
+    // A host that can rewind only files offers no rewind on prompts.
+    const files = await mountRoom({ welcome: { agentConfig, host: { features: ["rewind-v1"] } } });
+    await files.room(promptStarted(prompt), turnStarted("t1"), turnCompleted("t1"));
+    expect($$("#conversation .item.user button.rewind-prompt")).toHaveLength(0);
   });
 
   it("discards one hunk when the host can", async () => {

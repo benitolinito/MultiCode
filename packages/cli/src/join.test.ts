@@ -5,7 +5,7 @@ import { startTestHost, testRoomCode, testWelcome } from "../../room-client/src/
 import { productVersion, type RoomParticipant } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
-import { joinRoom, outdatedHint, participantCommand, promptForInvite } from "./join.js";
+import { joinRoom, outdatedHint, participantCommand, promptForInvite, promptSubmit } from "./join.js";
 
 /** What the participant types, and how they leave, without a real stdin or signals. */
 const typed = vi.hoisted(() => ({ line: undefined as ((text: string) => void) | undefined, leave: undefined as (() => Promise<void>) | undefined }));
@@ -366,6 +366,34 @@ describe("participantCommand", () => {
     const view = reduceRoom(empty, { type: "agent.event", event: { type: "workspace.undoable", turnId: "t1", author: "Bob" } }, 1).view;
     expect(participantCommand("/undo", view)).toEqual({ type: "workspace.action", action: { action: "undo-turn", turnId: "t1" } });
     expect(participantCommand("/undo", empty)).toEqual({ error: "No turn to undo" });
+  });
+
+  it("rewinds and discards one change only with a host that takes them, and only for a reviewer", () => {
+    const as = (capabilities: RoomParticipant["capabilities"], features: string[] = []) => reduceRoom(empty, { type: "room.welcome", roomId: "r", selfId: "p", participants: [{ id: "p", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], host: { version: "0.6.0", features } }, 1).view;
+    const reviewer = as(["viewer", "reviewer"], ["rewind-v1", "revert-hunk-v1"]);
+    const hunk = "abcdefghijklmnopqrstuv";
+    expect(participantCommand("/rewind t1", reviewer)).toEqual({ type: "workspace.action", action: { action: "rewind", turnId: "t1" } });
+    // The conversation too, only with a host and an agent that can.
+    expect(participantCommand("/rewind t1 --conversation", reviewer)).toEqual({ error: expect.stringContaining("can't rewind the conversation") });
+    const agentConfig = { provider: "claude" as const, displayName: "Claude", models: [], capabilities: { modelSelection: false, effortSelection: false, steering: true, interruption: true, approvals: true, structuredQuestions: true, conversationRewind: true } };
+    const conversational = reduceRoom(as(["viewer", "reviewer"], ["rewind-v1", "rewind-conversation-v1"]), { type: "agent.config", config: agentConfig }, 2).view;
+    expect(participantCommand("/rewind t1 --conversation", conversational)).toEqual({ type: "workspace.action", action: { action: "rewind", turnId: "t1", conversation: true } });
+    expect(participantCommand(`/discard ${hunk} src/my notes.md`, reviewer)).toEqual({ type: "workspace.action", action: { action: "revert-hunk", hunk, path: "src/my notes.md" } });
+    expect(participantCommand("/rewind t1", as(["viewer", "reviewer"]))).toEqual({ error: "The host runs an older MultiCode that can't rewind." });
+    expect(participantCommand(`/discard ${hunk} a.ts`, as(["viewer", "reviewer"]))).toEqual({ error: "The host runs an older MultiCode that can't discard one change." });
+    expect(participantCommand("/rewind t1", as(["viewer", "prompter"], ["rewind-v1"]))).toEqual({ error: "You need the reviewer role in this room to do that" });
+    // Never sent to the agent as a prompt.
+    expect(participantCommand("/rewind", reviewer)).toEqual({ error: expect.stringMatching(/^Usage: \/rewind/) });
+    expect(participantCommand("/discard a.ts", reviewer)).toEqual({ error: expect.stringMatching(/^Usage: \/discard/) });
+  });
+
+  it("sends a prompt's images only to a host that takes them", () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+    const images = [{ mediaType: "image/png" as const, data: png }];
+    const welcome = (features: string[]) => reduceRoom(empty, { type: "room.welcome", roomId: "r", selfId: "p", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], host: { version: "0.6.0", features } }, 1).view;
+    expect(promptSubmit("This screen", images, welcome(["prompt-images-v1"]))).toEqual({ type: "prompt.submit", promptId: expect.any(String), text: "This screen", images });
+    expect(promptSubmit("This screen", images, welcome([]))).toEqual({ error: expect.stringContaining("can't take images") });
+    expect(promptSubmit("Plain", undefined, welcome([]))).toEqual({ type: "prompt.submit", promptId: expect.any(String), text: "Plain" });
   });
 
   it("refuses, in the host's words, what the room-command table says this person's roles don't allow", () => {

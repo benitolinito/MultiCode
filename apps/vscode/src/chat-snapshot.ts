@@ -77,6 +77,8 @@ export interface ChatSnapshot {
   canRevertHunks: boolean;
   /** You may review and the host can undo a turn and every later one at once (`hostFeature.rewind`). */
   canRewind: boolean;
+  /** You may review and a rewind can take the agent's conversation back too (canRewindConversation). */
+  canRewindConversation: boolean;
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
   canCompact: boolean;
   canReturnToStart: boolean;
@@ -85,6 +87,8 @@ export interface ChatSnapshot {
   /** The most recent finished turn, while it can still be undone. */
   undoableTurnId?: string;
   undoneTurnIds: string[];
+  /** Turns a rewind took out of the agent's conversation. */
+  forgottenTurnIds: string[];
   /** Files accepted (staged) since the current turn began. */
   acceptedFiles: string[];
   /** How full the agent's context window was after the last turn. */

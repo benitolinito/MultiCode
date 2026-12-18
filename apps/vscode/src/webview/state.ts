@@ -4,8 +4,8 @@ import type { WebviewState, WebviewTimelineItem } from "../webview-protocol.js";
 import { post } from "./vscode-api.js";
 export type { AgentStatusView } from "../chat-snapshot.js";
 export let state: WebviewState = {
-  connection: 'idle', participants: [], queue: [], activeTurnIds: [], timeline: [], undoneTurnIds: [], acceptedFiles: [],
-  canApprove: false, canManageQueue: false, canAttachImages: false, canRevertHunks: false, canRewind: false, canCompact: false, canReturnToStart: false,
+  connection: 'idle', participants: [], queue: [], activeTurnIds: [], timeline: [], undoneTurnIds: [], forgottenTurnIds: [], acceptedFiles: [],
+  canApprove: false, canManageQueue: false, canAttachImages: false, canRevertHunks: false, canRewind: false, canRewindConversation: false, canCompact: false, canReturnToStart: false,
 };
 /**
  * Takes the next snapshot; true when it emptied the timeline, so the enter animations start over. An item marked

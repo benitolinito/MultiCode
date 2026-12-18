@@ -27,9 +27,10 @@ export const workspaceActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("revert-hunk"), path: z.string().min(1).max(2_048), hunk: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }),
   /**
    * Restore the files to before `turnId`: undo it and every later turn that changed files, newest first, in one step.
-   * Sent only to a host whose welcome lists `hostFeature.rewind`.
+   * Sent only to a host whose welcome lists `hostFeature.rewind`. `conversation` takes the agent's conversation back to
+   * before the turn too; sent only when canRewindConversation holds (an older host strips it and rewinds files only).
    */
-  z.object({ action: z.literal("rewind"), turnId: z.string().min(1).max(256) }),
+  z.object({ action: z.literal("rewind"), turnId: z.string().min(1).max(256), conversation: z.literal(true).exactOptional() }),
 ]);
 export type WorkspaceAction = z.infer<typeof workspaceActionSchema>;
 

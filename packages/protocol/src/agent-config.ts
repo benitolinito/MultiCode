@@ -38,6 +38,16 @@ export interface AgentCapabilities {
   structuredQuestions: boolean;
   /** The adapter runs `/compact` itself. Absent from hosts that predate it, where only Claude could. */
   compaction?: boolean;
+  /**
+   * The adapter can drop turns from the agent's conversation (a `rewind` with `conversation`), so the agent forgets
+   * them. Absent from hosts that predate it, and false for an agent that can't.
+   */
+  conversationRewind?: boolean;
+}
+
+/** Whether a rewind in this room can take the agent's conversation back too, not only the files. */
+export function canRewindConversation(config: Pick<AgentConfig, "capabilities"> | undefined, features: ReadonlySet<string>): boolean {
+  return Boolean(config?.capabilities.conversationRewind && features.has("rewind-conversation-v1"));
 }
 
 /** Whether `/compact` works in a room with this agent. */

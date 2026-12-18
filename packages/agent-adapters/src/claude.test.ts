@@ -463,7 +463,7 @@ describe("ClaudeAgentAdapter", () => {
 
   it("refuses prompts a Claude Code older than 2.1.248 would act on itself, since it ignores client_composed", async () => {
     const cases: Array<{ label: string; setup: (query: FakeQuery) => void; refuses: boolean }> = [
-      { label: "the supported minimum", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: agentVersionContracts.claude.minimum, hooks_applied: true }); }, refuses: true },
+      { label: "2.1.239", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: "2.1.239", hooks_applied: true }); }, refuses: true },
       { label: "2.1.247", setup: (query) => { query.initializationResult = async () => ({ claude_code_version: "2.1.247", hooks_applied: true }); }, refuses: true },
       { label: "no version", setup: (query) => { query.initializationResult = async () => ({ hooks_applied: true }); }, refuses: true },
       { label: "an SDK without initializationResult", setup: (query) => { delete query.initializationResult; }, refuses: true },

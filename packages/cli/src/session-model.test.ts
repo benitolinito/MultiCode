@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
-import { append, applyLogLine, applyUiEvent, availableCommands, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, undoRequest, type SessionState } from "./session-model.js";
+import { append, applyLogLine, applyUiEvent, availableCommands, discardChoices, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -319,6 +319,63 @@ describe("session model", () => {
     expect(undoRequest(state)).toEqual({ notice: "Nothing to undo" });
     state = room(state, { type: "participant.capabilities", participantId: "p2", capabilities: ["viewer", "prompter"] });
     expect(availableCommands(state).map((command) => command.name)).not.toContain("/undo");
+  });
+
+  it("offers /rewind and /discard to the host and reviewers, only with a host that takes them, and /rewind only while nothing runs", () => {
+    const welcome = (capabilities: RoomParticipant["capabilities"], features?: string[]) => room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host, { id: "p2", name: "Grace", joinedAt: "", host: false, synced: true, capabilities }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], ...(features ? { host: { version: "0.6.0", features } } : {}) });
+    const names = (state: SessionState) => availableCommands(state).map((command) => command.name);
+    const features = ["prompt-images-v1", "revert-hunk-v1", "rewind-v1"];
+    expect(names(welcome(["viewer", "prompter", "reviewer"], features))).toEqual(expect.arrayContaining(["/rewind", "/discard"]));
+    expect(names(welcome(["viewer", "prompter", "reviewer"]))).not.toEqual(expect.arrayContaining(["/rewind"]));
+    expect(names(welcome(["viewer", "prompter", "reviewer"], ["revert-hunk-v1"]))).toEqual(expect.arrayContaining(["/discard"]));
+    expect(rewindRefusal(welcome(["viewer", "prompter", "reviewer"]))).toMatch(/older MultiCode that can't rewind/);
+    expect(names(welcome(["viewer", "prompter"], features))).not.toEqual(expect.arrayContaining(["/rewind"]));
+    expect(names(welcome(["viewer", "prompter"], features))).not.toEqual(expect.arrayContaining(["/discard"]));
+    // The host's own room process is this build, so it takes both.
+    let state = hosting();
+    expect(names(state)).toEqual(expect.arrayContaining(["/rewind", "/discard"]));
+    state = agent(state, { type: "turn.started", ...base });
+    expect(names(state)).not.toContain("/rewind");
+    expect(names(state)).toContain("/discard");
+    expect(rewindRefusal(state)).toBe("Wait for the agent's turn to finish before rewinding.");
+  });
+
+  it("lists the turns that changed files for /rewind, newest first, named by who prompted them, without undone ones", () => {
+    const diff = (revision: string, files: Array<[string, number]>) => ({ type: "workspace.diff" as const, diff: { revision, text: files.map(([path, lines]) => `diff --git a/${path} b/${path}\n+${"x".repeat(lines)}`).join("\n"), truncated: false, createdAt: "", files: files.map(([path, additions]) => ({ path, additions, deletions: 0 })) } });
+    const turn = (state: SessionState, turnId: string, by: QueuedPrompt, files: Array<[string, number]>) => {
+      let next = room(state, { type: "prompt.started", prompt: by });
+      next = agent(next, { type: "turn.started", threadId: "t", turnId });
+      next = room(next, diff(turnId, files));
+      return agent(next, { type: "turn.completed", threadId: "t", turnId });
+    };
+    let state = hosting();
+    state = turn(state, "t1", prompt("Add the parser"), [["a.ts", 2]]);
+    state = turn(state, "t2", prompt("Only look around", "p2", "Grace"), [["a.ts", 2]]);
+    state = turn(state, "t3", prompt("Fix the docs", "p2", "Grace"), [["a.ts", 2], ["README.md", 1], ["b.ts", 4]]);
+    expect(rewindChoices(state)).toEqual([
+      { turnId: "t3", author: "Grace", self: false, text: "Fix the docs", files: 2 },
+      { turnId: "t1", author: "Ada", self: true, text: "Add the parser", files: 1 },
+    ]);
+    state = agent(state, { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "t3", paths: ["README.md", "b.ts"], skipped: [] });
+    expect(rewindChoices(state).map((entry) => entry.turnId)).toEqual(["t1"]);
+  });
+
+  it("offers /discard each hunk of the host's latest diff, except a file changed since and a hunk the diff's cut may have ended", () => {
+    const text = ["Status:", " M a.ts", "", "diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1,2 +1,2 @@", "-old", "+new", " same", "@@ -10,1 +10,2 @@", " ten", "+eleven", "diff --git a/b.ts b/b.ts", "--- a/b.ts", "+++ b/b.ts", "@@ -3,1 +3,1 @@", "-gone", "+here"].join("\n");
+    let state = room(hosting(), { type: "workspace.diff", diff: { revision: "r", text, truncated: false, createdAt: "" } });
+    const choices = discardChoices(state);
+    expect(choices.map((file) => [file.path, file.hunks.map((hunk) => [hunk.header, hunk.additions, hunk.deletions])])).toEqual([
+      ["a.ts", [["@@ -1,2 +1,2 @@", 1, 1], ["@@ -10,1 +10,2 @@", 1, 0]]],
+      ["b.ts", [["@@ -3,1 +3,1 @@", 1, 1]]],
+    ]);
+    expect(choices[0]?.hunks[0]).toMatchObject({ id: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/), lines: ["-old", "+new", " same"] });
+    expect(discardChoices(room(hosting(), { type: "workspace.diff", diff: { revision: "r", text, truncated: true, createdAt: "" } })).map((file) => file.path)).toEqual(["a.ts"]);
+    state = agent(state, { type: "workspace.action.applied", action: "revert-file", hunk: true, actorName: "Ada", paths: ["a.ts"], skipped: [] });
+    expect(discardChoices(state).map((file) => file.path)).toEqual(["b.ts"]);
+    expect(state.latestDiff?.stale).toEqual(["a.ts"]);
+    // A late joiner reads the welcome's diff.
+    const joined = room(initialSession(), { type: "room.welcome", roomId: "ABCDEFGHJK", selfId: "p2", participants: [host], activePrompt: null, queue: [], latestDiff: { revision: "r", text, truncated: false, createdAt: "" }, latestCheckpoint: null, collabHistory: [] });
+    expect(discardChoices(joined).map((file) => file.path)).toEqual(["a.ts", "b.ts"]);
   });
 
   it("offers each participant the commands the room-command table gives their roles", () => {

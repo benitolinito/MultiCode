@@ -2,7 +2,7 @@ import chalk from "chalk";
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { createInterface, type Interface } from "node:readline";
-import { publicRelayUrl, roomJoinUrl } from "@multicode/protocol";
+import { publicRelayUrl, roomJoinUrl, type PromptImage } from "@multicode/protocol";
 import {
   inspectHosting,
   inspectManagedRoomWorktree,
@@ -124,12 +124,15 @@ export function remoteUrl(base: string, path: string): URL {
   return url;
 }
 
-export function promptInput(onLine: (line: string) => void): Interface {
+/** Reads typed lines, or the terminal UI's (which may carry a prompt's images; one whose images can't be sent is dropped, saying why). */
+export function promptInput(onLine: (line: string, images?: PromptImage[]) => void): Interface {
   const input = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
   const structured = uiEventsEnabled();
   input.on("line", (line) => {
-    const text = (structured ? decodeUiInput(line) : line).trim();
-    if (text) onLine(text);
+    const decoded = structured ? decodeUiInput(line) : { text: line };
+    if (decoded.error) { console.error(err.error(decoded.error)); return; }
+    const text = decoded.text.trim();
+    if (text) onLine(text, ...(decoded.images ? [decoded.images] : []));
   });
   return input;
 }

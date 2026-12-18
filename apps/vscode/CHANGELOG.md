@@ -2,14 +2,21 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.6.0
 
+- Claude Code support is no longer experimental.
+- Continue any of a workspace's recent conversations, not only the last one: **MultiCode: Host Room** lists the last 20 conversations with the agent you chose, each named by its first prompt, newest first. The terminal launcher (`multicode`) asks the same when you host; `multicode conversations` lists them and `multicode host --resume-conversation <id>` continues one. A Claude conversation keeps the sandbox it ran in. Conversations from before this version are listed without a name, and only the last one.
+- Claude rooms need Claude Code 2.1.327 or newer (was 2.1.239): MultiCode now sends its settings for Claude Code over stdin instead of the command line, where other users of the machine could read them. An older Claude Code fails to start with a message to run `claude update`.
 - Paste or drop an image into the prompt box to send it with your prompt. Up to 4 images per prompt; large ones are shrunk to fit. Only the host and the agent see an image; everyone else sees how many a prompt carried. Needs a host on this version: an older host's room says it can't take images.
 - A Claude room you host can use MCP servers you choose from your Claude Code configuration: list them in `multicode.claudeMcpServers` (or `multicode host --mcp-server <name>`). Everyone sees their names in the People panel, and every call to one asks the room first. A Claude room now uses no other MCP server of yours, even ones in your own Claude Code configuration, unless `multicode.claudeProjectSettings` is on.
 - **Rewind** on an older changes card restores the files to before that turn, undoing it and every later turn in one step. Files someone edited since are left alone. Needs a host on this version.
+- Rewind to a prompt: hover a prompt whose turn is over and choose the rewind button. The agent forgets that prompt and everything after it, for everyone in the room, the files go back to before it, and the prompt returns to your message box to edit and send again. The rewound turns stay in the chat, dimmed and marked **Forgotten**. In the terminal UI, `/rewind` offers the same. Works in Claude rooms, and in Codex rooms with Codex 0.178 or newer; when the agent can't take its conversation back, the files still go back and the room is told the conversation was kept. Needs a host on this version.
 - After an undo, rewind or discard, the agent's next prompt tells it which files room members changed, so it reads them again instead of working from what it remembers.
 - Discard one change in a file instead of the whole file: open a file in the newest changes card, hover a hunk's header and choose the discard button, then confirm. The host undoes only that hunk, and refuses if the file changed since. A renamed file's changes can only be discarded whole. Needs a host on this version.
 - The changes card now shows the diff of a file whose name has accented or other non-ASCII letters.
+- In the terminal UI, Ctrl+V (Alt+V on Windows) attaches the image on the clipboard to your next prompt, as in Claude Code, shown as `[Image #1]` above the prompt. Works when hosting and when joining. On macOS a large image is shrunk to fit; elsewhere one too large to send is refused. Linux needs `wl-paste` or `xclip`. Needs a host on this version.
+- In the terminal UI, `/rewind` lists the earlier turns that changed files, with who prompted each and how many files it changed, and restores the files to before the one you pick, after you confirm. Needs a host on this version.
+- In the terminal UI, `/discard [file]` discards one change in a file: pick the file, then the change, and confirm. Needs a host on this version.
 - Find text in the conversation with Ctrl/Cmd+F, or **Find in conversation** in the room menu. In the terminal UI, `/find <text>` lists the matching prompts, replies and commands.
 - The terminal prompt edits by word (Option+←/→, Option+Backspace, Option+D), Ctrl+K deletes to the end of the line, and Shift with any movement selects text to delete or replace.
 - Pressing Ctrl+C while the host was reconnecting to the relay no longer flashes "disconnected".

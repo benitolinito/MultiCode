@@ -164,7 +164,7 @@ export class TurnHistory {
   async apply(action: WorkspaceAction, actorName: string): Promise<WorkspaceActionAppliedEvent> {
     return this.lock(async () => {
       if (action.action === "undo-turn") return this.undo(action.turnId, actorName);
-      if (action.action === "rewind") return this.rewind(action.turnId, actorName);
+      if (action.action === "rewind") return this.rewind(action.turnId, actorName, action.conversation === true);
       const file = assertRepositoryPath(action.path);
       this.policy ??= AgentPolicy.create({ workspace: this.cwd });
       const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
@@ -194,17 +194,20 @@ export class TurnHistory {
   /**
    * Restore the files to before `turnId`: undo every turn from the newest back to it that changed files and is not yet
    * undone, newest first, as that many undos would. Reported as an undo with `turnIds`, which older clients read as one.
+   * With `conversation` the agent's conversation goes back too (the caller's part), so a rewind that finds no file to
+   * restore is not refused.
    */
-  private async rewind(turnId: string, actorName: string): Promise<WorkspaceActionAppliedEvent> {
+  private async rewind(turnId: string, actorName: string, conversation = false): Promise<WorkspaceActionAppliedEvent> {
     if (this.activeTurns.size) throw new Error("Wait for the current turn to finish before rewinding.");
     const start = this.completed.indexOf(turnId);
     const record = this.turns.get(turnId);
     if (start < 0 || !record?.after) throw new Error("The host can't rewind to this turn: it keeps snapshots of the last 20 turns only.");
-    if (record.undone) throw new Error("This turn was already undone.");
+    if (record.undone && !conversation) throw new Error("This turn was already undone.");
     const pending = this.completed.slice(start).reverse().filter((id) => {
       const turn = this.turns.get(id);
       return turn && !turn.undone && turn.changed;
     });
+    if (!pending.length && conversation) return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, turnIds: [], paths: [], skipped: [] };
     if (!pending.length) throw new Error("No file changes to rewind from this turn on.");
     if (pending.some((id) => !this.turns.get(id)?.after)) throw new Error("The host can't rewind past a turn it has no snapshot of.");
     const restored = new Set<string>();
@@ -228,6 +231,12 @@ export class TurnHistory {
       for (const file of result.skipped) skipped.add(file);
     }
     return { ...event(), turnId };
+  }
+
+  /** `turnId` and every later completed turn the host remembers, oldest first. */
+  turnsFrom(turnId: string): string[] {
+    const start = this.completed.indexOf(turnId);
+    return start < 0 ? [] : this.completed.slice(start);
   }
 
   /** Put back the files `record`'s turn changed, except those changed since, and mark it undone. */

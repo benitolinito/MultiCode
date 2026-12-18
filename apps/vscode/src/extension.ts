@@ -7,7 +7,7 @@ import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, pickHostAgent, registerCommands, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, resolveWorkspaceFile, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
@@ -96,6 +96,7 @@ export class MultiCodeController implements vscode.Disposable {
       interrupt: () => this.chatAction(this.actions.interrupt()),
       undoTurn: (turnId) => workspaceAction(this, { action: "undo-turn", turnId }),
       rewindTurn: (turnId) => workspaceAction(this, { action: "rewind", turnId }),
+      rewindToPrompt: (promptId) => rewindToPrompt(this, promptId),
       revertFile: (file) => workspaceAction(this, { action: "revert-file", path: file }),
       revertHunk: (file, hunk) => workspaceAction(this, { action: "revert-hunk", path: file, hunk }),
       acceptFile: (file) => workspaceAction(this, { action: "accept-file", path: file }),
@@ -175,7 +176,15 @@ export class MultiCodeController implements vscode.Disposable {
     if (!launch) return;
     const args = this.hostArguments(provider, launch.claudeAuth);
     if (includeSensitive) args.push("--include-sensitive");
-    if (this.context.workspaceState.get<boolean>(conversationKey(provider, cwd))) {
+    // A CLI without `multicode conversations` (a custom multicode.executable) is only asked whether to continue the last one.
+    const conversations = await this.cli.run(["conversations", "--agent", provider, "--json"], cwd, { echo: false }).then((json) => parseConversations(json, provider), () => undefined);
+    if (conversations) {
+      if (conversations.length) {
+        const picked = await pickConversation(provider, conversations);
+        if (picked === undefined) return;
+        if (picked) args.push("--resume-conversation", picked);
+      }
+    } else if (this.context.workspaceState.get<boolean>(conversationKey(provider, cwd))) {
       const resume = await askContinueConversation(provider);
       if (resume === undefined) return;
       // --resume-claude also works with a custom MultiCode executable that predates --resume.

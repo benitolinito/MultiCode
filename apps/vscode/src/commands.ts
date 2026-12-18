@@ -81,12 +81,65 @@ export async function pickHostAgent(): Promise<AgentProvider | undefined> {
   const configured = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
   const providers = [
     { label: "Codex", description: "OpenAI Codex app-server", provider: "codex" as const },
-    { label: "Claude", description: "Claude CLI (experimental)", provider: "claude" as const },
+    { label: "Claude", description: "Claude Code CLI", provider: "claude" as const },
   ].sort((left, right) => Number(right.provider === configured) - Number(left.provider === configured));
   return (await vscode.window.showQuickPick(providers, { placeHolder: "Choose the coding agent for this room", ignoreFocusOut: true }))?.provider;
 }
 
-/** This workspace hosted the agent before: continue that conversation? Undefined when dismissed. */
+/** A conversation this workspace hosted, as `multicode conversations --json` lists it. */
+export interface RecentConversation {
+  id: string;
+  updatedAt: number;
+  title?: string;
+  sandboxed?: true;
+}
+
+/** `multicode conversations --json` output for `provider`, newest first; undefined when it isn't that list (an older CLI). */
+export function parseConversations(json: string, provider: AgentProvider): RecentConversation[] | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { return undefined; }
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== "object") return [];
+    const { agent, id, updatedAt, title, sandboxed } = entry as Record<string, unknown>;
+    if (agent !== provider || typeof id !== "string" || !id || typeof updatedAt !== "number") return [];
+    return [{ id, updatedAt, ...(typeof title === "string" && title ? { title } : {}), ...(sandboxed === true ? { sandboxed: true as const } : {}) }];
+  });
+}
+
+/** When a conversation was last used, for the picker. */
+export function conversationAge(updatedAt: number, now = Date.now()): string {
+  if (!updatedAt) return "";
+  const minutes = Math.max(0, Math.round((now - updatedAt) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return days < 30 ? `${days} d ago` : new Date(updatedAt).toLocaleDateString();
+}
+
+/**
+ * Which of the workspace's earlier conversations to continue: the ID, or
+ * null for a new conversation. Undefined when dismissed.
+ */
+export async function pickConversation(provider: AgentProvider, conversations: readonly RecentConversation[], now = Date.now()): Promise<string | null | undefined> {
+  const agentName = provider === "claude" ? "Claude" : "Codex";
+  const items: (vscode.QuickPickItem & { id: string | null })[] = [
+    { label: "$(add) Start a new conversation", id: null },
+    { label: "Earlier conversations", kind: vscode.QuickPickItemKind.Separator, id: null },
+    ...conversations.map((conversation) => ({
+      // A title is any participant's prompt: $(name) in it must not render as an icon.
+      label: conversation.title ? conversation.title.replaceAll("$(", "$\u200b(") : "Untitled conversation",
+      description: [conversationAge(conversation.updatedAt, now), conversation.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · "),
+      id: conversation.id,
+    })),
+  ];
+  const choice = await vscode.window.showQuickPick(items, { placeHolder: `Continue an earlier ${agentName} conversation from this workspace, or start a new one`, matchOnDescription: true, ignoreFocusOut: true });
+  return choice ? choice.id : undefined;
+}
+
+/** This workspace hosted the agent before: continue that conversation? Undefined when dismissed. For a CLI without `multicode conversations`. */
 export async function askContinueConversation(provider: AgentProvider): Promise<boolean | undefined> {
   const agentName = provider === "claude" ? "Claude" : "Codex";
   const choice = await vscode.window.showQuickPick([
@@ -128,6 +181,26 @@ export async function workspaceAction(c: MultiCodeController, action: WorkspaceA
   const confirmation = confirmations[action.action];
   if (confirmation && await vscode.window.showWarningMessage(confirmation.message, { modal: true, detail: confirmation.detail }, confirmation.button) !== confirmation.button) return;
   await c.chatAction(c.actions.workspace(action));
+}
+
+/**
+ * Takes the agent's conversation and the files back to before a prompt's turn, for everyone in the room, then puts the
+ * prompt in the message box to edit and send again, as Claude Code's rewind does.
+ */
+export async function rewindToPrompt(c: MultiCodeController, promptId: string): Promise<void> {
+  const prompt = c.chat.rewindablePrompt(promptId);
+  if (!prompt) return;
+  const agent = c.agentProvider === "claude" ? "Claude" : "Codex";
+  const choice = await vscode.window.showWarningMessage("Rewind to before this prompt?", {
+    modal: true,
+    detail: `${agent} forgets this prompt and everything after it, for everyone in the room. Files ${agent} changed in this turn and in every later one go back to how they were before it; files someone edited since are left alone. The prompt goes back in your message box, to edit and send again.`,
+  }, "Rewind");
+  if (choice !== "Rewind") return;
+  // Set before sending: the host's own room reports the rewind before the request resolves.
+  c.chat.refillAfterRewind(prompt.turnId, prompt.text);
+  const result = await c.actions.workspace({ action: "rewind", turnId: prompt.turnId, conversation: true });
+  if (!result.ok) c.chat.cancelRefill();
+  await c.chatAction(result);
 }
 
 export async function openPullRequest(c: MultiCodeController): Promise<void> {

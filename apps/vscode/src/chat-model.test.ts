@@ -35,6 +35,32 @@ describe("ChatModel", () => {
     expect(model.snapshot().activePrompt?.id).toBe(prompt.promptId);
   });
 
+  it("links a prompt to the turn it started, offers rewinding to it, and marks the turns a rewind made the agent forget", () => {
+    const model = new ChatModel();
+    model.start("join");
+    const reviewer = { ...participant, capabilities: ["viewer", "prompter", "reviewer"] };
+    const agentConfig: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: false, effortSelection: false, steering: true, interruption: true, approvals: true, structuredQuestions: true, conversationRewind: true } };
+    model.handle({ ...welcome(), participants: [host, reviewer], agentConfig, host: { features: ["rewind-v1", "rewind-conversation-v1"] } } as RoomServerMessage);
+    model.handle({ type: "prompt.started", prompt } as RoomServerMessage);
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn-1" } });
+    expect(model.snapshot().timeline.find((item) => item.kind === "user")?.turnId).toBe("turn-1");
+    model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" } });
+    expect(model.snapshot().canRewindConversation).toBe(true);
+    expect(model.rewindablePrompt("prompt-1")).toEqual({ turnId: "turn-1", text: "Fix the reconnect loop" });
+    expect(model.rewindablePrompt("missing")).toBeUndefined();
+
+    model.handle({ type: "agent.event", event: { type: "workspace.action.applied", action: "undo-turn", actorName: "Ada", turnId: "turn-1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["turn-1"] } } });
+    expect(model.snapshot().forgottenTurnIds).toEqual(["turn-1"]);
+    expect(model.rewindablePrompt("prompt-1")).toBeUndefined();
+    expect(model.snapshot().timeline.at(-1)?.text).toBe("Ada rewound the conversation by 1 turn; the agent no longer remembers it");
+
+    // A host without the feature, or an agent that can't, offers files-only rewinds.
+    const older = new ChatModel();
+    older.start("join");
+    older.handle({ ...welcome(), participants: [host, reviewer], agentConfig, host: { features: ["rewind-v1"] } } as RoomServerMessage);
+    expect(older.snapshot().canRewindConversation).toBe(false);
+  });
+
   it("keeps the latest 300 entries behind one line saying earlier ones aren't shown", () => {
     const model = new ChatModel();
     model.start("join");

@@ -131,13 +131,13 @@ export class MultiCodeCli {
     return { program: configured, prefixArgs: [] };
   }
 
-  /** Run a short CLI command, echoing its output to the MultiCode channel. Resolves with stdout; rejects with the error text. */
-  run(args: string[], cwd: string): Promise<string> {
+  /** Run a short CLI command, echoing its output to the MultiCode channel (stderr only, without `echo`). Resolves with stdout; rejects with the error text. */
+  run(args: string[], cwd: string, { echo = true }: { echo?: boolean } = {}): Promise<string> {
     return new Promise((resolve, reject) => {
       const command = this.command();
       const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.environment() });
       let stdout = ""; let stderr = "";
-      child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; this.output.append(text); });
+      child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; if (echo) this.output.append(text); });
       child.stderr.on("data", (data: Buffer) => { const text = data.toString(); stderr += text; this.output.append(text); });
       child.once("error", reject);
       child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim())));

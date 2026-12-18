@@ -4,13 +4,15 @@ import type { AgentProvider } from "@multicode/protocol";
 import { agentExecutable } from "../agent.js";
 import { RoomStateStore } from "../room/room-state.js";
 import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "../agent-login.js";
+import { conversationAge, listAgentConversations, type RecentAgentConversation } from "../agent-session.js";
+import { sanitizeTerminalText } from "../terminal-text.js";
 import { Spinner } from "./live.js";
 import { maskPastedInvite } from "./text.js";
 import { Header } from "./header.js";
 import { Composer } from "./composer.js";
 import { accent } from "./theme.js";
 
-export type Screen = "launcher" | "join" | "checking" | "consent" | "session";
+export type Screen = "launcher" | "join" | "checking" | "consent" | "conversation" | "session";
 
 export type SessionChoice = "resume" | "host-codex" | "host-claude" | "join";
 
@@ -34,6 +36,10 @@ export const defaultCheckLogin: CheckLogin = async (provider) => ({
 });
 export const defaultAcceptPlan: AcceptPlan = (provider) => rememberPlanConsent(provider);
 
+/** The conversations this checkout hosted with `provider`, newest first, offered before hosting a new room. */
+export type ListConversations = (provider: AgentProvider, cwd: string) => Promise<RecentAgentConversation[]>;
+export const defaultListConversations: ListConversations = (provider, cwd) => listAgentConversations(provider, cwd);
+
 export interface Choice { value: SessionChoice; title: string; description: string }
 
 /**
@@ -45,7 +51,7 @@ export function launcherChoices(paused?: PausedRoom): Choice[] {
   return [
     ...(paused ? [{ value: "resume" as const, title: `Resume room ${paused.code}`, description: `Carry on with ${paused.provider === "claude" ? "Claude" : "Codex"} and the same invite` }] : []),
     { value: "host-codex", title: "Host with Codex", description: ends ?? "Share a session in this repo" },
-    { value: "host-claude", title: "Host with Claude", description: ends ?? "Use Claude Code (experimental)" },
+    { value: "host-claude", title: "Host with Claude", description: ends ?? "Share a Claude Code session" },
     { value: "join", title: "Join a room", description: "Paste a teammate’s invite" },
   ];
 }
@@ -120,6 +126,46 @@ export function JoinPrompt({ token, error, cwd }: { token: string; error?: strin
       </Box>
       {error ? <Text color="red">{error}</Text> : null}
       <Text dimColor>enter join · esc back</Text>
+    </Box>
+  );
+}
+
+/**
+ * Which conversation a new room starts with: a new one (0), or one the
+ * checkout hosted before (1 on), as `host --resume-conversation` continues it.
+ */
+export function ConversationPicker({ provider, conversations, selected, cwd, now = Date.now() }: { provider: AgentProvider; conversations: readonly RecentAgentConversation[]; selected: number; cwd?: string | undefined; now?: number }): React.JSX.Element {
+  const { columns, rows } = useWindowSize();
+  const name = provider === "claude" ? "Claude" : "Codex";
+  const options = [
+    { key: "new", title: "Start a new conversation", detail: "" },
+    ...conversations.map((conversation) => ({ key: conversation.sessionId, title: conversation.title ? sanitizeTerminalText(conversation.title) : "Untitled conversation", detail: `${conversationAge(conversation.updatedAt, now)}${conversation.claudeSandbox ? " · sandboxed" : ""}` })),
+  ];
+  // As many as fit, scrolled to keep the choice in view.
+  const visible = Math.max(3, rows - 9);
+  const first = Math.min(Math.max(0, selected - visible + 1), Math.max(0, options.length - visible));
+  const titleWidth = Math.max(10, columns - 24);
+  return (
+    <Box flexDirection="column" paddingX={1}>
+      <Header cwd={cwd} title={`Hosting with ${name}`} width={0} compact />
+      <Text bold>Continue an earlier {name} conversation from this checkout?</Text>
+      <Box flexDirection="column" marginTop={1}>
+        {first > 0 ? <Text dimColor>  ↑ {first} more</Text> : null}
+        {options.slice(first, first + visible).map((option, offset) => {
+          const index = first + offset;
+          const active = index === selected;
+          const title = option.title.length > titleWidth ? `${option.title.slice(0, titleWidth - 1)}…` : option.title;
+          return (
+            <Text key={option.key} wrap="truncate">
+              <Text color={accent}>{active ? "❯ " : "  "}</Text>
+              <Text {...(active ? { color: accent } : {})} bold={active}>{title}</Text>
+              {option.detail ? <Text dimColor>  {option.detail}</Text> : null}
+            </Text>
+          );
+        })}
+        {first + visible < options.length ? <Text dimColor>  ↓ {options.length - first - visible} more</Text> : null}
+      </Box>
+      <Box marginTop={1}><Text dimColor>↑↓ select · enter confirm · esc back</Text></Box>
     </Box>
   );
 }
