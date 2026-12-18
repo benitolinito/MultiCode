@@ -530,7 +530,7 @@ describe("normalizeCodexMessage", () => {
       fake.send({ id: request.id as number, result: { turn: { id: `turn_${n}`, status: "inProgress" } } });
       turnIds.push((await sent).turnId);
       if (n === 3) {
-        await expect(adapter.rewindConversation("turn_2")).rejects.toThrow(/Wait for the current turn to finish/);
+        await expect(adapter.rewindConversation("turn_2")).resolves.toEqual({ rewound: false, reason: "a turn started before Codex's conversation could be rewound" });
       }
       fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: `turn_${n}`, status: "completed" } } });
       await fake.flush();
