@@ -16,7 +16,7 @@ MultiCode lets multiple people direct one coding agent live. A room shares an or
 
 ## Operating Context
 
-People can use VS Code, Cursor, Windsurf or a terminal. VS Code users install MultiCode from the Visual Studio Marketplace. Cursor and Windsurf users can find it on Open VSX. Everyone needs Node.js 22.5 or later. The host needs a clean Git checkout and a signed-in Codex CLI or Claude Code CLI. Claude Code support is experimental. The host's plan or API account covers usage. Room contents are end-to-end encrypted. Participants with an invite can see shared content.
+People can use VS Code, Cursor, Windsurf or a terminal. VS Code users install MultiCode from the Visual Studio Marketplace. Cursor and Windsurf users can find it on Open VSX. Everyone needs Node.js 22.5 or later. The host needs a clean Git checkout and a signed-in Codex CLI or Claude Code CLI. The host's plan or API account covers usage. Room contents are end-to-end encrypted. Participants with an invite can see shared content.
 
 ## Capabilities and Constraints
 

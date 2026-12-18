@@ -6,7 +6,7 @@
 
 [![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
-Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+Free, MIT licensed and end-to-end encrypted. Works with Codex and Claude Code. The host’s agent usage rates apply.
 
 [Try in browser](https://multicode.party/demo/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/)
 
@@ -18,7 +18,7 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 
 ## Get started
 
-1. **Host.** Open a Git repository with no uncommitted changes, run **MultiCode: Host Room** from the Command Palette, and choose Codex or Claude (experimental). The invite is copied to your clipboard.
+1. **Host.** Open a Git repository with no uncommitted changes, run **MultiCode: Host Room** from the Command Palette, and choose Codex or Claude. The invite is copied to your clipboard.
 2. **Invite.** Send the invite to your teammates. Select **Invite → Collaborate** in the sidebar to copy it again. It holds the install link and the room token, including the secret that encrypts the room. Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room**, and paste the invite (older versions take only the room token). From a terminal, `npx @benitolinito/multicode join` works too.
 
@@ -67,7 +67,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - Git, and a repository with at least one commit and no uncommitted changes
 - A signed-in coding agent:
   - The Codex CLI 0.157.0 or newer, signed in with `codex login`. MultiCode can also use the Codex that comes with OpenAI's ChatGPT extension.
-  - Or Claude Code 2.1.239 or newer (experimental), with an Anthropic API key (stored with **MultiCode: Configure Claude API Key** or set as `ANTHROPIC_API_KEY`), Amazon Bedrock, Google Vertex AI, Microsoft Foundry, a company gateway, or an Anthropic Console account signed in with `claude auth login`. A Claude.ai plan also works after a one-time confirmation, but teammates' prompts count against its limits; see the `multicode.claudeAuthentication` setting.
+  - Or Claude Code 2.1.239 or newer, with an Anthropic API key (stored with **MultiCode: Configure Claude API Key** or set as `ANTHROPIC_API_KEY`), Amazon Bedrock, Google Vertex AI, Microsoft Foundry, a company gateway, or an Anthropic Console account signed in with `claude auth login`. A Claude.ai plan also works after a one-time confirmation, but teammates' prompts count against its limits; see the `multicode.claudeAuthentication` setting.
 
 **MultiCode: Check Setup** shows what you have.
 
@@ -81,7 +81,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 
 ## Commands
 
-- **MultiCode: Host Room** — choose Codex or Claude (experimental) and create an encrypted room.
+- **MultiCode: Host Room** — choose Codex or Claude and create an encrypted room.
 - **MultiCode: Join Room** — paste the invite message, a join link or the room token.
 - **MultiCode: Open Chat** — open the shared-agent sidebar.
 - **MultiCode: Send Prompt** — submit a prompt to the shared queue.

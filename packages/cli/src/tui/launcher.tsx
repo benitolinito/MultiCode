@@ -45,7 +45,7 @@ export function launcherChoices(paused?: PausedRoom): Choice[] {
   return [
     ...(paused ? [{ value: "resume" as const, title: `Resume room ${paused.code}`, description: `Carry on with ${paused.provider === "claude" ? "Claude" : "Codex"} and the same invite` }] : []),
     { value: "host-codex", title: "Host with Codex", description: ends ?? "Share a session in this repo" },
-    { value: "host-claude", title: "Host with Claude", description: ends ?? "Use Claude Code (experimental)" },
+    { value: "host-claude", title: "Host with Claude", description: ends ?? "Share a Claude Code session" },
     { value: "join", title: "Join a room", description: "Paste a teammate’s invite" },
   ];
 }

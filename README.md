@@ -8,7 +8,7 @@
 
 [![Example session. Ben asks Codex to fix duplicate messages. Luis steers it to use message IDs, and all three tests pass.](https://raw.githubusercontent.com/benitolinito/MultiCode/main/website/assets/shared-session.gif)](https://multicode.party/demo/)
 
-Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental. The host’s agent usage rates apply.
+Free, MIT licensed and end-to-end encrypted. Works with Codex and Claude Code. The host’s agent usage rates apply.
 
 [Try in browser](https://multicode.party/demo/) · [Docs](https://multicode.party/docs/) · [Privacy](https://multicode.party/privacy/) · [Status](https://multicode.party/status/) · [Changelog](https://multicode.party/changelog/) · [Discussions](https://github.com/benitolinito/MultiCode/discussions)
 
@@ -24,7 +24,7 @@ Free, MIT licensed and end-to-end encrypted. Claude Code support is experimental
 2. **Invite.** Send the invite to your teammates. From VS Code it includes the install link; either way it holds the room token (`XXXXX-XXXXX.<room-secret>`). Anyone who has the token can join, so treat it like a password.
 3. **Join.** Teammates install MultiCode, run **MultiCode: Join Room** and paste the invite (older versions take only the room token), or run `npx @benitolinito/multicode join` in a terminal and paste it when asked.
 
-Hosts and CLI users need Node.js 22.5 or newer. Joining from the extension doesn't (0.5.9 and older: it does). The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+ (experimental). See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
+Hosts and CLI users need Node.js 22.5 or newer. Joining from the extension doesn't (0.5.9 and older: it does). The host also needs Git and a signed-in Codex CLI 0.157.0+ or Claude Code 2.1.239+. See [Requirements](#requirements). The agent runs on the host's account, so everyone's prompts count against the host's API usage or plan. New joiners can prompt. Only the host, and the people the host makes reviewers, can approve the agent's commands and edits.
 
 Rooms use the public relay at `wss://multicode-relay.blin97198.workers.dev` by default, so there are no accounts or network settings, just the invite. You can also [run your own relay](docs/self-hosting.md#run-your-own-relay).
 
@@ -61,7 +61,7 @@ Host + Agent ── outbound WSS ──▶ MultiCode relay (Cloudflare) ◀─�
   - Git, and a Git repository with at least one commit and no uncommitted changes. Commit or stash tracked and untracked changes before you host.
   - A coding agent, signed in on the host:
     - [Codex CLI](https://github.com/openai/codex) 0.157.0 or newer, signed in with `codex login`. In VS Code, MultiCode can also use the Codex that comes with OpenAI's ChatGPT extension.
-    - Or [Claude Code](https://code.claude.com/docs/en/overview) 2.1.239 or newer (experimental), with an Anthropic API key (`ANTHROPIC_API_KEY`, or in VS Code **MultiCode: Configure Claude API Key**), `claude auth login`, a cloud provider, or a company gateway. A Claude.ai plan also works after a one-time confirmation; see [Signing in and who pays](docs/agents-and-approvals.md#signing-in-and-who-pays).
+    - Or [Claude Code](https://code.claude.com/docs/en/overview) 2.1.239 or newer, with an Anthropic API key (`ANTHROPIC_API_KEY`, or in VS Code **MultiCode: Configure Claude API Key**), `claude auth login`, a cloud provider, or a company gateway. A Claude.ai plan also works after a one-time confirmation; see [Signing in and who pays](docs/agents-and-approvals.md#signing-in-and-who-pays).
 
     An older agent gets a warning, not a refusal. MultiCode has been tested through Claude Code 2.1.350 and Codex 0.178.0. `multicode doctor` (or **MultiCode: Check Setup**) shows what you have.
 - Joining: no clone of the host's repository and no agent installation.

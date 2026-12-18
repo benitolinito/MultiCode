@@ -81,7 +81,7 @@ export async function pickHostAgent(): Promise<AgentProvider | undefined> {
   const configured = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
   const providers = [
     { label: "Codex", description: "OpenAI Codex app-server", provider: "codex" as const },
-    { label: "Claude", description: "Claude CLI (experimental)", provider: "claude" as const },
+    { label: "Claude", description: "Claude Code CLI", provider: "claude" as const },
   ].sort((left, right) => Number(right.provider === configured) - Number(left.provider === configured));
   return (await vscode.window.showQuickPick(providers, { placeHolder: "Choose the coding agent for this room", ignoreFocusOut: true }))?.provider;
 }

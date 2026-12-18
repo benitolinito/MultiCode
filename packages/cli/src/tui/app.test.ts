@@ -122,10 +122,10 @@ describe("InteractiveCli", () => {
     resize(instance, 52);
     instance.stdin.write("\u001b[B");
     await waitFor(() => expect(instance.lastFrame()).toContain("❯ 2. Host with Claude"));
-    expect(instance.lastFrame()).not.toContain("experimental");
+    expect(instance.lastFrame()).not.toContain("Claude Code session");
     expect(instance.lastFrame()?.split("\n").every((line) => stringWidth(line) <= 52)).toBe(true);
     resize(instance, 80);
-    await waitFor(() => expect(instance.lastFrame()).toContain("experimental"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("Claude Code session"));
     expect(instance.lastFrame()).toContain("❯ 2. Host with Claude");
     instance.cleanup();
   });

@@ -39,7 +39,7 @@ code --install-extension "apps/vscode/multicode-$((Get-Content apps/vscode/packa
 
 Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> or <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, then use:
 
-- **MultiCode: Host Room** — choose Codex or experimental Claude and share its session from the current checkout.
+- **MultiCode: Host Room** — choose Codex or Claude and share its session from the current checkout.
 - **MultiCode: Join Room** — paste the complete room token the host shares (`XXXXX-XXXXX.<room-secret>`).
 - **MultiCode: Open Chat** — open the shared agent conversation sidebar.
 - **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
