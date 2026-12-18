@@ -1,7 +1,7 @@
 {
   "name": "multicode",
   "displayName": "MultiCode — Multiplayer Codex & Claude Code",
-  "description": "Multiplayer Codex and Claude Code: your team shares one agent session, steers it together and reviews live diffs. End-to-end encrypted.",
+  "description": "Share one Codex or Claude Code session with your team. Multiplayer pair programming: steer the agent together and review live diffs. End-to-end encrypted.",
   "version": "0.7.1",
   "private": true,
   "publisher": "benitolinito",
@@ -35,6 +35,9 @@
     "pair programming",
     "ai pair programming",
     "shared codex session",
+    "share codex session",
+    "share claude code session",
+    "claude code collaboration",
     "multiplayer claude code",
     "mob programming",
     "remote pair programming",
