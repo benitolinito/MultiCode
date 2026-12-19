@@ -181,6 +181,8 @@ export interface HostRoomOptions extends Omit<AgentLaunchOptions, "agent"> {
   includeSensitive?: boolean;
   /** Prompts each participant may run; the host and reviewers are exempt. */
   promptLimit?: string;
+  /** The room's spending cap in US dollars (see parseSpendLimit). A resumed room keeps its own. */
+  spendLimit?: string;
   /** With `resume`: carry on the paused room or start nothing (no new room). For the VS Code extension. */
   resumeRoomOnly?: boolean;
 }

@@ -62,7 +62,8 @@
         "multicode.codexMode",
         "multicode.relayUrl",
         "multicode.defaultAgent",
-        "multicode.promptLimit"
+        "multicode.promptLimit",
+        "multicode.spendLimitUsd"
       ]
     },
     "virtualWorkspaces": false
@@ -238,6 +239,10 @@
         "title": "MultiCode: Limit Prompts per Participant"
       },
       {
+        "command": "multicode.setSpendLimit",
+        "title": "MultiCode: Set Spending Cap"
+      },
+      {
         "command": "multicode.showUsage",
         "title": "MultiCode: Show Room Usage"
       },
@@ -339,6 +344,10 @@
         },
         {
           "command": "multicode.setPromptLimit",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.setSpendLimit",
           "when": "multicode.hosting"
         },
         {
@@ -505,6 +514,13 @@
           "default": 0,
           "minimum": 0,
           "description": "Prompts each participant may run in rooms you host. 0 means no limit. You and reviewers are exempt; change it during a room with MultiCode: Limit Prompts per Participant."
+        },
+        "multicode.spendLimitUsd": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "In rooms you host, pause the queue once the agent's cost estimate for the whole room reaches this many US dollars. 0 means no cap. On a plan the estimate is the API-equivalent price. Change it during a room with MultiCode: Set Spending Cap."
         },
         "multicode.notifications": {
           "type": "boolean",

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import * as vscode from "vscode";
-import { describeUsage, extractInvite, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
+import { describeSpend, describeUsage, extractInvite, parseInvite, parseSpendLimit, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
@@ -33,6 +33,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.resumeQueue": () => resumeQueue(c),
     "multicode.openPullRequest": () => openPullRequest(c),
     "multicode.setPromptLimit": () => setPromptLimit(c),
+    "multicode.setSpendLimit": () => setSpendLimit(c),
     "multicode.showUsage": () => showUsage(c),
     "multicode.openPreview": () => c.openPreview(),
   };
@@ -247,15 +248,31 @@ export async function setPromptLimit(c: MultiCodeController): Promise<void> {
   if (value !== undefined) report(await c.actions.limit(value.trim()));
 }
 
+export async function setSpendLimit(c: MultiCodeController): Promise<void> {
+  if (!report(c.actions.host())) return;
+  const value = await vscode.window.showInputBox({
+    title: "Set a spending cap for this room",
+    prompt: "Pause the queue once the agent's cost estimate for the whole room reaches this many US dollars. On a plan the estimate is the API-equivalent price. Enter off to remove the cap.",
+    placeHolder: "5, 2.50, or off",
+    ignoreFocusOut: true,
+    validateInput: (text) => { try { parseSpendLimit(text); return undefined; } catch { return "Enter an amount in dollars, such as 5 or 2.50, or off"; } },
+  });
+  if (value === undefined) return;
+  const result = report(await c.actions.spendLimit(value.trim()));
+  if (result) void vscode.window.showInformationMessage(result.spendLimitUsd ? `Spending cap: ${describeSpend(usageTotals(result.usage).costUsd ?? 0, result.spendLimitUsd)}. The queue pauses when the room reaches it.` : "No spending cap in this room.");
+}
+
 /** The host asks its own process; a participant reads what the welcome and `room.usage` reported. */
 async function showUsage(c: MultiCodeController): Promise<void> {
   const usageReport = c.state.mode === "join" ? c.chat.usageReport() : report(await c.actions.usage());
   if (!usageReport) return;
-  const { usage, promptLimit } = usageReport;
+  const { usage, promptLimit, spendLimitUsd } = usageReport;
   if (!usage.length) { void vscode.window.showInformationMessage("No prompts have run in this room yet."); return; }
+  const totals = usageTotals(usage);
   await vscode.window.showQuickPick([
     ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, promptLimit ?? null) })),
-    { label: "Total", description: describeUsage(usageTotals(usage)) },
+    { label: "Total", description: describeUsage(totals) },
+    ...(spendLimitUsd ? [{ label: "Spending cap", description: describeSpend(totals.costUsd ?? 0, spendLimitUsd) }] : []),
   ], { title: promptLimit ? `Usage in this room · limit ${promptCount(promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
 }
 

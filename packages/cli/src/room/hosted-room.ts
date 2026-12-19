@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
-import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
 import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, ConversationRewind, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
@@ -197,6 +197,7 @@ export class HostedRoom implements HostEngine {
       key: sessionKey(secret, code),
       transport: this.composite ?? this.transport,
       promptLimit: parsePromptLimit(options.promptLimit),
+      spendLimitUsd: parseSpendLimit(options.spendLimit),
       reviewer: this.reviewerVerifier,
       hostVersion: productVersion,
       holdDispatch: true,

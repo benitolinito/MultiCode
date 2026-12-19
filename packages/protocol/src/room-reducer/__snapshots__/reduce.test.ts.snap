@@ -432,6 +432,7 @@ exports[`golden conversation > yields the same facts and view as before 2`] = `
   "roomCode": "ABCDE-FGHJK",
   "roomId": "ABCDEFGHJK",
   "selfId": "p_2",
+  "spendLimitUsd": null,
   "streams": [],
   "tools": [],
   "undoTarget": {

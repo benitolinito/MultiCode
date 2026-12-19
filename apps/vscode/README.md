@@ -94,6 +94,7 @@ The relay forwards encrypted session traffic and nothing else; the host runs the
 - **MultiCode: Copy Reviewer Invite** — copy an invite whose holder can also approve commands and undo turns (host only).
 - **MultiCode: Open Pull Request** — preview the title, description and commit message. Check prompt excerpts and co-author information before confirming the push and draft (host only).
 - **MultiCode: Limit Prompts per Participant** — cap how many prompts each participant may run (host only; the host and reviewers are exempt).
+- **MultiCode: Set Spending Cap** — pause the queue once the agent's cost estimate for the whole room reaches an amount in dollars (host only). Set a default with `multicode.spendLimitUsd`.
 - **MultiCode: Show Room Usage** — see each person's prompts, tokens, and estimated cost, and the room's total.
 - **MultiCode: Add File to Prompt** — mention the file in the chat composer (also in the explorer and editor context menus). You can also type @ in the composer.
 - **MultiCode: Add Selection to Prompt** — mention the selected lines as `@path#L10-20` (<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> on Windows and Linux, or the editor context menu).

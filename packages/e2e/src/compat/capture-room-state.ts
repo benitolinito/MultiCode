@@ -223,6 +223,9 @@ async function pauseRich(): Promise<Captured> {
   // A prompt limit, and Rita loses the reviewer role she had from the invite.
   command("/limit 5");
   await alice.messages.waitFor((message) => message.type === "room.usage" && message.promptLimit === 5, { what: "the prompt limit" });
+  // A spending cap far above what the fake agent costs, so the room keeps running.
+  command("/spend 100");
+  await alice.messages.waitFor((message) => message.type === "room.usage" && message.spendLimitUsd === 100, { what: "the spending cap" });
   command("/revoke Rita reviewer");
   await rita.messages.waitFor((message) => message.type === "participant.capabilities" && message.participantId === rita.selfId() && !message.capabilities.includes("reviewer"), { what: "Rita's reviewer role to be revoked" });
 
@@ -383,6 +386,7 @@ async function maximal(): Promise<Captured> {
   // A one-pixel GIF: the queue keeps what is attached, never its bytes.
   await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" }] });
   host.setPromptLimit(5);
+  host.setSpendLimit(25);
   host.publishWorkspaceDiff({ revision: "rev-1", text: "diff --git a/notes.md b/notes.md\n+In progress.\n", truncated: false, createdAt: new Date().toISOString(), additions: 1, deletions: 0, files: [{ path: "notes.md", additions: 1, deletions: 0 }] });
   await tick();
 

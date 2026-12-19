@@ -61,6 +61,7 @@ const diff = z.looseObject({ revision: text, text, files: z.array(z.looseObject(
 export const usageReportSchema = z.object({
   usage: z.array(z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: z.number().exactOptional() })),
   promptLimit: z.number().nullable(),
+  spendLimitUsd: z.number().nullable().exactOptional(),
 });
 const usage = z.array(usageReportSchema.shape.usage.element.loose());
 const collabEvent = z.looseObject({ id: text, kind: text, payload: text });
@@ -118,11 +119,12 @@ export const roomServerMessageGuards: Record<RoomServerMessage["type"], z.ZodTyp
     agentConfig: agentConfig.optional(),
     usage: usage.optional(),
     promptLimit: z.number().nullable().optional(),
+    spendLimitUsd: z.number().nullable().optional(),
     epoch: text.optional(),
     history: z.boolean().optional(),
   }),
   "room.history": message({ epoch: text, entries: z.array(z.unknown()), done: z.boolean(), truncated: z.boolean().optional() }),
-  "room.usage": message({ usage, promptLimit: z.number().nullable().optional() }),
+  "room.usage": message({ usage, promptLimit: z.number().nullable().optional(), spendLimitUsd: z.number().nullable().optional() }),
   "participant.joined": message({ participant }),
   "participant.left": message(participantId),
   "participant.capabilities": message({ ...participantId, capabilities: strings }),
