@@ -41,6 +41,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
+import { PendingRequests } from "./pending-requests.js";
 import { rejectAfter, withinDeadline } from "./timing.js";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, errorText, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
@@ -48,7 +49,7 @@ import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
 import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
-import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
+import { cappedSummary, claudeApprovalRequest, claudeModels, claudeQuestions, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
 import { grepWithoutSensitiveFiles, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
 import { type JsonObject, object, string as text } from "./json.js";
@@ -382,7 +383,6 @@ interface PendingPermission {
   suggestions?: PermissionUpdate[];
   resolve: (result: PermissionResult) => void;
   promise: Promise<PermissionResult>;
-  cleanup: () => void;
   /** Set while an approved plan waits for Claude Code to leave plan mode (see approvePlan): later answers find it no longer pending. */
   answered?: true;
 }
@@ -392,7 +392,6 @@ interface PendingInput {
   questions: AgentQuestion[];
   resolve: (result: PermissionResult) => void;
   promise: Promise<PermissionResult>;
-  cleanup: () => void;
 }
 
 export class ClaudeAgentAdapter implements AgentAdapter {
@@ -401,8 +400,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** Replaced on each launch: a query closes the queue it was given. */
   private inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
   private readonly normalizer = createClaudeNormalizationState();
-  private readonly pendingPermissions = new Map<string, PendingPermission>();
-  private readonly pendingInputs = new Map<string, PendingInput>();
+  private readonly pendingPermissions = new PendingRequests<string, PendingPermission>();
+  private readonly pendingInputs = new PendingRequests<string, PendingInput>();
   private query: ClaudeQuery | undefined;
   private consumeTask: Promise<void> | undefined;
   private threadId: string | undefined;
@@ -1215,7 +1214,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const pending = this.pendingPermissions.get(id);
     if (!pending || pending.answered) throw new Error(`Approval request ${id} is no longer pending`);
     if (decision === "accept" && pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) { await this.approvePlan(id, pending, options); return; }
-    this.pendingPermissions.delete(id); pending.cleanup();
+    this.pendingPermissions.take(id);
     if (decision === "accept") pending.resolve({ behavior: "allow", updatedInput: pending.input });
     else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
@@ -1255,7 +1254,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (this.permissionMode !== before) this.emit(agentStatus(this.threadId ?? "", "mode", `Claude withdrew its plan while leaving plan mode; Claude is now in ${this.permissionMode} mode.`, { turnId: this.activeTurnId }));
       throw new Error(`Claude withdrew the plan before it could go ahead${failure === undefined ? "" : `, and MultiCode could not leave plan mode: ${failure}`}`);
     }
-    this.pendingPermissions.delete(id); pending.cleanup();
+    this.pendingPermissions.take(id);
     if (failure === undefined) {
       pending.resolve({ behavior: "allow", updatedInput: pending.input });
       this.emit({ type: "approval.resolved", requestId: id, decision: "accept", ...actor(options) });
@@ -1279,7 +1278,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   async resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void> {
     const pending = this.pendingInputs.get(requestId);
     if (!pending) throw new Error(`Input request ${requestId} is no longer pending`);
-    this.pendingInputs.delete(requestId); pending.cleanup();
+    this.pendingInputs.take(requestId);
     if (!answers) {
       pending.resolve({ behavior: "deny", message: "Question cancelled by user" });
       this.emit({ type: "input.cancelled", requestId, reason: "Cancelled by user", ...actor(options) });
@@ -1613,15 +1612,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * it, with `abortReason` when that names one; turn ends, steers, interrupts and exits settle it through cancelPending.
    */
   private roomApproval(requestId: string, pending: Pick<PendingPermission, "toolName" | "input" | "suggestions">, signal: AbortSignal, event: Extract<AgentEvent, { type: "approval.requested" }>, abortReason: () => string | undefined = () => undefined): Promise<PermissionResult> {
-    let settle!: (result: PermissionResult) => void;
-    const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
-    const abort = () => {
-      if (!this.pendingPermissions.delete(requestId)) return;
-      settle({ behavior: "deny", message: "Permission request aborted" });
+    let resolve!: (result: PermissionResult) => void;
+    const promise = new Promise<PermissionResult>((settle) => { resolve = settle; });
+    this.pendingPermissions.add(requestId, { ...pending, resolve, promise }, { signal, onAbort: () => {
+      resolve({ behavior: "deny", message: "Permission request aborted" });
       this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: abortReason() ?? this.withdrawReason ?? "Claude withdrew the request" });
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    this.pendingPermissions.set(requestId, { ...pending, resolve: settle, promise, cleanup: () => signal.removeEventListener("abort", abort) });
+    } });
     this.emit(event);
     return promise;
   }
@@ -1668,49 +1664,31 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   private requestStructuredInput(input: JsonObject, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
-    const rawQuestions = Array.isArray(input.questions) ? input.questions : [];
     const requestId = options.requestId || randomUUID();
-    const questions: AgentQuestion[] = rawQuestions.slice(0, 4).flatMap((raw, index) => {
-      const question = object(raw); const questionText = text(question?.question); if (!questionText) return [];
-      const rawOptions = Array.isArray(question?.options) ? question.options : [];
-      return [{
-        id: `${requestId}:${index}`,
-        header: text(question?.header)?.slice(0, 12) || `Question ${index + 1}`,
-        question: questionText,
-        options: rawOptions.slice(0, 4).flatMap((rawOption) => { const option = object(rawOption); const label = text(option?.label); if (!label) return []; const preview = text(option?.preview); return [{ label, description: text(option?.description) ?? "", ...(preview ? { preview } : {}) }]; }),
-        multiSelect: question?.multiSelect === true,
-        allowFreeform: true,
-      }];
-    });
+    const questions = claudeQuestions(requestId, input);
     if (!questions.length) return Promise.resolve({ behavior: "deny", message: "Claude produced an invalid structured question" });
     const existing = this.pendingInputs.get(requestId);
     if (existing) return existing.promise;
-    let settle!: (result: PermissionResult) => void;
-    const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
-    {
-      const abort = () => {
-        if (!this.pendingInputs.delete(requestId)) return;
-        settle({ behavior: "deny", message: "Input request aborted" });
-        this.emit({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
-      };
-      options.signal.addEventListener("abort", abort, { once: true });
-      const resolve = settle;
-      this.pendingInputs.set(requestId, { input, questions, resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      this.emit({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
-    }
+    let resolve!: (result: PermissionResult) => void;
+    const promise = new Promise<PermissionResult>((settle) => { resolve = settle; });
+    this.pendingInputs.add(requestId, { input, questions, resolve, promise }, { signal: options.signal, onAbort: () => {
+      resolve({ behavior: "deny", message: "Input request aborted" });
+      this.emit({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
+    } });
+    this.emit({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
     return promise;
   }
 
   /** Settles every open request that nobody answered, telling the room each was withdrawn. */
   private cancelPending(message: string): void {
-    for (const [requestId, pending] of this.pendingPermissions) {
-      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId);
+    this.pendingPermissions.withdraw((requestId, pending) => {
+      pending.resolve({ behavior: "deny", message });
       this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: message });
-    }
-    for (const [requestId, pending] of this.pendingInputs) {
-      pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingInputs.delete(requestId);
+    });
+    this.pendingInputs.withdraw((requestId, pending) => {
+      pending.resolve({ behavior: "deny", message });
       this.emit({ type: "input.cancelled", requestId, reason: message, withdrawn: true });
-    }
+    });
   }
 
   /**

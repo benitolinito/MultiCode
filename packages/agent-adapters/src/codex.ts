@@ -21,6 +21,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
+import { PendingRequests } from "./pending-requests.js";
 import { rejectAfter, settlesWithin, withinDeadline } from "./timing.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, errorText, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
@@ -312,8 +313,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private stopping = false;
   private readonly eventQueue = new AsyncQueue<AgentEvent>();
   private readonly pending = new Map<string | number, PendingRequest>();
-  private readonly pendingApprovals = new Map<string | number, PendingApproval>();
-  private readonly pendingInputs = new Map<string, PendingInput>();
+  private readonly pendingApprovals = new PendingRequests<string | number, PendingApproval>();
+  private readonly pendingInputs = new PendingRequests<string, PendingInput>();
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
@@ -1042,7 +1043,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (approval.kind === codexPlanKind) { await this.resolvePlan(requestId, decision, options); return; }
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
-    this.pendingApprovals.delete(requestId);
+    this.pendingApprovals.take(requestId);
     this.emit({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
@@ -1055,7 +1056,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async resolvePlan(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const held = this.held;
     // Claimed before any await, so of two answers only the first acts.
-    this.pendingApprovals.delete(requestId);
+    this.pendingApprovals.take(requestId);
     if (held?.requestId !== requestId) return;
     if (decision !== "accept") {
       this.settlePlan(held, decision, options);
@@ -1074,7 +1075,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Takes the held plan's approval off the open requests and tells the room how it was answered. */
   private settlePlan(held: HeldTurn, decision: ApprovalDecision, options?: ResolveDecisionOptions): void {
-    this.pendingApprovals.delete(held.requestId);
+    this.pendingApprovals.take(held.requestId);
     this.emit({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
@@ -1138,7 +1139,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (list.length) reply[question.id] = { answers: list };
     }
     this.write({ id: pending.rpcId, result: { answers: reply } satisfies ToolRequestUserInputResponse });
-    this.pendingInputs.delete(requestId);
+    this.pendingInputs.take(requestId);
     const actor = options?.actorName ? { actorName: options.actorName } : {};
     this.emit(answers ? { type: "input.answered", requestId, answers, ...actor } : { type: "input.cancelled", requestId, reason: "Skipped", ...actor });
   }
@@ -1408,7 +1409,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const requestId = `codex-plan:${codexTurnId}`;
     const approval = codexPlanApproval(requestId, plan);
     this.held = { requestId, completion };
-    this.pendingApprovals.set(requestId, { kind: codexPlanKind, params: approval.details });
+    this.pendingApprovals.add(requestId, { kind: codexPlanKind, params: approval.details });
     this.emit(approval);
     return true;
   }
@@ -1437,7 +1438,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       });
       return;
     }
-    this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
+    this.pendingApprovals.add(approval.requestId, { kind, params: approval.details });
     this.emit(approval);
   }
 
@@ -1459,7 +1460,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Declines what plan mode does not allow (resolving it if the room was asked), telling the room once per turn. */
   private declineForPlan(requestId: string | number, approval: PendingApproval): void {
     try { this.write({ id: requestId, result: approvalResponse(approval, "decline") }); } catch { return; }
-    if (this.pendingApprovals.delete(requestId)) this.emit({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
+    if (this.pendingApprovals.take(requestId)) this.emit({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
     const turnId = string(approval.params.turnId) ?? this.activeTurnId;
     if (this.planNoticeTurn !== undefined && this.planNoticeTurn === (turnId ?? "")) return;
     this.planNoticeTurn = turnId ?? "";
@@ -1494,7 +1495,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     const requestId = `codex:${String(rpcId)}`.slice(0, 128);
-    this.pendingInputs.set(requestId, { rpcId, turnId, questions });
+    this.pendingInputs.add(requestId, { rpcId, turnId, questions });
     this.emit({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
   }
 
@@ -1573,11 +1574,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Drops the open questions that match, telling the room each was withdrawn. No reply goes to Codex. */
   private withdrawInputs(reason: string, match: (input: PendingInput) => boolean = () => true): void {
-    for (const [requestId, input] of this.pendingInputs) {
-      if (!match(input)) continue;
-      this.pendingInputs.delete(requestId);
-      this.emit({ type: "input.cancelled", requestId, reason, withdrawn: true });
-    }
+    this.pendingInputs.withdraw((requestId) => this.emit({ type: "input.cancelled", requestId, reason, withdrawn: true }), (_requestId, input) => match(input));
   }
 
   /**
@@ -1585,10 +1582,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * No reply goes to Codex: it abandoned the request, or is gone.
    */
   private withdrawApprovals(reason: string, match: (id: string | number, approval: PendingApproval) => boolean = () => true): void {
-    for (const [requestId, approval] of this.pendingApprovals) {
-      if (!match(requestId, approval)) continue;
-      this.pendingApprovals.delete(requestId);
-      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason });
-    }
+    this.pendingApprovals.withdraw((requestId) => this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason }), match);
   }
 }

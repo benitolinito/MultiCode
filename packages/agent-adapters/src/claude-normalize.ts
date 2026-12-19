@@ -1,5 +1,5 @@
 import type { ModelInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentEvent, AgentModel, AgentPlanItem, ApprovalFileChange, ApprovalRequest } from "@multicode/protocol";
+import type { AgentEvent, AgentModel, AgentPlanItem, AgentQuestion, ApprovalFileChange, ApprovalRequest } from "@multicode/protocol";
 import { agentStatus, formatTokens, planItemStatus, truncateUtf8 } from "@multicode/protocol";
 import { shellCommand } from "./claude-tool-access.js";
 import { type JsonObject, number, object, string as text } from "./json.js";
@@ -92,6 +92,27 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   }
   // No field above describes this tool's input (an MCP tool, WebFetch, Skill, ...), so the reviewer reads the input itself.
   return { kind: toolName === "WebFetch" || toolName === "WebSearch" ? "network" : fileTools.has(toolName) ? "file-change" : "tool", ...base, arguments: claudeToolArguments(input).text };
+}
+
+/**
+ * The questions of an AskUserQuestion call as the room asks them, with ids
+ * under `requestId`: at most 4, each with a short header and at most 4
+ * options. Questions without text, and options without a label, are dropped.
+ */
+export function claudeQuestions(requestId: string, input: JsonObject): AgentQuestion[] {
+  const rawQuestions = Array.isArray(input.questions) ? input.questions : [];
+  return rawQuestions.slice(0, 4).flatMap((raw, index) => {
+    const question = object(raw); const questionText = text(question?.question); if (!questionText) return [];
+    const rawOptions = Array.isArray(question?.options) ? question.options : [];
+    return [{
+      id: `${requestId}:${index}`,
+      header: text(question?.header)?.slice(0, 12) || `Question ${index + 1}`,
+      question: questionText,
+      options: rawOptions.slice(0, 4).flatMap((rawOption) => { const option = object(rawOption); const label = text(option?.label); if (!label) return []; const preview = text(option?.preview); return [{ label, description: text(option?.description) ?? "", ...(preview ? { preview } : {}) }]; }),
+      multiSelect: question?.multiSelect === true,
+      allowFreeform: true,
+    }];
+  });
 }
 
 /** What `details` carries beside the typed request: the input without a file tool's content, and a capped summary. */
