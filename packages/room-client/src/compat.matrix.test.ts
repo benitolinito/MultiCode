@@ -9,9 +9,7 @@
  * approval with the digest the recorded request implies.
  */
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import {
   decisionDigest,
   HostSession,
@@ -24,6 +22,7 @@ import {
   type RoomServerMessage,
 } from "@multicode/protocol";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { wireFrames } from "../../protocol/src/testing/wire-fixtures.js";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { RoomClient } from "./index.js";
@@ -53,12 +52,10 @@ const frozenHelloHead = frozenHelloV0418.extend({
 });
 const oldHosts = { "4550694": frozenHello4550694, "v0.4.18": frozenHelloV0418, "HEAD before 0.5": frozenHelloHead } as const;
 
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-interface Frame { dir: "h2c" | "c2h"; who?: string; deliver?: boolean; plaintext: Record<string, unknown> }
 
 /** What `who` was handed by a real old host, in order: room messages only, up to any fatal room error. */
 function recorded(label: string, who: string): RoomServerMessage[] {
-  const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
+  const frames = wireFrames(label);
   const messages: RoomServerMessage[] = [];
   for (const frame of frames) {
     if (frame.dir !== "h2c" || frame.who !== who || !frame.deliver || String(frame.plaintext.type).startsWith("session.")) continue;

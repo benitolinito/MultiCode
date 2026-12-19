@@ -5,19 +5,12 @@
  * reconnects, and checked against the scenario (packages/e2e/src/compat/scenario.ts),
  * as far as the capture's features allow.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireFrames } from "../../protocol/src/testing/wire-fixtures.js";
 import { applyUiEvent, initialSession, type SessionState } from "./session-model.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string; features?: string[] }
-interface Frame { dir: "h2c" | "c2h"; who?: string; deliver?: boolean; plaintext: RoomServerMessage }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Entry[] };
-const captures = manifest.captures.filter((entry) => !entry.sameAs);
+const captures = wireCaptures();
 
 /** The scenario's texts; the fake Codex (and the in-process scenario) answer `say …` with `fake reply: say …`. */
 const say = "say hello from Bob";
@@ -25,7 +18,7 @@ const reply = `fake reply: ${say}`;
 const afterResume = "fake reply: say after the resume";
 
 function fold(label: string, who: string): SessionState {
-  const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
+  const frames = wireFrames<RoomServerMessage>(label);
   let state = initialSession();
   for (const frame of frames) {
     if (frame.dir === "h2c" && frame.deliver && frame.who === who) state = applyUiEvent(state, { kind: "room", message: frame.plaintext }, 0);
