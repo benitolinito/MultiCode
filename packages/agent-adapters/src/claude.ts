@@ -397,7 +397,7 @@ interface PendingInput {
 
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly provider = "claude" as const;
-  private readonly eventQueue = new AsyncQueue<AgentEvent>("Claude input stream is closed");
+  private readonly eventQueue = new AsyncQueue<AgentEvent>();
   /** Replaced on each launch: a query closes the queue it was given. */
   private inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
   private readonly normalizer = createClaudeNormalizationState();
@@ -694,7 +694,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ...(selectedEffort && selectedEffort !== "none" ? { effort: selectedEffort } : {}),
       capabilities: { modelSelection: models.length > 0, effortSelection: models.some((model) => model.supportedReasoningEfforts.length > 0), steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
     };
-    if (!quiet) this.eventQueue.push({ type: "agent.started", threadId });
+    if (!quiet) this.emit({ type: "agent.started", threadId });
     // Settled before any prompt can run, so the room's first config shows the mode Claude Code is in; after
     // agent.started, so a warning has a thread to go to. The init frame at each turn's start checks it again.
     const reported = initialization === "late" ? undefined : text(initialization?.current_permission_mode);
@@ -961,7 +961,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
-    this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
+    this.emit({ type: "turn.started", threadId: this.threadId, turnId });
     if (prompt.text.trim() === compactCommand) this.pushCompact(prompt.promptId);
     else this.pushUserMessage(prompt.text, prompt.promptId, undefined, prompt.images);
     this.conversation.push({ turnId, ...(uuidPattern.test(prompt.promptId) ? { start: prompt.promptId } : {}), ...(this.sessionFresh ? { first: true as const } : {}) });
@@ -1219,7 +1219,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (decision === "accept") pending.resolve({ behavior: "allow", updatedInput: pending.input });
     else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
-    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
+    this.emit({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
     if (decision === "cancel") await this.interrupt();
   }
 
@@ -1282,7 +1282,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.pendingInputs.delete(requestId); pending.cleanup();
     if (!answers) {
       pending.resolve({ behavior: "deny", message: "Question cancelled by user" });
-      this.eventQueue.push({ type: "input.cancelled", requestId, reason: "Cancelled by user", ...actor(options) });
+      this.emit({ type: "input.cancelled", requestId, reason: "Cancelled by user", ...actor(options) });
       return;
     }
     const byQuestion: Record<string, string> = {};
@@ -1291,7 +1291,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (answer !== undefined) byQuestion[question.question] = Array.isArray(answer) ? answer.join(", ") : answer;
     }
     pending.resolve({ behavior: "allow", updatedInput: { ...pending.input, answers: byQuestion } });
-    this.eventQueue.push({ type: "input.answered", requestId, answers, ...actor(options) });
+    this.emit({ type: "input.answered", requestId, answers, ...actor(options) });
   }
 
   events(): AsyncIterable<AgentEvent> { return this.eventQueue; }
@@ -1316,7 +1316,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const usage = await query.getContextUsage();
       const windowTokens = usage.rawMaxTokens || usage.maxTokens;
       if (this.stopped || !(windowTokens > 0) || !(usage.totalTokens >= 0)) return;
-      this.eventQueue.push({ type: "context.usage", threadId, usedTokens: usage.totalTokens, windowTokens });
+      this.emit({ type: "context.usage", threadId, usedTokens: usage.totalTokens, windowTokens });
     } catch {
       // Older Claude Code versions don't answer this; the meter simply stays hidden.
     }
@@ -1384,7 +1384,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       } catch (resumeError) {
         // Claude is gone: the room is told, as when Claude Code exits on its own.
         if (!this.stopped) {
-          this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
+          this.emit({ type: "agent.exited", exitCode: null, signal: null });
           this.inputQueue.close();
           this.eventQueue.close();
         }
@@ -1450,7 +1450,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
             continue;
           }
           if (event.type === "turn.completed") { this.finishRun(event); continue; }
-          this.eventQueue.push(event);
+          this.emit(event);
           if (event.type === "tool.completed" && event.toolName === "compact") void this.reportContextUsage(event.threadId);
         }
       }
@@ -1460,7 +1460,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const message = this.redact(errorText(error));
       const stderrAt = message.search(/\. stderr: /);
       // launch() reports the failure of a quiet query, which rewindConversation answers for.
-      if (!this.quietQueries.has(query)) this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
+      if (!this.quietQueries.has(query)) this.emit({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
       this.diagnose({ level: "notice", text: message });
     } finally {
       // Claude Code's last stderr line may not end in a newline.
@@ -1478,10 +1478,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         if (this.activeTurnId) {
           this.endConversationTurn(this.activeTurnId);
           this.pendingSteers.length = 0;
-          this.eventQueue.push({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
+          this.emit({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
           this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
         }
-        this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
+        this.emit({ type: "agent.exited", exitCode: null, signal: null });
       }
       if (exitedThreadId) {
         // Claude is gone, so later prompts must fail rather than wait on a
@@ -1622,7 +1622,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     };
     signal.addEventListener("abort", abort, { once: true });
     this.pendingPermissions.set(requestId, { ...pending, resolve: settle, promise, cleanup: () => signal.removeEventListener("abort", abort) });
-    this.eventQueue.push(event);
+    this.emit(event);
     return promise;
   }
 
@@ -1696,7 +1696,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
       this.pendingInputs.set(requestId, { input, questions, resolve, promise, cleanup: () => options.signal.removeEventListener("abort", abort) });
-      this.eventQueue.push({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
+      this.emit({ type: "input.requested", requestId, toolUseId: options.toolUseID, questions });
     }
     return promise;
   }
@@ -1714,11 +1714,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Pushes an event unless the stream already ended. Abort listeners and
-   * shutdown paths call this: a throw there would be an uncaught exception.
+   * The one way an event reaches the room. Once the stream has ended (after
+   * agent.exited) a late event is dropped, noted only in the host's log:
+   * abort listeners and shutdown paths call this, and a throw there would be
+   * an uncaught exception.
    */
   private emit(event: AgentEvent): void {
-    if (!this.eventQueue.isClosed) this.eventQueue.push(event);
+    if (!this.eventQueue.push(event)) this.diagnose({ level: "log", text: `Dropped a late ${event.type} event: the event stream had ended.` });
   }
 
   /** Claude Code said it didn't take the shared servers; the room is then not told it has them. */

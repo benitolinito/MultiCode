@@ -525,7 +525,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         ];
         for (const text of warnings) {
           this.diagnose({ level: "notice", text });
-          this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
+          this.emit(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
         }
         if (!complete) break;
       }
@@ -604,7 +604,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!current() || exited) return;
       setTimeout(() => {
         if (!current() || exited) return;
-        this.eventQueue.push({ type: "agent.error", message: `Codex input closed: ${error.message}` });
+        this.emit({ type: "agent.error", message: `Codex input closed: ${error.message}` });
         this.fail(error);
       }, stdinErrorGraceMs);
     });
@@ -805,7 +805,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
       const couldNotContinue = (error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: this.redact(`Could not continue the previous Codex conversation, so this room starts a new one: ${errorText(error)}`) });
+        this.emit({ type: "agent.error", message: this.redact(`Could not continue the previous Codex conversation, so this room starts a new one: ${errorText(error)}`) });
         return undefined;
       };
       result = await resume(resumeThreadId).catch(couldNotContinue);
@@ -847,7 +847,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       ...(selectedEffort ? { effort: selectedEffort } : {}),
       capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true, compaction: true, conversationRewind: true },
     };
-    this.eventQueue.push({ type: "agent.started", threadId });
+    this.emit({ type: "agent.started", threadId });
     return { threadId };
   }
 
@@ -946,7 +946,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.permissionMode = next;
     // A turn under `on-request` still edits and runs sandboxed commands without asking; say so rather than imply otherwise.
     if (this.activeTurnId && this.applied.approval === "on-request" && next !== "sandboxed") {
-      this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
+      this.emit(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
     }
     // Plan allows nothing, so what the room was asked before the switch is declined, not left to approve.
     if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) if (approval.kind !== codexPlanKind) this.declineForPlan(requestId, approval);
@@ -1043,7 +1043,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
-    this.eventQueue.push({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+    this.emit({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
   /**
@@ -1075,7 +1075,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Takes the held plan's approval off the open requests and tells the room how it was answered. */
   private settlePlan(held: HeldTurn, decision: ApprovalDecision, options?: ResolveDecisionOptions): void {
     this.pendingApprovals.delete(held.requestId);
-    this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+    this.emit({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
   /** Ends the held room turn (or one whose continuation Codex has yet to start) with `status`. */
@@ -1085,7 +1085,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!held) return;
     this.held = undefined;
     if (continuation?.held === held) continuation.released = true;
-    this.eventQueue.push({ ...held.completion, status });
+    this.emit({ ...held.completion, status });
   }
 
   /**
@@ -1120,8 +1120,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (this.continuing === continuation) this.continuing = undefined;
       if (continuation.released) return;
       continuation.released = true;
-      this.eventQueue.push({ type: "agent.error", message: this.redact(`Codex could not continue the turn: ${errorText(error)}`) });
-      this.eventQueue.push({ ...held.completion, status: "failed" });
+      this.emit({ type: "agent.error", message: this.redact(`Codex could not continue the turn: ${errorText(error)}`) });
+      this.emit({ ...held.completion, status: "failed" });
       return;
     }
     // Outside the try: the turn started, so Codex's own completion ends the room turn even if this stop fails.
@@ -1140,7 +1140,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.write({ id: pending.rpcId, result: { answers: reply } satisfies ToolRequestUserInputResponse });
     this.pendingInputs.delete(requestId);
     const actor = options?.actorName ? { actorName: options.actorName } : {};
-    this.eventQueue.push(answers ? { type: "input.answered", requestId, answers, ...actor } : { type: "input.cancelled", requestId, reason: "Skipped", ...actor });
+    this.emit(answers ? { type: "input.answered", requestId, answers, ...actor } : { type: "input.cancelled", requestId, reason: "Skipped", ...actor });
   }
 
   events(): AsyncIterable<AgentEvent> {
@@ -1188,13 +1188,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (!this.stopping && this.threadId && (exitCode !== 0 || signal !== null)) {
       // The room learns that Codex died, never what it printed; the host's log has the details.
-      this.eventQueue.push({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
+      this.emit({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
       const tail = this.stderrTail(10);
       this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
     }
     this.withdrawApprovals("Codex exited");
     this.releaseHeld("process-exited");
-    this.eventQueue.push({ type: "agent.exited", exitCode, signal });
+    this.emit({ type: "agent.exited", exitCode, signal });
     this.fail(new Error(exited));
     this.eventQueue.close();
   }
@@ -1206,6 +1206,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.outputTail.push(line);
     if (this.outputTail.length > diagnosticTailLength) this.outputTail.shift();
     this.diagnose({ level: "log", text: line });
+  }
+
+  /**
+   * The one way an event reaches the room. Once the stream has ended (after
+   * agent.exited) a late event, such as a stdin error's notice, is dropped and
+   * noted only in the host's log.
+   */
+  private emit(event: AgentEvent): void {
+    if (!this.eventQueue.push(event)) this.diagnose({ level: "log", text: `Dropped a late ${event.type} event: the event stream had ended.` });
   }
 
   /** Removes credentials, including the literal values of the credential variables in Codex's environment. */
@@ -1305,9 +1314,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
-      if (usage) this.eventQueue.push(this.aliased(usage));
+      if (usage) this.emit(this.aliased(usage));
       const context = codexContextUsage(object(message.params));
-      if (context) this.eventQueue.push(context);
+      if (context) this.emit(context);
       return;
     }
     if (message.method === "configWarning" || message.method === "deprecationNotice") {
@@ -1328,7 +1337,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // Never reaches the room: an accept would grant something no one could be shown.
         try { this.write({ id: message.id, result: approvalResponse({ kind: message.method, params: object(message.params) ?? {} }, "decline") }); } catch { return; }
         const turnId = string(object(message.params)?.turnId);
-        this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", `Codex asked for more access (${resolved}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.`, { turnId, tone: "warning" })));
+        this.emit(this.aliased(agentStatus(this.threadId ?? "", "warning", `Codex asked for more access (${resolved}) in a form MultiCode can't resolve to exact paths to show the room, so it was declined.`, { turnId, tone: "warning" })));
         return;
       }
       message = resolved;
@@ -1340,14 +1349,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // A request the room cannot answer (a "decline" or "unsupported" serverRequestRoute).
         // Codex blocks its turn until it gets a reply.
         try { this.write({ id: message.id, ...unsupportedRequestReply(message.method) }); } catch { return; }
-        this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.`, { tone: "warning" }));
+        this.emit(agentStatus(this.threadId ?? "", "warning", `Codex asked for ${message.method}, which MultiCode does not support yet, so it was declined.`, { tone: "warning" }));
         return;
       }
       const verdict = this.policy ? this.screenApproval(approval.approvalKind, approval.details) : undefined;
       if (verdict?.decision === "deny") {
         // Never reaches the room: no one may grant this.
         try { this.write({ id: approval.requestId, result: approvalResponse({ kind: approval.approvalKind, params: approval.details }, "decline") }); } catch { return; }
-        this.eventQueue.push({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
+        this.emit({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
         return;
       }
       if (verdict?.decision === "ask") approval = { ...approval, details: { ...approval.details, policy: verdict } };
@@ -1362,9 +1371,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (event.type === "turn.completed") void this.checkNestedArrivals(event.turnId);
       if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
-      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: this.redact(event.text) });
-      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: this.redact(event.message) });
-      else this.eventQueue.push(event);
+      if (event.type === "agent.status") this.emit({ ...event, text: this.redact(event.text) });
+      else if (event.type === "agent.error") this.emit({ ...event, message: this.redact(event.message) });
+      else this.emit(event);
       if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
     }
   }
@@ -1400,7 +1409,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const approval = codexPlanApproval(requestId, plan);
     this.held = { requestId, completion };
     this.pendingApprovals.set(requestId, { kind: codexPlanKind, params: approval.details });
-    this.eventQueue.push(approval);
+    this.emit(approval);
     return true;
   }
 
@@ -1429,7 +1438,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
-    this.eventQueue.push(approval);
+    this.emit(approval);
   }
 
   /**
@@ -1450,11 +1459,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Declines what plan mode does not allow (resolving it if the room was asked), telling the room once per turn. */
   private declineForPlan(requestId: string | number, approval: PendingApproval): void {
     try { this.write({ id: requestId, result: approvalResponse(approval, "decline") }); } catch { return; }
-    if (this.pendingApprovals.delete(requestId)) this.eventQueue.push({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
+    if (this.pendingApprovals.delete(requestId)) this.emit({ type: "approval.resolved", requestId, decision: "decline", reason: planDeclinedNotice });
     const turnId = string(approval.params.turnId) ?? this.activeTurnId;
     if (this.planNoticeTurn !== undefined && this.planNoticeTurn === (turnId ?? "")) return;
     this.planNoticeTurn = turnId ?? "";
-    this.eventQueue.push(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" }));
+    this.emit(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" }));
   }
 
   /**
@@ -1471,7 +1480,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     });
     const decline = (text: string) => {
       try { this.write({ id: rpcId, result: { answers: {} } satisfies ToolRequestUserInputResponse }); } catch { return; }
-      this.eventQueue.push(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
+      this.emit(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
     };
     const secret = raw.find((question) => question.isSecret === true);
     if (secret) {
@@ -1486,7 +1495,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const requestId = `codex:${String(rpcId)}`.slice(0, 128);
     this.pendingInputs.set(requestId, { rpcId, turnId, questions });
-    this.eventQueue.push({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
+    this.emit({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
   }
 
   /** What the paths in a request's permissions resolve against (CodexPathContext). */
@@ -1567,7 +1576,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const [requestId, input] of this.pendingInputs) {
       if (!match(input)) continue;
       this.pendingInputs.delete(requestId);
-      this.eventQueue.push({ type: "input.cancelled", requestId, reason, withdrawn: true });
+      this.emit({ type: "input.cancelled", requestId, reason, withdrawn: true });
     }
   }
 
@@ -1579,7 +1588,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const [requestId, approval] of this.pendingApprovals) {
       if (!match(requestId, approval)) continue;
       this.pendingApprovals.delete(requestId);
-      this.eventQueue.push({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason });
+      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason });
     }
   }
 }

@@ -302,6 +302,27 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("delivers no event after agent.exited, noting a late one in the host's log", async () => {
+    const query = new FakeQuery();
+    let measured!: (usage: { totalTokens: number; maxTokens: number; rawMaxTokens: number }) => void;
+    query.getContextUsage = () => new Promise((resolve) => { measured = resolve as typeof measured; });
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = new ClaudeAgentAdapter({ queryFactory: () => query, onDiagnostic: (entry) => diagnostics.push(entry) });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-late-")) });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000012", text: "Hi" });
+    query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+    // Claude Code exits while the context measurement after that turn is still under way.
+    query.end();
+    const seen: AgentEvent[] = [];
+    for await (const event of adapter.events()) seen.push(event);
+    expect(seen.map((event) => event.type)).toEqual(["agent.started", "turn.started", "turn.completed", "agent.exited"]);
+    measured({ totalTokens: 84_000, maxTokens: 200_000, rawMaxTokens: 160_000 });
+    await vi.waitFor(() => expect(diagnostics).toContainEqual({ level: "log", text: "Dropped a late context.usage event: the event stream had ended." }));
+    const late: AgentEvent[] = [];
+    for await (const event of adapter.events()) late.push(event);
+    expect(late).toEqual([]);
+  });
+
   it("isolates repository settings, guards paths with a hook, and uses its thread ID as the Claude session", async () => {
     const fake = fakeQueryFactory();
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit" });

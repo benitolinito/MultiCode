@@ -2186,6 +2186,19 @@ describe("CodexAppServerAdapter permission profile", () => {
       expect(asked(events)).toEqual([]);
     });
 
+    it("delivers no event after agent.exited, noting a late one in the host's log", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake, diagnostics } = await startProfiled(paths, { handlers: legacy });
+      await startTurn(adapter, fake, {}, "turn_1");
+      fake.exit(1);
+      const events = await drain(adapter);
+      expect(events.at(-1)).toEqual({ type: "agent.exited", exitCode: 1, signal: null });
+      // Mid-turn under on-request, a mode switch warns the room; the stream has ended, so this one goes nowhere.
+      await adapter.setPermissionMode("plan");
+      expect(await drain(adapter)).toEqual([]);
+      expect(diagnostics).toContainEqual({ level: "log", text: "Dropped a late agent.status event: the event stream had ended." });
+    });
+
     it("declines what the room was already asked when the host switches to plan", async () => {
       const paths = await profileFixture();
       const { adapter, fake } = await startProfiled(paths, { permissionMode: "ask" });
