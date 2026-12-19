@@ -1,7 +1,7 @@
 // Reads a real clipboard with the platform's own tool, as Ctrl+V in the terminal UI does. It needs a desktop session
 // (on Linux, an X display with xclip), so it runs only where MULTICODE_CLIPBOARD_TEST=1 says there is one: the CI
 // clipboard job, or a developer's machine.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,19 +37,24 @@ async function copyImage(file: string): Promise<void> {
     const script = `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; [System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile('${file.replaceAll("'", "''")}'))`;
     await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
   } else {
-    // xclip stays in the background to serve the selection.
-    await run("xclip", ["-selection", "clipboard", "-t", "image/png", "-i", file]);
+    // xclip forks a child that stays to serve the selection and holds any pipes open, so wait for the parent to exit.
+    await xclip(["-selection", "clipboard", "-t", "image/png", "-i", file]);
   }
 }
 
 async function copyText(text: string): Promise<void> {
   if (process.platform === "darwin") await run("osascript", ["-e", `set the clipboard to ${JSON.stringify(text)}`]);
   else if (process.platform === "win32") await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", `Set-Clipboard -Value '${text}'`]);
-  else {
-    const child = execFile("xclip", ["-selection", "clipboard", "-i"]);
-    child.stdin?.end(text);
-    await new Promise<void>((resolve, reject) => child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`xclip exited ${code}`))));
-  }
+  else await xclip(["-selection", "clipboard", "-i"], text);
+}
+
+function xclip(args: string[], input?: string): Promise<void> {
+  const child = spawn("xclip", args, { stdio: [input === undefined ? "ignore" : "pipe", "ignore", "ignore"] });
+  if (input !== undefined) child.stdin?.end(input);
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`xclip exited ${code}`)));
+  });
 }
 
 describe.runIf(process.env.MULTICODE_CLIPBOARD_TEST === "1")(`clipboard image paste on ${process.platform}`, () => {
