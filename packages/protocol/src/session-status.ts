@@ -16,6 +16,13 @@ export const sessionStatusFdEnv = "MULTICODE_STATUS_FD";
 export const hostUiEnv = "MULTICODE_HOST_UI";
 
 /**
+ * Set to `1` by a parent that passes `--claude-command` for every name in a machine-wide list (the VS Code
+ * extension): a command this workspace can't offer, such as one that is a link or too large, is then left out with a
+ * warning instead of stopping the room. Typed by hand, `--claude-command` still refuses to start. Older CLIs ignore it.
+ */
+export const claudeCommandsOptionalEnv = "MULTICODE_CLAUDE_COMMANDS_OPTIONAL";
+
+/**
  * The invite for `multicode join` when a program starts it (the VS Code
  * extension, the terminal UI), so the room secret stays out of the command
  * line, which other users of the machine may read. The CLI takes it out of its

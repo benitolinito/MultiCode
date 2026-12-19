@@ -119,6 +119,24 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("offers the project commands the host allows in the / menu and sends one, with its arguments, as a prompt", async () => {
+    const { child, instance, lines } = await startHost();
+    child.emitUi({ kind: "room", message: { type: "agent.config", config: { ...agentConfig, projectCommands: [{ name: "review", description: "Review a change", argumentHint: "<file>" }] } } });
+    instance.stdin.write("/rev");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Review a change"));
+    // Chosen without its arguments, it waits for them.
+    instance.stdin.write("iew");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/review"));
+    instance.stdin.write("\r");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lines).toEqual([]);
+    instance.stdin.write("src/a.ts");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/review src/a.ts"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(["/review src/a.ts"]));
+    instance.cleanup();
+  });
+
   it("fits the launcher to a split pane and keeps keyboard selection on resize", async () => {
     const { instance } = launch(apiKey);
     resize(instance, 52);

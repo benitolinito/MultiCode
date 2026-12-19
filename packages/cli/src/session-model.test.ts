@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
-import { approvalView, describeAgentPolicy, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
+import { approvalView, describeAgentPolicy, reservedCommandNames, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
 import { append, applyLogLine, applyUiEvent, availableCommands, discardChoices, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, undoRequest, type SessionState } from "./session-model.js";
 
@@ -543,6 +543,27 @@ describe("agent policy statement", () => {
     expect(events(state, "muted")).toContain("Claude can use the host's MCP servers docs, which act with the host's access; every call asks the room first.");
     state = room(state, { type: "agent.config", config: claude("ask") });
     expect(events(state, "muted").filter((text) => text.startsWith("Claude runs without approval"))).toHaveLength(2);
+  });
+
+  it("lists the project commands the host allows, after the room's own, to anyone who may prompt, and names them", () => {
+    const projectCommands = [{ name: "review", description: "Review a file", argumentHint: "<file>" }, { name: "release" }, { name: "stop" }, { name: "bad name" }];
+    const state = room(hosting(), { type: "agent.config", config: { ...claude("ask"), projectCommands } });
+    const names = availableCommands(state).map((command) => command.name);
+    expect(names.slice(-3)).toEqual(["/review", "/release", "/quit"]);
+    expect(names.filter((name) => name === "/stop")).toHaveLength(1);
+    expect(availableCommands(state).find((command) => command.name === "/review")).toEqual({ name: "/review", args: "<file>", description: "Review a file", command: "prompt", project: true });
+    expect(availableCommands(state).find((command) => command.name === "/release")?.description).toBe("Project command");
+    expect(events(state, "muted")).toContain("The room can run the project's commands /review, /release; Claude's tool calls for them ask the room like any other.");
+    // Someone who may only watch isn't offered them.
+    const viewer = { id: "me", name: "Vi", joinedAt: "", host: false, synced: true, capabilities: ["viewer"] };
+    const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, viewer], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "e", agentConfig: { ...claude("ask"), projectCommands } } as RoomServerMessage;
+    expect(availableCommands(room(initialSession(), welcome)).map((command) => command.name)).not.toContain("/review");
+  });
+
+  it("reserves every command the terminal runs itself, so a project command can't shadow one", () => {
+    const state = { room: { ...room(hosting(), { type: "agent.config", config: claude("ask") }).room, hostFeatures: ["rewind-v1", "revert-hunk-v1"] } };
+    for (const command of availableCommands(state)) expect(reservedCommandNames, command.name).toContain(command.name.slice(1));
+    for (const alias of ["interrupt", "exit", "end", "approve", "answer", "rewind", "discard", "help", "quit"]) expect(reservedCommandNames).toContain(alias);
   });
 
   it("states the policy to a participant who joins", () => {

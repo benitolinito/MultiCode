@@ -138,7 +138,8 @@ export function InteractiveCli({
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
   const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig, session.room.participants, session.room.selfId, session.room.hostFeatures, working]);
-  const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)) : [];
+  // A command typed in full comes first, so Enter on /review runs the project's /review, not /reviewer-invite.
+  const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)).sort((a, b) => Number(b.name === draft.text) - Number(a.name === draft.text)) : [];
   const suggestion = suggestionIndex < matches.length ? suggestionIndex : 0;
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
 
@@ -336,6 +337,8 @@ export function InteractiveCli({
       }
       default:
         if (command.args && !command.args.startsWith("[") && !rest.length) { setDraft({ text: `${command.name} `, cursor: command.name.length + 1 }); return; }
+        // A project command is a prompt, so it takes the attached images, as any prompt does.
+        if (command.project) { send(text, attachments.map((attachment) => attachment.image)); setAttachments([]); return; }
         send(text);
     }
   };

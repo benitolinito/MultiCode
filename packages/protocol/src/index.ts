@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
-import { agentPermissionModes, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
+import { agentPermissionModes, projectCommandsOf, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
 import type { ProtocolCapability } from "./features.js";
@@ -33,6 +33,15 @@ export function describeAgentPolicy(policy: AgentPolicySummary, agentName: strin
 export function describeMcpServers(config: { mcpServers?: unknown } | undefined, agentName: string): string | undefined {
   const names = Array.isArray(config?.mcpServers) ? config.mcpServers.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name)).slice(0, 16) : [];
   return names.length ? `${agentName} can use the host's MCP servers ${names.join(", ")}, which act with the host's access; every call asks the room first.` : undefined;
+}
+
+/**
+ * The project commands the host lets the room run, as one line for the room; undefined when it allows none.
+ * See projectCommandsOf for what is left out.
+ */
+export function describeProjectCommands(config: { projectCommands?: unknown } | undefined, agentName: string): string | undefined {
+  const names = projectCommandsOf(config).map((command) => `/${command.name}`);
+  return names.length ? `The room can run the project's commands ${names.join(", ")}; ${agentName}'s tool calls for them ask the room like any other.` : undefined;
 }
 
 /** The image formats a prompt may carry: what both agents take. */
@@ -336,6 +345,13 @@ export interface AgentAdapter {
   rewindConversation?(turnId: string): Promise<ConversationRewind>;
   /** The turns rewindConversation can reach, for the host to save and hand a restarted adapter. */
   conversationTurns?(): AgentConversationTurn[];
+  /**
+   * Present when the agent can run the project's own commands (AgentConfig.projectCommands): the text to send for a
+   * prompt, before the host attaches the files it mentions. `/name args` for one of those commands becomes the
+   * command's instructions; other text is returned as it is. Throws, with a reason for the room, for a `/name` the
+   * room can't run. sendPrompt and steer expand a prompt the host didn't, so this is for the host to see the result.
+   */
+  expandCommand?(text: string): string;
 }
 
 /** What rewindConversation did. `threadId` changes when the rewind went back to the start of the conversation. */

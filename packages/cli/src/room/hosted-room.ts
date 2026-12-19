@@ -205,14 +205,14 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => saver.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withWorkspaceNote(composed));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
       },
       onSteer: async (prompt, images) => {
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withWorkspaceNote(composed));
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
@@ -581,7 +581,8 @@ export class HostedRoom implements HostEngine {
   }
   private withWorkspaceNote(text: string): string {
     const noted = withWorkspaceChanges(text, this.workspaceChanges);
-    this.workspaceChanges = [];
+    // Kept for the next prompt when nothing took it (a /compact).
+    if (noted !== text) this.workspaceChanges = [];
     return noted;
   }
   private publishUndoTarget(): void {
@@ -658,7 +659,8 @@ export function workspaceChangeNote(event: WorkspaceActionAppliedEvent): string 
 
 /** `text` with a note of the file changes room members made since the agent's last prompt, which it is told once. */
 export function withWorkspaceChanges(text: string, changes: readonly string[]): string {
-  if (!changes.length) return text;
+  // A note in front of /compact would make it plain text, so the conversation wouldn't compact; the next prompt gets it.
+  if (!changes.length || text.trim() === "/compact") return text;
   return `(Since your last turn, room members changed files in the workspace: ${changes.join("; ")}. Read a file again before you edit it.)\n\n${text}`;
 }
 
@@ -666,6 +668,24 @@ export function withWorkspaceChanges(text: string, changes: readonly string[]): 
  * The prompt text, with a note for the agent when the prompt came with images the host no longer has (they are kept
  * in memory only, so a host restart loses them), so the agent doesn't answer as if it could see them.
  */
+/**
+ * The prompt with a project command it runs expanded (see AgentAdapter.expandCommand), before its mentions are
+ * attached: `@path` in the command's text or its arguments is then attached under the room's file policy, like any
+ * prompt's. Throws the agent's refusal for a command the room can't run.
+ */
+/**
+ * What the agent gets for a room prompt. The project command is expanded first, so every `@` in it (its body, its
+ * arguments) is attached by `attach` under the room's file policy; then the image and workspace notes go on.
+ */
+export async function agentPromptText(adapter: Pick<AgentAdapter, "expandCommand">, prompt: QueuedPrompt, images: readonly PromptImage[] | undefined, attach: (prompt: QueuedPrompt) => Promise<string>, note: (text: string) => string): Promise<string> {
+  return note(withImageNote(await attach(withCommand(adapter, prompt)), prompt, images));
+}
+
+export function withCommand(adapter: Pick<AgentAdapter, "expandCommand">, prompt: QueuedPrompt): QueuedPrompt {
+  const text = adapter.expandCommand?.(prompt.text) ?? prompt.text;
+  return text === prompt.text ? prompt : { ...prompt, text };
+}
+
 export function withImageNote(text: string, prompt: Pick<QueuedPrompt, "attachments">, images: readonly PromptImage[] | undefined): string {
   const missing = (prompt.attachments?.length ?? 0) - (images?.length ?? 0);
   if (missing <= 0) return text;

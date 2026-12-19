@@ -183,6 +183,13 @@ describe("resolveAgentMode", () => {
     expect(() => resolveAgentMode({ agent: "claude", mcpServer: ["not a name"] })).toThrow(/isn't an MCP server name/);
   });
 
+  it("lets only Claude rooms run project commands, by plain names", () => {
+    expect(resolveAgentMode({ agent: "claude", claudeCommand: ["review", "release"] })).toBeUndefined();
+    expect(() => resolveAgentMode({ agent: "codex", claudeCommand: ["review"] })).toThrow(/--claude-command requires --agent claude/);
+    expect(() => resolveAgentMode({ agent: "claude", claudeCommand: ["../review"] })).toThrow(/isn't a command name/);
+    expect(() => resolveAgentMode({ agent: "claude", claudeCommand: ["compact"] })).toThrow(/one of MultiCode's own room commands/);
+  });
+
   it("rejects conflicting, unknown and unsupported modes", () => {
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "plan", claudeMode: "ask" })).toThrow(/disagree/);
     expect(() => resolveAgentMode({ agent: "claude", agentMode: "bypass" })).toThrow("Mode must be ask, auto-edit, or plan");

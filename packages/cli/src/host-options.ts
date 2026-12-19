@@ -6,7 +6,7 @@
 import { userInfo } from "node:os";
 import { type Command, InvalidArgumentError } from "commander";
 import { type AgentPermissionMode, parseAgentPermissionMode, parseSpendLimit } from "@multicode/protocol";
-import { parseMcpServerName, parseSandboxDomain } from "@multicode/agent-adapters";
+import { parseMcpServerName, parseProjectCommandName, parseSandboxDomain } from "@multicode/agent-adapters";
 
 export const defaultName = (() => {
   try {
@@ -53,6 +53,15 @@ export const mcpServerArgument = (value: string, previous: string[] = []): strin
   }
 };
 
+/** Collects --claude-command, checking each name while the command line is parsed. */
+export const claudeCommandArgument = (value: string, previous: string[] = []): string[] => {
+  try {
+    return [...previous, parseProjectCommandName(value)];
+  } catch (error) {
+    throw new InvalidArgumentError((error as Error).message);
+  }
+};
+
 /**
  * The agent and room options `room host` and `host` share.
  *
@@ -72,6 +81,7 @@ export const hostOptions = (command: Command) => command
   .option("--no-claude-sandbox", "with --resume: turn off the Claude sandbox the paused room or continued conversation was started with")
   .option("--claude-sandbox-allow-domain <domain>", "with --claude-sandbox: let sandboxed commands reach this domain, such as registry.npmjs.org or *.example.com (repeatable)", sandboxDomainArgument)
   .option("--mcp-server <name>", "let a Claude room use this MCP server from your Claude Code configuration (`claude mcp add`); everyone sees its name and every call asks the room (repeatable)", mcpServerArgument)
+  .option("--claude-command <name>", "let a Claude room run this project command or skill (.claude/commands/<name>.md or .claude/skills/<name>/SKILL.md) as /<name>; everyone sees its name (repeatable)", claudeCommandArgument)
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")
   .option("--resume-claude", "same as --resume (older spelling)")

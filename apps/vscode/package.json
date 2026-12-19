@@ -493,6 +493,19 @@
           "maxItems": 16,
           "markdownDescription": "MCP servers from your Claude Code configuration (added with `claude mcp add`) that a Claude room you host may use. Empty (the default) shares none. Everyone in the room sees their names, every call to one asks the room first, and each acts with your own access to that service. A project's `.mcp.json` can't be shared. Requires a MultiCode CLI that supports --mcp-server."
         },
+        "multicode.claudeCommands": {
+          "type": "array",
+          "scope": "machine",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^/?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+            "patternErrorMessage": "The name of a project command or skill: .claude/commands/<name>.md or .claude/skills/<name>/SKILL.md in the workspace."
+          },
+          "uniqueItems": true,
+          "maxItems": 32,
+          "markdownDescription": "Project commands and skills a Claude room you host may run, by name: `.claude/commands/<name>.md` or `.claude/skills/<name>/SKILL.md` in the workspace. Anyone who can prompt runs one by typing `/<name>` and its arguments. Empty (the default) allows none. Each room gets only the ones its workspace has. Everyone in the room sees their names, and the agent's tool calls for them ask the room like any prompt's. MultiCode expands the command itself, so its `allowed-tools`, `hooks` and `model` aren't applied, and its shell lines run only through the agent's shell tool, which asks the room. Requires a MultiCode CLI that supports --claude-command."
+        },
         "multicode.claudeExecutable": {
           "type": "string",
           "scope": "machine",
