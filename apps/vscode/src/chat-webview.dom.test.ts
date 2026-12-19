@@ -194,6 +194,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     approve: () => undefined,
     answer: () => undefined,
     copyInvite: () => undefined,
+    saveTranscript: () => undefined,
     openOutput: () => undefined,
     reviewChanges: () => undefined,
     openPullRequest: () => undefined,
@@ -1195,7 +1196,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Invite", "Revoke session approvals", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Invite", "Revoke session approvals", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");
@@ -1204,6 +1205,15 @@ describe("slash menu", () => {
     await key(byId("prompt"), "Enter");
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     expect(byId<HTMLTextAreaElement>("prompt").value).toBe("");
+    expect(m.actions.submit).not.toHaveBeenCalled();
+  });
+
+  it("saves the transcript from /share, for the host only", async () => {
+    const m = await mountRoom();
+    await type("/share");
+    expect(menuLabels("commands")).toEqual(["Save transcript"]);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.saveTranscript).toHaveBeenCalledTimes(1);
     expect(m.actions.submit).not.toHaveBeenCalled();
   });
 

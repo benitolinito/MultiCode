@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
+import path from "node:path";
 import * as vscode from "vscode";
 import { describeUsage, extractInvite, parseInvite, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
@@ -27,6 +28,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.selectClaudeMode": () => selectAgentMode(c, "claude"),
     "multicode.stop": () => c.stop(),
     "multicode.browserGuests": () => copyInvite(c),
+    "multicode.saveTranscript": () => saveTranscript(c),
     "multicode.copyReviewerInvite": () => copyReviewerInvite(c),
     "multicode.replaceReviewerInvite": () => replaceReviewerInvite(c),
     "multicode.revokeSessionGrants": () => revokeSessionGrants(c),
@@ -345,6 +347,44 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
       void vscode.window.showErrorMessage("Could not copy the link. Choose Invite → Stop sharing to revoke it.");
     }
   }
+}
+
+/**
+ * The room's conversation as a read-only HTML file: what to include, then where, then the host writes it. Reasoning,
+ * command output and approval details never go in, and secrets that look like keys are redacted (the CLI's share-document.ts).
+ */
+export async function saveTranscript(c: MultiCodeController): Promise<void> {
+  const { roomCode } = c.state;
+  if (c.state.mode !== "host" || !roomCode) {
+    void vscode.window.showInformationMessage("Host a room to save its transcript.");
+    return;
+  }
+  const choices = [
+    { label: "$(comment-discussion) Conversation", detail: "Prompts, replies, commands and approvals, with names and times. Reasoning and command output are left out.", patches: false, anonymize: false },
+    { label: "$(diff) Conversation and code", detail: "Also the latest diff, which may contain private code.", patches: true, anonymize: false },
+    { label: "$(person) Conversation without names", detail: "People are shown as Host, Participant 1, Participant 2…", patches: false, anonymize: true },
+  ];
+  const choice = await vscode.window.showQuickPick(choices, { title: "Save Read-Only Transcript", placeHolder: "Anyone with the file can read it, and it can't be revoked." });
+  if (!choice || c.state.roomCode !== roomCode) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const target = await vscode.window.showSaveDialog({
+    title: "Save Read-Only Transcript",
+    saveLabel: "Save Transcript",
+    defaultUri: vscode.Uri.file(path.join(homedir(), "Downloads", `multicode-${roomCode}-${day}.html`)),
+    filters: { HTML: ["html"] },
+  });
+  if (!target || c.state.roomCode !== roomCode) return;
+  if (target.scheme !== "file") {
+    void vscode.window.showWarningMessage("Choose a file on this computer: the room's host writes the transcript.");
+    return;
+  }
+  const file = /\.html?$/i.test(target.fsPath) ? target.fsPath : `${target.fsPath}.html`;
+  const result = report(await c.actions.shareExport(file, choice));
+  if (!result) return;
+  const missing = result.truncated ? " Earlier activity is not included: the room keeps only its most recent conversation." : "";
+  const action = await vscode.window.showInformationMessage(`Saved a read-only transcript.${missing} Anyone with the file can read it; check it before you share it.`, "Open", "Reveal");
+  if (action === "Open") await vscode.env.openExternal(vscode.Uri.file(result.path));
+  else if (action === "Reveal") await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(result.path));
 }
 
 /** The host's reviewer invite: whoever joins with it can also approve commands and undo turns. */

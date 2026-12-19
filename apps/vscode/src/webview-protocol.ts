@@ -51,6 +51,7 @@ export type WebviewMessage =
   | { type: "approval"; requestId?: string | number | undefined; decision?: ApprovalDecision | undefined; acknowledgeTruncated?: boolean | undefined; scope?: string | undefined }
   | { type: "input"; requestId?: string | undefined; answers?: AgentInputAnswers | null | undefined }
   | { type: "copyInvite" }
+  | { type: "saveTranscript" }
   | { type: "openOutput" }
   | { type: "reviewChanges" }
   | { type: "resumeQueue" }

@@ -87,6 +87,12 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("revoke-grants") }),
   /** Start queued prompts again after the queue paused for a usage limit. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("resume-queue") }),
+  /**
+   * Save the room's conversation as a read-only HTML file, redacted (see the CLI's share-document.ts). `path`: an
+   * absolute path ending in .html, else a new file under ~/.multicode/shares/. `patches` adds the latest diff;
+   * `anonymize` replaces people's names. Hosts before it answer `unsupportedHostCommand`.
+   */
+  z.object({ type: z.literal("share.export"), path: z.string().min(1).exactOptional(), patches: z.boolean().exactOptional(), anonymize: z.boolean().exactOptional() }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 export type HostCommandType = HostCommand["type"];
@@ -153,12 +159,14 @@ export interface HostCommandResults {
   "revoke-grants": { revoked: number };
   /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
   "resume-queue": { resumed: boolean; reason?: string };
+  /** `entries`: how many rows the transcript has; `truncated`: earlier activity is missing from it. */
+  "share.export": { path: string; bytes: number; entries: number; truncated: boolean };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
 
 /** How long a client waits for each command; the slow ones touch git, the network or a shutdown. */
 export function hostCommandTimeoutMs(type: HostCommandType): number {
-  if (type === "workspace.action") return 30_000;
+  if (type === "workspace.action" || type === "share.export") return 30_000;
   if (type === "end") return 15_000;
   if (type === "pr" || type === "pr-preview") return 120_000;
   return 5_000;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { Command } from "commander";
 import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
 import { emitSessionStatus } from "./ui-events.js";
@@ -8,7 +9,7 @@ import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, usageLines } from "./host-commands.js";
+import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -152,6 +153,23 @@ program.command("viewer-invite").description("Create a one-hour read-only guest 
     if (!result.url) { console.log("Browser sharing stopped."); return; }
     console.error("Anyone with this link can read new messages" + (options.patches ? " and workspace diffs" : "") + " for one hour. Run multicode viewer-invite --stop to revoke it.");
     console.log(result.url);
+  });
+program.command("share").description("Save the room's conversation as a read-only HTML file, with reasoning and command output left out and secrets redacted")
+  .option("--output <file>", "where to write it (a .html file); by default a new file under ~/.multicode/shares/")
+  .option("--patches", "also include the latest workspace diff, which may contain private code")
+  .option("--anonymize", "replace people's names with Host, Participant 1, Participant 2…")
+  .option("--session <room-id>")
+  .action(async (options: { output?: string; patches?: boolean; anonymize?: boolean; session?: string }) => {
+    const result = await control(options).request({
+      type: "share.export",
+      ...(options.output ? { path: path.resolve(options.output) } : {}),
+      ...(options.patches ? { patches: true } : {}),
+      ...(options.anonymize ? { anonymize: true } : {}),
+    });
+    const [saved, ...notes] = shareExportLines(result);
+    console.error(out.success(saved as string));
+    for (const note of notes) console.error(err.warning(note));
+    console.log(result.path);
   });
 program.command("reviewer-invite").description("Print the running room's reviewer invite (it can approve commands)").option("--new", "replace it; people who joined with the old one stop being reviewers").option("--session <room-id>").action(async (options: { session?: string; new?: boolean }) => {
   const result = await control(options).request({ type: "reviewer-invite", rotate: Boolean(options.new) });
