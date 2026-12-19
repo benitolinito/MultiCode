@@ -297,10 +297,11 @@ export class Room extends DurableObject<Env> {
   }
 
   private async hostHello(socket: WebSocket, route: Route, message: string | ArrayBuffer): Promise<void> {
+    // From here the socket is no host yet, so a close during the awaits below is not seen by `disconnected`; check
+    // before using it. Marked first, so a refused hello's socket takes no second message while it closes.
+    socket.serializeAttachment({ role: "gone" } satisfies Attachment);
     const hello = parseHostHello(typeof message === "string" ? message : undefined);
     if (!hello) { refuse(socket, relayText.badSetup, closeCode.badSetup); return; }
-    // From here the socket is no host yet, so a close during the awaits below is not seen by `disconnected`; check before using it.
-    socket.serializeAttachment({ role: "gone" } satisfies Attachment);
 
     if (hello.t === "resume") {
       // Nothing else in this room (a close, the alarm, another resume) runs until the resume is done. It awaits other

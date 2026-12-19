@@ -64,5 +64,8 @@ describe("Claude authentication", () => {
       .resolves.toMatchObject({ loggedIn: true, source: "subscription", subscriptionType: "pro" });
     await expect(readClaudeAuthStatus(await stubClaudeCli("unknown command auth", 2), { PATH: "/bin" })).rejects.toThrow("unknown command auth");
     await expect(readClaudeAuthStatus(await stubClaudeCli("no json here"), { PATH: "/bin" })).resolves.toEqual({ loggedIn: false, source: "unknown" });
+    // A warning on stderr with a brace in it doesn't run into the status on stdout.
+    await expect(readClaudeAuthStatus(await stubClaudeCli(`${JSON.stringify({ loggedIn: true, authMethod: "api_key" })}'\necho 'warning: {retrying}' >&2\necho '`), { PATH: "/bin" }))
+      .resolves.toMatchObject({ loggedIn: true, source: "api-key" });
   });
 });

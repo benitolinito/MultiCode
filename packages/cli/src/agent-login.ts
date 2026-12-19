@@ -88,14 +88,15 @@ export function classifyCodexLogin(output: string, exitCode: number | null): Age
   return login("unknown", "unverified sign-in");
 }
 
-function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; exitCode: number | null }> {
+/** `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. */
+function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; stdout: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
     execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
       // EINVAL: Windows refused to start the file.
       if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
       if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
-      resolve({ output: `${stdout}\n${stderr}`.trim(), exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
+      resolve({ output: `${stdout}\n${stderr}`.trim(), stdout, exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
     });
   });
 }
@@ -113,10 +114,14 @@ export interface ClaudeStatusProbe {
  * Claude cannot be run or does not answer in time.
  */
 export async function probeClaudeStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 10_000): Promise<ClaudeStatusProbe> {
-  const { output, exitCode } = await run(executable, ["auth", "status", "--json"], environment, timeoutMs);
-  let status: unknown;
-  try { status = JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)); } catch { status = undefined; }
-  return { status, output, exitCode };
+  const { output, stdout, exitCode } = await run(executable, ["auth", "status", "--json"], environment, timeoutMs);
+  // The status is on stdout; a `}` in a warning on stderr must not run into it.
+  return { status: jsonObjectIn(stdout) ?? jsonObjectIn(output), output, exitCode };
+}
+
+/** The JSON object in `text` from its first `{` to its last `}`, skipping a banner around it; undefined when there is none. */
+function jsonObjectIn(text: string): unknown {
+  try { return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { return undefined; }
 }
 
 /** Why a probe found no status: Claude's own output if it failed, else that the status was unreadable. */
