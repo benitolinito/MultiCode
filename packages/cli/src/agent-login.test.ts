@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFacts, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
+import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFields, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
 import { preflightAgentAuthentication } from "./agent.js";
 import { agentLoginCommand } from "./doctor.js";
 
@@ -77,15 +77,15 @@ describe("Claude sign-in detection", () => {
 
 describe("Claude status facts for the VS Code extension", () => {
   it("relays loggedIn and authMethod only when they have the right type", () => {
-    expect(claudeStatusFacts({ loggedIn: true, authMethod: "api_key", subscriptionType: "max" }, "", 0)).toEqual({ claudeStatus: { loggedIn: true, authMethod: "api_key" } });
-    expect(claudeStatusFacts({ loggedIn: "yes", authMethod: 3 }, "", 1)).toEqual({ claudeStatus: {} });
+    expect(claudeStatusFields({ status: { loggedIn: true, authMethod: "api_key", subscriptionType: "max" }, output: "", exitCode: 0 })).toEqual({ claudeStatus: { loggedIn: true, authMethod: "api_key" } });
+    expect(claudeStatusFields({ status: { loggedIn: "yes", authMethod: 3 }, output: "", exitCode: 1 })).toEqual({ claudeStatus: {} });
   });
 
   it("says why when the status is not a JSON object", () => {
-    expect(claudeStatusFacts(undefined, "garbage", 0)).toEqual({ claudeStatusError: "Claude returned an unreadable authentication status" });
-    expect(claudeStatusFacts(undefined, "  unknown command auth\n", 2)).toEqual({ claudeStatusError: "unknown command auth" });
-    expect(claudeStatusFacts(undefined, "", 2)).toEqual({ claudeStatusError: "Claude exited with code 2" });
-    expect(claudeStatusFacts(["loggedIn"], "", 0)).toMatchObject({ claudeStatusError: expect.any(String) });
+    expect(claudeStatusFields({ status: undefined, output: "garbage", exitCode: 0 })).toEqual({ claudeStatusError: "Claude returned an unreadable authentication status" });
+    expect(claudeStatusFields({ status: undefined, output: "  unknown command auth\n", exitCode: 2 })).toEqual({ claudeStatusError: "unknown command auth" });
+    expect(claudeStatusFields({ status: undefined, output: "", exitCode: 2 })).toEqual({ claudeStatusError: "Claude exited with code 2" });
+    expect(claudeStatusFields({ status: ["loggedIn"], output: "", exitCode: 0 })).toMatchObject({ claudeStatusError: expect.any(String) });
   });
 
   it("adds them to `multicode agent-login --agent claude` and leaves Codex's report as it was", async () => {

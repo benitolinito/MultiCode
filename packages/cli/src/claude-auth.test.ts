@@ -2,13 +2,13 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
+import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 
 /** Writes a stand-in `claude` executable that prints the given `auth status --json` output. */
-async function stubClaudeCli(status: object): Promise<string> {
+async function stubClaudeCli(status: object | string, exitCode = 0): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "multicode-claude-cli-stub-"));
   const executable = path.join(directory, "claude");
-  await writeFile(executable, `#!/bin/sh\necho '${JSON.stringify(status)}'\n`);
+  await writeFile(executable, `#!/bin/sh\necho '${typeof status === "string" ? status : JSON.stringify(status)}'\nexit ${exitCode}\n`);
   await chmod(executable, 0o755);
   return executable;
 }
@@ -57,5 +57,12 @@ describe("Claude authentication", () => {
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "api_key" }), { PATH: "/bin" })).resolves.toBe("claude-cli");
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }), { PATH: "/bin" })).rejects.toThrow(/signed in with a Claude.ai plan/);
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: false, authMethod: "none" }), { PATH: "/bin" })).rejects.toThrow(/No Anthropic API key found/);
+  });
+
+  it.skipIf(process.platform === "win32")("reads the status the same way detection does: past a banner, and with Claude's error when it printed none", async () => {
+    await expect(readClaudeAuthStatus(await stubClaudeCli(`Update available\n${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro" })}`), { PATH: "/bin" }))
+      .resolves.toMatchObject({ loggedIn: true, source: "subscription", subscriptionType: "pro" });
+    await expect(readClaudeAuthStatus(await stubClaudeCli("unknown command auth", 2), { PATH: "/bin" })).rejects.toThrow("unknown command auth");
+    await expect(readClaudeAuthStatus(await stubClaudeCli("no json here"), { PATH: "/bin" })).resolves.toEqual({ loggedIn: false, source: "unknown" });
   });
 });

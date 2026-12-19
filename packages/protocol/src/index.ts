@@ -9,6 +9,7 @@ import type { UsageReport } from "./usage.js";
 import { maxCheckpointChunks } from "./server-messages.js";
 
 export * from "./agent-config.js";
+export * from "./agent-login.js";
 export * from "./policy.js";
 
 /**
