@@ -46,12 +46,18 @@ relay that existed only for the capture, and they grant nothing.
 
 ### The captures
 
-| Label | Host | Client | Features |
-| --- | --- | --- | --- |
-| `0.4.18` | v0.4.18 CLI | v0.4.18 RoomClient | none |
-| `0.4.18-client-head-host` | this tree's CLI, at `hostGitSha` | v0.4.18 RoomClient | `pause-resume` |
-| `head` | this tree's RoomHost (in-process) | this tree's ParticipantSession | `reviewer-invite`, `digest` |
-| `0.5.0` | 0.5.0 CLI | 0.5.0 RoomClient | `reviewer-invite`, `digest`, `pause-resume` |
+`wire/manifest.json` is the list: a capture of every release since 0.4.18,
+oldest first, where a release that changed nothing on the wire is a `sameAs`
+pointer to the one it matches. Two captures are not plain releases:
+
+- `0.4.18-client-head-host`: a v0.4.18 RoomClient against this tree's CLI at
+  `hostGitSha`, with `pause-resume`.
+- `head`: this tree's RoomHost and ParticipantSession in-process, with
+  `reviewer-invite` and `digest`, rerun whenever the wire changes.
+
+Tests read them through `packages/protocol/src/testing/wire-fixtures.ts`
+(`wireCaptures()`, `wireFrames()`, `wireRelayRecords()`, `wireRoom()`), which
+skips the `sameAs` pointers.
 
 In process mode, participants run the client checkout's RoomClient and send
 the hello its VS Code extension sends: a git `author`, an explicit
@@ -103,7 +109,7 @@ Build this tree first (`npm run build`), then:
 npm run compat:capture -- --in-process
 
 # A release, as both host and client.
-npm run compat:capture -- --label 0.4.19 --old-ref v0.4.19
+npm run compat:capture -- --label 0.6.0 --old-ref v0.6.0
 
 # An older client against this tree's host.
 npm run compat:capture -- --label 0.4.18-client-head-host --client-ref v0.4.18
