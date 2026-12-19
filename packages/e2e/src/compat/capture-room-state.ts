@@ -386,6 +386,7 @@ async function maximal(): Promise<Captured> {
   // A one-pixel GIF: the queue keeps what is attached, never its bytes.
   await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" }] });
   host.setPromptLimit(5);
+  host.setSpendLimit(25);
   host.publishWorkspaceDiff({ revision: "rev-1", text: "diff --git a/notes.md b/notes.md\n+In progress.\n", truncated: false, createdAt: new Date().toISOString(), additions: 1, deletions: 0, files: [{ path: "notes.md", additions: 1, deletions: 0 }] });
   await tick();
 
