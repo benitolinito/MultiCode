@@ -7,7 +7,7 @@
  * chat-snapshot.ts do not show up here.
  *
  * It also holds the webview's layering, read from esbuild's metafile (runtime
- * imports only): format.ts imports nothing, the shared layer (vscode-api, state,
+ * imports only): format.ts and icons.ts import nothing, the shared layer (vscode-api, state,
  * dom, prompt, popovers, attachments) never imports a feature module, nothing imports main.ts,
  * and the graph has no cycles. Features may import other features (composer uses
  * the menus, conversation renders changes and decisions) as long as no cycle forms;
@@ -26,7 +26,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 const WEBVIEW_ENTRY = "src/webview/main.ts";
 
 /** Layer 0: pure, no runtime imports. */
-const PURE = ["format.ts"];
+const PURE = ["format.ts", "icons.ts"];
 /** Layer 1: shared by the features; imports only layers 0 and 1. */
 const SHARED = ["vscode-api.ts", "state.ts", "dom.ts", "prompt.ts", "popovers.ts", "attachments.ts"];
 /** Layer 2: one module per feature. */
@@ -59,7 +59,7 @@ describe("webview bundle", () => {
     expect(Object.keys(inputs).map(name).sort()).toEqual([...PURE, ...SHARED, ...FEATURES, "main.ts"].sort());
   });
 
-  it("keeps format.ts free of runtime imports", () => {
+  it("keeps format.ts and icons.ts free of runtime imports", () => {
     for (const file of PURE) expect(importsOf(file), file).toEqual([]);
   });
 

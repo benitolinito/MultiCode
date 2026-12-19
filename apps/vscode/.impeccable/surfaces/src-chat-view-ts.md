@@ -2,12 +2,12 @@
 version: 1
 slug: "src-chat-view-ts"
 primary_target: "src/chat-view.ts"
-related_targets: ["src/chat-view-styles.ts","src/webview/*.ts"]
+related_targets: ["src/webview/chat.css","src/webview/*.ts"]
 ---
 
 # Shared Agent sidebar (chat webview)
 
-Mode: Operate. Scope: the VS Code "Shared Agent" sidebar webview (chat-view.ts, chat-view-styles.ts, webview/*.ts). Audience: 2–5 person dev teams co-prompting one agent. Job: prompt, follow, approve, review changes.
+Mode: Operate. Scope: the VS Code "Shared Agent" sidebar webview (chat-view.ts, webview/chat.css, webview/*.ts). Audience: 2–5 person dev teams co-prompting one agent. Job: prompt, follow, approve, review changes.
 
 ## Direction contract
 

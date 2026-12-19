@@ -100,10 +100,12 @@ function buildOptions(name, dev) {
   };
   switch (name) {
     case "webview":
+      // The script and its stylesheet, as dist/webview/chat.js and chat.css. The page loads the stylesheet with
+      // a <link>, so its CSP needs no inline styles.
       return {
         ...common,
-        entryPoints: [join(appDir, "src/webview/main.ts")],
-        outfile: join(distDir, "webview/chat.js"),
+        entryPoints: [{ in: join(appDir, "src/webview/main.ts"), out: "chat" }, { in: join(appDir, "src/webview/chat.css"), out: "chat" }],
+        outdir: join(distDir, "webview"),
         format: "iife",
         target: "es2022",
       };

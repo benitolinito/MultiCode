@@ -76,6 +76,7 @@ import { MultiCodeChatView, type ChatActions } from "./chat-view.js";
 
 const vscodeRoot = path.resolve(__dirname, "..");
 let bundle = "";
+const stylesheet = readFileSync(path.join(vscodeRoot, "src/webview/chat.css"), "utf8");
 let uninstallDom: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
@@ -300,9 +301,14 @@ async function mount(options: { store?: Store; actions?: Partial<ChatActions> } 
   view.resolveWebviewView(fakeView as never);
 
   // Load the page the extension wrote, without its <script>: the bundle is evaluated below.
-  const page = new DOMParser().parseFromString(fakeView.webview.html, "text/html");
+  // happy-dom loads no stylesheet, so the page's <link> is swapped for its file's text in a <style>. The page has
+  // no <style> of its own: its CSP allows no inline styles.
+  const link = /<link rel="stylesheet" href="([^"]+)">/.exec(fakeView.webview.html);
+  expect(link?.[1]).toMatch(/\/dist\/webview\/chat\.css$/);
+  const page = new DOMParser().parseFromString(fakeView.webview.html.replace(link?.[0] ?? "", ""), "text/html");
+  expect(page.head.querySelector("style")).toBeNull();
   resetDocument();
-  for (const style of page.head.querySelectorAll("style")) document.head.append(document.importNode(style, true));
+  document.head.append(Object.assign(document.createElement("style"), { textContent: stylesheet }));
   for (const attribute of [...page.body.attributes]) document.body.setAttribute(attribute.name, attribute.value);
   for (const child of [...page.body.children]) if (child.tagName !== "SCRIPT") document.body.append(document.importNode(child, true));
 
