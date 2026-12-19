@@ -487,16 +487,16 @@ export function verifiedRejoinKey(hello: SessionHello): string | undefined {
   }
 }
 
-/**
- * A participant's half of the session. Feed it every binary frame; it answers
- * the challenge, then returns the room messages addressed to this participant.
- * Create a new one for every connection.
- */
 /** Whether a frame's message is part of a room handoff (`room.transfer.*`), which only a direct channel may carry. */
 function isTransferMessage(message: unknown): boolean {
   return Boolean(message) && typeof message === "object" && typeof (message as { type?: unknown }).type === "string" && ((message as { type: string }).type).startsWith("room.transfer.");
 }
 
+/**
+ * A participant's half of the session. Feed it every binary frame; it answers
+ * the challenge, then returns the room messages addressed to this participant.
+ * Create a new one for every connection.
+ */
 export class ParticipantSession {
   private readonly sid = randomId(16);
   private readonly guard = new ReplayGuard();
