@@ -60,12 +60,15 @@ export async function exportClaudeTranscript(sessionId: string, cwd: string): Pr
 }
 
 /** `entry` with its working directory moved from `from` to `to`, when it was in `from`. */
-function moved(entry: SessionStoreEntry, from: string, to: string): SessionStoreEntry {
+export function movedTranscriptEntry(entry: SessionStoreEntry, from: string, to: string): SessionStoreEntry {
   const cwd = entry.cwd;
   if (typeof cwd !== "string" || from === to) return entry;
   if (cwd === from) return { ...entry, cwd: to };
-  const prefix = from.endsWith(path.sep) || from.endsWith("/") ? from : `${from}/`;
-  return cwd.startsWith(prefix) ? { ...entry, cwd: path.join(to, cwd.slice(prefix.length)) } : entry;
+  // The old host may run another system, so its paths may use either separator.
+  const base = from.replace(/[\\/]+$/, "");
+  const separator = cwd[base.length];
+  if (!cwd.startsWith(base) || (separator !== "/" && separator !== "\\")) return entry;
+  return { ...entry, cwd: path.join(to, ...cwd.slice(base.length + 1).split(/[\\/]+/).filter(Boolean)) };
 }
 
 /** Where each file of a transcript goes, relative to the project directory; throws on a name that would leave it. */
@@ -94,7 +97,7 @@ export async function installClaudeTranscript(transcript: ClaudeTranscript, cwd:
       const target = path.join(directory, jsonl);
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       const metadata = file.entries.filter((entry) => entry.type === "agent_metadata");
-      const entries = file.entries.filter((entry) => entry.type !== "agent_metadata").map((entry) => moved(entry, transcript.root, root));
+      const entries = file.entries.filter((entry) => entry.type !== "agent_metadata").map((entry) => movedTranscriptEntry(entry, transcript.root, root));
       written.push(target);
       await writeFile(target, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600, flag: "wx" });
       const sidecar = metadata.at(-1);

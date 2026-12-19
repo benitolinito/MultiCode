@@ -56,6 +56,14 @@ describe("Claude transcript handoff", () => {
     expect(await transcript.claudeProjectDirectory(cwd, { CLAUDE_CONFIG_DIR: "/cfg", CLAUDE_CODE_PROJECT_DIR_NAME: ".." })).toBe(path.join("/cfg", "projects", transcript.claudeProjectKey(cwd)));
   });
 
+  it("moves working directories from a checkout on another system, with either separator", () => {
+    const at = (cwd: string) => transcript.movedTranscriptEntry({ type: "user", cwd }, "C:\\x\\ws", "/home/b/ws").cwd;
+    expect(at("C:\\x\\ws")).toBe("/home/b/ws");
+    expect(at("C:\\x\\ws\\src\\lib")).toBe(path.join("/home/b/ws", "src", "lib"));
+    expect(at("C:\\x\\ws-other\\src")).toBe("C:\\x\\ws-other\\src");
+    expect(transcript.movedTranscriptEntry({ type: "user", cwd: "/a/ws/src" }, "/a/ws/", "D:\\b").cwd).toBe(path.join("D:\\b", "src"));
+  });
+
   it("moves a conversation and its subagents to another checkout, where the SDK finds it", async () => {
     const from = await workspace();
     const to = await workspace();
