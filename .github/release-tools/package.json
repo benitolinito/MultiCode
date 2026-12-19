@@ -1,9 +1,10 @@
 {
   "name": "multicode-release-tools",
   "private": true,
-  "description": "The publishing tools the release job in .github/workflows/build-vscode-extension.yml installs with npm ci, so their whole dependency tree is pinned by package-lock.json.",
+  "description": "The publishing tools the release job in .github/workflows/build-vscode-extension.yml installs with npm ci, so their whole dependency tree is pinned by package-lock.json: vsce, ovsx, and the npm that publishes the CLI with Trusted Publishing.",
   "devDependencies": {
     "@vscode/vsce": "4.1.1",
+    "npm": "11.21.3",
     "ovsx": "1.4.0"
   }
 }
