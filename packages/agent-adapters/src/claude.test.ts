@@ -557,7 +557,7 @@ describe("ClaudeAgentAdapter", () => {
     expect(diagnostics).toEqual([{ level: "notice", text: "Claude Code process exited with code 1. stderr: /Users/x/secret key [REDACTED]" }]);
   });
 
-  it("logs Claude Code's stderr lines to the host, redacted", async () => {
+  it("logs Claude Code's stderr lines to the host, redacted and without colour codes", async () => {
     const fake = fakeQueryFactory();
     const diagnostics: AgentDiagnostic[] = [];
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, onDiagnostic: (entry) => diagnostics.push(entry), environment: { ANTHROPIC_API_KEY: "sk-ant-stderr-secret" } });
@@ -565,9 +565,11 @@ describe("ClaudeAgentAdapter", () => {
     const stderr = fake.options().stderr;
     stderr?.("first line with sk-ant-stderr-secret\nsecond ");
     stderr?.("half\n\n");
+    stderr?.("\u001b[33mWarning:\u001b[0m colour codes stay out of the log\n\u001b[2K\n");
     expect(diagnostics).toEqual([
       { level: "log", text: "first line with [REDACTED]" },
       { level: "log", text: "second half" },
+      { level: "log", text: "Warning: colour codes stay out of the log" },
     ]);
     await adapter.stop();
   });
@@ -579,6 +581,16 @@ describe("ClaudeAgentAdapter", () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-start-error-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Unable to authenticate [REDACTED]");
     expect(query.closed).toBe(true);
+  });
+
+  it("refuses a permission request that arrives after the event stream ended", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-late-approval-")) });
+    const canUseTool = fake.options().canUseTool;
+    await adapter.stop();
+    await expect(canUseTool?.("Write", { file_path: "late.txt" }, { signal: new AbortController().signal, toolUseID: "tool-late", requestId: "request-late" }))
+      .resolves.toMatchObject({ behavior: "deny" });
   });
 
   it("keeps concurrent approvals distinct and rejects stale resolutions", async () => {

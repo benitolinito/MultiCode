@@ -65,3 +65,8 @@ const ansiPattern = /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u
 export function stripAnsi(text: string): string {
   return text.replace(ansiPattern, "");
 }
+
+/** One line of an agent's own output as the host's log keeps it: colour codes stripped, secrets redacted, length capped. */
+export function diagnosticOutputLine(raw: string, environment: NodeJS.ProcessEnv): string {
+  return capDiagnosticLine(redactSecrets(stripAnsi(raw), environment).trimEnd());
+}
