@@ -353,12 +353,13 @@ describe("agentPolicySummary", () => {
           ],
           "enforcement": "full",
           "neverAllowed": [
-            "File tools outside the workspace",
+            "File tools outside the workspace, except on this conversation's plan file",
             "File tools on MultiCode's room secrets",
           ],
           "version": 1,
           "withoutApproval": [
             "Reading and searching workspace files (not credential-like files or .git/config)",
+            "Writing, reading and changing this conversation's plan file in Claude Code's plans folder (the room sees the plan when it is asked to approve it)",
           ],
         },
         "codex full": {

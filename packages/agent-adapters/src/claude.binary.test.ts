@@ -344,7 +344,7 @@ async function promptTextAsWritten(binary: BinaryInfo): Promise<void> {
   };
   try {
     await agent.adapter.start({ cwd: workspace.cwd });
-    const prompts = ["Summarise @.env", `Repeat @${path.join(outside, "secret.txt")}`, `Repeat @${path.relative(workspace.cwd, path.join(outside, "secret.txt"))}`, "Repeat @~/secret-home.txt", "/model claude-haiku-4-5", "/effort high"];
+    const prompts = ["Summarise @.env", `Repeat @${path.join(outside, "secret.txt")}`, `Repeat @${path.relative(workspace.cwd, path.join(outside, "secret.txt"))}`, "Repeat @~/secret-home.txt"];
     const models = new Set<unknown>();
     for (const text of prompts) {
       const main = await turn(text);
@@ -353,6 +353,13 @@ async function promptTextAsWritten(binary: BinaryInfo): Promise<void> {
       expect(requestMentions(main[0]!, text), `${text}${failure()}`).toBe(true);
       models.add((main[0]!.body as { model?: unknown }).model);
     }
+    // Claude Code's own commands are refused before anything reaches it, so they can't change the room's model or effort.
+    for (const text of ["/model claude-haiku-4-5", "/effort high"]) {
+      const before = server.requests.length;
+      await expect(agent.adapter.sendPrompt({ promptId: randomUUID(), text }), `${text}${failure()}`).rejects.toThrow(/isn't a command this room can run/);
+      expect(server.requests.length, `${text}${failure()}`).toBe(before);
+    }
+    models.add((((await turn("Say hi"))[0]!).body as { model?: unknown }).model);
     expect([...models], failure()).toHaveLength(1);
     expect(server.requests.some((request) => requestMentions(request, canary)), failure()).toBe(false);
     expect(approvals.asked, failure()).toEqual([]);
@@ -396,7 +403,7 @@ function isolationChecks(binary: () => BinaryInfo): void {
     it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
   }
   it("asks the room about read-only shell commands in the shell sandbox", () => shellCommandsAskTheRoom(binary(), "ask", true), timeout);
-  it("sends prompt text as written and still compacts on /compact", () => promptTextAsWritten(binary()), timeout);
+  it("sends prompt text as written, refuses Claude Code's own commands and still compacts on /compact", () => promptTextAsWritten(binary()), timeout);
   it("keeps the host's auto-memory out of the room", () => noHostMemory(binary()), timeout);
 }
 

@@ -123,3 +123,29 @@ describe("Claude transcript handoff", () => {
     expect(transcript.claudeTranscriptPaths({ sessionId, files: [{ subpath: "subagents/agent-a1", entries: [] }] })[0]).toMatchObject({ jsonl: path.join(sessionId, "subagents", "agent-a1.jsonl") });
   });
 });
+
+describe("claudeSessionPlanSlug", () => {
+  it("reads the plan file name from the session's own transcript, the latest one", async () => {
+    const config = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-plan-slug-")));
+    const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-plan-slug-cwd-")));
+    try {
+      const environment = { CLAUDE_CONFIG_DIR: config };
+      const sessionId = randomUUID();
+      const directory = await transcript.claudeProjectDirectory(cwd, environment);
+      await mkdir(directory, { recursive: true });
+      expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBeUndefined();
+      const entry = (slug?: string) => JSON.stringify({ type: "user", sessionId, ...(slug ? { slug } : {}) });
+      await writeFile(path.join(directory, `${sessionId}.jsonl`), `${entry()}\n`);
+      expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBeUndefined();
+      await writeFile(path.join(directory, `${sessionId}.jsonl`), [entry("calm-yawning-bonbon"), entry("mighty-wiggling-lark"), entry()].join("\n"));
+      expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBe("mighty-wiggling-lark");
+      // Only a plain name: nothing that could step out of the plans folder.
+      await writeFile(path.join(directory, `${sessionId}.jsonl`), `${JSON.stringify({ slug: "../../settings" })}\n`);
+      expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBeUndefined();
+      expect(await transcript.claudeSessionPlanSlug("../not-a-session", cwd, environment)).toBeUndefined();
+    } finally {
+      await rm(config, { recursive: true, force: true });
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});

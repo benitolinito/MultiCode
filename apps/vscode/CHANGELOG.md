@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Plan mode in a Claude room works with Claude Code 2.1.353 and later, which shows the plan from the plan file Claude writes rather than from its request to leave plan mode: in plan mode the agent may now write, read and change that conversation's plan file in Claude Code's plans folder, also after the room resumes, and the room sees that plan when asked to approve it. Every other file there stays out of reach.
+
 ## 0.7.0
 
 - Save a room's conversation as a read-only HTML file for a code review or to show the session off: type `/` in the chat and choose **Save transcript**, or run **MultiCode: Save Read-Only Transcript** (`multicode share` or `/share` in the terminal). It holds the prompts, replies, commands, plans and approvals, with names and times. You can include the latest diff or hide people's names. The agent's reasoning, command output and approval details are left out, and text that looks like a key or token is redacted. The file has no scripts and works offline. Save it before the room ends.

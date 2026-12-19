@@ -528,7 +528,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   return {
     version: 1,
     enforcement,
-    withoutApproval: autoEdit ? [reading, workspaceEdits] : [reading],
+    withoutApproval: autoEdit ? [reading, workspaceEdits] : mode === "plan" ? [reading, "Writing, reading and changing this conversation's plan file in Claude Code's plans folder (the room sees the plan when it is asked to approve it)"] : [reading],
     alwaysAsks: [
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),
@@ -543,7 +543,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: ["File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
+    neverAllowed: [mode === "plan" ? "File tools outside the workspace, except on this conversation's plan file" : "File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
 }

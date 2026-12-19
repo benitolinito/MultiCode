@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, open, readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -50,7 +51,8 @@ import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
-import { grepWithoutSensitiveFiles, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
+import { grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
+import { claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
 
 export { claudeApprovalRequest, claudeModels, claudeToolArguments, type ClaudeNormalizationState, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude-normalize.js";
@@ -401,6 +403,10 @@ interface PendingInput {
   cleanup: () => void;
 }
 
+/** How long ownPlanFile waits for the transcript to name the plan file: up to 2 s. */
+const planSlugAttempts = 21;
+const planSlugRetryMs = 100;
+
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly provider = "claude" as const;
   private readonly eventQueue = new AsyncQueue<AgentEvent>();
@@ -443,6 +449,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly quietQueries = new WeakSet<ClaudeQuery>();
   private cwd = "";
   private policy: AgentPolicy | undefined;
+  /** This session's plan file name, once its transcript has one; see ownPlanFile. */
+  private planSlug: string | undefined;
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
   /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
@@ -1546,10 +1554,36 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private async policyVerdict(toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
     try {
       if (!this.policy) throw new Error("the Claude adapter is not started");
-      return await strictestVerdict(this.policy, toolName, input);
+      const verdict = await strictestVerdict(this.policy, toolName, input);
+      // Only "outside the workspace" gives way: MultiCode's data and credential paths stay refused.
+      if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return undefined;
+      return verdict;
     } catch (error) {
       return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };
     }
+  }
+
+  /**
+   * Whether this call is on the agent's own plan file. In plan mode Claude Code has the agent write its plan to
+   * `<plans folder>/<slug>.md`, outside the workspace, and ExitPlanMode shows the room that file (2.1.353 and later
+   * refuse a plan given only in ExitPlanMode's input). So in plan mode, and only then, the agent may write, read and
+   * edit that one file, named by the slug in this session's own transcript (the same after a resume), and nothing
+   * else in that folder: the host's other plans are neither read nor overwritten. A plans folder moved by Claude
+   * Code's `plansDirectory` setting is not followed, so its writes stay refused.
+   */
+  private async ownPlanFile(toolName: string, input: JsonObject): Promise<boolean> {
+    if (this.permissionMode !== "plan" || !this.threadId) return false;
+    const environment = this.options.environment ?? process.env;
+    const plans = path.join(environment.CLAUDE_CONFIG_DIR?.trim() || path.join(environment.HOME?.trim() || homedir(), ".claude"), "plans");
+    const target = await planFileTarget(toolName, input, plans);
+    if (!target) return false;
+    // Claude Code writes its transcript in batches, so on a conversation's first plan the entry naming the file may
+    // land just after the Write that the hook is judging: wait briefly for it.
+    for (let attempt = 0; this.planSlug === undefined && attempt < planSlugAttempts; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, planSlugRetryMs));
+      this.planSlug = await claudeSessionPlanSlug(this.threadId, this.cwd, environment);
+    }
+    return this.planSlug !== undefined && path.basename(target) === `${this.planSlug}.md`;
   }
 
   /**
