@@ -4,7 +4,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
-- Plan mode in a Claude room works with Claude Code 2.1.353 and later, which shows the plan from the plan file Claude writes rather than from its request to leave plan mode: the agent may now write its plan to a new file in Claude Code's plans folder, and the room sees that plan when asked to approve it. It still can't read or change any other file there.
+- Plan mode in a Claude room works with Claude Code 2.1.353 and later, which shows the plan from the plan file Claude writes rather than from its request to leave plan mode: in plan mode the agent may now write, read and change that conversation's plan file in Claude Code's plans folder, also after the room resumes, and the room sees that plan when asked to approve it. Every other file there stays out of reach.
 
 ## 0.7.0
 

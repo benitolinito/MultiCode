@@ -333,6 +333,8 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
       const agent = await live([
         () => call("Read", { file_path: hostPlan }),
         () => call("Write", { file_path: hostPlan, content: "overwritten\n" }),
+        // A new file with a name of the agent's own choosing: only this conversation's plan file is allowed.
+        () => call("Write", { file_path: path.join(path.dirname(hostPlan), "invented.md"), content: "x\n" }),
         writePlanFile("# Plan\n\n1. Write the file PLAN-MARKER\n", own),
         call("ExitPlanMode", {}),
         reply("plan approved"),
@@ -343,15 +345,27 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
       await writeFile(hostPlan, "HOST-PLAN-SECRET\n");
       await agent.turn("Plan it");
       const completed = agent.events.all.filter((event): event is Extract<AgentEvent, { type: "tool.completed" }> => event.type === "tool.completed");
-      expect(completed.map((event) => [event.toolName, event.status]), agent.failure()).toEqual([["Read", "failed"], ["Write", "failed"], ["Write", "completed"], ["ExitPlanMode", "completed"]]);
+      expect(completed.map((event) => [event.toolName, event.status]), agent.failure()).toEqual([["Read", "failed"], ["Write", "failed"], ["Write", "failed"], ["Write", "completed"], ["ExitPlanMode", "completed"]]);
       expect(own.path, agent.failure()).toBeDefined();
       expect(await readFile(own.path!, "utf8")).toContain("PLAN-MARKER");
       expect(await readFile(hostPlan, "utf8")).toBe("HOST-PLAN-SECRET\n");
+      await expect(access(path.join(path.dirname(hostPlan), "invented.md"))).rejects.toThrow();
       expect(mentions(agent.server.requests, "HOST-PLAN-SECRET"), agent.failure()).toBe(false);
       // Claude Code writes the plan file in plan mode without asking; the room approves the plan it can read.
       expect(agent.approvals.map((event) => event.details.toolName), agent.failure()).toEqual(["ExitPlanMode"]);
       const plan = agent.approvals.find((event) => event.details.toolName === "ExitPlanMode");
       expect(plan?.request, agent.failure()).toMatchObject({ kind: "plan", plan: expect.stringContaining("PLAN-MARKER") });
+    }, timeout);
+
+    it("lets a resumed conversation rewrite its plan file, so the room approves the new plan", async () => {
+      // Claude Code keeps the plan file's name when a conversation resumes; a new host process must still allow it.
+      const first = await live([writePlanFile("# Plan\n\n1. OLD-PLAN\n"), reply("ok")], () => "accept", { permissionMode: "plan" });
+      await first.turn("Plan it");
+      await first.adapter.stop();
+      const resumed = await live([writePlanFile("# Plan\n\n1. NEW-PLAN\n"), call("ExitPlanMode", {}), reply("ok")], () => "accept", { permissionMode: "plan", resumeSessionId: first.threadId }, {}, first);
+      await resumed.turn("Plan it again");
+      const plan = resumed.approvals.find((event) => event.details.toolName === "ExitPlanMode");
+      expect(plan?.request, resumed.failure()).toMatchObject({ kind: "plan", plan: expect.stringContaining("NEW-PLAN") });
     }, timeout);
 
     it("records whether Claude Code stays in the mode MultiCode set after an approved plan", async () => {

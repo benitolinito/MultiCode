@@ -40,6 +40,18 @@ export async function claudeProjectDirectory(cwd: string, environment: NodeJS.Pr
   return path.join(config, "projects", key);
 }
 
+/**
+ * The name Claude Code gave `sessionId`'s plan file (`<plans folder>/<slug>.md`), from the `slug` its transcript
+ * entries carry; undefined when the transcript has none yet or can't be read. The slug stays the same when the
+ * session resumes.
+ */
+export async function claudeSessionPlanSlug(sessionId: string, cwd: string, environment: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  if (!sessionIdPattern.test(sessionId)) return undefined;
+  const transcript = await readFile(path.join(await claudeProjectDirectory(cwd, environment), `${sessionId}.jsonl`), "utf8").catch(() => undefined);
+  const slugs = transcript?.match(/"slug":"([a-z0-9]+(?:-[a-z0-9]+)*)"/g);
+  return slugs?.at(-1)?.slice('"slug":"'.length, -1);
+}
+
 /** The transcript of `sessionId`, which ran in `cwd`, with its subagents'. Throws when the SDK can't find it. */
 export async function exportClaudeTranscript(sessionId: string, cwd: string): Promise<ClaudeTranscript> {
   if (!sessionIdPattern.test(sessionId)) throw new Error("Not a Claude session id");
