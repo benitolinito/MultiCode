@@ -9,6 +9,7 @@ import {
   isSensitiveReadPath,
   normalizePolicyPath,
   protectedWorkspaceRule,
+  protectedWorkspaceRules,
 } from "@multicode/protocol";
 import { errorText } from "./diagnostics.js";
 
@@ -605,8 +606,8 @@ export function agentPolicyMarkdown(): string {
 /**
  * Workspace paths the Codex profile makes read-only, by absolute path: a
  * project-relative entry loses to the write grant `:workspace` gives /tmp.
+ * They are the protected rules' names, so Claude's hook and the profile
+ * cannot drift apart.
  */
-export const codexProtectedPaths: readonly string[] = [
-  ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".gitattributes", ".lfsconfig", ".github/workflows",
-];
+export const codexProtectedPaths: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
 

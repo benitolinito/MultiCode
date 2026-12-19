@@ -99,72 +99,76 @@ export type ProtectedWorkspaceRuleId =
 
 export interface ProtectedWorkspaceRule {
   id: ProtectedWorkspaceRuleId;
-  /** The names this rule matches, for documentation. */
+  /** The names this rule matches, for documentation: `names` as people read them. */
   pattern: string;
+  /**
+   * The normalized names this rule protects. Each is one path segment,
+   * matched at any depth, or with `rootOnly` a path of segments (such as
+   * `.github/workflows`) matched only from the workspace root.
+   */
+  names: readonly string[];
+  rootOnly: boolean;
   /** Why changing a matching path needs approval. */
   why: string;
   /** Whether normalized path segments fall under this rule. */
   matches(segments: readonly string[]): boolean;
 }
 
-const anySegment = (names: readonly string[]) => (segments: readonly string[]) => segments.some((segment) => names.includes(segment));
+/** A rule's matcher, built from its names. */
+function protectedRule(rule: Omit<ProtectedWorkspaceRule, "matches">): ProtectedWorkspaceRule {
+  const roots = rule.names.map((name) => name.split("/"));
+  const matches = rule.rootOnly
+    ? (segments: readonly string[]) => roots.some((root) => root.every((part, index) => segments[index] === part))
+    : (segments: readonly string[]) => segments.some((segment) => rule.names.includes(segment));
+  return { ...rule, matches };
+}
 
 /**
  * Workspace paths an agent must not change without a room decision, because
  * they run code or change how tools behave on the host.
  */
-export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
+export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = ([
   {
-    id: "git-directory", pattern: ".git (any depth)",
+    id: "git-directory", pattern: ".git (any depth)", names: [".git"], rootOnly: false,
     why: "Git's own data: hooks and config here run code on the host's next git command.",
-    matches: anySegment([".git"]),
   },
   {
-    id: "agent-settings", pattern: ".claude/, .codex/, .agents/ (any depth)",
+    id: "agent-settings", pattern: ".claude/, .codex/, .agents/ (any depth)", names: [".claude", ".codex", ".agents"], rootOnly: false,
     why: "Agent settings can approve tools, add hooks or change instructions for every later turn.",
-    matches: anySegment([".claude", ".codex", ".agents"]),
   },
   {
-    id: "editor-settings", pattern: ".vscode/, .idea/ (any depth)",
+    id: "editor-settings", pattern: ".vscode/, .idea/ (any depth)", names: [".vscode", ".idea"], rootOnly: false,
     why: "Editor settings and tasks can run programs when the workspace is opened.",
-    matches: anySegment([".vscode", ".idea"]),
   },
   {
-    id: "container-settings", pattern: ".devcontainer/ (any depth)",
+    id: "container-settings", pattern: ".devcontainer/ (any depth)", names: [".devcontainer"], rootOnly: false,
     why: "Dev container settings run commands when a container is built or opened.",
-    matches: anySegment([".devcontainer"]),
   },
   {
-    id: "git-hooks", pattern: ".husky/ (any depth)",
+    id: "git-hooks", pattern: ".husky/ (any depth)", names: [".husky"], rootOnly: false,
     why: "Husky hooks run on every commit or push.",
-    matches: anySegment([".husky"]),
   },
   {
-    id: "multicode-settings", pattern: ".multicode/ (any depth)",
+    id: "multicode-settings", pattern: ".multicode/ (any depth)", names: [".multicode"], rootOnly: false,
     why: "MultiCode's own workspace settings.",
-    matches: anySegment([".multicode"]),
   },
   {
-    id: "environment-loader", pattern: ".envrc (any depth)",
+    id: "environment-loader", pattern: ".envrc (any depth)", names: [".envrc"], rootOnly: false,
     why: "direnv runs .envrc when a shell enters the directory.",
-    matches: anySegment([".envrc"]),
   },
   {
-    id: "mcp-servers", pattern: ".mcp.json (any depth)",
+    id: "mcp-servers", pattern: ".mcp.json (any depth)", names: [".mcp.json"], rootOnly: false,
     why: "MCP server definitions start programs for agents.",
-    matches: anySegment([".mcp.json"]),
   },
   {
-    id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)",
+    id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)", names: [".gitattributes", ".lfsconfig"], rootOnly: false,
     why: "Git attributes pick the filter programs git runs when files are checked out or staged, and .lfsconfig picks the server Git LFS contacts.",
-    matches: anySegment([".gitattributes", ".lfsconfig"]),
   },
   {
-    id: "ci-workflows", pattern: ".github/workflows/ (root only)",
+    id: "ci-workflows", pattern: ".github/workflows/ (root only)", names: [".github/workflows"], rootOnly: true,
     why: "CI workflows run with the repository's secrets when pushed.",
-    matches: (segments) => segments[0] === ".github" && segments[1] === "workflows",
   },
-];
+] satisfies Array<Omit<ProtectedWorkspaceRule, "matches">>).map(protectedRule);
 
 /** The protected rule a workspace-relative path falls under, if any. */
 export function protectedWorkspaceRule(file: string, platform: PolicyPlatform = defaultPlatform()): ProtectedWorkspaceRule | undefined {

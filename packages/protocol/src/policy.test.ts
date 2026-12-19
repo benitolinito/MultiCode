@@ -128,9 +128,25 @@ describe("protected workspace paths", () => {
   });
 
   it("names every protected path in its folded form", () => {
-    const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").flatMap((name) => name.replace(/\/$/, "").split("/")));
+    const names = protectedWorkspaceRules.flatMap((rule) => rule.names.flatMap((name) => name.split("/")));
     expect(names).toContain("workflows");
     for (const name of names) expect(normalizePolicySegment(name, "darwin")).toBe(name);
+  });
+
+  it("documents each rule's names and depth in its pattern", () => {
+    for (const rule of protectedWorkspaceRules) {
+      const [listed, depth] = rule.pattern.split(" (");
+      expect(listed!.split(", ").map((name) => name.replace(/\/$/, "")), rule.id).toEqual(rule.names);
+      expect(depth, rule.id).toBe(rule.rootOnly ? "root only)" : "any depth)");
+      // Only a root-only rule names a path of more than one segment.
+      expect(rule.names.some((name) => name.includes("/")), rule.id).toBe(rule.rootOnly);
+    }
+  });
+
+  it("matches a root-only rule from the workspace root alone", () => {
+    expect(protectedWorkspaceRule(".github/workflows/ci.yml", "linux")?.id).toBe("ci-workflows");
+    expect(protectedWorkspaceRule("pkg/.github/workflows/ci.yml", "linux")).toBeUndefined();
+    expect(protectedWorkspaceRule(".github/CODEOWNERS", "linux")).toBeUndefined();
   });
 
   it("gives every rule a reason", () => {
