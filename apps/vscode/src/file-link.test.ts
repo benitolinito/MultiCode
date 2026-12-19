@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseWorkspaceFileReference, rankFileMatches, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
+import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 
 describe("selectionLines", () => {
   const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
@@ -69,6 +69,26 @@ describe("resolveWorkspaceFile", () => {
   it("refuses a link whose real path leaves the workspace", () => {
     const realpath = (target: string) => target === "/repo/escape.ts" ? "/etc/passwd" : target;
     expect(resolveWorkspaceFile("/repo", "escape.ts", realpath, path.posix)).toBeUndefined();
+  });
+});
+
+describe("resolveChangedFile", () => {
+  const identity = (target: string) => target;
+  const always = () => true;
+
+  it("opens a changed file inside the workspace at the path the room names, not its real path", () => {
+    const realpath = (target: string) => target.replace(/^\/var\//, "/private/var/");
+    expect(resolveChangedFile("/var/repo", "src/a.ts", realpath, always, path.posix)).toBe("/var/repo/src/a.ts");
+  });
+
+  it("refuses a link that leaves the workspace and a path outside it, but opens a deleted file", () => {
+    const realpath = (target: string) => target === "/repo/escape.ts" ? "/etc/passwd" : target;
+    expect(resolveChangedFile("/repo", "escape.ts", realpath, always, path.posix)).toBeUndefined();
+    expect(resolveChangedFile("/repo", "../other/a.ts", identity, always, path.posix)).toBeUndefined();
+    expect(resolveChangedFile("/repo", "/repo", identity, always, path.posix)).toBeUndefined();
+    const realpathNeverCalled = vi.fn(identity);
+    expect(resolveChangedFile("/repo", "gone.ts", realpathNeverCalled, () => false, path.posix)).toBe("/repo/gone.ts");
+    expect(realpathNeverCalled).not.toHaveBeenCalled();
   });
 });
 

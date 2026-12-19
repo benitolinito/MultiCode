@@ -41,7 +41,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
-import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
@@ -954,9 +954,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
     if (prompt.text.trim() !== compactCommand) this.refuseCommandPrompt(prompt.text);
-    if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model); this.config.model = prompt.model; }
+    // The room sees why a prompt could not start, so the reason is redacted like every other agent error.
+    const redacted = (error: unknown): never => { throw new Error(this.redact(error instanceof Error ? error.message : String(error))); };
+    if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model).catch(redacted); this.config.model = prompt.model; }
     if (prompt.effort && prompt.effort !== this.config.effort) {
-      await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) });
+      await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) }).catch(redacted);
       this.config.effort = prompt.effort;
     }
     // Claude may have exited while the model or effort change was awaited.
@@ -1756,7 +1758,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.stderrBuffer = lines.pop() ?? "";
     // A line that never ends is still logged once it is long enough to matter.
     if (this.stderrBuffer.length > 8_192) { lines.push(this.stderrBuffer); this.stderrBuffer = ""; }
-    for (const line of lines) {
+    for (const raw of lines) {
+      // Colour codes would hide a sandbox warning from the check below and clutter the host log.
+      const line = stripAnsi(raw);
       if (!line.trim()) continue;
       const logged = diagnosticOutputLine(line, this.options.environment ?? process.env);
       if (!logged.trim()) continue;

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
@@ -8,7 +8,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { parseWorkspaceFileReference, rankFileMatches, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
+import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -271,6 +271,8 @@ export class MultiCodeController implements vscode.Disposable {
     this.chat.ready(handoff.roomLabel);
     this.setStatus(`$(people) MultiCode: ${handoff.roomLabel}`, "Click to send a prompt", "multicode.sendPrompt");
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
+    // Opening the room's mirror restarts the extension, and the host takes co-author credit from each new hello.
+    await this.refreshAuthor();
     this.collaboration.connect(handoff.relay, token, name, { role: handoff.role });
     this.openChat();
   }
@@ -384,12 +386,16 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   async openChangedFile(file: string): Promise<void> {
-    const root = this.roomRoot();
-    if (!roomRelativePath(root, file)) {
+    // The host names the file, and a symlink in the mirror could point anywhere.
+    let target: string | undefined;
+    try {
+      target = resolveChangedFile(this.roomRoot(), file, realpathSync.native, (candidate) => { try { lstatSync(candidate); return true; } catch { return false; } });
+    } catch { /* A dangling link: refused below. */ }
+    if (!target) {
       void vscode.window.showWarningMessage("MultiCode refused to open a change outside the room workspace.");
       return;
     }
-    const uri = vscode.Uri.file(path.resolve(root, file));
+    const uri = vscode.Uri.file(target);
     if ((await vscode.commands.getCommands(true)).includes("git.openChange")) {
       await vscode.commands.executeCommand("git.openChange", uri);
       return;

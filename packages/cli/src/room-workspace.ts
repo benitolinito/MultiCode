@@ -355,6 +355,11 @@ export class AgentPreviewWatcher extends ReconcilingWatcher {
   private inTurn = false;
   /** What was last published, so an unchanged workspace isn't sent again every couple of seconds. */
   private published: string | undefined;
+  /** One reconcile at a time: two would number their previews alike, and clients keep only the first. */
+  private reconciling = false;
+  private reconcileAgain = false;
+  /** Bumped by each turn, so a reconcile begun in the last one publishes nothing. */
+  private generation = 0;
 
   constructor(
     private readonly workspacePath: string,
@@ -367,7 +372,7 @@ export class AgentPreviewWatcher extends ReconcilingWatcher {
 
   /** Starts watching and sends the first preview soon after. */
   override start(): void { super.start(); this.schedule(); }
-  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.published = undefined; this.inTurn = true; this.rearm(); this.schedule(); }
+  beginTurn(turnId: string): void { this.turnId = turnId; this.revision = 0; this.published = undefined; this.generation += 1; this.inTurn = true; this.rearm(); this.schedule(); }
   /** Back to the idle reconcile interval; the last turn's id stays on later previews. */
   endTurn(): void { this.inTurn = false; this.rearm(); }
   reconcileNow(): void { this.schedule(0); }
@@ -379,25 +384,38 @@ export class AgentPreviewWatcher extends ReconcilingWatcher {
 
   private schedule(delay = 200): void {
     if (this.timer) clearTimeout(this.timer);
-    const onError = (error: unknown) => {
+    this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, delay);
+  }
+
+  private async run(): Promise<void> {
+    if (this.reconciling) { this.reconcileAgain = true; return; }
+    this.reconciling = true;
+    try {
+      await this.reconcile();
+    } catch (error) {
       if (!this.options.handled?.(error)) console.error(err.warning(`Agent preview reconciliation failed: ${error instanceof Error ? error.message : String(error)}`));
-    };
-    this.timer = setTimeout(() => { this.timer = undefined; void this.reconcile().catch(onError); }, delay);
+    } finally {
+      this.reconciling = false;
+    }
+    if (this.reconcileAgain) { this.reconcileAgain = false; this.schedule(0); }
   }
 
   private async reconcile(): Promise<void> {
     const read = this.options.read ?? readWorkspaceDiff;
+    const { turnId, generation } = this;
     const candidateRevision = this.revision + 1;
-    const first = await read(this.workspacePath, `${this.turnId}:${candidateRevision}`, this.options.consent);
+    const first = await read(this.workspacePath, `${turnId}:${candidateRevision}`, this.options.consent);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const second = await read(this.workspacePath, `${this.turnId}:${candidateRevision}`, this.options.consent);
+    const second = await read(this.workspacePath, `${turnId}:${candidateRevision}`, this.options.consent);
+    // A new turn began meanwhile, and scheduled its own first preview.
+    if (generation !== this.generation) return;
     const hash = createHash("sha256").update(second.text).digest("hex");
     if (createHash("sha256").update(first.text).digest("hex") !== hash) { this.schedule(); return; }
     // Each relayed message costs the relay a request; only changes are worth one.
     if (hash === this.published) return;
     this.revision = candidateRevision;
     this.published = hash;
-    await this.publish(this.turnId, candidateRevision, second);
+    await this.publish(turnId, candidateRevision, second);
   }
 }
 

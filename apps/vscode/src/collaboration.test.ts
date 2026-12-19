@@ -388,6 +388,16 @@ describe("CollaborationBridge workspace checkpoints", () => {
     await waitFor(() => expect(acks()).toHaveLength(1));
   });
 
+  it("still requests the welcome's checkpoint when an old preview in the history cannot be read", async () => {
+    const { descriptor } = await hostCheckpoint(1);
+    const { host, messages, requests, diagnostics } = await mirroringBridge();
+    const unreadable = { id: "event-1", kind: "agent.preview" as const, payload: Buffer.from(JSON.stringify({ file: "not-a-preview" })).toString("base64url") };
+    host.sendToLatest({ type: "room.welcome", roomId: "K7MNP4XQ2R", selfId: "self", participants: [], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: descriptor, collabHistory: [unreadable] });
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    await waitFor(() => expect(requests()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
+    expect(diagnostics).toContain("room.history_event_skipped");
+  });
+
   it("asks again at once when chunks arrive out of order, and shows an error only when the retry fails too", async () => {
     const { descriptor, chunks } = await hostCheckpoint(1);
     const { requests, acks, announce, transfer, toasts, synchronized, diagnostics } = await mirroringBridge();

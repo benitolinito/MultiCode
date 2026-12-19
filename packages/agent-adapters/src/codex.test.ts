@@ -665,6 +665,26 @@ describe("CodexAppServerAdapter process seam", () => {
     await adapter.stop();
   });
 
+  it("forgets a request it could not write, so Codex's exit leaves no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", record);
+    try {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.stdinError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+      await fake.flush();
+      await expect(adapter.sendPrompt({ promptId: "prompt_1", text: "Go" })).rejects.toThrow("Codex app-server is not writable");
+      fake.exit(1);
+      await fake.flush();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      await adapter.stop();
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+
   it("reports Codex's exit and output, not the EPIPE, when Codex exits as start writes to it", async () => {
     const fake = scriptedCodex();
     const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, onDiagnostic: () => undefined });
@@ -824,6 +844,16 @@ lines.on("line", (line) => {
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
   });
 
+  it("redacts the host's secrets from a request Codex refuses, since the room sees why a prompt failed", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, { environment: { OPENAI_API_KEY: "openai-env-secret-4242" } });
+    const result = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    const request = await fake.nextWrite();
+    fake.send({ id: request.id as number, error: { code: -32000, message: "bad key openai-env-secret-4242" } });
+    await expect(result).rejects.toThrow("bad key [REDACTED]");
+    await adapter.stop();
+  });
+
   it("redacts the host's secrets from Codex errors and warnings before they reach the room", async () => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake, { environment: { OPENAI_API_KEY: "openai-env-secret-9999" } });
@@ -846,6 +876,23 @@ lines.on("line", (line) => {
     expect(diagnostics).toEqual([
       { level: "notice", text: "Invalid JSON from Codex (34 bytes)" },
       { level: "log", text: "debug: token [REDACTED]" },
+    ]);
+    await adapter.stop();
+    expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
+  });
+
+  it("treats stdout JSON that is not an object as output, not a message", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => diagnostics.push(entry) });
+    fake.sendLine("null");
+    fake.sendLine("42");
+    await fake.flush();
+    expect(diagnostics).toEqual([
+      { level: "notice", text: "Invalid JSON from Codex (4 bytes)" },
+      { level: "log", text: "null" },
+      { level: "notice", text: "Invalid JSON from Codex (2 bytes)" },
+      { level: "log", text: "42" },
     ]);
     await adapter.stop();
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);

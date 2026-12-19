@@ -482,17 +482,20 @@ let hostAgent: AgentAdapter | undefined;
 
 /**
  * Cancels an agent's question after 1.5 s when no one in the room can answer
- * it. `agentName` defaults to the agent adapterFor started.
+ * it. `participants` is read again then, so a reviewer who joins (or whose
+ * window reconnects) meanwhile keeps the question. `agentName` defaults to the
+ * agent adapterFor started.
  */
 export function denyUnsupportedStructuredInput(
   event: Extract<AgentEvent, { type: "input.requested" }>,
-  participants: Map<string, RoomParticipant>,
+  participants: () => Iterable<RoomParticipant>,
   resolve: (requestId: string, answers: AgentInputAnswers | null) => Promise<void>,
   agentName: string = hostAgent?.configuration().displayName ?? "The agent",
 ): void {
-  if (process.stdin.isTTY || process.env.MULTICODE_TUI_CHILD === "1" || [...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
+  const answerable = () => [...participants()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"));
+  if (process.stdin.isTTY || process.env.MULTICODE_TUI_CHILD === "1" || answerable()) return;
   const timer = setTimeout(() => {
-    if ([...participants.values()].some((participant) => participant.capabilities.includes("reviewer") && participant.protocolCapabilities?.includes("structured-input-v1"))) return;
+    if (answerable()) return;
     void resolve(event.requestId, null).catch(() => undefined);
     console.error(err.warning(`${agentName}'s question was cancelled because no connected reviewer supports structured input.`));
   }, 1_500);

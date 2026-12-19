@@ -1005,20 +1005,32 @@ export class RoomHost {
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
     const prompt = this.queue.shift();
     if (!prompt) return;
+    const images = this.promptImages.get(prompt.promptId);
+    this.promptImages.delete(prompt.promptId);
+    // A prompt queued before the agent published its settings has its model and reasoning level checked now,
+    // before anyone is told it started.
+    const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
+    if (refused) {
+      this.promptAuthors.delete(prompt.promptId);
+      this.broadcast({ type: "room.error", message: `Could not start prompt: ${refused}` });
+      this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
+      this.dispatchNext();
+      return;
+    }
     this.activePrompt = prompt;
     this.broadcast({ type: "prompt.started", prompt });
     this.startingPrompt = prompt;
     const settled = () => { if (this.startingPrompt === prompt) this.startingPrompt = null; };
-    // A prompt queued before the agent published its settings has its model and reasoning level checked now.
-    const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
     // Counted once the agent has it: a prompt that never started costs its author nothing.
-    const images = this.promptImages.get(prompt.promptId);
-    this.promptImages.delete(prompt.promptId);
-    void (refused ? Promise.reject(new Error(refused)) : this.options.onPrompt(prompt, images)).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
+    void this.options.onPrompt(prompt, images).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
       this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
-      if (this.activePrompt?.promptId === prompt.promptId) this.activePrompt = null;
+      if (this.activePrompt?.promptId === prompt.promptId) {
+        this.activePrompt = null;
+        // Clients showed it as started; no turn will complete it, so tell them it is gone.
+        this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
+      }
       this.dispatchNext();
     });
   }

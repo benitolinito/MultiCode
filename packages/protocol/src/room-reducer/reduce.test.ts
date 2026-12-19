@@ -299,6 +299,20 @@ describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
     expect(isWorking(view)).toBe(false);
   });
 
+  it("clears the running prompt when the host removes one the agent refused to start", () => {
+    const { view } = run([
+      [welcomeWith({ queue: [prompt("B")] })],
+      [{ type: "prompt.started", prompt: prompt("A") }, 10],
+      [{ type: "prompt.removed", promptId: "A" }, 11],
+    ]);
+    expect(view).toMatchObject({ activePrompt: null, queue: [prompt("B")] });
+    expect(view.activePromptStartedAt).toBeUndefined();
+    expect(isWorking(view)).toBe(false);
+    // Removing a queued prompt leaves the running one alone.
+    const running = run([[{ type: "prompt.started", prompt: prompt("A") }, 10], [{ type: "prompt.queued", prompt: prompt("B"), position: 2 }, 11], [{ type: "prompt.removed", promptId: "B" }, 12]]).view;
+    expect(running).toMatchObject({ activePrompt: prompt("A"), queue: [], activePromptStartedAt: 10 });
+  });
+
   it("clears the running prompt on turn end and agent exit, but not for a turn waiting on a conflict", () => {
     const started = run([[{ type: "prompt.started", prompt: prompt("Fix") }, 10], [agentEvent({ type: "turn.started", threadId: "t", turnId: "turn" }), 11]]).view;
     expect(started).toMatchObject({ activePromptStartedAt: 10, activeTurns: [{ turnId: "turn", startedAt: 11 }] });
