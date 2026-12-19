@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseWorkspaceFileReference, resolveChangedFile, resolveWorkspaceFile, selectionLines, workspaceRelativePath } from "./file-link.js";
+import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 
 describe("selectionLines", () => {
   const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
@@ -92,11 +92,34 @@ describe("resolveChangedFile", () => {
   });
 });
 
-describe("workspaceRelativePath", () => {
-  it("names files the way the agent does, including ones whose names start with two dots", () => {
-    expect(workspaceRelativePath("C:\\repo", "C:\\repo\\src\\a.ts", path.win32)).toBe("src/a.ts");
-    expect(workspaceRelativePath("/repo", "/repo/..notes.md", path.posix)).toBe("..notes.md");
-    expect(workspaceRelativePath("/repo", "/other/a.ts", path.posix)).toBeUndefined();
-    expect(workspaceRelativePath("/repo", "/repo", path.posix)).toBeUndefined();
+describe("roomRelativePath", () => {
+  it("gives the path inside the room with forward slashes", () => {
+    expect(roomRelativePath("/repo", "/repo/src/a.ts", path.posix)).toBe("src/a.ts");
+    expect(roomRelativePath("/repo", "src/a.ts", path.posix)).toBe("src/a.ts");
+    expect(roomRelativePath("C:\\repo", "C:\\repo\\src\\a.ts", path.win32)).toBe("src/a.ts");
+  });
+
+  it("accepts names that only start with two dots, and refuses the root and anything outside it", () => {
+    expect(roomRelativePath("/repo", "/repo/..env", path.posix)).toBe("..env");
+    expect(roomRelativePath("/repo", "/repo/...md", path.posix)).toBe("...md");
+    for (const target of ["/repo", "/", "/other/a.ts", "../a.ts", "src/../../a.ts", "/repo-two/a.ts"]) expect(roomRelativePath("/repo", target, path.posix), target).toBeUndefined();
+    expect(roomRelativePath("C:\\repo", "D:\\repo\\a.ts", path.win32)).toBeUndefined();
+  });
+});
+
+describe("rankFileMatches", () => {
+  const files = ["README.md", "src/app.ts", "src/app.test.ts", "src/lib/apple.ts", "docs/apps/guide.md", "src/x/y/z.ts"];
+
+  it("ranks an exact name, then a name prefix, a name match, a path match and an in-order match", () => {
+    expect(rankFileMatches(files, "app.ts")).toEqual(["src/app.ts", "src/app.test.ts", "src/lib/apple.ts"]);
+    expect(rankFileMatches(files, "app")).toEqual(["src/app.ts", "src/app.test.ts", "src/lib/apple.ts", "docs/apps/guide.md"]);
+    expect(rankFileMatches(files, "APPLE")).toEqual(["src/lib/apple.ts"]);
+    expect(rankFileMatches(files, "srcyz")).toEqual(["src/x/y/z.ts"]);
+    expect(rankFileMatches(files, "nothing")).toEqual([]);
+  });
+
+  it("offers the shallowest files first with no query, at most twelve", () => {
+    expect(rankFileMatches(files, " ")[0]).toBe("README.md");
+    expect(rankFileMatches(Array.from({ length: 30 }, (_, index) => `f${index}.ts`), "")).toHaveLength(12);
   });
 });

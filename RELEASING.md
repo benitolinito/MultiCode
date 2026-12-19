@@ -142,42 +142,18 @@ step skips a version npm already has. A Trusted Publisher can only be added to
 a package that exists, so **while the package is not on npm, the step skips
 with a warning** and the release goes on without npm.
 
-**One-time setup: the first publish, by hand.** Do it right after the change
-that added the npm package is merged, at the version `main` is on (0.5.1),
-not at the next release: the README and the CHANGELOG already give
-`npm i -g @benitolinito/multicode`, which fails with a 404 until the package
-exists, and a release run before then skips npm.
-
-1. Take the tarball of any `main` build run whose version is not on npm yet,
-   such as the run of the merge commit: download its `multicode-npm-<run_number>`
-   artifact (it passed the smoke tests), or check out that commit and run
-   `npm run pack:cli` followed by `node scripts/smoke-npm.mjs packages/cli/npm`.
-   A version that already has a GitHub Release (like 0.5.1) is fine: the
-   release job skips released versions, so CI will not try to publish it
-   again.
-2. Publish it from an npm account that will own the package, signed in with
-   `npm login`:
-
-   ```bash
-   npm publish benitolinito-multicode-x.y.z.tgz --access public --provenance=false
-   ```
-
-   `--provenance=false` overrides the package's `publishConfig`, because a
-   laptop cannot produce a provenance statement; only CI can.
-   The `@benitolinito` scope must be the account's username or an npm
-   organization it belongs to.
-3. On npmjs.com, open the package's **Settings**, and under **Trusted
-   Publisher** choose **GitHub Actions** with owner `benitolinito`,
-   repository `MultiCode`, workflow filename `build-vscode-extension.yml`, and
-   environment `release`.
-4. Optionally, under **Publishing access**, choose **Require two-factor
-   authentication and disallow tokens**. Trusted Publishing keeps working, and
-   no token can publish the package.
-
-From the next release on, the release job publishes to npm by itself. If it
-fails with a 404 or an authentication error, check the Trusted Publisher
-settings against the workflow (owner, repository, file name, environment); the
-package must exist and the job must run on `main` of `benitolinito/MultiCode`.
+The package has been on npm since 0.5.1, with a Trusted Publisher, so the
+release job publishes each version by itself. If it fails with a 404 or an
+authentication error, check the package's **Settings → Trusted Publisher** on
+npmjs.com against the workflow: GitHub Actions, owner `benitolinito`,
+repository `MultiCode`, workflow filename `build-vscode-extension.yml`,
+environment `release`; the job must run on `main` of `benitolinito/MultiCode`.
+Should the package ever have to be created again, publish one version by hand
+first (a Trusted Publisher can only be added to a package that exists): take a
+run's `multicode-npm-<run_number>` artifact, which passed the smoke tests, and
+run `npm publish benitolinito-multicode-x.y.z.tgz --access public
+--provenance=false` from the owning account (a laptop cannot produce a
+provenance statement), then add the Trusted Publisher as above.
 
 ### The `release` environment
 
@@ -222,6 +198,9 @@ Done:
   must match the extension publisher. The release job uses `OVSX_PAT` (a
   secret of the `release` environment) to
   publish [MultiCode on Open VSX](https://open-vsx.org/extension/benitolinito/multicode).
+  Open VSX can hold an upload for review before it goes live; the step then
+  warns ("uploaded but held by Open VSX") and the release carries on. The
+  version appears once Open VSX activates it, with nothing to re-run.
 - **The old listing.** `benitolinito1.multicode-vscode` has been removed from
   the Marketplace. Its name stays reserved, which is fine: nothing is
   published under it again.

@@ -9,26 +9,16 @@
  * else is exactly what the old client sent.
  */
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { newReviewerSecret, openFrame, reviewerChannelKey, reviewerProof, sealFrame, sessionKey, type Capability, type ReviewerCredential, type RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireFrames, wireRoom } from "../../../protocol/src/testing/wire-fixtures.js";
 import { RoomHost, type RoomTransport, type RoomTransportEvents } from "./room-host.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string; mode?: string; expect?: string }
-interface Frame { i: number; dir: "h2c" | "c2h"; conn: number; who?: string; deliver?: boolean; plaintext: Record<string, unknown> }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Entry[] };
 // Captures made by old clients; the in-process one is this tree talking to itself.
-const oldClientCaptures = manifest.captures.filter((entry) => !entry.sameAs && entry.mode === "process" && entry.expect === "accepted");
+const oldClientCaptures = wireCaptures().filter((entry) => entry.mode === "process" && entry.expect === "accepted");
 
 function load(label: string) {
-  const directory = path.join(fixtures, label);
-  const room = JSON.parse(readFileSync(path.join(directory, "room.json"), "utf8")) as { code: string; secret: string; reviewerSecret?: string };
-  const frames = readFileSync(path.join(directory, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
-  return { room, frames };
+  return { room: wireRoom(label), frames: wireFrames(label) };
 }
 
 const spkiPrefixBytes = 12;

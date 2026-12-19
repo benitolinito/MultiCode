@@ -3,12 +3,12 @@ import { lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
-import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
+import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { parseWorkspaceFileReference, resolveChangedFile, resolveWorkspaceFile, selectionLines, workspaceRelativePath } from "./file-link.js";
+import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -41,6 +41,8 @@ interface RoomSessionState {
   hostConnection?: HostConnectionChoice | undefined;
   /** The room's workspace is known, so the bridge may connect. */
   ready: boolean;
+  /** Host mode only: who pays for the room's prompts, as sign-in found it. */
+  billing?: HostBilling | undefined;
   pending?: Connection | undefined;
   active?: Connection | undefined;
   /** Why a `--resume-room-only` host started nothing. */
@@ -191,7 +193,7 @@ export class MultiCodeController implements vscode.Disposable {
       if (resume) args.push(provider === "claude" ? "--resume-claude" : "--resume");
     }
     await this.context.workspaceState.update(conversationKey(provider, cwd), true);
-    this.startSession("host", args, cwd, { credentials: launch.credentials, tooltip: provider === "claude" ? `Open MultiCode output\nClaude authentication: ${claudeAuthLabel(launch.claudeAuth)}` : undefined });
+    this.startSession("host", args, cwd, { credentials: launch.credentials, billing: launch.billing });
   }
 
   /** Hosting runs an agent on this folder, so it needs Workspace Trust; joining and viewing work in Restricted Mode. */
@@ -251,7 +253,7 @@ export class MultiCodeController implements vscode.Disposable {
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch || this.process.running) return;
     this.agentProvider = provider;
-    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials });
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
   }
 
   async restoreWorkspaceSession(): Promise<void> {
@@ -353,24 +355,10 @@ export class MultiCodeController implements vscode.Disposable {
     const root = this.roomRoot();
     if (!this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
       const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), "{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/out/**,**/coverage/**,**/.next/**}", 20_000);
-      const files = uris.map((uri) => path.relative(root, uri.fsPath).split(path.sep).join("/")).filter((file) => file && !file.startsWith("..")).sort();
+      const files = uris.flatMap((uri) => roomRelativePath(root, uri.fsPath) ?? []).sort();
       this.fileIndex = { root, files, at: Date.now() };
     }
-    const needle = query.trim().toLowerCase();
-    const score = (file: string): number => {
-      if (!needle) return file.split("/").length;
-      const lower = file.toLowerCase();
-      const name = lower.slice(lower.lastIndexOf("/") + 1);
-      if (name === needle) return 0;
-      if (name.startsWith(needle)) return 1;
-      if (name.includes(needle)) return 2;
-      if (lower.includes(needle)) return 3;
-      let position = 0;
-      for (const character of needle) { position = lower.indexOf(character, position); if (position < 0) return Infinity; position += 1; }
-      return 4;
-    };
-    const ranked = this.fileIndex.files.map((file) => ({ file, rank: score(file) })).filter((entry) => Number.isFinite(entry.rank));
-    return ranked.sort((a, b) => a.rank - b.rank || a.file.length - b.file.length).slice(0, 12).map((entry) => entry.file);
+    return rankFileMatches(this.fileIndex.files, query);
   }
 
   /** "Add Selection to Prompt": mention the selected lines as `@file#L10-20`, or the whole file when nothing is selected. */
@@ -383,7 +371,7 @@ export class MultiCodeController implements vscode.Disposable {
   async addFileToPrompt(uri: vscode.Uri | undefined, lines?: string): Promise<void> {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;
     if (!target) return;
-    const relative = workspaceRelativePath(this.roomRoot(), target.fsPath);
+    const relative = roomRelativePath(this.roomRoot(), target.fsPath);
     if (!relative) {
       void vscode.window.showWarningMessage("That file is outside the room workspace, so the agent can't see it.");
       return;
@@ -461,16 +449,16 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   /** `args` are written to the output channel, so they never hold a secret; `launch.env` carries those. */
-  private startSession(mode: "host", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; tooltip?: string | undefined; roomCode?: string; env?: NodeJS.ProcessEnv } = {}): void {
+  private startSession(mode: "host", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; billing?: HostBilling | undefined; roomCode?: string; env?: NodeJS.ProcessEnv } = {}): void {
     this.state.hostConnection?.dispose();
-    this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined };
+    this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined, billing: launch.billing };
     this.collaboration.disconnect();
     this.output.clear();
     // No secret to hide: a join's invite, with the room secret and any reviewer credential, is in `launch.env`.
     this.output.appendLine(`$ multicode ${args.join(" ")}\n`);
-    this.chat.start(mode, this.roomLabel());
+    this.chat.start(mode, this.roomLabel(), launch.billing);
     this.openChat();
-    this.setStatus(`$(sync~spin) MultiCode: ${mode === "host" ? "hosting" : "joining"}`, launch.tooltip ?? "Open MultiCode output", "multicode.sendPrompt");
+    this.setStatus(`$(sync~spin) MultiCode: ${mode === "host" ? "hosting" : "joining"}`, this.withBilling("Open MultiCode output"), "multicode.sendPrompt");
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
     void vscode.commands.executeCommand("setContext", "multicode.hosting", true);
     this.process.start(mode, args, cwd, { credentials: launch.credentials, ...(launch.env ? { env: launch.env } : {}) });
@@ -490,7 +478,7 @@ export class MultiCodeController implements vscode.Disposable {
       Object.assign(state, { roomCode: event.token, reviewerToken: event.reviewerToken } satisfies Partial<RoomSessionState>);
       state.hostControl?.markReady();
       this.chat.ready(label);
-      this.setStatus(`$(broadcast) MultiCode: ${label}`, "Click to send a prompt");
+      this.setStatus(`$(broadcast) MultiCode: ${label}`, this.withBilling("Click to send a prompt"));
       if (event.resumed) {
         // Everyone already has the invite; don't overwrite the clipboard.
         void vscode.window.showInformationMessage(`Resumed your MultiCode room ${label}.`, "End Room").then((choice) => { if (choice) void this.stop(); });
@@ -749,6 +737,12 @@ export class MultiCodeController implements vscode.Disposable {
     this.status.text = text;
     if (tooltip !== undefined) this.status.tooltip = tooltip;
     if (command) this.status.command = command;
+  }
+
+  /** A hosting tooltip with who pays for the room's prompts under it. */
+  private withBilling(tooltip: string): string {
+    const billing = this.state.billing;
+    return billing ? `${tooltip}\nBilled to: ${billing.label}${billing.metered ? " (per token)" : ""}` : tooltip;
   }
 
   private setIdle(): void { this.setStatus("$(broadcast) MultiCode", "Host a MultiCode room", "multicode.host"); }

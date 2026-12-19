@@ -1351,7 +1351,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(filesystem).toContain(`"*/**/.vscode" = "none"`);
     const nested = (sent(fake, "command/exec")[2]?.params?.command ?? []) as string[];
     expect(nested[0]).toBe("mkdir");
-    expect(path.basename(nested[1] ?? "")).toBe(".codex");
+    expect(path.basename(nested[1] ?? "")).toBe(".claude");
     const warning = "The workspace already has .git in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
     expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });

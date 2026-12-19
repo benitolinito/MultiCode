@@ -1,13 +1,13 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireFrames } from "./testing/wire-fixtures.js";
 import type { z } from "zod";
 import { decisionDigest, type AgentEvent, type RoomServerMessage } from "./index.js";
 import { agentEventGuards, checkHistoryEntries, checkRoomServerMessage, roomServerMessageGuards } from "./server-messages.js";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, "utf8")) as T;
-const lines = <T>(file: string): T[] => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as T);
 type Json = Record<string, unknown>;
 
 /** Every agent-event type; `satisfies` fails to compile when one is added or removed. */
@@ -69,9 +69,8 @@ function without(value: unknown, segments: (string | number)[]): unknown {
 
 describe("host message guards", () => {
   describe("accept every message every recorded host sent", () => {
-    const manifest = readJson<{ captures: Array<{ label: string; sameAs?: string }> }>(path.join(root, "compat-fixtures/wire/manifest.json"));
-    it.each(manifest.captures.filter((entry) => !entry.sameAs).map((entry) => entry.label))("%s", (label) => {
-      const frames = lines<{ i: number; dir: string; plaintext: Json }>(path.join(root, "compat-fixtures/wire", label, "frames.jsonl"));
+    it.each(wireCaptures().map((entry) => entry.label))("%s", (label) => {
+      const frames = wireFrames<Json>(label);
       const messages = frames.filter((frame) => frame.dir === "h2c" && !String(frame.plaintext.type).startsWith("session."));
       expect(messages.length).toBeGreaterThan(0);
       for (const frame of messages) {

@@ -81,6 +81,8 @@ From the sidebar you can also:
 
 **Usage and limits.** Every room tracks each person's prompts and the tokens their turns used, plus the cost when the agent reports it (Claude does; on a Claude.ai plan it is the API-equivalent price). The host can cap how many prompts each participant may run with `multicode.promptLimit`, `--prompt-limit`, `/limit <count|off>`, or **MultiCode: Limit Prompts per Participant**; the host and reviewers are exempt, and participants see how many they have left.
 
+**Who pays.** While you host, a chip by the message box says how the agent is billed: your plan (such as **Enterprise plan**), or **API key** in orange when every prompt is billed per token. Hover it for the details; the status bar tooltip says the same. When MultiCode finds an API key (an `ANTHROPIC_API_KEY` in the environment, say) and you haven't chosen one in **MultiCode: Select Claude Authentication**, it says so as the room starts and offers **Use My Claude Plan** for your next room. In the terminal UI, per-token billing shows in yellow on the status line, and `multicode host` warns about it as it starts.
+
 **Co-author credit.** When you join, your git name and email are sent to the host (and only the host, inside the encrypted session) so pull requests can credit you. Turn this off with `multicode.creditInPullRequests` or `multicode join --no-credit`.
 
 ## Workspace Trust

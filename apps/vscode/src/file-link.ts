@@ -93,6 +93,41 @@ function isStrictlyInside(base: string, target: string, paths: typeof path): boo
 }
 
 /**
+ * `target` relative to the room root, with `/` separators, when it lies strictly inside the root as written (no
+ * symlinks resolved); undefined otherwise. A name that only starts with `..` (`..env`) is inside.
+ */
+export function roomRelativePath(root: string, target: string, paths: typeof path = path): string | undefined {
+  const resolved = paths.resolve(root, target);
+  return isStrictlyInside(root, resolved, paths) ? paths.relative(root, resolved).split(paths.sep).join("/") : undefined;
+}
+
+/** How many matches the composer's @ picker shows. */
+const maxFileMatches = 12;
+
+/**
+ * The files the composer's @ picker offers for `query`, best first: an exact file name, then a name that starts
+ * with it, a name that contains it, a path that contains it, and last a path that has its characters in order.
+ * Shorter paths win ties. With no query, the shallowest files come first.
+ */
+export function rankFileMatches(files: readonly string[], query: string): string[] {
+  const needle = query.trim().toLowerCase();
+  const score = (file: string): number => {
+    if (!needle) return file.split("/").length;
+    const lower = file.toLowerCase();
+    const name = lower.slice(lower.lastIndexOf("/") + 1);
+    if (name === needle) return 0;
+    if (name.startsWith(needle)) return 1;
+    if (name.includes(needle)) return 2;
+    if (lower.includes(needle)) return 3;
+    let position = 0;
+    for (const character of needle) { position = lower.indexOf(character, position); if (position < 0) return Infinity; position += 1; }
+    return 4;
+  };
+  const ranked = files.map((file) => ({ file, rank: score(file) })).filter((entry) => Number.isFinite(entry.rank));
+  return ranked.sort((a, b) => a.rank - b.rank || a.file.length - b.file.length).slice(0, maxFileMatches).map((entry) => entry.file);
+}
+
+/**
  * The real path of a linked file inside the room workspace, or undefined when it lies outside.
  * The target must be inside the workspace as written before it is touched, so a link that leaves
  * it (a UNC share on Windows) is never resolved on disk, and again once symlinks are resolved.
@@ -116,11 +151,6 @@ export function resolveChangedFile(root: string, file: string, realpath: (target
   if (!isStrictlyInside(root, target, paths)) return undefined;
   if (!exists(target)) return target;
   return resolveWorkspaceFile(root, file, realpath, paths) ? target : undefined;
-}
-
-/** `target` relative to the room workspace with forward slashes, as the agent names files, or undefined outside it. */
-export function workspaceRelativePath(root: string, target: string, paths: typeof path = path): string | undefined {
-  return isStrictlyInside(root, target, paths) ? paths.relative(root, target).split(paths.sep).join("/") : undefined;
 }
 
 /**

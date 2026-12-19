@@ -101,13 +101,22 @@ export interface ProtectedWorkspaceRule {
   id: ProtectedWorkspaceRuleId;
   /** The names this rule matches, for documentation. */
   pattern: string;
+  /**
+   * The names it protects, as workspace-relative paths: a single name protects it at any depth, and a
+   * path with a slash protects it at the workspace root only. The Codex sandbox profile is built from these.
+   */
+  names: readonly string[];
   /** Why changing a matching path needs approval. */
   why: string;
   /** Whether normalized path segments fall under this rule. */
   matches(segments: readonly string[]): boolean;
 }
 
-const anySegment = (names: readonly string[]) => (segments: readonly string[]) => segments.some((segment) => names.includes(segment));
+/** A rule's names and matcher for names protected at any depth. */
+const anyDepth = (names: readonly string[]): Pick<ProtectedWorkspaceRule, "names" | "matches"> => ({
+  names,
+  matches: (segments) => segments.some((segment) => names.includes(segment)),
+});
 
 /**
  * Workspace paths an agent must not change without a room decision, because
@@ -117,51 +126,52 @@ export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
   {
     id: "git-directory", pattern: ".git (any depth)",
     why: "Git's own data: hooks and config here run code on the host's next git command.",
-    matches: anySegment([".git"]),
+    ...anyDepth([".git"]),
   },
   {
     id: "agent-settings", pattern: ".claude/, .codex/, .agents/ (any depth)",
     why: "Agent settings can approve tools, add hooks or change instructions for every later turn.",
-    matches: anySegment([".claude", ".codex", ".agents"]),
+    ...anyDepth([".claude", ".codex", ".agents"]),
   },
   {
     id: "editor-settings", pattern: ".vscode/, .idea/ (any depth)",
     why: "Editor settings and tasks can run programs when the workspace is opened.",
-    matches: anySegment([".vscode", ".idea"]),
+    ...anyDepth([".vscode", ".idea"]),
   },
   {
     id: "container-settings", pattern: ".devcontainer/ (any depth)",
     why: "Dev container settings run commands when a container is built or opened.",
-    matches: anySegment([".devcontainer"]),
+    ...anyDepth([".devcontainer"]),
   },
   {
     id: "git-hooks", pattern: ".husky/ (any depth)",
     why: "Husky hooks run on every commit or push.",
-    matches: anySegment([".husky"]),
+    ...anyDepth([".husky"]),
   },
   {
     id: "multicode-settings", pattern: ".multicode/ (any depth)",
     why: "MultiCode's own workspace settings.",
-    matches: anySegment([".multicode"]),
+    ...anyDepth([".multicode"]),
   },
   {
     id: "environment-loader", pattern: ".envrc (any depth)",
     why: "direnv runs .envrc when a shell enters the directory.",
-    matches: anySegment([".envrc"]),
+    ...anyDepth([".envrc"]),
   },
   {
     id: "mcp-servers", pattern: ".mcp.json (any depth)",
     why: "MCP server definitions start programs for agents.",
-    matches: anySegment([".mcp.json"]),
+    ...anyDepth([".mcp.json"]),
   },
   {
     id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)",
     why: "Git attributes pick the filter programs git runs when files are checked out or staged, and .lfsconfig picks the server Git LFS contacts.",
-    matches: anySegment([".gitattributes", ".lfsconfig"]),
+    ...anyDepth([".gitattributes", ".lfsconfig"]),
   },
   {
     id: "ci-workflows", pattern: ".github/workflows/ (root only)",
     why: "CI workflows run with the repository's secrets when pushed.",
+    names: [".github/workflows"],
     matches: (segments) => segments[0] === ".github" && segments[1] === "workflows",
   },
 ];

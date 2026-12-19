@@ -9,23 +9,18 @@ import { describe, expect, it } from "vitest";
 import { approvalView } from "./approval-view.js";
 import { decisionDigest, roomClientMessageSchema, type AgentEvent } from "./index.js";
 import { checkRoomServerMessage } from "./server-messages.js";
+import { type WireFrame, wireCaptures, wireFixturesRoot, wireFrames, wireRoom } from "./testing/wire-fixtures.js";
 import { HostSession, openFrame, reviewerChannelKey, sessionKey, verifiedRejoinKey, type ReviewerCredential } from "./session.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
+type Frame = WireFrame;
 
-interface Entry { label: string; sameAs?: string; expect?: "accepted" | "refused-outdated"; features?: string[] }
-interface Frame { i: number; dir: "h2c" | "c2h"; conn: number; who?: string; sealed: string; ch: string; n: number; reviewerChannel?: true; deliver?: boolean; plaintext: Record<string, unknown> }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { floor: string; captures: Entry[] };
-const captures = manifest.captures.filter((entry) => !entry.sameAs);
-const lines = <T>(file: string): T[] => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as T);
+const captures = wireCaptures();
 
 function load(label: string) {
-  const directory = path.join(fixtures, label);
-  const room = JSON.parse(readFileSync(path.join(directory, "room.json"), "utf8")) as { code: string; secret: string; reviewerSecret?: string };
-  const frames = lines<Frame>(path.join(directory, "frames.jsonl"));
+  const room = wireRoom(label);
+  const frames = wireFrames(label);
   let digests: Array<{ digest: string; event: Parameters<typeof decisionDigest>[0] }> = [];
-  try { digests = JSON.parse(readFileSync(path.join(directory, "digests.json"), "utf8")) as typeof digests; } catch { /* only with the digest feature */ }
+  try { digests = JSON.parse(readFileSync(path.join(wireFixturesRoot, label, "digests.json"), "utf8")) as typeof digests; } catch { /* only with the digest feature */ }
   const key = sessionKey(room.secret, room.code);
   const credential: ReviewerCredential | undefined = room.reviewerSecret ? { secret: room.reviewerSecret, code: room.code } : undefined;
   return { room, frames, digests, key, credential };

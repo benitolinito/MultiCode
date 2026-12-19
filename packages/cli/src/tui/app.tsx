@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPromptImages, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
-import type { AgentLogin } from "../agent-login.js";
 import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
@@ -252,7 +251,7 @@ export function InteractiveCli({
       if (choice === "join") { setJoinError(problem); setScreen("join"); } else { setPaused(undefined); setLauncherNotice(problem); setScreen("launcher"); findPausedRoom(options.cwd ?? process.cwd()).then((room) => setPaused(room), () => undefined); }
       return true;
     };
-    room.start(args, { ...initialSession({ title, mode: choice === "join" ? "join" : "host", ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) }, env, ended);
+    room.start(args, { ...initialSession({ title, mode: choice === "join" ? "join" : "host", ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label, ...(login.kind !== "plan" ? { billingMetered: true } : {}) } : {}) }, env, ended);
   };
 
   const hosting = session.room.localRole === "host";

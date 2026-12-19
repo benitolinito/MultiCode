@@ -2,6 +2,13 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- See who pays for a room you host at a glance: a chip by the message box shows your plan (such as **Enterprise plan**), or **API key** in orange when prompts are billed per token, and the status bar tooltip says the same for the whole room. When MultiCode finds an API key you didn't choose in **MultiCode: Select Claude Authentication**, such as `ANTHROPIC_API_KEY` in the environment, it says so as the room starts and offers **Use My Claude Plan** for your next room. In the terminal UI, per-token billing stays on the status line in yellow, and `multicode host` warns about it.
+- **Add File to Prompt**, the @ file picker and opening a changed file no longer refuse files whose names start with two dots, such as `..env`.
+- `multicode doctor --claude-auth subscription` now reads Claude's sign-in the way `multicode doctor` does, so a notice Claude prints before its status no longer makes it report the sign-in as unverified.
+- Claude Code's warnings in the host's MultiCode log no longer carry terminal colour codes.
+
 ## 0.6.0
 
 - Claude Code support is no longer experimental.

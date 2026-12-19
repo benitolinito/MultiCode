@@ -2,46 +2,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { AgentProvider } from "@multicode/protocol";
+import { type AgentLogin, type AgentLoginKind, type AgentProvider, type ClaudeAuthMode, claudeStatusFacts } from "@multicode/protocol";
 import { execAgentFile } from "./agent-exec.js";
-import type { ClaudeAuthMode } from "./claude-auth.js";
-
-/**
- * How the host's agent CLI is signed in, and therefore who pays for the
- * prompts teammates send to the room.
- *
- * - api-key: pay-as-you-go API billing (Anthropic Console or OpenAI Platform).
- * - cloud: Amazon Bedrock, Google Vertex AI, or Microsoft Foundry.
- * - gateway: a company LLM gateway set through ANTHROPIC_BASE_URL.
- * - plan: a personal or company chat plan (Claude.ai or ChatGPT). Teammates'
- *   prompts count against it, so hosting with one needs the host's consent.
- * - signed-out / unknown: nothing usable was found, or the CLI did not say.
- */
-export type AgentLoginKind = "api-key" | "cloud" | "gateway" | "plan" | "signed-out" | "unknown";
-
-export interface AgentLogin {
-  provider: AgentProvider;
-  kind: AgentLoginKind;
-  /** Short description for status lines, such as "Anthropic API key" or "Claude Max plan". */
-  label: string;
-  /** For Claude: the --claude-auth mode that uses this login without changing it. */
-  claudeAuth?: ClaudeAuthMode;
-  /**
-   * For Claude, from detectAgentLogin: what `claude auth status` itself said.
-   * The VS Code extension checks a fixed API-key or Claude.ai choice with
-   * these facts rather than this classification, and gets them here so that
-   * only the CLI runs Claude (through execAgentFile, which handles Windows).
-   */
-  claudeStatus?: ClaudeStatusFacts;
-  /** For Claude, from detectAgentLogin: why `claude auth status` could not be read, when it could not. */
-  claudeStatusError?: string;
-}
-
-/** `claude auth status --json` fields, each present only when it has the expected type. */
-export interface ClaudeStatusFacts {
-  loggedIn?: boolean;
-  authMethod?: string;
-}
 
 const cloudProviders: Record<string, string> = { bedrock: "Amazon Bedrock", vertex: "Google Vertex AI", foundry: "Microsoft Foundry" };
 const cloudFlags: Record<string, string> = { CLAUDE_CODE_USE_BEDROCK: "bedrock", CLAUDE_CODE_USE_VERTEX: "vertex", CLAUDE_CODE_USE_FOUNDRY: "foundry" };
@@ -126,35 +88,51 @@ export function classifyCodexLogin(output: string, exitCode: number | null): Age
   return login("unknown", "unverified sign-in");
 }
 
-function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; exitCode: number | null }> {
+/** `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. */
+function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; stdout: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
     execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
       // EINVAL: Windows refused to start the file.
       if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
       if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
-      resolve({ output: `${stdout}\n${stderr}`.trim(), exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
+      resolve({ output: `${stdout}\n${stderr}`.trim(), stdout, exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
     });
   });
 }
 
+/** What `claude auth status --json` printed: the parsed status, if any, with the output and exit code it came from. */
+export interface ClaudeStatusProbe {
+  /** The JSON object in the output (a banner before or after it is skipped); undefined when there was none. */
+  status: unknown;
+  output: string;
+  exitCode: number | null;
+}
+
 /**
- * The raw facts of a parsed `claude auth status --json`, or, when it did not
- * parse to an object, why: Claude's own output if it failed, else that the
- * status was unreadable.
+ * Runs `claude auth status --json`: the one place MultiCode asks Claude how it is signed in. Throws only when
+ * Claude cannot be run or does not answer in time.
  */
-export function claudeStatusFacts(status: unknown, output: string, exitCode: number | null): Pick<AgentLogin, "claudeStatus" | "claudeStatusError"> {
-  if (!status || typeof status !== "object" || Array.isArray(status)) {
-    const failure = exitCode !== 0 ? output.trim().slice(0, 1_000) || `Claude exited with code ${exitCode ?? "unknown"}` : "Claude returned an unreadable authentication status";
-    return { claudeStatusError: failure };
-  }
-  const record = status as Record<string, unknown>;
-  return {
-    claudeStatus: {
-      ...(typeof record.loggedIn === "boolean" ? { loggedIn: record.loggedIn } : {}),
-      ...(typeof record.authMethod === "string" ? { authMethod: record.authMethod } : {}),
-    },
-  };
+export async function probeClaudeStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 10_000): Promise<ClaudeStatusProbe> {
+  const { output, stdout, exitCode } = await run(executable, ["auth", "status", "--json"], environment, timeoutMs);
+  // The status is on stdout; a `}` in a warning on stderr must not run into it.
+  return { status: jsonObjectIn(stdout) ?? jsonObjectIn(output), output, exitCode };
+}
+
+/** The JSON object in `text` from its first `{` to its last `}`, skipping a banner around it; undefined when there is none. */
+function jsonObjectIn(text: string): unknown {
+  try { return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { return undefined; }
+}
+
+/** Why a probe found no status: Claude's own output if it failed, else that the status was unreadable. */
+export function claudeStatusFailure(probe: Omit<ClaudeStatusProbe, "status">): string {
+  return probe.exitCode !== 0 ? probe.output.trim().slice(0, 1_000) || `Claude exited with code ${probe.exitCode ?? "unknown"}` : "Claude returned an unreadable authentication status";
+}
+
+/** A probe's raw facts for an agent-login report, or why there are none. */
+export function claudeStatusFields(probe: ClaudeStatusProbe): Pick<AgentLogin, "claudeStatus" | "claudeStatusError"> {
+  const facts = claudeStatusFacts(probe.status);
+  return facts ? { claudeStatus: facts } : { claudeStatusError: claudeStatusFailure(probe) };
 }
 
 /** Asks the agent CLI how it is signed in. Throws only when the CLI cannot be run. */
@@ -163,10 +141,8 @@ export async function detectAgentLogin(provider: AgentProvider, executable: stri
     const { output, exitCode } = await run(executable, ["login", "status"], source, 10_000);
     return classifyCodexLogin(output, exitCode);
   }
-  const { output, exitCode } = await run(executable, ["auth", "status", "--json"], source, 10_000);
-  let status: unknown;
-  try { status = JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)); } catch { status = undefined; }
-  return { ...classifyClaudeLogin(status, claudeEffectiveEnvironment(source, settingsFiles)), ...claudeStatusFacts(status, output, exitCode) };
+  const probe = await probeClaudeStatus(executable, source);
+  return { ...classifyClaudeLogin(probe.status, claudeEffectiveEnvironment(source, settingsFiles)), ...claudeStatusFields(probe) };
 }
 
 /** What a host agrees to when a room runs on their chat plan. */

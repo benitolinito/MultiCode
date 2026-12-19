@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireRelayRecords } from "./testing/wire-fixtures.js";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
 import { DisplayNameError, HostChannel } from "./session.js";
 import {
@@ -233,12 +233,10 @@ describe("legacy decisions (relays and hosts without codes)", () => {
   });
 
   it("gives every recorded relay close and control the outcome the old client had", () => {
-    const fixtures = new URL("../../../compat-fixtures/wire/", import.meta.url);
     let checked = 0;
-    for (const scenario of ["0.4.18", "0.4.18-client-head-host", "head"]) {
-      const lines = readFileSync(new URL(`${scenario}/relay.jsonl`, fixtures), "utf8").split("\n").filter(Boolean);
-      for (const line of lines) {
-        const event = JSON.parse(line) as { side: string; close?: { code: number; reason: string }; control?: { t: string; message: string; fatal?: boolean }; outcome?: string };
+    for (const { label: scenario } of wireCaptures()) {
+      for (const record of wireRelayRecords(scenario)) {
+        const event = record as typeof record & { control?: { t: string; message: string; fatal?: boolean } };
         if (event.side !== "client") continue;
         if (event.close) {
           const disposition = closeDisposition(event.close);

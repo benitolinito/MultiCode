@@ -5,6 +5,7 @@ import {
   type AgentConversationTurn,
   type AgentInputAnswers,
   type AgentPermissionMode,
+  type AgentLogin,
   type AgentProvider,
   type RoomParticipant,
   type SessionStatusEvent,
@@ -20,8 +21,9 @@ import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
-import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
+  claudeAuthDetail,
   claudeAuthMode,
   claudeEnvironment,
   claudeSubscriptionNotice,
@@ -377,14 +379,6 @@ export async function changeAgentMode(adapter: AgentAdapter, value: unknown, pub
   return { mode: applied };
 }
 
-export function claudeAuthDetail(source: string, detail?: string): string {
-  if (source === "subscription") return detail ? `Claude subscription (${detail})` : "Claude subscription";
-  if (source === "api-key") return detail === "claude_cli_api_key" ? "Anthropic API key from the Claude CLI login" : "Anthropic API key";
-  if (source === "oauth") return "OAuth credential (billing source unverified)";
-  if (source === "signed-out") return "not signed in";
-  return "credential source could not be verified";
-}
-
 /** Asks a yes/no question on the terminal; undefined when there is no one to ask. */
 type ConsentPrompt = (question: { title: string; detail: string }) => Promise<boolean | undefined>;
 
@@ -399,6 +393,12 @@ const terminalConsent: ConsentPrompt = async ({ title, detail }) => {
     terminal.close();
   }
 };
+
+/** What the host is told when a room it starts bills an API key per token: easy to miss when a key sits in the environment. */
+export function apiKeyBillingNotice(provider: AgentProvider, label: string): string {
+  const instead = provider === "claude" ? "To use your Claude.ai plan instead, unset ANTHROPIC_API_KEY or pass --claude-auth subscription." : "To use your ChatGPT plan instead, run `codex login`.";
+  return `This room is billed per token to your ${label}: every prompt, yours and your teammates', costs money. ${instead}`;
+}
 
 /**
  * Works out how the agent is billed before a room starts. Without an explicit
@@ -452,7 +452,8 @@ export async function preflightAgentAuthentication(
     }
   }
 
-  console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
+  if (login.kind === "api-key") console.error(err.warning(apiKeyBillingNotice(provider, login.label)));
+  else console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
   return login.claudeAuth;
 }
 

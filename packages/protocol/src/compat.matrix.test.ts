@@ -11,9 +11,8 @@
  * packages/room-client/src/compat.matrix.test.ts, packages/cli/src/room/compat.test.ts
  * and the relay conformance suite (packages/relay/src/conformance.ts).
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireFrames } from "./testing/wire-fixtures.js";
 import { currentHostFeatures, hostFeatures } from "./features.js";
 import { type RoomServerMessage } from "./index.js";
 import {
@@ -267,13 +266,10 @@ describe("new host + old relays + old clients", () => {
 });
 
 describe("old host + new client: recorded host frames", () => {
-  const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-  const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Array<{ label: string; sameAs?: string; mode?: string }> };
-  const oldHosts = manifest.captures.filter((entry) => !entry.sameAs && entry.mode === "process");
+  const oldHosts = wireCaptures().filter((entry) => entry.mode === "process");
 
   it.each(oldHosts.map((entry) => [entry.label] as const))("%s: every frame passes this client's guards, and the welcome means the baseline", (label) => {
-    const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as { dir: string; deliver?: boolean; plaintext: Record<string, unknown> });
+    const frames = wireFrames(label);
     const delivered = frames.filter((frame) => frame.dir === "h2c" && frame.deliver && !String(frame.plaintext.type).startsWith("session."));
     expect(delivered.length).toBeGreaterThan(0);
     let welcomes = 0;
