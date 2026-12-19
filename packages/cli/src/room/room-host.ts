@@ -10,7 +10,6 @@ import {
   trackDecisions,
   SessionKeyError,
   DisplayNameError,
-  clientFeature,
   closeCode,
   currentHostFeatures,
   imageMatchesType,
@@ -45,6 +44,14 @@ import {
 import { workspaceCheckpointDescriptor } from "./mirror-publisher.js";
 import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
+import { PromptQueue, promptAttachments, queueFullMessage, type QueueHold, type QueueLimits } from "./prompt-queue.js";
+import { UsageLedger, type GitAuthor, type PromptRecord } from "./usage-ledger.js";
+import { Roster, admittedRoles, type Remembered } from "./roster.js";
+import { RateLimiter } from "./rate-limiter.js";
+
+export { defaultQueueLimits, resetPhrase, type QueueHold, type QueueLimits } from "./prompt-queue.js";
+export type { GitAuthor, PromptRecord } from "./usage-ledger.js";
+export type { Remembered } from "./roster.js";
 
 /**
  * Carries opaque frames between the host and its participants: through the
@@ -134,19 +141,6 @@ type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
   | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; author?: GitAuthor; history?: boolean; reviewerByInvite?: boolean; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
 
-/**
- * Someone the room remembers by their rejoin key. `reviewerByInvite`: their
- * reviewer role comes from the reviewer invite, so they must prove it again on
- * every connection. `reviewerRevoked`: the host took the role away, so the
- * invite no longer gives it back when they reconnect with this rejoin key.
- * Everyone holding the invite proves it the same way, so a rejoin under a new
- * key (a fresh `multicode join`, say) is a new person to the room and the
- * invite makes them a reviewer again; only replacing the invite stops that.
- */
-export interface Remembered { id: string; capabilities: RoomParticipant["capabilities"]; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
-
-export interface GitAuthor { name: string; email: string }
-
 /** The room's own state, as saved for a restarted host. Connections are not part of it: every participant reconnects. */
 export interface RoomHostSnapshot {
   epoch: string;
@@ -159,58 +153,6 @@ export interface RoomHostSnapshot {
   /** Git identities of queued prompts' authors, by prompt ID, so credit survives the author leaving. Absent from rooms saved before it. */
   promptAuthors?: Array<[string, GitAuthor]>;
 }
-
-/**
- * Why the queue is holding its prompts: the agent's usage limit was reached
- * (until it resets, when known), or the agent exited. Sending the next prompt
- * would only fail, and each failure would cost its author a prompt.
- */
-export type QueueHold = { reason: "rate-limited"; until?: number } | { reason: "agent-exited" };
-
-/** Longest a timer can wait (about 24.8 days); a later reset is rechecked then. */
-const maxTimerMs = 2 ** 31 - 1;
-/**
- * A usage limit that came with no reset time (Codex's spend limits, or a
- * reset already past by this host's clock) is tried again after this long,
- * doubling up to `maxLimitRetryMs` while the limit holds, so a room whose
- * host is away doesn't wait forever on a limit that has lifted.
- */
-const firstLimitRetryMs = 5 * 60_000;
-const maxLimitRetryMs = 60 * 60_000;
-
-/** A prompt that ran in the room, for the pull request description and co-author credit. */
-export interface PromptRecord { name: string; text: string; author?: GitAuthor }
-
-const maxPromptRecords = 500;
-
-/**
- * How many prompts may wait in the queue. `perParticipant` counts one
- * participant's prompts (by participant ID, which a reconnect with the same
- * rejoin key keeps); `prompts` and `bytes` count the whole room's. Prompts
- * from the host's terminal or control socket (`submitHostPrompt`) are counted
- * but never refused; the host's own window joins as a participant like anyone.
- */
-export interface QueueLimits { perParticipant: number; prompts: number; bytes: number }
-
-/**
- * Every joiner is sent the whole queue, so `bytes` bounds that replay: well
- * inside the 2.5 MiB a host may keep in flight to one reader
- * (`relayReaderInFlightBudgetBytes`), and a full room of joiners at once
- * (`relayDefaults.maxParticipantsPerRoom`) stays inside the relay's host
- * burst (`relayLimits.hostBytes`). One prompt (60,000 characters) always fits.
- */
-export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perParticipant: 10, prompts: 50, bytes: 1024 * 1024 });
-
-/** Participants whose request rates are remembered, so a reconnect keeps its window. */
-const maxRateParticipants = 512;
-
-/** A queued prompt's size as it goes out in a message. */
-function queuedBytes(prompt: QueuedPrompt): number {
-  return Buffer.byteLength(JSON.stringify(prompt));
-}
-
-/** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
-const maxReturningParticipants = 256;
 
 /** The message types this host understands; anything else comes from a newer client. */
 const knownClientMessageTypes: ReadonlySet<string> = new Set(roomClientMessageSchema.options.map((option) => option.shape.type.value));
@@ -236,18 +178,12 @@ const droppedLabels: Partial<Record<RoomServerMessage["type"], string>> = {
 export class RoomHost {
   private readonly session: HostSession;
   private readonly connections = new Map<number, Connection>();
-  private readonly queue: QueuedPrompt[] = [];
-  private readonly steeringPromptIds = new Set<string>();
-  /** The git identity each queued prompt's author had when it was submitted, by prompt ID. Host-only: never broadcast. */
-  private readonly promptAuthors = new Map<string, GitAuthor>();
-  /** Queued prompts' images, by prompt ID; never broadcast or saved, so they go when the prompt runs or leaves. */
-  private readonly promptImages = new Map<string, PromptImage[]>();
-  private queueHold: (QueueHold & { timer?: ReturnType<typeof setTimeout> }) | undefined;
-  /** How long the next usage-limit hold with no reset time waits before trying again. */
-  private limitRetryMs = firstLimitRetryMs;
+  private readonly prompts: PromptQueue;
+  private readonly ledger: UsageLedger;
+  private readonly roster: Roster;
+  private readonly rates = new RateLimiter();
   /** The agent's thread, for the room notices the host itself adds to the conversation. */
   private threadId = "";
-  private readonly seenPromptIds = new Set<string>();
   private activePrompt: QueuedPrompt | null = null;
   /** The active prompt while the agent is still taking it: not yet counted in usage, so the prompt limit counts it here. */
   private startingPrompt: QueuedPrompt | null = null;
@@ -259,19 +195,9 @@ export class RoomHost {
   private readonly host: RoomParticipant;
   private readonly maxParticipants: number;
   private closed = false;
-  private readonly usage = new Map<string, ParticipantUsage>();
-  private readonly turnOwners = new Map<string, string>();
-  private lastPromptOwner: string | undefined;
-  private promptLimit: number | null;
-  private readonly promptRecords: PromptRecord[] = [];
   /** This room's transcript numbering: `seq` numbers only mean something within it. A restarted host keeps it. */
   private readonly epoch: string;
   private readonly transcript: RoomTranscript;
-  /** Participant ID and roles by verified rejoin key. */
-  private readonly returning = new Map<string, Remembered>();
-  /** The older-client warning each reviewer last got, by participant ID, so a reconnect on the same client doesn't repeat it. */
-  private readonly warnedReviewers = new Map<string, string>();
-  private reviewer: ReviewerVerifier | undefined;
   /**
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
    * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
@@ -282,9 +208,6 @@ export class RoomHost {
   /** Whether prompts may start; see `holdDispatch`. */
   private ready: boolean;
   private readonly checkpointSender: CheckpointSender;
-  private readonly queueLimits: QueueLimits;
-  /** Request rate windows by participant ID, so reconnects share one budget. */
-  private readonly rates = new Map<string, Map<string, { startedAt: number; count: number }>>();
 
   constructor(private readonly options: RoomHostOptions) {
     this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
@@ -292,27 +215,19 @@ export class RoomHost {
     options.transport.onOutage?.((affects) => this.checkpointSender.cancelAll(affects));
     this.ready = !options.restore && !options.holdDispatch;
     this.session = new HostSession(options.key);
-    this.reviewer = options.reviewer;
     const restore = options.restore;
     this.epoch = restore?.epoch ?? randomBytes(12).toString("base64url");
     this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
-    this.promptLimit = normalizeLimit(restore ? restore.promptLimit : options.promptLimit);
-    this.queueLimits = { ...defaultQueueLimits, ...options.queueLimits };
+    this.roster = new Roster({ reviewer: options.reviewer, restore: restore?.returning, onWarning: options.onWarning });
+    this.ledger = new UsageLedger({ promptLimit: options.promptLimit, restore });
+    this.prompts = new PromptQueue({
+      limits: options.queueLimits,
+      notice: (kind, text, tone) => this.notice(kind, text, tone),
+      released: () => this.dispatchNext(),
+    });
     if (restore) {
-      for (const [key, remembered] of restore.returning.slice(-maxReturningParticipants)) this.returning.set(key, { ...remembered, capabilities: [...remembered.capabilities] });
-      for (const entry of restore.usage) this.usage.set(entry.name.toLocaleLowerCase(), { ...entry });
-      this.promptRecords.push(...restore.promptRecords.slice(-maxPromptRecords));
-      // The saved queue is held to the same limits as live submissions.
-      let dropped = 0;
-      const authors = new Map(restore.promptAuthors ?? []);
-      for (const prompt of restore.queue) {
-        if (prompt.participantId !== "host" && this.queueRefusal(prompt)) { dropped += 1; continue; }
-        this.queue.push(prompt);
-        this.seenPromptIds.add(prompt.promptId);
-        const author = authors.get(prompt.promptId);
-        if (author) this.promptAuthors.set(prompt.promptId, { ...author });
-      }
+      const dropped = this.prompts.restore(restore.queue, restore.promptAuthors);
       if (dropped) options.onWarning?.(`Dropped ${dropped === 1 ? "1 queued prompt" : `${dropped} queued prompts`} from the saved room: the queue was over its limit.`);
       this.endUnfinishedTurns();
     }
@@ -336,12 +251,10 @@ export class RoomHost {
     return {
       epoch: this.epoch,
       transcript: this.transcript.snapshot(),
-      returning: [...this.returning].map(([key, remembered]) => [key, { ...remembered, capabilities: [...remembered.capabilities] }]),
-      queue: [...this.queue],
-      usage: [...this.usage.values()].map((entry) => ({ ...entry })),
-      promptRecords: this.promptHistory(),
-      promptLimit: this.promptLimit,
-      promptAuthors: [...this.promptAuthors].map(([promptId, author]) => [promptId, { ...author }]),
+      returning: this.roster.snapshot(),
+      queue: this.prompts.list(),
+      ...this.ledger.snapshot(),
+      promptAuthors: this.prompts.authorsSnapshot(),
     };
   }
 
@@ -352,9 +265,7 @@ export class RoomHost {
 
   /** Why the queue is holding its prompts, or undefined while prompts start as usual. */
   queueHoldState(): QueueHold | undefined {
-    const hold = this.queueHold;
-    if (!hold) return undefined;
-    return hold.reason === "rate-limited" ? { reason: hold.reason, ...(hold.until !== undefined ? { until: hold.until } : {}) } : { reason: hold.reason };
+    return this.prompts.holdState();
   }
 
   /**
@@ -363,9 +274,10 @@ export class RoomHost {
    * exited stays held: only restarting the room brings the agent back.
    */
   resumeQueue(byName = this.host.name): { resumed: boolean; reason?: string } {
-    if (!this.queueHold) return { resumed: false, reason: "The queue isn't paused." };
-    if (this.queueHold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. Restart the room to carry on: reload the VS Code window, or stop the host and run multicode host --resume." };
-    this.releaseQueue(`${byName} resumed the queue.`);
+    const hold = this.prompts.holdState();
+    if (!hold) return { resumed: false, reason: "The queue isn't paused." };
+    if (hold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. Restart the room to carry on: reload the VS Code window, or stop the host and run multicode host --resume." };
+    this.prompts.release(`${byName} resumed the queue.`);
     return { resumed: true };
   }
 
@@ -382,21 +294,18 @@ export class RoomHost {
   /** `images`: what the host's terminal UI attached (already checked against their types), kept as a participant's are. */
   submitHostPrompt(text: string, settings: { model?: string; effort?: string } = {}, images: readonly PromptImage[] = []): string {
     const promptId = randomUUID();
-    const attachments = images.map((image) => ({ kind: "image" as const, mediaType: image.mediaType, bytes: Buffer.byteLength(image.data, "base64") }));
-    // Kept before it is queued, which may start it at once; an empty prompt is refused there, keeping nothing.
-    if (images.length && text.trim()) this.promptImages.set(promptId, images.map((image) => ({ mediaType: image.mediaType, data: image.data })));
-    this.enqueue({ promptId, participantId: this.host.id, participantName: this.host.name, text: text.trim(), ...settings, submittedAt: new Date().toISOString(), ...(attachments.length ? { attachments } : {}) });
+    this.enqueue({ promptId, participantId: this.host.id, participantName: this.host.name, text: text.trim(), ...settings, submittedAt: new Date().toISOString(), ...promptAttachments(images) }, { images });
     return promptId;
   }
 
   /** Usage per person, most active first. */
   usageReport(): { usage: ParticipantUsage[]; promptLimit: number | null } {
-    return { usage: [...this.usage.values()].map((entry) => ({ ...entry })).sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens), promptLimit: this.promptLimit };
+    return this.ledger.report();
   }
 
   /** Every prompt that has run here, oldest first. */
   promptHistory(): PromptRecord[] {
-    return this.promptRecords.map((record) => ({ ...record, ...(record.author ? { author: { ...record.author } } : {}) }));
+    return this.ledger.history();
   }
 
   /** Tells the room the host is stopping the turn, as a participant's stop does; there is nothing to announce between turns. */
@@ -405,25 +314,18 @@ export class RoomHost {
   }
 
   setPromptLimit(limit: number | null): void {
-    this.promptLimit = normalizeLimit(limit);
+    this.ledger.setLimit(limit);
     this.broadcastUsage();
   }
 
   publishAgentEvent(event: AgentEvent): void {
     if (event.type === "turn.usage") {
-      const owner = this.turnOwners.get(event.turnId) ?? this.activePrompt?.participantName ?? this.lastPromptOwner ?? this.host.name;
-      const entry = this.usageFor(owner);
-      entry.tokens += Math.max(0, event.tokens);
-      if (event.costUsd !== undefined) entry.costUsd = (entry.costUsd ?? 0) + Math.max(0, event.costUsd);
+      this.ledger.turnUsage(event, this.activePrompt?.participantName, this.host.name);
       this.broadcastUsage();
       return;
     }
     if ("threadId" in event && typeof event.threadId === "string" && event.threadId) this.threadId = event.threadId;
-    if (event.type === "turn.started") {
-      const owner = this.activePrompt?.participantName ?? this.lastPromptOwner;
-      if (owner) this.turnOwners.set(event.turnId, owner);
-      if (this.turnOwners.size > 1_000) this.turnOwners.delete(this.turnOwners.keys().next().value as string);
-    }
+    if (event.type === "turn.started") this.ledger.turnStarted(event.turnId, this.activePrompt?.participantName);
     this.trackStatus(event);
     const fitted = fitAgentEvent(event);
     trackDecisions(this.openDecisions, fitted, (request) => ({
@@ -435,60 +337,22 @@ export class RoomHost {
     this.broadcast({ type: "agent.event", event: fitted });
     if (event.type === "agent.status" && event.kind === "rate-limited") {
       // A transient status with no text: the agent is allowed again.
-      if (event.text) this.holdQueue({ reason: "rate-limited", ...(event.until !== undefined ? { until: event.until } : {}) });
-      else if (this.queueHold?.reason === "rate-limited") this.releaseQueue("The usage limit has lifted, so the queue is running again.");
+      if (event.text) this.prompts.pause({ reason: "rate-limited", ...(event.until !== undefined ? { until: event.until } : {}) });
+      else if (this.prompts.holdState()?.reason === "rate-limited") this.prompts.release("The usage limit has lifted, so the queue is running again.");
     }
     if (event.type === "turn.completed") {
       this.activePrompt = null;
-      // A turn the usage limit didn't stop: the next limit with no reset time starts from the first wait again.
-      if (!this.queueHold) this.limitRetryMs = firstLimitRetryMs;
+      this.prompts.turnCompleted();
       // The agent's process is gone, or its input is (Codex's stdin failing without an exit), so the next prompt
       // would only fail. agent.exited usually follows; holding here as well covers the times it doesn't.
-      if (event.status === "process-exited") this.holdQueue({ reason: "agent-exited" });
+      if (event.status === "process-exited") this.prompts.pause({ reason: "agent-exited" });
       else this.dispatchNext();
     } else if (event.type === "agent.exited") {
       this.activePrompt = null;
-      this.holdQueue({ reason: "agent-exited" });
-    } else if (event.type === "agent.started" && this.queueHold?.reason === "agent-exited") {
-      this.releaseQueue("The agent is back, so the queue is running again.");
+      this.prompts.pause({ reason: "agent-exited" });
+    } else if (event.type === "agent.started" && this.prompts.holdState()?.reason === "agent-exited") {
+      this.prompts.release("The agent is back, so the queue is running again.");
     }
-  }
-
-  /** Stop starting prompts until the hold is released; see `QueueHold`. An exited agent outranks a usage limit. */
-  private holdQueue(hold: QueueHold): void {
-    const current = this.queueHold;
-    if (current?.reason === "agent-exited") return;
-    const until = hold.reason === "rate-limited" ? hold.until : undefined;
-    if (current && current.reason === hold.reason && current.until === until) return;
-    if (current?.timer) clearTimeout(current.timer);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // A limit that resets later lifts then. One with no reset time, or one already past (a clock that disagrees),
-    // is tried again after limitRetryMs; the agent holds the queue again if the limit is still there.
-    const resets = until !== undefined && until > Date.now();
-    const retryMs = this.limitRetryMs;
-    if (hold.reason === "rate-limited") {
-      timer = setTimeout(() => {
-        if (this.queueHold?.timer !== timer) return;
-        if (resets && Date.now() < (until as number)) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }); return; }
-        if (!resets) this.limitRetryMs = Math.min(retryMs * 2, maxLimitRetryMs);
-        this.releaseQueue(resets ? "The usage limit has reset, so the queue is running again." : "Trying the queue again in case the usage limit has lifted.");
-      }, Math.min(resets ? (until as number) - Date.now() : retryMs, maxTimerMs));
-      timer.unref?.();
-    }
-    this.queueHold = { ...hold, ...(timer ? { timer } : {}) };
-    const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
-    const text = hold.reason === "agent-exited"
-      ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reload the VS Code window, or stop the host and run multicode host --resume).`
-      : `The host's usage limit was reached, so the queue is paused. ${waiting}. ${resets ? `The queue starts again ${resetPhrase((until as number) - Date.now())}` : `MultiCode tries the queue again ${resetPhrase(retryMs)} in case the limit has lifted`}, or sooner if the host resumes it.`;
-    this.notice("queue-paused", text, "warning");
-  }
-
-  private releaseQueue(text: string): void {
-    if (!this.queueHold) return;
-    if (this.queueHold.timer) clearTimeout(this.queueHold.timer);
-    this.queueHold = undefined;
-    this.notice("queue-resumed", text, "muted");
-    this.dispatchNext();
   }
 
   /** A line in the room's conversation from the host itself, which every client shows (unknown status kinds included). */
@@ -585,40 +449,15 @@ export class RoomHost {
     const hadReviewer = target.participant.capabilities.includes("reviewer");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
     const hasReviewer = target.participant.capabilities.includes("reviewer");
-    if (!hadReviewer && hasReviewer) this.warnOlderReviewer(target.participant, target.connection.features);
-    if (!hasReviewer) this.warnedReviewers.delete(participantId);
+    if (!hadReviewer && hasReviewer) this.roster.warnOlderReviewer(target.participant, target.connection.features);
+    if (!hasReviewer) this.roster.forgetWarning(participantId);
     // The connection may have been admitted without the invite role (after a revoke) while the person still holds the invite.
-    let invited = target.connection.reviewerByInvite === true;
-    for (const remembered of this.returning.values()) {
-      if (remembered.id !== participantId) continue;
-      if (remembered.reviewerByInvite) invited = true;
-      remembered.capabilities = [...target.participant.capabilities];
-      // A reconnect with the same rejoin key keeps the role away. The invite still proves itself under any other key.
-      if (hadReviewer && !hasReviewer) remembered.reviewerRevoked = true;
-      if (hasReviewer) delete remembered.reviewerRevoked;
-    }
+    const invited = this.roster.rolesChanged(participantId, target.participant.capabilities, hadReviewer) || target.connection.reviewerByInvite === true;
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
     if (hadReviewer && !hasReviewer && invited) {
       return { warning: `${target.participant.name} joined with the reviewer invite and can become a reviewer again by rejoining with it. To stop that, replace the invite with /reviewer-invite new (multicode reviewer-invite --new) and give the new one to the reviewers you keep.` };
     }
     return {};
-  }
-
-  /**
-   * Tells the host when a reviewer runs a MultiCode that can't decide, or that shows some requests incompletely. The
-   * host still takes that client's decisions: refusing them would leave its prompt stuck. `repeat: false` skips a
-   * warning this participant already got; losing the reviewer role forgets it, so a later grant warns again.
-   */
-  private warnOlderReviewer(participant: RoomParticipant, features: ReadonlySet<string>, repeat = true): void {
-    const warning = !features.has(clientFeature.decisionDigest) ? `${participant.name} runs an older MultiCode and can't approve or answer until they update.`
-      : !features.has(clientFeature.approvalViewV2) ? `${participant.name} runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.`
-      : undefined;
-    const already = this.warnedReviewers.get(participant.id) === warning;
-    this.warnedReviewers.delete(participant.id);
-    if (!warning) return;
-    if (repeat || !already) this.options.onWarning?.(warning);
-    this.warnedReviewers.set(participant.id, warning);
-    if (this.warnedReviewers.size > maxReturningParticipants) this.warnedReviewers.delete(this.warnedReviewers.keys().next().value as string);
   }
 
   /**
@@ -628,12 +467,12 @@ export class RoomHost {
    * key), so the earlier ones keep working.
    */
   setReviewerInvite(reviewer: ReviewerVerifier | undefined, revoke = true): void {
-    this.reviewer = reviewer;
+    this.roster.reviewer = reviewer;
     if (!revoke) return;
     for (const [conn, connection] of this.connections) {
       if (connection.stage !== "admitted" || !connection.reviewerByInvite) continue;
       connection.reviewerByInvite = false;
-      this.warnedReviewers.delete(connection.participant.id);
+      this.roster.forgetWarning(connection.participant.id);
       if (!connection.participant.capabilities.includes("reviewer")) continue;
       // Take the role away here, so whatever still arrives on this connection before the transport closes it is refused.
       connection.participant.capabilities = connection.participant.capabilities.filter((capability) => capability !== "reviewer");
@@ -641,12 +480,7 @@ export class RoomHost {
       // Their channel is keyed by the old invite: ask them to reconnect, which admits them without the role.
       this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
-    for (const remembered of this.returning.values()) {
-      if (!remembered.reviewerByInvite) continue;
-      remembered.reviewerByInvite = false;
-      this.warnedReviewers.delete(remembered.id);
-      remembered.capabilities = remembered.capabilities.filter((capability) => capability !== "reviewer");
-    }
+    this.roster.revokeInviteRoles();
     this.options.onChange?.();
   }
 
@@ -679,7 +513,7 @@ export class RoomHost {
   private opened(conn: number): void {
     if (this.closed || this.connections.has(conn)) return;
     // Only a room with v2 reviewer invites offers the key exchange they need.
-    const { challenge, frame, exchange } = this.session.challenge(Boolean(this.reviewer?.keys?.length));
+    const { challenge, frame, exchange } = this.session.challenge(Boolean(this.roster.reviewer?.keys?.length));
     const timer = setTimeout(() => {
       if (this.connections.get(conn)?.stage !== "challenged") return;
       this.connections.delete(conn);
@@ -715,7 +549,7 @@ export class RoomHost {
     clearTimeout(connection.timer);
     let accepted: ReturnType<HostSession["acceptHello"]>;
     try {
-      accepted = this.session.acceptHello(connection.challenge, frame, this.reviewer, connection.exchange);
+      accepted = this.session.acceptHello(connection.challenge, frame, this.roster.reviewer, connection.exchange);
     } catch (error) {
       this.connections.delete(conn);
       const reason = error instanceof SessionKeyError ? "Invalid room key. Ask the host for a new invite." : error instanceof DisplayNameError ? error.message : "Invalid room handshake";
@@ -737,7 +571,7 @@ export class RoomHost {
     const features = new Set([...(hello.protocolCapabilities ?? []), ...(hello.client?.features ?? [])]);
     const protocolCapabilities = (hello.protocolCapabilities ?? []).filter(isProtocolCapability);
     const rejoinKey = verifiedRejoinKey(hello);
-    const remembered = rejoinKey ? this.returning.get(rejoinKey) : undefined;
+    const remembered = this.roster.recall(rejoinKey);
     if (remembered) {
       // The same person on a new connection: retire the old one, which is usually already dead.
       const previous = this.findParticipant(remembered.id);
@@ -755,12 +589,7 @@ export class RoomHost {
       this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
-    const reviewerByInvite = accepted.reviewer === "verified" && !remembered?.reviewerRevoked;
-    // Host authority is local IPC only: no connection holds 'host', whatever saved state says.
-    let capabilities: RoomParticipant["capabilities"] = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : hello.requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
-    // An invite reviewer proves the invite on every connection; without the proof, the role isn't theirs on this one.
-    if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
-    if (reviewerByInvite) capabilities = [...new Set<RoomParticipant["capabilities"][number]>([...capabilities, "viewer", "reviewer"])];
+    const { capabilities, reviewerByInvite } = admittedRoles(remembered, accepted.reviewer === "verified", hello.requestedRole);
     const participant: RoomParticipant = {
       id: remembered?.id ?? randomUUID(),
       name: hello.name,
@@ -771,22 +600,13 @@ export class RoomHost {
       protocolCapabilities,
       ...(hello.client?.version ? { version: hello.client.version } : {}),
     };
-    if (rejoinKey) {
-      this.returning.delete(rejoinKey);
-      this.returning.set(rejoinKey, {
-        id: participant.id,
-        capabilities: [...participant.capabilities],
-        ...(reviewerByInvite || remembered?.reviewerByInvite ? { reviewerByInvite: true } : {}),
-        ...(remembered?.reviewerRevoked ? { reviewerRevoked: true } : {}),
-      });
-      if (this.returning.size > maxReturningParticipants) this.returning.delete(this.returning.keys().next().value as string);
-    }
+    if (rejoinKey) this.roster.remember(rejoinKey, participant, reviewerByInvite, remembered);
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
     this.connections.set(conn, { stage: "admitted", channel, participant, features, ...(author ? { author } : {}), ...(hello.history ? { history: true } : {}), ...(reviewerByInvite ? { reviewerByInvite: true } : {}), ...(rejoinKey ? { rejoinKey } : {}) });
     // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
-    if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
-    else this.warnedReviewers.delete(participant.id);
+    if (capabilities.includes("reviewer")) this.roster.warnOlderReviewer(participant, features, false);
+    else this.roster.forgetWarning(participant.id);
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",
@@ -794,7 +614,7 @@ export class RoomHost {
       selfId: participant.id,
       participants: [this.host, ...this.participants()],
       activePrompt: this.activePrompt,
-      queue: [...this.queue],
+      queue: this.prompts.list(),
       latestDiff: this.latestDiff,
       latestCheckpoint: this.latestCheckpoint,
       collabHistory: this.latestPreview ? [this.latestPreview] : [],
@@ -825,7 +645,7 @@ export class RoomHost {
       return false;
     };
     const allow = (key: string, limit: number) => {
-      if (this.allowRate(participant.id, key, limit)) return true;
+      if (this.rates.allow(participant.id, key, limit)) return true;
       fail("Slow down: too many requests");
       return false;
     };
@@ -904,39 +724,30 @@ export class RoomHost {
       case "prompt.remove":
       case "prompt.steer": {
         if (!allow("queue", 60) || !can("prompter")) return;
-        const index = this.queue.findIndex((prompt) => prompt.promptId === message.promptId);
-        const queued = this.queue[index];
+        const queued = this.prompts.find(message.promptId);
         if (!queued) { fail("Queued prompt was not found"); return; }
-        if (this.steeringPromptIds.has(queued.promptId)) { fail("That prompt is already steering the active turn"); return; }
+        if (this.prompts.isSteering(queued.promptId)) { fail("That prompt is already steering the active turn"); return; }
         if (message.type === "prompt.update") {
           const refusal = this.settingsRefusal(message.model, message.effort, true);
           if (refusal) { fail(refusal); return; }
           const updated: QueuedPrompt = { ...queued, text: message.text, ...(message.model ? { model: message.model } : {}), ...(message.effort ? { effort: message.effort } : {}) };
-          // Only an edit that grows the prompt can be refused: the host's prompts may already have taken the queue past its bytes.
-          if (queuedBytes(updated) > queuedBytes(queued) && this.queuedBytes() - queuedBytes(queued) + queuedBytes(updated) > this.queueLimits.bytes) { fail(queueFullMessage); return; }
-          this.queue[index] = updated;
+          if (!this.prompts.update(updated)) { fail(queueFullMessage); return; }
           this.broadcast({ type: "prompt.updated", prompt: updated });
           return;
         }
         if (message.type === "prompt.remove") {
-          this.queue.splice(index, 1);
-          this.promptAuthors.delete(queued.promptId);
-          this.promptImages.delete(queued.promptId);
+          this.prompts.remove(queued.promptId);
           this.broadcast({ type: "prompt.removed", promptId: queued.promptId });
           return;
         }
         if (!this.activePrompt) { fail("There is no active turn to steer"); return; }
-        this.steeringPromptIds.add(queued.promptId);
-        void this.options.onSteer(queued, this.promptImages.get(queued.promptId)).then(() => {
-          this.steeringPromptIds.delete(queued.promptId);
-          this.promptImages.delete(queued.promptId);
-          const current = this.queue.findIndex((prompt) => prompt.promptId === queued.promptId);
-          if (current >= 0) this.queue.splice(current, 1);
+        void this.options.onSteer(queued, this.prompts.startSteering(queued.promptId)).then(() => {
+          this.prompts.steered(queued.promptId);
           this.broadcast({ type: "prompt.steered", prompt: queued });
           this.recordPrompt(queued);
           this.dispatchNext();
         }).catch((error: unknown) => {
-          this.steeringPromptIds.delete(queued.promptId);
+          this.prompts.steerFailed(queued.promptId);
           fail(`Could not steer: ${error instanceof Error ? error.message : String(error)}`);
           this.dispatchNext();
         });
@@ -944,13 +755,11 @@ export class RoomHost {
       }
       case "prompt.submit": {
         if (!allow("prompt", 20) || !can("prompter")) return;
-        if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
-        const limit = this.promptLimit;
-        if (limit !== null && !participant.capabilities.includes("reviewer")) {
+        if (this.prompts.hasSeen(message.promptId)) { fail("That prompt was already submitted"); return; }
+        if (!participant.capabilities.includes("reviewer")) {
           const key = participant.name.toLocaleLowerCase();
-          const starting = this.startingPrompt?.participantName.toLocaleLowerCase() === key ? 1 : 0;
-          const used = (this.usage.get(key)?.prompts ?? 0) + starting + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
-          if (used >= limit) { fail(`You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`); return; }
+          const overLimit = this.ledger.limitRefusal(participant.name, () => (this.startingPrompt?.participantName.toLocaleLowerCase() === key ? 1 : 0) + this.prompts.countBy(participant.name));
+          if (overLimit) { fail(overLimit); return; }
         }
         const settingsRefused = this.settingsRefusal(message.model, message.effort, true);
         if (settingsRefused) { fail(settingsRefused); return; }
@@ -964,13 +773,11 @@ export class RoomHost {
           ...(message.model ? { model: message.model } : {}),
           ...(message.effort ? { effort: message.effort } : {}),
           submittedAt: new Date().toISOString(),
-          ...(images.length ? { attachments: images.map((image) => ({ kind: "image" as const, mediaType: image.mediaType, bytes: Buffer.byteLength(image.data, "base64") })) } : {}),
+          ...promptAttachments(images),
         };
-        const refusal = this.queueRefusal(prompt);
+        const refusal = this.prompts.refusal(prompt);
         if (refusal) { fail(refusal); return; }
-        if (connection.author) this.promptAuthors.set(prompt.promptId, { ...connection.author });
-        if (images.length) this.promptImages.set(prompt.promptId, images.map((image) => ({ mediaType: image.mediaType, data: image.data })));
-        this.enqueue(prompt);
+        this.enqueue(prompt, { images, author: connection.author });
         return;
       }
     }
@@ -1021,55 +828,23 @@ export class RoomHost {
     return undefined;
   }
 
-  /** A 60-second window per participant and key, shared by every connection that participant opens. */
-  private allowRate(participantId: string, key: string, limit: number): boolean {
-    const now = Date.now();
-    let windows = this.rates.get(participantId);
-    if (!windows) {
-      windows = new Map();
-      this.rates.set(participantId, windows);
-      if (this.rates.size > maxRateParticipants) this.rates.delete(this.rates.keys().next().value as string);
-    }
-    let window = windows.get(key);
-    if (!window || now - window.startedAt >= 60_000) { window = { startedAt: now, count: 0 }; windows.set(key, window); }
-    window.count += 1;
-    return window.count <= limit;
-  }
-
-  private queuedBytes(): number {
-    return this.queue.reduce((sum, prompt) => sum + queuedBytes(prompt), 0);
-  }
-
-  /** Why a participant's prompt can't join the queue now, or undefined when it can. */
-  private queueRefusal(prompt: QueuedPrompt): string | undefined {
-    const { perParticipant, prompts, bytes } = this.queueLimits;
-    const own = this.queue.filter((queued) => queued.participantId === prompt.participantId).length;
-    if (own >= perParticipant) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
-    if (this.queue.length >= prompts || this.queuedBytes() + queuedBytes(prompt) > bytes) return queueFullMessage;
-    return undefined;
-  }
-
-  private enqueue(prompt: QueuedPrompt): void {
-    if (!prompt.text) throw new Error("Prompt cannot be empty");
-    this.seenPromptIds.add(prompt.promptId);
-    if (this.seenPromptIds.size > 10_000) this.seenPromptIds.delete(this.seenPromptIds.values().next().value as string);
-    this.queue.push(prompt);
-    this.broadcast({ type: "prompt.queued", prompt, position: this.queue.length + (this.activePrompt ? 1 : 0) });
+  /** Queue a prompt (with what only the host keeps of it) and start it if nothing is running. An empty prompt is refused, keeping nothing. */
+  private enqueue(prompt: QueuedPrompt, extras: Parameters<PromptQueue["add"]>[1] = {}): void {
+    this.prompts.add(prompt, extras);
+    this.broadcast({ type: "prompt.queued", prompt, position: this.prompts.length + (this.activePrompt ? 1 : 0) });
     this.dispatchNext();
   }
 
   private dispatchNext(): void {
-    if (!this.ready || this.closed || this.queueHold || this.activePrompt || this.queue.length === 0) return;
-    if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
-    const prompt = this.queue.shift();
-    if (!prompt) return;
-    const images = this.promptImages.get(prompt.promptId);
-    this.promptImages.delete(prompt.promptId);
+    if (!this.ready || this.closed || this.activePrompt) return;
+    const next = this.prompts.next();
+    if (!next) return;
+    const { prompt, images } = next;
     // A prompt queued before the agent published its settings has its model and reasoning level checked now,
     // before anyone is told it started.
     const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
     if (refused) {
-      this.promptAuthors.delete(prompt.promptId);
+      this.prompts.takeAuthor(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${refused}` });
       this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
       this.dispatchNext();
@@ -1082,7 +857,7 @@ export class RoomHost {
     // Counted once the agent has it: a prompt that never started costs its author nothing.
     void this.options.onPrompt(prompt, images).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
-      this.promptAuthors.delete(prompt.promptId);
+      this.prompts.takeAuthor(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
       if (this.activePrompt?.promptId === prompt.promptId) {
         this.activePrompt = null;
@@ -1093,22 +868,11 @@ export class RoomHost {
     });
   }
 
-  private usageFor(name: string): ParticipantUsage {
-    const key = name.toLocaleLowerCase();
-    let entry = this.usage.get(key);
-    if (!entry) { entry = { name, prompts: 0, tokens: 0 }; this.usage.set(key, entry); }
-    return entry;
-  }
-
   /** Counts a prompt that started (or steered the active turn) against its author. */
   private recordPrompt(prompt: QueuedPrompt): void {
-    this.lastPromptOwner = prompt.participantName;
-    this.usageFor(prompt.participantName).prompts += 1;
     // The identity the author had when they submitted it: they may have left by the time it runs.
-    const author = this.promptAuthors.get(prompt.promptId) ?? (prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection.author);
-    this.promptAuthors.delete(prompt.promptId);
-    this.promptRecords.push({ name: prompt.participantName, text: prompt.text, ...(author ? { author: { ...author } } : {}) });
-    if (this.promptRecords.length > maxPromptRecords) this.promptRecords.shift();
+    const author = this.prompts.takeAuthor(prompt.promptId) ?? (prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection.author);
+    this.ledger.record(prompt, author);
     this.broadcastUsage();
   }
 
@@ -1198,20 +962,4 @@ function settingsChange(before: AgentConfig, model: string, effort: string | und
   if (modelChanged) return `switched the model to ${name}`;
   if (effortChanged) return effort ? `set reasoning to ${effort}` : "reset reasoning to the model's default";
   return undefined;
-}
-
-/** "in about 40 minutes", from the host's clock: participants' clocks and time zones may differ, so no time of day. */
-export function resetPhrase(ms: number): string {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  if (minutes < 60) return `in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `in about ${hours === 1 ? "an hour" : `${hours} hours`}`;
-  return `in about ${Math.round(hours / 24)} days`;
-}
-
-const queueFullMessage = "The room's prompt queue is full. Wait for a prompt to run, or remove one.";
-
-function normalizeLimit(limit: number | null | undefined): number | null {
-  if (limit === null || limit === undefined || !Number.isFinite(limit) || limit <= 0) return null;
-  return Math.floor(limit);
 }
