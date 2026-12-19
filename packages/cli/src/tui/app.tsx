@@ -180,7 +180,7 @@ export function InteractiveCli({
     setScreen("checking");
     checkLogin(provider).then(({ login, consented }) => {
       if (login.kind === "signed-out" && provider === "claude") {
-        setLauncherNotice("Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
+        setLauncherNotice(login.claudeStatusError ? `Could not read how Claude is signed in: ${login.claudeStatusError}` : "Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
         setScreen("launcher");
       } else if (login.kind === "plan" && !consented) {
         setPendingHost({ provider, login, ...(resume ? { resume } : {}) });

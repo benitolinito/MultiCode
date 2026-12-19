@@ -3,8 +3,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { AgentProvider } from "@multicode/protocol";
-import { execAgentFile } from "./agent-exec.js";
+import { runAgentProbe } from "./agent-exec.js";
 import type { ClaudeAuthMode } from "./claude-auth.js";
+import { claudeAuthFacts, claudeCredential, claudeStatusReading, readClaudeStatus, type ClaudeStatusReading } from "./claude-status.js";
 
 /**
  * How the host's agent CLI is signed in, and therefore who pays for the
@@ -82,9 +83,9 @@ function gatewayHost(environment: NodeJS.ProcessEnv): string | undefined {
   }
 }
 
-function apiKeyLabel(apiKeySource: unknown): string {
+function apiKeyLabel(apiKeySource: string | undefined): string {
   if (apiKeySource === "apiKeyHelper") return "API key from apiKeyHelper";
-  if (typeof apiKeySource === "string" && /login|console/i.test(apiKeySource)) return "Anthropic Console login";
+  if (apiKeySource && /login|console/i.test(apiKeySource)) return "Anthropic Console login";
   return "Anthropic API key";
 }
 
@@ -94,27 +95,28 @@ function apiKeyLabel(apiKeySource: unknown): string {
  * status's apiProvider; a gateway only shows up as ANTHROPIC_BASE_URL.
  */
 export function classifyClaudeLogin(status: unknown, environment: NodeJS.ProcessEnv): AgentLogin {
-  const record = status && typeof status === "object" ? status as Record<string, unknown> : {};
+  const facts = claudeAuthFacts(status) ?? {};
   const login = (kind: AgentLoginKind, label: string, claudeAuth?: ClaudeAuthMode): AgentLogin => ({ provider: "claude", kind, label, ...(claudeAuth ? { claudeAuth } : {}) });
 
   const flagged = Object.entries(cloudFlags).find(([flag]) => truthy(environment[flag]))?.[1];
-  const provider = typeof record.apiProvider === "string" && record.apiProvider !== "firstParty" ? record.apiProvider : flagged;
+  const provider = facts.apiProvider && facts.apiProvider !== "firstParty" ? facts.apiProvider : flagged;
   if (provider) return login("cloud", cloudProviders[provider] ?? provider, "auto");
   const gateway = gatewayHost(environment);
   if (gateway) return login("gateway", `company gateway (${gateway})`, "auto");
 
-  if (record.loggedIn !== true) return login("signed-out", "not signed in");
-  const authMethod = typeof record.authMethod === "string" ? record.authMethod : undefined;
-  const subscription = typeof record.subscriptionType === "string" ? record.subscriptionType : undefined;
-  if (authMethod === "api_key") return login("api-key", apiKeyLabel(record.apiKeySource), "api-key");
-  if (authMethod === "claude.ai" || subscription) {
-    const plan = subscription ? planNames[subscription.toLowerCase()] ?? subscription : undefined;
-    return login("plan", plan ? `Claude ${plan} plan` : "Claude.ai plan", "subscription");
+  if (facts.loggedIn !== true) return login("signed-out", "not signed in");
+  const { authMethod, subscriptionType } = facts;
+  switch (claudeCredential(facts)) {
+    case "api-key": return login("api-key", apiKeyLabel(facts.apiKeySource), "api-key");
+    case "subscription": {
+      const plan = subscriptionType ? planNames[subscriptionType.toLowerCase()] ?? subscriptionType : undefined;
+      return login("plan", plan ? `Claude ${plan} plan` : "Claude.ai plan", "subscription");
+    }
+    // `claude setup-token` creates CLAUDE_CODE_OAUTH_TOKEN from a Claude.ai plan; subscription mode would strip it.
+    case "oauth-token": return login("plan", "Claude.ai plan (CLAUDE_CODE_OAUTH_TOKEN)", "auto");
+    case "third-party": return login("cloud", "third-party provider", "auto");
+    case "unknown": return login("unknown", authMethod ? `unverified sign-in (${authMethod})` : "unverified sign-in", "auto");
   }
-  // `claude setup-token` creates CLAUDE_CODE_OAUTH_TOKEN from a Claude.ai plan; subscription mode would strip it.
-  if (authMethod === "oauth_token") return login("plan", "Claude.ai plan (CLAUDE_CODE_OAUTH_TOKEN)", "auto");
-  if (authMethod === "third_party") return login("cloud", "third-party provider", "auto");
-  return login("unknown", authMethod ? `unverified sign-in (${authMethod})` : "unverified sign-in", "auto");
 }
 
 /** Classifies `codex login status` output. */
@@ -126,47 +128,29 @@ export function classifyCodexLogin(output: string, exitCode: number | null): Age
   return login("unknown", "unverified sign-in");
 }
 
-function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; exitCode: number | null }> {
-  return new Promise((resolve, reject) => {
-    execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
-      const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
-      // EINVAL: Windows refused to start the file.
-      if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
-      if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
-      resolve({ output: `${stdout}\n${stderr}`.trim(), exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
-    });
-  });
-}
-
 /**
  * The raw facts of a parsed `claude auth status --json`, or, when it did not
- * parse to an object, why: Claude's own output if it failed, else that the
- * status was unreadable.
+ * parse to an object, why (see `claudeStatusReading`).
  */
 export function claudeStatusFacts(status: unknown, output: string, exitCode: number | null): Pick<AgentLogin, "claudeStatus" | "claudeStatusError"> {
-  if (!status || typeof status !== "object" || Array.isArray(status)) {
-    const failure = exitCode !== 0 ? output.trim().slice(0, 1_000) || `Claude exited with code ${exitCode ?? "unknown"}` : "Claude returned an unreadable authentication status";
-    return { claudeStatusError: failure };
-  }
-  const record = status as Record<string, unknown>;
-  return {
-    claudeStatus: {
-      ...(typeof record.loggedIn === "boolean" ? { loggedIn: record.loggedIn } : {}),
-      ...(typeof record.authMethod === "string" ? { authMethod: record.authMethod } : {}),
-    },
-  };
+  return statusReport(claudeStatusReading(status, output, exitCode));
+}
+
+/** The part of a status reading the agent-login report relays: only loggedIn and authMethod, or the error. */
+function statusReport(reading: ClaudeStatusReading): Pick<AgentLogin, "claudeStatus" | "claudeStatusError"> {
+  if (!reading.facts) return { claudeStatusError: reading.error };
+  const { loggedIn, authMethod } = reading.facts;
+  return { claudeStatus: { ...(loggedIn !== undefined ? { loggedIn } : {}), ...(authMethod !== undefined ? { authMethod } : {}) } };
 }
 
 /** Asks the agent CLI how it is signed in. Throws only when the CLI cannot be run. */
 export async function detectAgentLogin(provider: AgentProvider, executable: string, source: NodeJS.ProcessEnv = process.env, settingsFiles?: string[]): Promise<AgentLogin> {
   if (provider === "codex") {
-    const { output, exitCode } = await run(executable, ["login", "status"], source, 10_000);
-    return classifyCodexLogin(output, exitCode);
+    const { stdout, stderr, exitCode } = await runAgentProbe(executable, ["login", "status"], source, 10_000);
+    return classifyCodexLogin(`${stdout}\n${stderr}`.trim(), exitCode);
   }
-  const { output, exitCode } = await run(executable, ["auth", "status", "--json"], source, 10_000);
-  let status: unknown;
-  try { status = JSON.parse(output.slice(output.indexOf("{"), output.lastIndexOf("}") + 1)); } catch { status = undefined; }
-  return { ...classifyClaudeLogin(status, claudeEffectiveEnvironment(source, settingsFiles)), ...claudeStatusFacts(status, output, exitCode) };
+  const reading = await readClaudeStatus(executable, source);
+  return { ...classifyClaudeLogin(reading.facts, claudeEffectiveEnvironment(source, settingsFiles)), ...statusReport(reading) };
 }
 
 /** What a host agrees to when a room runs on their chat plan. */

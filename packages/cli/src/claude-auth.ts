@@ -1,4 +1,4 @@
-import { execAgentFile } from "./agent-exec.js";
+import { claudeAuthFacts, claudeCredential, claudeStatusTimeoutMs, readClaudeStatus } from "./claude-status.js";
 
 export type ClaudeAuthMode = "subscription" | "api-key" | "auto";
 
@@ -66,35 +66,24 @@ export async function resolveClaudeApiKeySource(executable: string, source: Node
   throw new Error(claudeApiKeyMissingMessage);
 }
 
+/** Where an explicit `--claude-auth` mode's credential comes from, by the same rule as detection (`claudeCredential`). */
 export function parseClaudeAuthStatus(value: unknown): ClaudeAuthStatus {
-  if (!value || typeof value !== "object") return { loggedIn: false, source: "unknown" };
-  const record = value as Record<string, unknown>;
-  const loggedIn = record.loggedIn === true;
-  const authMethod = typeof record.authMethod === "string" ? record.authMethod : undefined;
-  const subscriptionType = typeof record.subscriptionType === "string" ? record.subscriptionType : undefined;
-  if (!loggedIn) return { loggedIn: false, source: authMethod === "none" ? "signed-out" : "unknown", ...(authMethod ? { authMethod } : {}) };
-  if (authMethod === "claude.ai" || subscriptionType) return { loggedIn: true, source: "subscription", ...(authMethod ? { authMethod } : {}), ...(subscriptionType ? { subscriptionType } : {}) };
-  if (authMethod === "api_key") return { loggedIn: true, source: "api-key", authMethod };
-  if (authMethod === "oauth_token") return { loggedIn: true, source: "oauth", authMethod };
-  return { loggedIn: true, source: "unknown", ...(authMethod ? { authMethod } : {}) };
+  const facts = claudeAuthFacts(value) ?? {};
+  const { authMethod, subscriptionType } = facts;
+  if (facts.loggedIn !== true) return { loggedIn: false, source: authMethod === "none" ? "signed-out" : "unknown", ...(authMethod ? { authMethod } : {}) };
+  switch (claudeCredential(facts)) {
+    case "api-key": return { loggedIn: true, source: "api-key", authMethod: "api_key" };
+    case "subscription": return { loggedIn: true, source: "subscription", ...(authMethod ? { authMethod } : {}), ...(subscriptionType ? { subscriptionType } : {}) };
+    case "oauth-token": return { loggedIn: true, source: "oauth", authMethod: "oauth_token" };
+    default: return { loggedIn: true, source: "unknown", ...(authMethod ? { authMethod } : {}) };
+  }
 }
 
-export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 5_000): Promise<ClaudeAuthStatus> {
-  const stdout = await new Promise<string>((resolve, reject) => {
-    execAgentFile(executable, ["auth", "status", "--json"], { encoding: "utf8", env: environment, timeout: timeoutMs }, (error, output) => {
-      if (output.trim()) {
-        try { JSON.parse(output); resolve(output); return; }
-        catch { /* Use the process error below when the output is not valid status JSON. */ }
-      }
-      if (error) { reject(error); return; }
-      resolve(output);
-    });
-  });
-  try {
-    return parseClaudeAuthStatus(JSON.parse(stdout));
-  } catch {
-    return { loggedIn: false, source: "unknown" };
-  }
+/** Asks the Claude CLI how it is signed in (`readClaudeStatus`). Rejects, saying why, when its answer can't be read: that is not the same as signed out. */
+export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = claudeStatusTimeoutMs): Promise<ClaudeAuthStatus> {
+  const reading = await readClaudeStatus(executable, environment, timeoutMs);
+  if (!reading.facts) throw new Error(reading.error);
+  return parseClaudeAuthStatus(reading.facts);
 }
 
 export async function preflightClaudeAuthentication(executable: string, mode: ClaudeAuthMode, source: NodeJS.ProcessEnv = process.env): Promise<ClaudeAuthStatus | undefined> {

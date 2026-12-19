@@ -58,3 +58,21 @@ export function execAgentFile(executable: string, args: readonly string[], optio
     }, timeout);
   }
 }
+
+/**
+ * Runs a short agent CLI probe (`auth status`, `login status`) and resolves
+ * with what it printed and its exit code, whatever that code is. Rejects only
+ * when the CLI cannot be run or does not answer within `timeoutMs`, with words
+ * fit to show the host.
+ */
+export function runAgentProbe(executable: string, args: readonly string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+  return new Promise((resolve, reject) => {
+    execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+      const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
+      // EINVAL: Windows refused to start the file.
+      if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
+      if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
+      resolve({ stdout, stderr, exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
+    });
+  });
+}

@@ -2,13 +2,13 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
+import { claudeAuthMode, claudeEnvironment, parseClaudeAuthStatus, preflightClaudeAuthentication, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 
-/** Writes a stand-in `claude` executable that prints the given `auth status --json` output. */
-async function stubClaudeCli(status: object): Promise<string> {
+/** Writes a stand-in `claude` executable that prints the given `auth status --json` output (a string as it is). */
+async function stubClaudeCli(status: object | string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "multicode-claude-cli-stub-"));
   const executable = path.join(directory, "claude");
-  await writeFile(executable, `#!/bin/sh\necho '${JSON.stringify(status)}'\n`);
+  await writeFile(executable, `#!/bin/sh\necho '${typeof status === "string" ? status : JSON.stringify(status)}'\n`);
   await chmod(executable, 0o755);
   return executable;
 }
@@ -52,10 +52,24 @@ describe("Claude authentication", () => {
     expect(parseClaudeAuthStatus("invalid")).toEqual({ loggedIn: false, source: "unknown" });
   });
 
+  it("classifies an API key ahead of the remembered account's subscription type, as detection does", () => {
+    expect(parseClaudeAuthStatus({ loggedIn: true, authMethod: "api_key", subscriptionType: "max" })).toEqual({ loggedIn: true, source: "api-key", authMethod: "api_key" });
+  });
+
+  it.skipIf(process.platform === "win32")("says the status was unreadable rather than that Claude is signed out", async () => {
+    const garbled = await stubClaudeCli("loggedIn: yes");
+    await expect(readClaudeAuthStatus(garbled, { PATH: "/bin" })).rejects.toThrow("Claude returned an unreadable authentication status");
+    await expect(preflightClaudeAuthentication(garbled, "subscription", { PATH: "/bin" })).rejects.toThrow(/Could not check Claude authentication .*unreadable authentication status/);
+    // A warning printed before the status doesn't hide it.
+    await expect(readClaudeAuthStatus(await stubClaudeCli(`Update available\n${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro" })}`), { PATH: "/bin" }))
+      .resolves.toMatchObject({ loggedIn: true, source: "subscription", subscriptionType: "pro" });
+  });
+
   it.skipIf(process.platform === "win32")("finds an API key in the environment or the Claude CLI's Console login", async () => {
     await expect(resolveClaudeApiKeySource("/nonexistent/claude", { ANTHROPIC_API_KEY: "sk-ant-x" })).resolves.toBe("environment");
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "api_key" }), { PATH: "/bin" })).resolves.toBe("claude-cli");
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }), { PATH: "/bin" })).rejects.toThrow(/signed in with a Claude.ai plan/);
     await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: false, authMethod: "none" }), { PATH: "/bin" })).rejects.toThrow(/No Anthropic API key found/);
+    await expect(resolveClaudeApiKeySource(await stubClaudeCli({ loggedIn: true, authMethod: "api_key", subscriptionType: "max" }), { PATH: "/bin" })).resolves.toBe("claude-cli");
   });
 });

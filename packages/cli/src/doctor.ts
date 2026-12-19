@@ -158,7 +158,8 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
       const login = await detectAgentLogin(provider, executable);
       const note = login.kind === "plan" ? (await hasPlanConsent(provider) ? " · you agreed to share it" : " · MultiCode asks before hosting with it")
         : login.kind === "signed-out" ? ` · run \`${provider === "claude" ? "claude auth login" : "codex login"}\`` : "";
-      loginCheck = { name: loginName, ok: login.kind !== "signed-out" || provider === "codex", detail: `${login.label}${note}` };
+      const detail = login.kind === "signed-out" && login.claudeStatusError ? `could not read the sign-in: ${login.claudeStatusError}` : `${login.label}${note}`;
+      loginCheck = { name: loginName, ok: login.kind !== "signed-out" || provider === "codex", detail };
     }
   } catch (error) {
     loginCheck = { name: loginName, ok: false, detail: error instanceof Error ? error.message : String(error) };

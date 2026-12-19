@@ -169,6 +169,11 @@ describe("hosting preflight", () => {
     await expect(preflightAgentAuthentication("claude", executable, undefined, vi.fn(), directory)).rejects.toThrow(/claude auth login/);
   });
 
+  it("says when Claude's status could not be read, rather than that it is signed out", async () => {
+    const executable = await fakeCli("claude", "loggedIn: yes\n");
+    await expect(preflightAgentAuthentication("claude", executable, undefined, vi.fn(), directory)).rejects.toThrow("Could not read how Claude is signed in: Claude returned an unreadable authentication status");
+  });
+
   it("only warns about a ChatGPT plan when no one can be asked, and never blocks a signed-out Codex", async () => {
     const chatgpt = await fakeCli("codex", "Logged in using ChatGPT\n");
     await expect(preflightAgentAuthentication("codex", chatgpt, undefined, async () => undefined, directory)).resolves.toBeUndefined();

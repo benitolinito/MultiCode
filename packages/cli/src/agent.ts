@@ -434,6 +434,8 @@ export async function preflightAgentAuthentication(
   }
 
   if (login.kind === "signed-out") {
+    // An answer Claude couldn't give is not a sign-out: say what went wrong instead.
+    if (login.claudeStatusError) throw new Error(`Could not read how Claude is signed in: ${login.claudeStatusError}`);
     if (provider === "claude") throw new Error("Claude isn't signed in. Run `claude auth login`, or set ANTHROPIC_API_KEY, then try again.");
     console.error(err.warning("Codex isn't signed in (run `codex login`). Continuing in case Codex uses another model provider."));
     return undefined;
