@@ -8,7 +8,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { parseWorkspaceFileReference, resolveWorkspaceFile, selectionLines } from "./file-link.js";
+import { parseWorkspaceFileReference, rankFileMatches, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -353,24 +353,10 @@ export class MultiCodeController implements vscode.Disposable {
     const root = this.roomRoot();
     if (!this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
       const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), "{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/out/**,**/coverage/**,**/.next/**}", 20_000);
-      const files = uris.map((uri) => path.relative(root, uri.fsPath).split(path.sep).join("/")).filter((file) => file && !file.startsWith("..")).sort();
+      const files = uris.flatMap((uri) => roomRelativePath(root, uri.fsPath) ?? []).sort();
       this.fileIndex = { root, files, at: Date.now() };
     }
-    const needle = query.trim().toLowerCase();
-    const score = (file: string): number => {
-      if (!needle) return file.split("/").length;
-      const lower = file.toLowerCase();
-      const name = lower.slice(lower.lastIndexOf("/") + 1);
-      if (name === needle) return 0;
-      if (name.startsWith(needle)) return 1;
-      if (name.includes(needle)) return 2;
-      if (lower.includes(needle)) return 3;
-      let position = 0;
-      for (const character of needle) { position = lower.indexOf(character, position); if (position < 0) return Infinity; position += 1; }
-      return 4;
-    };
-    const ranked = this.fileIndex.files.map((file) => ({ file, rank: score(file) })).filter((entry) => Number.isFinite(entry.rank));
-    return ranked.sort((a, b) => a.rank - b.rank || a.file.length - b.file.length).slice(0, 12).map((entry) => entry.file);
+    return rankFileMatches(this.fileIndex.files, query);
   }
 
   /** "Add Selection to Prompt": mention the selected lines as `@file#L10-20`, or the whole file when nothing is selected. */
@@ -383,8 +369,8 @@ export class MultiCodeController implements vscode.Disposable {
   async addFileToPrompt(uri: vscode.Uri | undefined, lines?: string): Promise<void> {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;
     if (!target) return;
-    const relative = path.relative(this.roomRoot(), target.fsPath).split(path.sep).join("/");
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    const relative = roomRelativePath(this.roomRoot(), target.fsPath);
+    if (!relative) {
       void vscode.window.showWarningMessage("That file is outside the room workspace, so the agent can't see it.");
       return;
     }
@@ -399,13 +385,11 @@ export class MultiCodeController implements vscode.Disposable {
 
   async openChangedFile(file: string): Promise<void> {
     const root = this.roomRoot();
-    const target = path.resolve(root, file);
-    const relative = path.relative(root, target);
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    if (!roomRelativePath(root, file)) {
       void vscode.window.showWarningMessage("MultiCode refused to open a change outside the room workspace.");
       return;
     }
-    const uri = vscode.Uri.file(target);
+    const uri = vscode.Uri.file(path.resolve(root, file));
     if ((await vscode.commands.getCommands(true)).includes("git.openChange")) {
       await vscode.commands.executeCommand("git.openChange", uri);
       return;
