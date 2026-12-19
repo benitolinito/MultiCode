@@ -1,0 +1,292 @@
+/**
+ * What a room handoff carries, and putting it in place on the new host.
+ *
+ * The package (sent first, after the person accepts) holds the room's files as a thin bundle and the conversation:
+ * Claude's transcript when the old host chose to send it, and always a summary, which the new host falls back to
+ * when the transcript can't be resumed. The commit (sent once the package is in place) holds the room itself: its
+ * code and secret, the relay credentials that let the new host take it over, the reviewer invites, the room's
+ * state (participants' roles, queue, conversation shown to clients) and any files that changed since the package.
+ */
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { exportClaudeTranscript, installClaudeTranscript, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
+import { canonicalRoomCode, decodeTransferPackage, encodeTransferPackage, type TransferOffer, type TranscriptEntry } from "@multicode/protocol";
+import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
+import { z } from "zod";
+import type { RoomHostSnapshot } from "./room-host.js";
+import { currentRoomStateVersion, parseSavedRoom } from "./room-state-schema.js";
+import type { RoomStateStore, SavedRoom } from "./room-state.js";
+
+/** The most summary text the new host's agent is given, in UTF-8 bytes. */
+export const maxSummaryBytes = 24_000;
+
+const commit = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
+const ref = z.string().regex(/^refs\/multicode\/handoff\/[a-z0-9_-]{1,64}$/);
+
+const packageHeaderSchema = z.object({
+  kind: z.literal("multicode-handoff-package"),
+  version: z.literal(1),
+  baseCommit: commit,
+  handoff: z.object({ commit, ref }),
+  summary: z.string().max(maxSummaryBytes * 2),
+  /** Present when the transcript is the package's second part. */
+  transcript: z.object({ sessionId: z.string(), root: z.string() }).optional(),
+});
+export type PackageHeader = z.infer<typeof packageHeaderSchema>;
+
+const commitHeaderSchema = z.object({
+  kind: z.literal("multicode-handoff-commit"),
+  version: z.literal(1),
+  from: z.string().min(1).max(200),
+  room: z.object({
+    code: z.string(),
+    secret: z.string(),
+    reviewerSecret: z.string().optional(),
+    reviewerKeys: z.array(z.unknown()).optional(),
+    relay: z.object({ url: z.string(), resumeToken: z.string().min(1) }),
+  }),
+  agent: z.looseObject({ provider: z.enum(["claude", "codex"]) }),
+  checkpointSequence: z.number().int().nonnegative(),
+  /** The final handoff commit; when it is not the package's, the delta bundle is the commit's first part. */
+  handoff: z.object({ commit, ref }),
+  room_state: z.unknown(),
+});
+export type CommitHeader = Omit<z.infer<typeof commitHeaderSchema>, "agent" | "room_state" | "room"> & {
+  room: Omit<z.infer<typeof commitHeaderSchema>["room"], "reviewerKeys"> & { reviewerKeys?: SavedRoom["reviewerKeys"] };
+  agent: Omit<SavedRoom["agent"], "threadId" | "conversation">;
+  room_state: RoomHostSnapshot;
+};
+
+/** A line of the conversation for the summary: who asked what, and what the agent answered. */
+function summaryLine(entry: TranscriptEntry): string | undefined {
+  const message = entry.message;
+  if (message.type === "prompt.started" || message.type === "prompt.steered") return `${message.prompt.participantName}${message.type === "prompt.steered" ? " (steering)" : ""}: ${message.prompt.text}`;
+  if (message.type === "agent.event" && message.event.type === "agent.message.completed") return `Agent: ${message.event.text}`;
+  return undefined;
+}
+
+/**
+ * The room's conversation as plain text for the new host's agent: the prompts and the agent's answers, newest kept
+ * when it is too long, each cut to a few thousand characters. It leaves out tool calls and their output.
+ */
+export function conversationSummary(entries: readonly TranscriptEntry[], maxBytes = maxSummaryBytes): string {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const entry of [...entries].reverse()) {
+    const line = summaryLine(entry);
+    if (!line) continue;
+    const cut = line.length > 4_000 ? `${line.slice(0, 4_000)}…` : line;
+    const size = Buffer.byteLength(cut, "utf8") + 2;
+    if (bytes + size > maxBytes) { lines.push("(earlier conversation left out)"); break; }
+    lines.push(cut);
+    bytes += size;
+  }
+  return lines.reverse().join("\n\n");
+}
+
+/** What the new host's agent is told with its first prompt, so it knows where it is and what came before. */
+export function handoffNote(note: HandoffNote): string {
+  const moved = `(This MultiCode room was handed over from ${JSON.stringify(note.from)}'s machine to this one; the workspace is now ${JSON.stringify(note.workspace)}.`;
+  if (note.conversation === "transcript" && note.transcript === "existing") return `${moved} You have this conversation as it was when this machine last hosted the room; it may be missing what came after, so here is a summary of the whole of it. Read files again before you rely on them:\n\n${note.summary || "(no conversation yet)"}\n\nEnd of summary.)`;
+  if (note.conversation === "transcript") return `${moved} Read a file again before you edit it.)`;
+  return `${moved} You don't have the conversation itself, only this summary of it, so read files again before you rely on them:\n\n${note.summary || "(no conversation yet)"}\n\nEnd of summary.)`;
+}
+
+/** Left in the new host's session directory for the room to announce when it starts (see HostedRoom). */
+export interface HandoffNote {
+  from: string;
+  workspace: string;
+  conversation: "transcript" | "summary";
+  /** With the transcript: whether it was new here, brought an earlier copy up to date, or an earlier copy was kept. */
+  transcript?: TranscriptOutcome;
+  summary: string;
+  branch: string;
+  held: string[];
+  withheld: string[];
+}
+
+export const handoffNoteFile = "handoff.json";
+
+/** The handoff note in a session directory, removed as it is read so a later restart doesn't repeat it. */
+export async function takeHandoffNote(sessionDirectory: string): Promise<HandoffNote | undefined> {
+  const file = path.join(sessionDirectory, handoffNoteFile);
+  try {
+    const note = JSON.parse(await readFile(file, "utf8")) as HandoffNote;
+    await rm(file, { force: true });
+    return typeof note.from === "string" && typeof note.workspace === "string" ? note : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The package's plaintext, on the old host. */
+export async function encodePackage(options: { baseCommit: string; handoff: { commit: string; ref: string; bundle?: Buffer }; summary: string; transcriptOf?: { sessionId: string; cwd: string } }): Promise<{ plaintext: Buffer; conversation: "transcript" | "summary"; transcriptError?: string }> {
+  let transcript: ClaudeTranscript | undefined;
+  let transcriptError: string | undefined;
+  if (options.transcriptOf) {
+    try { transcript = await exportClaudeTranscript(options.transcriptOf.sessionId, options.transcriptOf.cwd); } catch (error) { transcriptError = error instanceof Error ? error.message : String(error); }
+  }
+  const header: PackageHeader = {
+    kind: "multicode-handoff-package",
+    version: 1,
+    baseCommit: options.baseCommit,
+    handoff: { commit: options.handoff.commit, ref: options.handoff.ref },
+    summary: options.summary,
+    ...(transcript ? { transcript: { sessionId: transcript.sessionId, root: transcript.root } } : {}),
+  };
+  const parts = [options.handoff.bundle ?? Buffer.alloc(0), ...(transcript ? [Buffer.from(JSON.stringify(transcript.files), "utf8")] : [])];
+  return { plaintext: encodeTransferPackage(header, parts), conversation: transcript ? "transcript" : "summary", ...(transcriptError ? { transcriptError } : {}) };
+}
+
+/** The commit's plaintext, on the old host. */
+export function encodeCommit(header: CommitHeader, delta?: Buffer): Buffer {
+  return encodeTransferPackage(header, delta ? [delta] : []);
+}
+
+/** What the new host ends up with. */
+export interface AdoptedRoom { code: string; root: string; branch: string; conversation: "transcript" | "summary"; transcript?: TranscriptOutcome; held: string[]; note?: string }
+
+/** How the transcript arrived, when the agent resumes it (see ClaudeTranscriptInstall). */
+export type TranscriptOutcome = Exclude<ClaudeTranscriptInstall, "unreadable">;
+
+/** A line for the people in the room about where the agent's conversation came from. */
+export function conversationLine(conversation: "transcript" | "summary", transcript: TranscriptOutcome | undefined): string {
+  if (conversation === "summary") return "The agent starts a new conversation with a summary of the old one.";
+  if (transcript === "existing") return "The agent resumes this machine's earlier copy of the conversation, which may be missing its latest turns, and gets a summary of the rest.";
+  if (transcript === "updated") return "The agent carries on the same conversation (this machine's earlier copy was brought up to date).";
+  return "The agent carries on the same conversation.";
+}
+
+/** Why the room's agent can't come as it was offered, or nothing when it matches. */
+export function agentMismatch(offer: TransferOffer["agent"], agent: CommitHeader["agent"]): string | undefined {
+  if (agent.provider !== offer.provider) return `the offer was for a ${offer.provider} agent, but ${agent.provider} arrived`;
+  if ((agent.permissionMode ?? undefined) !== (offer.permissionMode ?? undefined)) return `the offer was for ${offer.permissionMode ?? "the default"} mode, but ${agent.permissionMode ?? "the default"} arrived`;
+  if (Boolean(agent.claudeSandbox) !== Boolean(offer.sandboxed)) return offer.sandboxed ? "the offer was for a sandboxed agent, but it arrived without the sandbox" : "the offer was for an agent without the sandbox, but it arrived sandboxed";
+  return undefined;
+}
+
+/**
+ * The new host's side: checks this checkout can take the room, receives the package without touching any file,
+ * then on the commit puts the files in place on a new branch, installs the conversation (or falls back to the
+ * summary), and saves the room as paused here, so `multicode host --resume` carries it on.
+ */
+export class HandoffTarget {
+  private received: { header: PackageHeader; transcript?: ClaudeTranscript } | undefined;
+  adopted: AdoptedRoom | undefined;
+
+  /** The room's ID as sessions and saved rooms use it: its code without the dash. */
+  private readonly roomId: string;
+
+  constructor(private readonly options: {
+    /** The room's code, from the invite this client joined with. */
+    code: string;
+    cwd: string;
+    /** The new host's display name. */
+    name: string;
+    store: RoomStateStore;
+    dataDirectory?: string;
+    install?: (transcript: ClaudeTranscript, cwd: string) => Promise<ClaudeTranscriptInstall>;
+  }) {
+    const code = canonicalRoomCode(options.code);
+    if (!code) throw new Error("Invalid room code");
+    this.roomId = code.replace("-", "");
+  }
+
+  /** Why this checkout can't take the room over, or nothing when it can. */
+  async refusal(offer: TransferOffer): Promise<string | undefined> {
+    try {
+      const { root } = await inspectAdoptableCheckout({ cwd: this.options.cwd, baseCommit: offer.workspace.baseCommit });
+      if (root !== await realpath(this.options.cwd)) return `Run multicode join from the repository's top folder (${root}) to take the room over`;
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async applyPackage(offer: TransferOffer, plaintext: Buffer): Promise<void> {
+    const { header, parts } = decodeTransferPackage(plaintext);
+    const parsed = packageHeaderSchema.safeParse(header);
+    if (!parsed.success) throw new Error("The room's package is malformed");
+    if (parsed.data.baseCommit !== offer.workspace.baseCommit) throw new Error("The room's package is for another base commit");
+    const refused = await this.refusal(offer);
+    if (refused) throw new Error(refused);
+    const [bundle, transcriptPart] = parts;
+    if (bundle?.byteLength) await receiveHandoffBundle({ cwd: this.options.cwd, roomId: this.roomId, bundle, ref: parsed.data.handoff.ref, commit: parsed.data.handoff.commit });
+    let transcript: ClaudeTranscript | undefined;
+    if (parsed.data.transcript && transcriptPart) {
+      try {
+        transcript = { ...parsed.data.transcript, files: JSON.parse(transcriptPart.toString("utf8")) as ClaudeTranscript["files"] };
+      } catch {
+        transcript = undefined;
+      }
+    }
+    this.received = { header: parsed.data, ...(transcript ? { transcript } : {}) };
+  }
+
+  async applyCommit(offer: TransferOffer, plaintext: Buffer): Promise<void> {
+    const received = this.received;
+    if (!received) throw new Error("The room's state arrived before its files");
+    const { header: raw, parts } = decodeTransferPackage(plaintext);
+    const parsed = commitHeaderSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("The room's state is malformed");
+    const header = parsed.data as unknown as CommitHeader;
+    const roomId = this.roomId;
+    if (canonicalRoomCode(header.room.code)?.replace("-", "") !== roomId) throw new Error("The room's state is for another room");
+    // The person accepted the agent the offer described; one that runs differently is refused, not adopted.
+    const mismatch = agentMismatch(offer.agent, header.agent);
+    if (mismatch) throw new Error(`The room's agent doesn't match the offer (${mismatch})`);
+    if (header.handoff.commit !== received.header.handoff.commit) {
+      const delta = parts[0];
+      if (!delta?.byteLength) throw new Error("The room's latest files are missing");
+      await receiveHandoffBundle({ cwd: this.options.cwd, roomId, bundle: delta, ref: header.handoff.ref, commit: header.handoff.commit });
+    }
+    const root = await realpath(this.options.cwd);
+
+    // The conversation first, so a transcript that can't be resumed falls back before anything changes.
+    let threadId: string | undefined;
+    let transcript: TranscriptOutcome | undefined;
+    if (header.agent.provider === "claude" && received.transcript) {
+      const installed = await (this.options.install ?? installClaudeTranscript)(received.transcript, root).catch(() => "unreadable" as const);
+      if (installed !== "unreadable") { threadId = received.transcript.sessionId; transcript = installed; }
+    }
+    const conversation = threadId ? "transcript" as const : "summary" as const;
+    const draft = (workspace: string, checkpointParent: string): SavedRoom => ({
+      version: currentRoomStateVersion,
+      roomId,
+      code: header.room.code,
+      secret: header.room.secret,
+      ...(header.room.reviewerSecret ? { reviewerSecret: header.room.reviewerSecret } : {}),
+      ...(header.room.reviewerKeys?.length ? { reviewerKeys: header.room.reviewerKeys } : {}),
+      transport: { kind: "relay", url: header.room.relay.url, resumeToken: header.room.relay.resumeToken },
+      workspace,
+      baseCommit: offer.workspace.baseCommit,
+      agent: { ...header.agent, ...(threadId ? { threadId } : {}) },
+      hostName: this.options.name,
+      pid: process.pid,
+      checkpoint: { sequence: header.checkpointSequence, parent: checkpointParent },
+      room: header.room_state,
+      turns: { turns: [], completed: [] },
+    });
+    // Checked as a restarted host will read it, before the checkout changes.
+    const check = parseSavedRoom(JSON.parse(JSON.stringify(draft(root, header.handoff.commit))));
+    if (!check.ok) throw new Error(`The room's state can't be resumed here (${check.reason})`);
+
+    const branch = `multicode/handoff-${roomId.toLowerCase()}`;
+    const adopted = await adoptDirectHostedWorkspace({ cwd: root, roomId, baseCommit: offer.workspace.baseCommit, commit: header.handoff.commit, branch, ...(this.options.dataDirectory ? { dataDirectory: this.options.dataDirectory } : {}) });
+    const workspace = adopted.hosted.workspacePath;
+    const note: HandoffNote = { from: header.from, workspace, conversation, ...(transcript ? { transcript } : {}), summary: received.header.summary, branch: adopted.branch, held: adopted.held, withheld: offer.workspace.withheld };
+    const noteFile = path.join(adopted.hosted.sessionDirectory, handoffNoteFile);
+    // The note first and the saved room last: a saved room here is the room's credentials on a second machine, so
+    // it exists only once everything else is in place, and is taken back out if saving it fails part-way.
+    await mkdir(adopted.hosted.sessionDirectory, { recursive: true, mode: 0o700 });
+    await writeFile(noteFile, JSON.stringify(note), { mode: 0o600 });
+    try {
+      await this.options.store.save({ ...check.room, workspace });
+    } catch (error) {
+      await this.options.store.delete(workspace, roomId).catch(() => undefined);
+      await rm(noteFile, { force: true });
+      throw error;
+    }
+    this.adopted = { code: header.room.code, root: workspace, branch: adopted.branch, conversation, ...(transcript ? { transcript } : {}), held: adopted.held };
+  }
+}

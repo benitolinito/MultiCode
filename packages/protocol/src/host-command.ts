@@ -90,6 +90,14 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   /** Start queued prompts again after the queue paused for a usage limit. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("resume-queue") }),
   /**
+   * Hand the room to another participant, resolved by exact id, then exact name. `conversation` has no default: the
+   * host picks the full transcript (everything the agent read on this machine) or a summary every time.
+   * Hosts before it answer `unsupportedHostCommand`.
+   */
+  z.object({ type: z.literal("transfer"), participant: z.string().min(1), conversation: z.enum(["transcript", "summary"]) }),
+  /** Stop a handoff before the new host has the room. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("transfer-cancel") }),
+  /**
    * Save the room's conversation as a read-only HTML file, redacted (see the CLI's share-document.ts). `path`: an
    * absolute path ending in .html, else a new file under ~/.multicode/shares/. `patches` adds the latest diff;
    * `anonymize` replaces people's names. Hosts before it answer `unsupportedHostCommand`.
@@ -162,6 +170,10 @@ export interface HostCommandResults {
   "revoke-grants": { revoked: number };
   /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
   "resume-queue": { resumed: boolean; reason?: string };
+  /** The offer went out; how it ends is told in the room. */
+  transfer: { offered: true; participant: string };
+  /** `cancelled`: false when there was nothing to cancel, or the new host already has the room. */
+  "transfer-cancel": { cancelled: boolean };
   /** `entries`: how many rows the transcript has; `truncated`: earlier activity is missing from it. */
   "share.export": { path: string; bytes: number; entries: number; truncated: boolean };
 }
@@ -172,6 +184,7 @@ export function hostCommandTimeoutMs(type: HostCommandType): number {
   if (type === "workspace.action" || type === "share.export") return 30_000;
   if (type === "end") return 15_000;
   if (type === "pr" || type === "pr-preview") return 120_000;
+  if (type === "transfer") return 60_000;
   return 5_000;
 }
 

@@ -145,7 +145,9 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     });
     if (options.prompt) room.room.submitHostPrompt(options.prompt);
     // `end` from IPC or stdin exits once the room is ended; a lost room returns.
-    if (await room.done === "ended" && !interrupted) process.exit(0);
+    const outcome = await room.done;
+    // Handed off: the room carries on from the new host's machine, so this one has nothing left to do.
+    if ((outcome === "ended" && !interrupted) || outcome === "handed-off") process.exit(0);
   } finally {
     input?.close();
     cleanupSignals();

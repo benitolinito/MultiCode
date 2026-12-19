@@ -47,6 +47,7 @@ import {
   type WorkspaceDiff,
 } from "@multicode/protocol";
 import { workspaceCheckpointDescriptor } from "./mirror-publisher.js";
+import type { TransferClientMessage } from "./transfer-sender.js";
 import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 import { ReturningParticipants, admissionRoles, maxReturningParticipants, type Remembered } from "./returning-participants.js";
@@ -137,8 +138,13 @@ export interface RoomHostOptions {
   onMirrorParticipant?: (participantId: string) => void;
   /** Every message the room broadcasts, for the host's own terminal and bookkeeping. */
   onRoomEvent?: (message: RoomServerMessage) => void;
+  /** A message about a room handoff from a participant (see transfer-sender.ts); the host answers it there. */
+  onTransfer?: (participantId: string, message: TransferClientMessage) => void;
   onWarning?: (message: string) => void;
 }
+
+/** Who a handoff can go to: an admitted participant with a verified rejoin key whose client can take a room over. */
+export interface TransferPeer { participantId: string; name: string; rejoinKey: string }
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
@@ -270,6 +276,8 @@ export class RoomHost {
   private ready: boolean;
   private readonly checkpointSender: CheckpointSender;
   private readonly queueLimits: QueueLimits;
+  /** Set while the room is being handed off: why prompts don't start and room members can't change the files. */
+  private handoff: string | undefined;
   /** Request rate windows by participant ID, so reconnects share one budget. */
   private readonly rates = new Map<string, Map<string, { startedAt: number; count: number }>>();
 
@@ -358,6 +366,53 @@ export class RoomHost {
     this.ready = true;
     this.dispatchNext();
   }
+
+  /**
+   * The participant a handoff can go to, by exact id, then exact name; throws a message for the host when there is
+   * none, or they can't take the room (no verified rejoin key, or a client that can't host).
+   */
+  transferPeer(query: string): TransferPeer {
+    const admitted = [...this.connections.values()].filter((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted");
+    const named = admitted.filter((connection) => connection.participant.name === query);
+    const match = admitted.find((connection) => connection.participant.id === query) ?? named[0];
+    if (!match) throw new Error(`No one named ${query} is in the room`);
+    if (match.participant.id !== query && new Set(named.map((connection) => connection.participant.id)).size > 1) throw new Error(`Several participants are named ${query}; use the id from /participants`);
+    const { participant, rejoinKey, features } = match;
+    if (!features.has(clientFeature.hostTransfer)) throw new Error(`${participant.name}'s MultiCode can't take a room over. They need a newer MultiCode in a terminal (multicode join).`);
+    if (!rejoinKey) throw new Error(`${participant.name}'s client didn't prove who it is, so the room can't be handed to it`);
+    return { participantId: participant.id, name: participant.name, rejoinKey };
+  }
+
+  /** Send to one participant's connections; false when none is connected. */
+  sendToParticipant(participantId: string, message: RoomServerMessage): boolean {
+    let sent = false;
+    for (const [conn, connection] of this.connections) {
+      if (connection.stage !== "admitted" || connection.participant.id !== participantId) continue;
+      this.sendTo(conn, message);
+      sent = true;
+    }
+    return sent;
+  }
+
+  /** Why the room can't be handed off now (a turn running, a request waiting), or undefined when it can. */
+  handoffBlocker(): string | undefined {
+    if (this.activePrompt || this.startingPrompt) return "A turn is running. Wait for it to finish, or stop it, then hand the room off.";
+    if (this.openDecisions.size) return "A request is waiting for an answer. Answer it, then hand the room off.";
+    if (this.steeringPromptIds.size) return "A prompt is steering the running turn. Wait for it, then hand the room off.";
+    return undefined;
+  }
+
+  /**
+   * Hold the room for a handoff (`refusal`, said to whoever tries): no prompt starts and no one changes settings or
+   * files, while the queue still takes prompts, which travel with the room. Undefined lets the room carry on.
+   */
+  holdForHandoff(refusal: string | undefined): void {
+    this.handoff = refusal;
+    if (!refusal) this.dispatchNext();
+  }
+
+  /** A line in the room's conversation from the host itself (see `notice`). */
+  announce(kind: string, text: string, tone: "muted" | "warning" = "muted"): void { this.notice(kind, text, tone); }
 
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
@@ -850,6 +905,7 @@ export class RoomHost {
       }
       case "workspace.action": {
         if (!can("reviewer") || !allow("workspace-action", 30)) return;
+        if (this.handoff) { fail(this.handoff); return; }
         void this.options.onWorkspaceAction(participant, message.action).catch(failWith(""));
         return;
       }
@@ -875,6 +931,7 @@ export class RoomHost {
       case "agent.settings.update": {
         if (!can("prompter")) return;
         if (!this.agentConfig) { fail("Agent settings are not available yet"); return; }
+        if (this.handoff) { fail(this.handoff); return; }
         const refusal = this.settingsRefusal(message.model, message.effort);
         if (refusal) { fail(refusal); return; }
         const before = this.agentConfig;
@@ -910,6 +967,7 @@ export class RoomHost {
           return;
         }
         if (!this.activePrompt) { fail("There is no active turn to steer"); return; }
+        if (this.handoff) { fail(this.handoff); return; }
         this.steeringPromptIds.add(queued.promptId);
         void this.options.onSteer(queued, this.promptImages.get(queued.promptId)).then(() => {
           this.steeringPromptIds.delete(queued.promptId);
@@ -924,6 +982,14 @@ export class RoomHost {
           fail(`Could not steer: ${error instanceof Error ? error.message : String(error)}`);
           this.dispatchNext();
         });
+        return;
+      }
+      case "room.transfer.answer":
+      case "room.transfer.progress":
+      case "room.transfer.ready":
+      case "room.transfer.failed": {
+        if (!allow("transfer", 2_000)) return;
+        this.options.onTransfer?.(participant.id, message);
         return;
       }
       case "prompt.submit": {
@@ -1043,7 +1109,7 @@ export class RoomHost {
   }
 
   private dispatchNext(): void {
-    if (!this.ready || this.closed || this.queueHold || this.activePrompt || this.queue.length === 0) return;
+    if (!this.ready || this.closed || this.queueHold || this.handoff || this.activePrompt || this.queue.length === 0) return;
     // A restored room, or a usage limit lifting, can find the cap already spent.
     if (this.checkSpendLimit()) return;
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;

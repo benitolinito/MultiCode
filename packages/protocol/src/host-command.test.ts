@@ -30,7 +30,7 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "share.export"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "transfer", "transfer-cancel", "share.export"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
   });
@@ -44,6 +44,18 @@ describe("host commands", () => {
 
   it("parses resume-queue, which takes nothing", () => {
     expect(parseHostCommand({ type: "resume-queue" })).toEqual({ ok: true, command: { type: "resume-queue" } });
+  });
+
+  it("requires a conversation choice for a handoff, with no default", () => {
+    for (const conversation of ["transcript", "summary"]) {
+      const command = { type: "transfer", participant: "Grace", conversation };
+      expect(parseHostCommand(command)).toEqual({ ok: true, command });
+    }
+    expect(parseHostCommand({ type: "transfer", participant: "Grace" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "transfer", participant: "Grace", conversation: "full" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "transfer", participant: "", conversation: "summary" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "transfer-cancel" })).toEqual({ ok: true, command: { type: "transfer-cancel" } });
+    expect(hostCommandTimeoutMs("transfer")).toBe(60_000);
   });
 
   it("parses share.export with its optional path and choices, and refuses wrong types", () => {

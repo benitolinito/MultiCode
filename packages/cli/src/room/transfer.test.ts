@@ -1,0 +1,229 @@
+import { newRejoinIdentity, rejoinPublicKey, transferChunkBytes, type RoomClientMessage, type RoomServerMessage, type TransferOffer } from "@multicode/protocol";
+import { describe, expect, it } from "vitest";
+import { TransferReceiver, isTransferServerMessage, type ReceiveOutcome } from "./transfer-receiver.js";
+import { TransferSender, type TransferClientMessage, type TransferTimeouts } from "./transfer-sender.js";
+
+const code = "ABCDE-FGHJK";
+const offer = {
+  from: { name: "Ada" },
+  agent: { provider: "claude" as const },
+  conversation: "summary" as const,
+  workspace: { baseCommit: "0".repeat(40), changedFiles: 2, withheld: [], held: [] },
+};
+
+/**
+ * A host and a target joined by a fake room transport: each message goes the other way on a later tick, as over the
+ * relay. `drop` loses messages of a type, `leave` disconnects the target.
+ */
+function pair(options: {
+  packageBytes?: number;
+  commitBytes?: number;
+  identity?: ReturnType<typeof newRejoinIdentity>;
+  timeouts?: Partial<TransferTimeouts>;
+  stallMs?: number;
+  applyPackage?: () => Promise<void>;
+  applyCommit?: () => Promise<void>;
+  /** The target's clock. */
+  targetNow?: () => number;
+  drop?: Set<string>;
+} = {}) {
+  const admitted = newRejoinIdentity();
+  const identity = options.identity ?? admitted;
+  const packagePlaintext = Buffer.alloc(options.packageBytes ?? transferChunkBytes * 40 + 5, 1);
+  const commitPlaintext = Buffer.alloc(options.commitBytes ?? 300, 2);
+  let connected = true;
+  const received: { package?: Buffer; commit?: Buffer } = {};
+  const toHost: RoomClientMessage[] = [];
+  const toTarget: RoomServerMessage[] = [];
+  /** Both directions in the order they were sent. */
+  const log: Array<RoomClientMessage | RoomServerMessage> = [];
+  let targetEnd: ReceiveOutcome | undefined;
+  let offered: TransferOffer | undefined;
+  let committed = false;
+  const sender: TransferSender = new TransferSender({
+    code,
+    rejoinKey: rejoinPublicKey(admitted),
+    offer,
+    package: packagePlaintext,
+    commit: async () => commitPlaintext,
+    send: (message) => {
+      if (!connected) return false;
+      toTarget.push(message);
+      log.push(message);
+      setImmediate(() => { if (connected && isTransferServerMessage(message) && !options.drop?.has(message.type)) receiver.receive(message); });
+      return true;
+    },
+    onCommitted: () => { committed = true; },
+    timeouts: { offerMs: 1_000, stallMs: 1_000, applyMs: 1_000, takeoverMs: 1_000, ...options.timeouts },
+  });
+  const receiver: TransferReceiver = new TransferReceiver({
+    code,
+    identity,
+    send: (message) => {
+      if (!connected) return false;
+      toHost.push(message);
+      log.push(message);
+      setImmediate(() => { if (!options.drop?.has(message.type)) sender.receive(message as TransferClientMessage); });
+      return true;
+    },
+    onOffer: (value) => { offered = value; },
+    applyPackage: async (_offer, plaintext) => { await options.applyPackage?.(); received.package = plaintext; },
+    applyCommit: async (_offer, plaintext) => { await options.applyCommit?.(); received.commit = plaintext; },
+    onEnd: (outcome) => { targetEnd = outcome; },
+    stallMs: options.stallMs ?? 1_000,
+    ...(options.targetNow ? { now: options.targetNow } : {}),
+  });
+  return {
+    sender, receiver, received, toHost, toTarget, log, packagePlaintext, commitPlaintext,
+    get offered() { return offered; },
+    get targetEnd() { return targetEnd; },
+    get committed() { return committed; },
+    leave: () => { connected = false; sender.targetLeft(); },
+  };
+}
+
+const settled = async (until: () => boolean, ms = 2_000) => {
+  const deadline = Date.now() + ms;
+  while (!until() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+describe("room handoff, sender and receiver", () => {
+  it("hands over the package then the commit, with a bounded window, until the new host takes over", async () => {
+    const run = pair();
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    expect(run.offered).toMatchObject({ transferId: run.sender.transferId, from: { name: "Ada" }, bytes: run.packagePlaintext.byteLength + 28 });
+    expect(run.receiver.accept()).toBe(true);
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.committed).toBe(true);
+    expect(run.received.package?.equals(run.packagePlaintext)).toBe(true);
+    expect(run.received.commit?.equals(run.commitPlaintext)).toBe(true);
+    expect(run.targetEnd).toEqual({ outcome: "hosting" });
+    // Never more than the window (12 chunks) ahead of the target's acknowledgements, and every chunk acknowledged.
+    let sent = 0, acked = 0, ahead = 0;
+    for (const message of run.log) {
+      if (message.type === "room.transfer.chunk" && message.phase === "package") sent = message.index + 1;
+      if (message.type === "room.transfer.progress" && message.phase === "package") acked = message.received;
+      ahead = Math.max(ahead, sent - acked);
+    }
+    expect(ahead).toBe(12);
+    expect(acked).toBe(sent);
+    // Once the commit is out the host can't cancel; the relay's takeover ends it.
+    expect(run.sender.cancel()).toBe(false);
+    run.sender.takenOver();
+    await expect(run.sender.done).resolves.toEqual({ outcome: "taken-over" });
+  });
+
+  it("refuses an answer signed by any key but the one the target was admitted with", async () => {
+    const run = pair({ identity: newRejoinIdentity() });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "failed", reason: expect.stringMatching(/didn't come from the person the room admitted/) });
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toMatchObject({ outcome: "cancelled" });
+    expect(run.toTarget.some((message) => message.type === "room.transfer.chunk")).toBe(false);
+  });
+
+  it("ends declined, saying why", async () => {
+    const run = pair();
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.decline("Not now");
+    await expect(run.sender.done).resolves.toEqual({ outcome: "declined", reason: "Not now" });
+    expect(run.targetEnd).toEqual({ outcome: "declined", reason: "Not now" });
+  });
+
+  it("cancels partway through the package, and the target hears it", async () => {
+    const run = pair({ applyPackage: () => new Promise(() => undefined) });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await settled(() => run.toTarget.some((message) => message.type === "room.transfer.chunk"));
+    expect(run.sender.cancel("Changed my mind")).toBe(true);
+    await expect(run.sender.done).resolves.toEqual({ outcome: "cancelled", reason: "Changed my mind" });
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toEqual({ outcome: "cancelled", reason: "Changed my mind" });
+    expect(run.received.commit).toBeUndefined();
+  });
+
+  it("times out an unanswered offer, and a transfer whose acknowledgements stop", async () => {
+    const unanswered = pair({ timeouts: { offerMs: 30 } });
+    unanswered.sender.start();
+    await expect(unanswered.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "they didn't answer the offer" });
+
+    const stalled = pair({ timeouts: { stallMs: 40 }, drop: new Set(["room.transfer.progress"]) });
+    stalled.sender.start();
+    await settled(() => Boolean(stalled.offered));
+    stalled.receiver.accept();
+    await expect(stalled.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "the transfer stalled" });
+  });
+
+  it("gives up on the target's side when chunks stop arriving", async () => {
+    const run = pair({ stallMs: 40, drop: new Set(["room.transfer.chunk"]) });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toMatchObject({ outcome: "failed" });
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "failed" });
+  });
+
+  it("fails when the target can't put the package in place, or leaves before the commit", async () => {
+    const refused = pair({ applyPackage: async () => { throw new Error("This checkout has uncommitted changes"); } });
+    refused.sender.start();
+    await settled(() => Boolean(refused.offered));
+    refused.receiver.accept();
+    await expect(refused.sender.done).resolves.toEqual({ outcome: "failed", reason: "This checkout has uncommitted changes" });
+
+    const gone = pair({ applyPackage: () => new Promise(() => undefined) });
+    gone.sender.start();
+    await settled(() => Boolean(gone.offered));
+    gone.receiver.accept();
+    await settled(() => gone.toTarget.some((message) => message.type === "room.transfer.chunk"));
+    gone.leave();
+    await expect(gone.sender.done).resolves.toEqual({ outcome: "failed", reason: "they left the room" });
+  });
+
+  it("times out when the new host never takes over, after the commit", async () => {
+    const run = pair({ timeouts: { takeoverMs: 30 } });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "the new host didn't take the room over" });
+    expect(run.committed).toBe(true);
+  });
+
+  it("can't be cancelled or failed by the target leaving once any of the commit is out, and the target finishes what it started", async () => {
+    let release: () => void = () => undefined;
+    const run = pair({ commitBytes: transferChunkBytes * 3, applyCommit: () => new Promise<void>((resolve) => { release = resolve; }), timeouts: { takeoverMs: 400 } });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await settled(() => run.toTarget.some((message) => message.type === "room.transfer.chunk" && message.phase === "commit"));
+    // From the first chunk of the commit, not its last acknowledgement: the target may already hold the credentials.
+    expect(run.sender.committed).toBe(true);
+    expect(run.committed).toBe(true);
+    expect(run.sender.cancel()).toBe(false);
+    await settled(() => run.toHost.some((message) => message.type === "room.transfer.progress" && message.phase === "commit"));
+    // A cancellation arriving while the target puts the room in place doesn't make it report "cancelled" over a room it has.
+    run.receiver.receive({ type: "room.transfer.cancelled", transferId: run.sender.transferId, reason: "Too late" });
+    run.receiver.fail("too late as well");
+    release();
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toEqual({ outcome: "hosting" });
+    // Leaving is how the new host takes over, so it ends nothing; only the takeover's time limit does.
+    run.leave();
+    expect(run.sender.finished).toBe(false);
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "timed-out" });
+    expect(run.sender.committed).toBe(true);
+    expect(run.toTarget.some((message) => message.type === "room.transfer.cancelled")).toBe(false);
+  });
+
+  it("answers an offer that already expired by the target's clock, saying why", async () => {
+    const run = pair({ targetNow: () => Date.now() + 10 * 60_000 });
+    run.sender.start();
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "declined", reason: expect.stringMatching(/already expired by this machine's clock/) });
+    expect(run.offered).toBeUndefined();
+  });
+});

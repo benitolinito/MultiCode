@@ -147,6 +147,19 @@ The terminal UI also has two commands for the host and reviewers, with a host on
 
 Both ask for confirmation, starting on Cancel, since neither can be undone.
 
+### Hand off the room
+
+The host can hand a relay room to someone in it, who hosts it from their own machine and agent account from then on: `/handoff <name> full|summary` in the host terminal, or `multicode handoff <name> --conversation full|summary`. There is no default; choose every time what the new host's agent gets:
+
+- `full`: the whole Claude conversation, which holds everything the agent read on your machine, file contents and command output included. If it can't be resumed on their machine, their agent gets the summary instead.
+- `summary`: the prompts and the agent's answers, as text. Codex rooms always hand off a summary.
+
+The person must be in the room with `multicode join` (or the terminal UI) on this version, from the top folder of a clean checkout of the same repository that has the room's base commit. They see who is offering, what it costs them, what moves, and the agent's mode and sandbox, then type `/accept-handoff` or `/decline-handoff`. While the handoff runs, prompts wait in the queue (they travel with the room) and nobody can change the files or settings. `/handoff cancel` (or `multicode handoff --cancel`) stops it until the room's state starts going to them; after that it can't be cancelled.
+
+On the new host's machine the room's changes arrive uncommitted on a new branch, `multicode/handoff-<room>`, at the room's base commit. Agent and editor settings, hooks and CI files the room changed are kept as they were there, and sensitive files the room didn't share stay on your machine. Their terminal then hosts the room with the same invite, so everyone stays in it with the same roles and queue. Your checkout keeps its changes, and your host stops. If the handoff fails, times out or is stopped once the room's state started going to them, your host pauses the room rather than carry it on, because they may already hold it: if they didn't take it over, run `multicode host --resume` to take it back. Before that point a failed handoff leaves the room carrying on with you.
+
+When a room comes back to a machine that hosted it before, with the full conversation, that machine's copy of the conversation is brought up to date if what arrived continues it; otherwise its earlier copy is kept and the agent also gets a summary. The room is told which happened.
+
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
 ## Save a read-only transcript
@@ -189,6 +202,7 @@ multicode limit 10 --session <room-id>         # prompts per participant; "off" 
 multicode spend 5 --session <room-id>          # pause the queue once the room's cost estimate reaches $5; "off" removes it
 multicode pr --preview --session <room-id>   # preview the text locally without pushing
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
+multicode handoff <participant> --conversation full|summary --session <room-id>   # hand the room to someone
 multicode share --session <room-id>           # save the conversation as a read-only HTML file
 multicode end --session <room-id>             # end the room, running or paused
 multicode export <room-id> --format patch|branch|commit

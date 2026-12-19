@@ -9,7 +9,7 @@ import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
+import { handoffConversationChoice, parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
@@ -207,6 +207,23 @@ program.command("resume-queue").description("Start queued prompts again after th
   const result = await control(options).request({ type: "resume-queue" });
   console.log(result.resumed ? out.success("Queue resumed") : out.muted(result.reason ?? "The queue isn't paused."));
 });
+program.command("handoff").description("Hand the room to a participant, who hosts it from their machine and agent account from then on")
+  .argument("[participant]", "the participant's name or id (from multicode participants)")
+  .option("--conversation <choice>", "full or summary: what the new host's agent gets (required; there is no default)")
+  .option("--cancel", "stop the handoff under way, until the new host has the room")
+  .option("--session <room-id>")
+  .action(async (participant: string | undefined, options: { conversation?: string; cancel?: boolean; session?: string }) => {
+    if (options.cancel) {
+      const result = await control(options).request({ type: "transfer-cancel" });
+      console.log(result.cancelled ? out.success("Handoff cancelled") : out.muted("No handoff to cancel (or the new host already has the room)."));
+      return;
+    }
+    if (!participant) throw new Error("Name the participant to hand the room to: multicode handoff <participant> --conversation full|summary");
+    if (options.conversation !== "full" && options.conversation !== "summary") throw new Error(`Pass --conversation full or --conversation summary. ${handoffConversationChoice}`);
+    const result = await control(options).request({ type: "transfer", participant, conversation: options.conversation === "full" ? "transcript" : "summary" });
+    console.log(out.success(`${out.label("Offered the room to")} ${out.value(sanitizeTerminalText(result.participant))}`));
+    console.log(out.muted("They accept or decline in their terminal; the room says how it goes. multicode handoff --cancel stops it until they have the room."));
+  });
 program.command("answer").description("Answer a pending structured agent question").argument("<request-id>").argument("<answers>", "JSON object keyed by question ID, or cancel").option("--session <room-id>").action(async (requestId: string, answers: string, options: { session?: string }) => {
   const parsed = parseSlashCommand(`/answer ${requestId} ${answers}`);
   if (!("command" in parsed)) throw new Error("error" in parsed ? parsed.error : "Answers must be a JSON object or cancel");

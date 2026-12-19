@@ -74,6 +74,18 @@ describe("room session", () => {
     expect(alice.receive(bobChannel.seal({ type: "prompt.removed", promptId: "p4" })).messages).toHaveLength(0);
   });
 
+  it("takes a room handoff only on the participant's own channel, never a broadcast", () => {
+    const host = new HostSession(key);
+    const participant = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity() });
+    const { channel } = handshake(host, participant);
+    const offer = { type: "room.transfer.offer", offer: { transferId: "t".repeat(22) } } as never;
+    // Anyone holding the room key can seal a broadcast, so one carrying a handoff is dropped.
+    expect(participant.receive(host.broadcast(offer)).messages).toEqual([]);
+    expect(participant.receive(host.broadcast({ type: "room.transfer.cancelled", transferId: "t".repeat(22), reason: "x" })).messages).toEqual([]);
+    expect(participant.receive(host.broadcast({ type: "prompt.removed", promptId: "p1" })).messages).toHaveLength(1);
+    expect(participant.receive(channel.seal(offer)).messages).toEqual([offer]);
+  });
+
   it("only delivers broadcasts sealed after the participant was admitted", () => {
     const host = new HostSession(key);
     const early = host.broadcast({ type: "prompt.removed", promptId: "before" });

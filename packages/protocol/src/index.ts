@@ -7,6 +7,7 @@ import type { AgentPolicySummary } from "./policy.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
 import { maxCheckpointChunks } from "./server-messages.js";
+import { maxTransferChunks, transferIdPattern, transferKeyPattern, transferProofPattern, type TransferOffer, type TransferPhase } from "./transfer.js";
 
 export * from "./agent-config.js";
 export * from "./agent-login.js";
@@ -475,6 +476,29 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     digest: decisionDigestSchema,
     answers: agentInputAnswersSchema.nullable(),
   }),
+  /**
+   * The answer to a `room.transfer.offer` (see transfer.ts). Accepting carries the target's X25519 key and its rejoin
+   * key's signature over it; the host checks both. Sent only to a host that made an offer, which an older host never does.
+   */
+  z.object({
+    type: z.literal("room.transfer.answer"),
+    transferId: z.string().regex(transferIdPattern),
+    accept: z.boolean(),
+    targetDh: z.string().regex(transferKeyPattern).optional(),
+    proof: z.string().regex(transferProofPattern).optional(),
+    reason: z.string().trim().max(300).optional(),
+  }),
+  /** How many chunks of a transfer phase arrived, so the host keeps a bounded number in flight. */
+  z.object({
+    type: z.literal("room.transfer.progress"),
+    transferId: z.string().regex(transferIdPattern),
+    phase: z.enum(["package", "commit"]),
+    received: z.number().int().nonnegative().max(maxTransferChunks),
+  }),
+  /** The package is in place on the target's machine: send the commit. */
+  z.object({ type: z.literal("room.transfer.ready"), transferId: z.string().regex(transferIdPattern) }),
+  /** The target gave up on the transfer, saying why. */
+  z.object({ type: z.literal("room.transfer.failed"), transferId: z.string().regex(transferIdPattern), reason: z.string().trim().max(300) }),
 ]);
 
 export type RoomClientMessage = z.infer<typeof roomClientMessageSchema>;
@@ -679,6 +703,13 @@ export type RoomServerMessage = { seq?: number } & (
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
   /** `code` (close-code table) is additive: hosts before it send none, and clients before it read only `fatal`. */
   | { type: "room.error"; message: string; fatal?: boolean; code?: number }
+  /**
+   * A room handoff (see transfer.ts), sent only on the target's own channel and only to a client that lists
+   * `clientFeature.hostTransfer`, so no other client ever receives one.
+   */
+  | { type: "room.transfer.offer"; offer: TransferOffer }
+  | { type: "room.transfer.chunk"; transferId: string; phase: TransferPhase; index: number; count: number; data: string }
+  | { type: "room.transfer.cancelled"; transferId: string; reason: string }
 );
 
 export * from "./alerts.js";
@@ -694,5 +725,6 @@ export * from "./room-commands.js";
 export * from "./server-messages.js";
 export * from "./session.js";
 export * from "./session-status.js";
+export * from "./transfer.js";
 export * from "./usage.js";
 export * from "./version.js";

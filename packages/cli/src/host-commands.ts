@@ -28,6 +28,9 @@ export interface HostEngine {
   end(): Promise<HostCommandResults["end"]>;
   previewPullRequest(options: { title?: string; creditMultiCode?: boolean }): Promise<HostCommandResult<"pr-preview">>;
   openPullRequest(options: { title?: string; draft: boolean; creditMultiCode?: boolean; previewId?: string }): Promise<PullRequestResult>;
+  /** Offers the room to a participant; see HostedRoom.transfer. */
+  transfer(participant: string, conversation: "transcript" | "summary"): Promise<HostCommandResults["transfer"]>;
+  cancelTransfer(): HostCommandResults["transfer-cancel"];
   /** Writes the room's conversation as a redacted, read-only HTML file (see room/share-document.ts). */
   exportShare(options: Omit<Extract<HostCommand, { type: "share.export" }>, "type">): Promise<HostCommandResults["share.export"]>;
 }
@@ -67,6 +70,8 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "end": return engine.end();
     case "revoke-grants": return { revoked: engine.revokeGrants() };
     case "resume-queue": return engine.room.resumeQueue();
+    case "transfer": return engine.transfer(command.participant, command.conversation);
+    case "transfer-cancel": return engine.cancelTransfer();
     case "share.export": {
       const { type: _, ...options } = command;
       return engine.exportShare(options);
@@ -86,6 +91,13 @@ export const rewindUsage = "Usage: /rewind <turn-id> [--conversation]. The termi
 export const rewindPattern = /^\/rewind\s+(\S+)(\s+--conversation)?$/;
 export const discardUsage = "Usage: /discard <hunk-id> <path>. The terminal UI's /discard lists a file's changes to choose from.";
 export const shareUsage = "Usage: /share [patches] [anonymous]";
+
+/**
+ * Asked every time, with nothing chosen for the host: the full conversation moves everything the agent read here.
+ * Shown when `/handoff` or `multicode handoff` names no choice.
+ */
+export const handoffConversationChoice = "Choose what the new host's agent gets: full (the whole conversation, which holds everything the agent read on this machine, file contents and command output included) or summary (the prompts and the agent's answers, as text).";
+export const handoffUsage = `Usage: /handoff <participant> full|summary, or /handoff cancel. ${handoffConversationChoice}`;
 
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
 export function parseSlashCommand(text: string): SlashCommand {
@@ -132,6 +144,9 @@ export function parseSlashCommand(text: string): SlashCommand {
     const fields = { ...(title ? { title } : {}), ...(flags.includes("--no-credit") ? { creditMultiCode: false } : {}) };
     return { command: flags.includes("--preview") ? { type: "pr-preview", ...fields } : { type: "pr", ...fields } };
   }
+  if (text === "/handoff cancel") return { command: { type: "transfer-cancel" } };
+  if ((match = /^\/handoff\s+(.+?)\s+(full|summary)$/.exec(text))) return { command: { type: "transfer", participant: match[1] as string, conversation: match[2] === "full" ? "transcript" : "summary" } };
+  if (/^\/handoff(?:\s|$)/.test(text)) return { error: handoffUsage };
   if ((match = /^\/(grant|revoke)\s+(\S+)\s+(viewer|prompter|reviewer)$/.exec(text))) return { command: { type: "role", participant: match[2] as string, capability: match[3] as GrantableCapability, grant: match[1] === "grant" } };
   return { prompt: text };
 }
@@ -204,6 +219,8 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   }
   if (command.type === "share.export") return shareExportLines(result as HostCommandResults["share.export"]).map((line, index) => index ? err.warning(line) : err.info("✓", line));
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), out.label("Reviewer invite"), ...reviewerInviteLines(result as HostCommandResults["reviewer-invite"]).map((line) => `  ${line}`)];
+  if (command.type === "transfer") return [err.info("◆", `Offered the room to ${sanitizeTerminalText((result as HostCommandResults["transfer"]).participant)}. The room says how it goes; /handoff cancel stops it until they have it.`)];
+  if (command.type === "transfer-cancel") return [err.info("◆", (result as HostCommandResults["transfer-cancel"]).cancelled ? "Handoff cancelled." : "No handoff to cancel (or the new host already has the room).")];
   // The room announces a new limit, which prints it here too.
   return [];
 }
