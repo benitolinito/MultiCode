@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
@@ -19,6 +20,8 @@ import { CheckpointPublisher } from "./checkpoint-publisher.js";
 import type { HostReporter } from "./host-reporter.js";
 import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
+import { buildShareDocument } from "./share-document.js";
+import { renderShareHtml, writeShareFile } from "./share-html.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
@@ -215,14 +218,14 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => this.saver?.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = this.withArrivalNote(this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images)));
+        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
       },
       onSteer: async (prompt, images) => {
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withWorkspaceNote(composed));
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
@@ -404,6 +407,19 @@ export class HostedRoom implements HostEngine {
     const scope = action === "share-patches" ? "new messages and code changes" : "new messages";
     this.announce("The host is sharing " + scope + " with anyone who has the read-only browser link for up to an hour.", "browser-sharing");
     return { active: true, url: share.url, expires: share.expires };
+  }
+
+  /** Saves the conversation the room has kept as a redacted, read-only HTML file; see share-document.ts for what it holds. */
+  async exportShare(options: Parameters<HostEngine["exportShare"]>[0]): ReturnType<HostEngine["exportShare"]> {
+    if (!this.room || this.state === "closed") throw new Error("The room has ended, and its conversation with it.");
+    const document = buildShareDocument(this.room.snapshot().transcript, {
+      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name),
+      ...(this.hosted ? { workspacePath: this.hosted.workspacePath } : {}), home: homedir(),
+      ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}),
+    });
+    const html = renderShareHtml(document);
+    const file = await writeShareFile(html, { code: canonicalRoomCode(this.code) ?? this.code, ...(options.path !== undefined ? { requested: options.path } : {}) });
+    return { path: file, bytes: Buffer.byteLength(html, "utf8"), entries: document.rows.length, truncated: document.truncated };
   }
 
   /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */
@@ -603,7 +619,8 @@ export class HostedRoom implements HostEngine {
   /** The first prompt on a room handed to this machine carries the handoff note; later ones don't. */
   private withArrivalNote(text: string): string {
     const note = this.arrival;
-    if (!note) return text;
+    // Kept for the next prompt when this is a /compact, which a note in front would make plain text.
+    if (!note || text.trim() === "/compact") return text;
     this.arrival = undefined;
     return `${handoffNote(note)}\n\n${text}`;
   }
@@ -747,7 +764,8 @@ export class HostedRoom implements HostEngine {
   }
   private withWorkspaceNote(text: string): string {
     const noted = withWorkspaceChanges(text, this.workspaceChanges);
-    this.workspaceChanges = [];
+    // Kept for the next prompt when nothing took it (a /compact).
+    if (noted !== text) this.workspaceChanges = [];
     return noted;
   }
   private publishUndoTarget(): void {
@@ -824,7 +842,8 @@ export function workspaceChangeNote(event: WorkspaceActionAppliedEvent): string 
 
 /** `text` with a note of the file changes room members made since the agent's last prompt, which it is told once. */
 export function withWorkspaceChanges(text: string, changes: readonly string[]): string {
-  if (!changes.length) return text;
+  // A note in front of /compact would make it plain text, so the conversation wouldn't compact; the next prompt gets it.
+  if (!changes.length || text.trim() === "/compact") return text;
   return `(Since your last turn, room members changed files in the workspace: ${changes.join("; ")}. Read a file again before you edit it.)\n\n${text}`;
 }
 
@@ -832,6 +851,24 @@ export function withWorkspaceChanges(text: string, changes: readonly string[]): 
  * The prompt text, with a note for the agent when the prompt came with images the host no longer has (they are kept
  * in memory only, so a host restart loses them), so the agent doesn't answer as if it could see them.
  */
+/**
+ * The prompt with a project command it runs expanded (see AgentAdapter.expandCommand), before its mentions are
+ * attached: `@path` in the command's text or its arguments is then attached under the room's file policy, like any
+ * prompt's. Throws the agent's refusal for a command the room can't run.
+ */
+/**
+ * What the agent gets for a room prompt. The project command is expanded first, so every `@` in it (its body, its
+ * arguments) is attached by `attach` under the room's file policy; then the image and workspace notes go on.
+ */
+export async function agentPromptText(adapter: Pick<AgentAdapter, "expandCommand">, prompt: QueuedPrompt, images: readonly PromptImage[] | undefined, attach: (prompt: QueuedPrompt) => Promise<string>, note: (text: string) => string): Promise<string> {
+  return note(withImageNote(await attach(withCommand(adapter, prompt)), prompt, images));
+}
+
+export function withCommand(adapter: Pick<AgentAdapter, "expandCommand">, prompt: QueuedPrompt): QueuedPrompt {
+  const text = adapter.expandCommand?.(prompt.text) ?? prompt.text;
+  return text === prompt.text ? prompt : { ...prompt, text };
+}
+
 export function withImageNote(text: string, prompt: Pick<QueuedPrompt, "attachments">, images: readonly PromptImage[] | undefined): string {
   const missing = (prompt.attachments?.length ?? 0) - (images?.length ?? 0);
   if (missing <= 0) return text;

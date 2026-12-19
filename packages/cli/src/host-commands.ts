@@ -31,6 +31,8 @@ export interface HostEngine {
   /** Offers the room to a participant; see HostedRoom.transfer. */
   transfer(participant: string, conversation: "transcript" | "summary"): Promise<HostCommandResults["transfer"]>;
   cancelTransfer(): HostCommandResults["transfer-cancel"];
+  /** Writes the room's conversation as a redacted, read-only HTML file (see room/share-document.ts). */
+  exportShare(options: Omit<Extract<HostCommand, { type: "share.export" }>, "type">): Promise<HostCommandResults["share.export"]>;
 }
 
 export function executeHostCommand<C extends HostCommand>(engine: HostEngine, command: C): Promise<HostCommandResult<C["type"]>>;
@@ -70,6 +72,10 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "resume-queue": return engine.room.resumeQueue();
     case "transfer": return engine.transfer(command.participant, command.conversation);
     case "transfer-cancel": return engine.cancelTransfer();
+    case "share.export": {
+      const { type: _, ...options } = command;
+      return engine.exportShare(options);
+    }
     default: { const unknown: never = command; throw new Error(`Unsupported session command ${String(unknown)}`); }
   }
 }
@@ -84,6 +90,7 @@ export const rewindUsage = "Usage: /rewind <turn-id> [--conversation]. The termi
 /** `/rewind <turn-id>`, and `--conversation` to take the agent's conversation back too. */
 export const rewindPattern = /^\/rewind\s+(\S+)(\s+--conversation)?$/;
 export const discardUsage = "Usage: /discard <hunk-id> <path>. The terminal UI's /discard lists a file's changes to choose from.";
+export const shareUsage = "Usage: /share [patches] [anonymous]";
 
 /**
  * Asked every time, with nothing chosen for the host: the full conversation moves everything the agent read here.
@@ -111,6 +118,12 @@ export function parseSlashCommand(text: string): SlashCommand {
   match = /^\/viewer-invite(?:\s+(patches|stop))?$/.exec(text);
   if (match) return { command: { type: "viewer-invite", action: match[1] === "stop" ? "stop" : match[1] === "patches" ? "share-patches" : "share" } };
   if (/^\/viewer-invite\s/.test(text)) return { error: "Usage: /viewer-invite [patches|stop]" };
+  // `/share [patches] [anonymous]`, in either order: the file always goes under ~/.multicode/shares/.
+  if ((match = /^\/share((?:\s+(?:patches|anonymous))*)$/.exec(text))) {
+    const words = (match[1] ?? "").trim().split(/\s+/);
+    return { command: { type: "share.export", ...(words.includes("patches") ? { patches: true } : {}), ...(words.includes("anonymous") ? { anonymize: true } : {}) } };
+  }
+  if (/^\/share\s/.test(text)) return { error: shareUsage };
   match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
   if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
   if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
@@ -174,6 +187,16 @@ export function reviewerInviteLines(result: HostCommandResults["reviewer-invite"
   return result.invite ? joinInstructionText({ command: result.command, invite: result.invite }) : [out.command(result.command)];
 }
 
+/** What saving a transcript says: where it went, then what to know before sending it to anyone. */
+export function shareExportLines(result: HostCommandResults["share.export"]): string[] {
+  const entries = result.entries === 1 ? "1 entry" : `${result.entries} entries`;
+  return [
+    `Saved a read-only transcript (${entries}) to ${sanitizeTerminalText(result.path)}`,
+    ...(result.truncated ? ["Earlier activity is not included: the room keeps only its most recent conversation."] : []),
+    "Anyone with the file can read it, and it can't be revoked. Reasoning and command output are left out and secrets that look like keys are redacted, but check it before you share it.",
+  ];
+}
+
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
 export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
   if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
@@ -194,6 +217,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
     const { url } = result as HostCommandResult<"viewer-invite">;
     return url ? [err.warning("Read-only browser link. Use /viewer-invite stop to revoke it."), out.command(url)] : ["Browser sharing stopped."];
   }
+  if (command.type === "share.export") return shareExportLines(result as HostCommandResults["share.export"]).map((line, index) => index ? err.warning(line) : err.info("✓", line));
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), out.label("Reviewer invite"), ...reviewerInviteLines(result as HostCommandResults["reviewer-invite"]).map((line) => `  ${line}`)];
   if (command.type === "transfer") return [err.info("◆", `Offered the room to ${sanitizeTerminalText((result as HostCommandResults["transfer"]).participant)}. The room says how it goes; /handoff cancel stops it until they have it.`)];
   if (command.type === "transfer-cancel") return [err.info("◆", (result as HostCommandResults["transfer-cancel"]).cancelled ? "Handoff cancelled." : "No handoff to cancel (or the new host already has the room).")];

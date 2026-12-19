@@ -49,6 +49,7 @@ const actions: ChatActions = {
   approve: () => undefined,
   answer: () => undefined,
   copyInvite: () => undefined,
+  saveTranscript: () => undefined,
   openOutput: () => undefined,
   reviewChanges: () => undefined,
   openChangedFile: () => undefined,

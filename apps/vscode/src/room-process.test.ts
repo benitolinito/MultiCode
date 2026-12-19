@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionStatusEvent } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 
 const directory = mkdtempSync(path.join(tmpdir(), "multicode-room-process-"));
 const script = path.join(directory, "fake-cli.cjs");
@@ -149,6 +149,23 @@ describe("mcpServerArguments", () => {
     expect(mcpServerArguments([" docs ", "docs", "", 7, "db"])).toEqual(["--mcp-server", "docs", "--mcp-server", "db"]);
     const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string }> } } };
     expect(manifest.contributes.configuration.properties["multicode.claudeMcpServers"]).toMatchObject({ scope: "machine", default: [] });
+  });
+});
+
+describe("claudeCommandArguments", () => {
+  it("passes one --claude-command per name this workspace has, and is a machine setting", () => {
+    const workspace = path.join(directory, "ws");
+    const files = new Set([path.join(workspace, ".claude", "commands", "review.md"), path.join(workspace, ".claude", "skills", "release", "SKILL.md")]);
+    const exists = (file: string) => files.has(file);
+    expect(claudeCommandArguments(undefined, workspace, exists)).toEqual({ args: [], missing: [] });
+    expect(claudeCommandArguments("review", workspace, exists)).toEqual({ args: [], missing: [] });
+    expect(claudeCommandArguments([" review ", "/review", "release", "deploy", "", 7, "../x"], workspace, exists)).toEqual({
+      // A name that isn't one goes on for the CLI to refuse, so the host hears of it.
+      args: ["--claude-command", "review", "--claude-command", "release", "--claude-command", "../x"],
+      missing: ["deploy"],
+    });
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string }> } } };
+    expect(manifest.contributes.configuration.properties["multicode.claudeCommands"]).toMatchObject({ scope: "machine", default: [] });
   });
 });
 

@@ -97,6 +97,12 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("transfer"), participant: z.string().min(1), conversation: z.enum(["transcript", "summary"]) }),
   /** Stop a handoff before the new host has the room. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("transfer-cancel") }),
+  /**
+   * Save the room's conversation as a read-only HTML file, redacted (see the CLI's share-document.ts). `path`: an
+   * absolute path ending in .html, else a new file under ~/.multicode/shares/. `patches` adds the latest diff;
+   * `anonymize` replaces people's names. Hosts before it answer `unsupportedHostCommand`.
+   */
+  z.object({ type: z.literal("share.export"), path: z.string().min(1).exactOptional(), patches: z.boolean().exactOptional(), anonymize: z.boolean().exactOptional() }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 export type HostCommandType = HostCommand["type"];
@@ -168,12 +174,14 @@ export interface HostCommandResults {
   transfer: { offered: true; participant: string };
   /** `cancelled`: false when there was nothing to cancel, or the new host already has the room. */
   "transfer-cancel": { cancelled: boolean };
+  /** `entries`: how many rows the transcript has; `truncated`: earlier activity is missing from it. */
+  "share.export": { path: string; bytes: number; entries: number; truncated: boolean };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
 
 /** How long a client waits for each command; the slow ones touch git, the network or a shutdown. */
 export function hostCommandTimeoutMs(type: HostCommandType): number {
-  if (type === "workspace.action") return 30_000;
+  if (type === "workspace.action" || type === "share.export") return 30_000;
   if (type === "end") return 15_000;
   if (type === "pr" || type === "pr-preview") return 120_000;
   if (type === "transfer") return 60_000;

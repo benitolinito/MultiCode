@@ -7,7 +7,7 @@ import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
@@ -17,7 +17,7 @@ import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, n
 import { plainNotice } from "./notice.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
-import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
+import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -107,6 +107,7 @@ export class MultiCodeController implements vscode.Disposable {
       approve: (requestId, decision, options) => this.chatAction(this.actions.approve(requestId, decision, options), true),
       answer: (requestId, answers) => this.chatAction(this.actions.answer(requestId, answers), true),
       copyInvite: () => copyInvite(this),
+      saveTranscript: () => saveTranscript(this),
       openOutput: () => this.output.show(true),
       reviewChanges: () => this.reviewChanges(),
       resumeQueue: () => { void vscode.commands.executeCommand("multicode.resumeQueue"); },
@@ -177,7 +178,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.agentProvider = provider;
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch) return;
-    const args = this.hostArguments(provider, launch.claudeAuth);
+    const args = this.hostArguments(provider, launch.claudeAuth, cwd);
     if (includeSensitive) args.push("--include-sensitive");
     // A CLI without `multicode conversations` (a custom multicode.executable) is only asked whether to continue the last one.
     const conversations = await this.cli.run(["conversations", "--agent", provider, "--json"], cwd, { echo: false }).then((json) => parseConversations(json, provider), () => undefined);
@@ -207,7 +208,7 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   /** `multicode host` arguments from the settings; the caller adds any resume flags. */
-  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, name?: string): string[] {
+  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, name?: string): string[] {
     const config = vscode.workspace.getConfiguration("multicode");
     const args = ["host", "--agent", provider, "--name", name ?? this.displayName()];
     if (provider === "claude") {
@@ -219,6 +220,11 @@ export class MultiCodeController implements vscode.Disposable {
       args.push(...claudeSandboxArguments(config.get<boolean>("claudeSandbox", false), config.get<unknown>("claudeSandboxAllowedDomains", [])));
       // Machine-scoped too, so a workspace's settings cannot share the host's MCP servers.
       args.push(...mcpServerArguments(config.get<unknown>("claudeMcpServers", [])));
+      // Machine-scoped as well, so a workspace's settings cannot pick its own commands for the room; each project gets
+      // the ones it has.
+      const commands = claudeCommandArguments(config.get<unknown>("claudeCommands", []), workspace);
+      if (commands.missing.length) this.output.appendLine(`This workspace has no ${commands.missing.map((name) => `/${name}`).join(", ")} in .claude/commands or .claude/skills, so the room can't run ${commands.missing.length === 1 ? "it" : "them"}.`);
+      args.push(...commands.args);
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
     if (provider === "codex") args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
@@ -257,7 +263,7 @@ export class MultiCodeController implements vscode.Disposable {
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch || this.process.running) return;
     this.agentProvider = provider;
-    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
   }
 
   async restoreWorkspaceSession(): Promise<void> {

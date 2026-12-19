@@ -194,6 +194,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     approve: () => undefined,
     answer: () => undefined,
     copyInvite: () => undefined,
+    saveTranscript: () => undefined,
     openOutput: () => undefined,
     reviewChanges: () => undefined,
     openPullRequest: () => undefined,
@@ -507,6 +508,13 @@ describe("connected room", () => {
     await mountRoom({ welcome: { agentConfig: claudeConfig({ policy, mcpServers: ["docs", "<b>bad</b>"] }) } });
     await click(byId("people"));
     expect($$(".people-foot", byId("peoplePanel")).map(text)).toContain("Can use the host’s MCP servers docs, with the host’s access. Every call asks the room first.");
+  });
+
+  it("names the project commands the room can run under what the agent may do", async () => {
+    const policy = { version: 1 as const, enforcement: "full" as const, withoutApproval: ["Reading"], alwaysAsks: ["Edits"], neverAllowed: [] };
+    await mountRoom({ self: viewerPerson, welcome: { agentConfig: claudeConfig({ policy, projectCommands: [{ name: "review" }, { name: "stop" }, { name: "<b>x</b>" }, { name: "release", description: "Cut it" }] }) } });
+    await click(byId("people"));
+    expect($$(".people-foot", byId("peoplePanel")).map(text)).toContain("The room can run the project’s commands /review, /release. Their tool calls ask the room like any prompt’s.");
   });
 
   it("lets the host change roles from the people panel", async () => {
@@ -1196,7 +1204,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Invite", "Revoke session approvals", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Invite", "Revoke session approvals", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");
@@ -1205,6 +1213,15 @@ describe("slash menu", () => {
     await key(byId("prompt"), "Enter");
     expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
     expect(byId<HTMLTextAreaElement>("prompt").value).toBe("");
+    expect(m.actions.submit).not.toHaveBeenCalled();
+  });
+
+  it("saves the transcript from /share, for the host only", async () => {
+    const m = await mountRoom();
+    await type("/share");
+    expect(menuLabels("commands")).toEqual(["Save transcript"]);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.saveTranscript).toHaveBeenCalledTimes(1);
     expect(m.actions.submit).not.toHaveBeenCalled();
   });
 
@@ -1242,6 +1259,30 @@ describe("slash menu", () => {
     await prompter.room(undoable);
     await type("/");
     expect(menuLabels("commands")).not.toContain("Undo turn");
+  });
+
+  it("lists the project commands the host allows to anyone who may prompt, and puts the chosen one in the message box", async () => {
+    const projectCommands = [{ name: "review", description: "Review a change\nfor <b>bugs</b>", argumentHint: "<file>" }, { name: "release" }, { name: "compact", description: "Not this one" }];
+    const m = await mountRoom({ self: prompterPerson, welcome: { agentConfig: claudeConfig({ projectCommands }) } });
+    await type("/");
+    expect(menuLabels("commands").slice(-2)).toEqual(["/review <file>", "/release"]);
+    const details = $$(".mention-option", byId("commands")).map((option) => text($$(".mention-dir", option)[0] as HTMLElement));
+    expect(details.slice(-2)).toEqual(["Review a change for <b>bugs</b>", "Project command"]);
+    // Typed in full, the project's /review comes before the room's "Review changes".
+    await type("/review");
+    expect(menuLabels("commands")[0]).toBe("/review <file>");
+    await key(byId("prompt"), "Enter");
+    expect(byId<HTMLTextAreaElement>("prompt").value).toBe("/review ");
+    expect(m.actions.submit).not.toHaveBeenCalled();
+    await type("/review src/a.ts");
+    expect(byId("commands").hidden).toBe(true);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.submit).toHaveBeenCalledWith("/review src/a.ts", expect.anything());
+    unmount();
+
+    await mountRoom({ self: viewerPerson, welcome: { agentConfig: claudeConfig({ projectCommands }) } });
+    await click(byId("commandsButton"));
+    expect(menuLabels("commands")).not.toContain("/review <file>");
   });
 
   it("offers /compact only where it works", async () => {

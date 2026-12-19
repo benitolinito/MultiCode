@@ -13,7 +13,7 @@ export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
   const cap = window.innerWidth <= 370 ? 2 : 4;
-  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers]);
+  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -94,7 +94,10 @@ function policySection(): HTMLElement[] {
   // The host's MCP servers the agent may use: names only, checked as the host checks them.
   const servers = (Array.isArray(state.agentConfig?.mcpServers) ? state.agentConfig.mcpServers : []).filter(name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)).slice(0, 16);
   const mcp = servers.length ? [node('div', 'people-foot', 'Can use the host\u2019s MCP servers ' + servers.join(', ') + ', with the host\u2019s access. Every call asks the room first.')] : [];
-  return [head, ...warnings, ...policyLines(policy, agentName()).map(text => node('div', 'people-foot', text)), ...mcp];
+  // The project's commands the host lets the room run, as the extension checked them (projectCommandsOf).
+  const names = (state.projectCommands || []).map(command => '/' + command.name);
+  const commands = names.length ? [node('div', 'people-foot', 'The room can run the project\u2019s commands ' + names.join(', ') + '. Their tool calls ask the room like any prompt\u2019s.')] : [];
+  return [head, ...warnings, ...policyLines(policy, agentName()).map(text => node('div', 'people-foot', text)), ...mcp, ...commands];
 }
 export function openPeople() {
   if (!state.participants.length) return;

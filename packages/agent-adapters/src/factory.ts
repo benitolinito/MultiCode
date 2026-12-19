@@ -19,7 +19,7 @@ export interface CreateAgentAdapterOptions {
   policy?: AgentPolicyOptions;
   /** The starting approval mode, for any provider (`sandboxed` is Codex only). Wins over `claude.permissionMode`. */
   permissionMode?: AgentPermissionMode;
-  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId" | "conversationTurns" | "steering" | "mcpServers">;
+  claude?: Pick<ClaudeAgentAdapterOptions, "queryFactory" | "initializationTimeoutMs" | "permissionMode" | "loadProjectSettings" | "resumeSessionId" | "conversationTurns" | "steering" | "mcpServers" | "projectCommands">;
   codex?: Pick<CodexAppServerAdapterOptions, "resumeThreadId" | "spawnProcess" | "clientVersion" | "sensitiveFiles" | "nestedProtected" | "nestedInSensitive" | "gitDirectories" | "sandboxSelfTest">;
 }
 

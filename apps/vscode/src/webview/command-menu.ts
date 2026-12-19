@@ -3,11 +3,11 @@ import type { RoomCommandId, RoomCommandRole } from "@multicode/protocol";
 import { elements, icon, node } from "./dom.js";
 import { openPeople } from "./people.js";
 import { closePopover, registerPopover } from "./popovers.js";
-import { clearPrompt, highlightOption, menuKeydown, menuOption, showMenu } from "./prompt.js";
+import { clearPrompt, highlightOption, insertPromptText, menuKeydown, menuOption, showMenu } from "./prompt.js";
 import { canInterrupt, state } from "./state.js";
 import { openUsage } from "./usage.js";
 import { post } from "./vscode-api.js";
-interface RoomCommand { id: string; label: string; detail: string; icon: string; run: () => void }
+interface RoomCommand { id: string; label: string; detail: string; icon: string; run: () => void; project?: true }
 const commandMenu = { open: false, typed: false, query: '', items: [] as RoomCommand[], active: 0 };
 /**
  * Whether you hold the role protocol's room-command table gives `command`. The webview cannot import the table, so each
@@ -31,11 +31,30 @@ function roomCommands(): RoomCommand[] {
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
     state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
+    allowed('share', 'host') && { id: 'share', label: 'Save transcript', detail: 'A read-only HTML file of the conversation', icon: 'read', run: () => post('saveTranscript') },
     allowed('invite', 'host') && { id: 'invite', label: 'Invite', detail: 'Collaborate or watch in a browser', icon: 'link', run: () => post('copyInvite') },
     allowed('resume-queue', 'host') && state.queuePaused && { id: 'resume-queue', label: 'Resume queue', detail: 'Start queued prompts again', icon: 'play', run: () => post('resumeQueue') },
     allowed('revoke-grants', 'host') && { id: 'revoke-grants', label: 'Revoke session approvals', detail: 'Commands allowed for the session ask again', icon: 'shield', run: () => post('revokeGrants') },
     { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
+    ...projectCommands(),
   ].filter((item): item is RoomCommand => Boolean(item));
+}
+/**
+ * The project's commands the host lets the room run, for anyone who may prompt, as the extension checked them. Choosing
+ * one puts `/name ` before the draft, so what follows is its arguments; sending it runs the command. A name can't be
+ * one of the room's typed commands (the host refuses reservedCommandNames), but may match an entry above, such as
+ * `review`: renderCommands ranks the project's first when its name is typed in full.
+ */
+function projectCommands(): RoomCommand[] {
+  if (!allowed('prompt', 'prompter')) return [];
+  return (state.projectCommands || []).map(command => ({
+    id: command.name,
+    label: '/' + command.name + (command.argumentHint ? ' ' + command.argumentHint : ''),
+    detail: command.description || 'Project command',
+    icon: 'terminal',
+    project: true as const,
+    run: () => insertPromptText(0, 0, '/' + command.name + ' '),
+  }));
 }
 function closeCommands() {
   if (!commandMenu.open && elements.commands.hidden) return;
@@ -45,10 +64,12 @@ function closeCommands() {
 }
 function renderCommands() {
   const query = commandMenu.query.toLowerCase();
-  // Commands whose name starts with what was typed come first, so /pr is the pull request, not "Limit prompts".
+  // Commands whose name starts with what was typed come first, so /pr is the pull request, not "Limit prompts"; a
+  // project command typed in full comes before them, so /review is the project's, not "Review changes".
+  const rank = (item: RoomCommand) => !query ? 0 : item.project && item.id.toLowerCase() === query ? 2 : Number(item.id.toLowerCase().startsWith(query));
   commandMenu.items = roomCommands()
-    .filter(item => !query || item.id.startsWith(query) || item.label.toLowerCase().split(' ').some(word => word.startsWith(query)))
-    .sort((a, b) => Number(Boolean(query) && b.id.startsWith(query)) - Number(Boolean(query) && a.id.startsWith(query)));
+    .filter(item => !query || item.id.toLowerCase().startsWith(query) || item.label.toLowerCase().split(' ').some(word => word.startsWith(query)))
+    .sort((a, b) => rank(b) - rank(a));
   // A prompt that merely starts with "/" (a path, say) isn't swallowed by the menu.
   if (commandMenu.typed && !commandMenu.items.length) { closeCommands(); return; }
   commandMenu.active = Math.min(commandMenu.active, Math.max(0, commandMenu.items.length - 1));
@@ -78,7 +99,7 @@ function runCommand(item: RoomCommand) {
 }
 export function updateTypedCommand() {
   const value = elements.prompt.value;
-  if (/^\/[a-z-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
+  if (/^\/[a-z0-9_-]*$/i.test(value) && elements.prompt.selectionStart === value.length) openCommands(true);
   else if (commandMenu.typed) closeCommands();
 }
 export const commandKeydown = (event: KeyboardEvent) => menuKeydown(event, commandMenu, commandMenu.items.length, elements.commands, 'command-', () => { const item = commandMenu.items[commandMenu.active]; if (item) runCommand(item); }, closeCommands);

@@ -3,7 +3,7 @@
  * the extension host and the webview. Type-only, so the webview type program
  * compiles this file instead of all of chat-model.ts.
  */
-import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, AgentStatusEvent, ApprovalView } from "@multicode/protocol";
+import type { AgentConfig, AgentInputAnswers, AgentPlanItem, AgentQuestion, AgentStatusEvent, ApprovalView, ProjectCommand } from "@multicode/protocol";
 
 export type ConnectionState = "idle" | "starting" | "reconnecting" | "connected" | "stopping" | "error";
 export type TimelineKind = "user" | "assistant" | "reasoning" | "command" | "diff" | "system" | "error" | "approval" | "input";
@@ -71,6 +71,8 @@ export interface ChatSnapshot {
   queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
   activePrompt?: { id: string; name: string; text: string };
   agentConfig?: AgentConfig;
+  /** The project's commands the host lets the room run, checked (projectCommandsOf); absent when there are none. */
+  projectCommands?: ProjectCommand[];
   activeTurnIds: string[];
   timeline: TimelineItem[];
   canApprove: boolean;

@@ -72,6 +72,11 @@ export class RoomActions {
     return result.ok ? { ok: true, value: result.value.token } : result;
   }
 
+  /** Host only: the room's conversation as a redacted, read-only HTML file at `path` (absolute, .html). */
+  shareExport(path: string, options: { patches?: boolean; anonymize?: boolean } = {}): Promise<ActionResult<HostCommandResult<"share.export">>> {
+    return this.hostOnly({ type: "share.export", path, ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}) }, "Could not save the transcript: ", "Only the host can save the room's transcript, while their room is running.");
+  }
+
   revokeGrants(): Promise<ActionResult<HostCommandResult<"revoke-grants">>> { return this.hostOnly({ type: "revoke-grants" }, "Could not revoke the session's allowed commands: "); }
   resumeQueue(): Promise<ActionResult<HostCommandResult<"resume-queue">>> { return this.hostOnly({ type: "resume-queue" }, "Could not resume the queue: "); }
 

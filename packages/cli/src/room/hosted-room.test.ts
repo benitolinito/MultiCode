@@ -1,19 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { clientFeature, closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type QueuedPrompt, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { endRoom } from "../host.js";
+import { expandFileMentionsWithReport } from "../workspace-actions.js";
 import type { HostReporter } from "./host-reporter.js";
-import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
+import { agentPromptText, HostedRoom, stopPlan, withCommand, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { TransferReceiver, isTransferServerMessage } from "./transfer-receiver.js";
@@ -165,6 +167,34 @@ describe("HostedRoom", () => {
     await expect.poll(async () => (await fetch(current)).status).toBe(200);
     expect(await control.request({ type: "viewer-invite", action: "stop" })).toEqual({ active: false });
     await expect.poll(async () => (await fetch(current)).status).toBe(410);
+  });
+
+  it("saves the conversation as a redacted, script-free HTML file over host IPC", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const control = HostControlClient.forSession(room.status().roomId);
+    await control.request({ type: "prompt", text: "Deploy with ghp_0123456789abcdefghijABCDEFGHIJ <b>now</b>" });
+    await vi.waitFor(() => expect(agent.log).toContain("prompt:Deploy with ghp_0123456789abcdefghijABCDEFGHIJ <b>now</b>"), { timeout: 5_000 });
+    agent.emit({ type: "agent.reasoning.completed", threadId: "thread-1", turnId: "turn-1", itemId: "r", text: "private thoughts" });
+    agent.emit({ type: "agent.message.completed", threadId: "thread-1", turnId: "turn-1", itemId: "m", text: `Done in ${repo}/src.` });
+    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.message.completed")).toBe(true), { timeout: 5_000 });
+
+    const saved = await control.request({ type: "share.export" });
+    expect(path.dirname(saved.path)).toBe(path.join(process.env.HOME as string, ".multicode", "shares"));
+    expect(saved).toMatchObject({ entries: 2, truncated: false });
+    const html = await readFile(saved.path, "utf8");
+    expect(saved.bytes).toBe(Buffer.byteLength(html));
+    expect(html).toContain("Deploy with [REDACTED] &lt;b&gt;now&lt;/b&gt;");
+    expect(html).toContain("Done in ./src.");
+    expect(html).not.toMatch(/ghp_|private thoughts|<script/);
+
+    const chosen = path.join(repo, "..", `${path.basename(repo)}-share.html`);
+    directories.push(chosen);
+    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
+    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
+    await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
   });
 
   it("(a) holds a prompt sent over IPC during start until the agent has started", async () => {
@@ -869,6 +899,10 @@ describe("withWorkspaceChanges", () => {
     expect(withWorkspaceChanges("Go on", ["Aiko rewound 2 turns, restoring 2 files", "Ben discarded a change in a.ts"]))
       .toBe("(Since your last turn, room members changed files in the workspace: Aiko rewound 2 turns, restoring 2 files; Ben discarded a change in a.ts. Read a file again before you edit it.)\n\nGo on");
   });
+
+  it("leaves /compact alone, so it still compacts", () => {
+    expect(withWorkspaceChanges("/compact", ["Ben discarded a change in a.ts"])).toBe("/compact");
+  });
 });
 
 describe("withImageNote", () => {
@@ -879,5 +913,39 @@ describe("withImageNote", () => {
   });
   it("tells the agent the images a restart lost, so it doesn't answer as if it saw them", () => {
     expect(withImageNote("Look", { attachments }, undefined)).toBe("Look\n\n(2 images attached to this prompt could not be passed on: the MultiCode host restarted after it was sent. Ask for them again if you need them.)");
+  });
+});
+
+describe("withCommand", () => {
+  const queued = (text: string) => ({ promptId: "p1", participantId: "u1", participantName: "Ada", text, submittedAt: "" });
+
+  it("leaves a prompt alone for an agent without project commands", () => {
+    const prompt = queued("/review a.ts");
+    expect(withCommand({}, prompt)).toBe(prompt);
+  });
+
+  it("expands an allowed command before mentions, so @ in it is attached only under the room's file policy", async () => {
+    const root = await temporary("mc-cmd-");
+    const cwd = path.join(root, "ws");
+    await writeFile(path.join(root, "secret.txt"), "TOP SECRET\n");
+    await mkdir(path.join(cwd, ".claude", "commands"), { recursive: true });
+    await writeFile(path.join(cwd, ".claude", "commands", "review.md"), "Review @$0 against @notes.md.\n");
+    await writeFile(path.join(cwd, "notes.md"), "House style.\n");
+    await writeFile(path.join(cwd, "a.ts"), "export {};\n");
+    const adapter = createAgentAdapter({ provider: "claude", claude: { projectCommands: await readProjectCommands(["review"], cwd) } });
+    expect(withCommand(adapter, queued("/review a.ts")).text).toMatch(/^MultiCode ran the project's \/review command[\s\S]*Review @a\.ts against @notes\.md\.$/);
+    // The text HostedRoom sends: what `attach` gets must already be expanded, or the @ in the command body would go
+    // to Claude Code unattached.
+    const skipped: string[] = [];
+    const attach = async (prompt: QueuedPrompt) => { const report = await expandFileMentionsWithReport(cwd, prompt.text); skipped.push(...report.skipped); return report.text; };
+    const sent = await agentPromptText(adapter, queued("/review a.ts"), undefined, attach, (text) => text);
+    expect(sent).toContain("House style.");
+    expect(sent).toContain("export {};");
+    // An argument naming a host file outside the workspace is not read, only reported.
+    const outside = await agentPromptText(adapter, queued("/review ../secret.txt"), undefined, attach, (text) => text);
+    expect(outside).not.toContain("TOP SECRET");
+    expect(outside).toContain("House style.");
+    expect(skipped).toEqual([expect.stringMatching(/^@\.\.\/secret\.txt \(/)]);
+    expect(() => withCommand(adapter, queued("/model haiku"))).toThrow(/\/model isn't a command this room can run\. The host lets it run \/review, and \/compact\./);
   });
 });

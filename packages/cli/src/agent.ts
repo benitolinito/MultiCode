@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseMcpServerNames, parseSandboxDomains, readClaudeMcpServers, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseMcpServerNames, parseProjectCommandNames, readProjectCommands, parseSandboxDomains, readClaudeMcpServers, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -11,6 +11,7 @@ import {
   type SessionStatusEvent,
   agentModesOf,
   agentStatus,
+  claudeCommandsOptionalEnv,
   hostControlPathsVariable,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
@@ -120,6 +121,8 @@ export interface AgentLaunchOptions {
   claudeSandboxAllowDomain?: string[];
   /** The host's MCP servers the room may use (--mcp-server, repeatable): Claude only. */
   mcpServer?: string[];
+  /** The project's commands and skills the room may run with `/name` (--claude-command, repeatable): Claude only. */
+  claudeCommand?: string[];
   /** Continue the agent's previous conversation in this workspace. */
   resume?: boolean;
   /** The older spelling of `resume`, from when only Claude could. */
@@ -176,8 +179,10 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
  * Throws when the two disagree, or when the agent cannot take the flags or
  * the mode it was given.
  */
-export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox" | "claudeSandboxAllowDomain" | "mcpServer">): AgentPermissionMode | undefined {
+export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "agentMode" | "claudeMode" | "claudeProjectSettings" | "claudeSandbox" | "claudeSandboxAllowDomain" | "mcpServer" | "claudeCommand">): AgentPermissionMode | undefined {
   const provider = agentProvider(options.agent);
+  if (provider !== "claude" && options.claudeCommand?.length) throw new Error("--claude-command requires --agent claude: Codex has no project commands MultiCode can run for the room");
+  parseProjectCommandNames(options.claudeCommand ?? []);
   if (provider !== "claude" && options.mcpServer?.length) throw new Error("--mcp-server requires --agent claude: Codex runs an MCP server's tools without asking, so the room couldn't approve each call");
   parseMcpServerNames(options.mcpServer ?? []);
   const allowDomains = options.claudeSandboxAllowDomain?.length;
@@ -287,6 +292,11 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const mcpServers = await readClaudeMcpServers(parseMcpServerNames(launch.mcpServer ?? []), process.cwd());
   const shared = Object.keys(mcpServers);
   if (shared.length) console.log(out.muted(`MCP servers shared with the room: ${shared.join(", ")}. Every call to one asks the room, and it acts with your access to that service.`));
+  // From VS Code's machine-wide list, a command this workspace can't offer is left out; typed by hand, it stops the start.
+  const optionalCommands = process.env[claudeCommandsOptionalEnv] === "1";
+  const projectCommands = await readProjectCommands(parseProjectCommandNames(launch.claudeCommand ?? []), process.cwd(),
+    optionalCommands ? { onSkipped: (name, why) => console.error(err.warning(`The room can't run /${name}: ${why}.`)) } : {});
+  if (projectCommands.length) console.log(out.muted(`Project commands the room can run: ${projectCommands.map((command) => `/${command.name}`).join(", ")}. Everyone sees their names, and their tool calls ask the room like any prompt's.`));
   const allowedDomains = launch.claudeSandbox ? parseSandboxDomains(launch.claudeSandboxAllowDomain ?? []) : [];
   if (launch.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));
   for (const warning of sandboxDomainWarnings(allowedDomains)) console.error(err.warning(warning));
@@ -305,6 +315,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
       // Only with the conversation they were saved with, never one --resume found.
       ...(resumeSessionId && resumeSessionId === options.resumeSessionId && options.conversationTurns?.length ? { conversationTurns: options.conversationTurns } : {}),
       ...(shared.length ? { mcpServers } : {}),
+      ...(projectCommands.length ? { projectCommands } : {}),
       steering,
     },
   });
