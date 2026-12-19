@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactSecrets, stripAnsi } from "./diagnostics.js";
+import { errorText, redactSecrets, stripAnsi } from "./diagnostics.js";
 
 describe("redactSecrets", () => {
   it("removes API keys by shape", () => {
@@ -40,5 +40,14 @@ describe("redactSecrets", () => {
 describe("stripAnsi", () => {
   it("removes colour and cursor sequences", () => {
     expect(stripAnsi("\u001b[31mERROR\u001b[0m codex \u001b[2K\u001b]0;title\u0007done")).toBe("ERROR codex done");
+  });
+});
+
+describe("errorText", () => {
+  it("gives an Error's message and any other thrown value as text, unredacted", () => {
+    expect(errorText(new Error("spawn codex ENOENT"))).toBe("spawn codex ENOENT");
+    expect(errorText("closed")).toBe("closed");
+    expect(errorText(undefined)).toBe("undefined");
+    expect(errorText(new Error("key sk-ant-api03-abc_DEF-123"))).toBe("key sk-ant-api03-abc_DEF-123");
   });
 });

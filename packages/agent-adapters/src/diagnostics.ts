@@ -26,6 +26,11 @@ export function deliverDiagnostic(sink: AgentDiagnosticSink, entry: AgentDiagnos
   try { sink(entry); } catch { /* A log that cannot be written must not take the agent down. */ }
 }
 
+/** The message of a thrown value, which need not be an Error. Not redacted: text bound for the room still goes through `redactSecrets`. */
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Longest single diagnostic line kept; agent logs can carry whole files or payloads. */
 const maximumDiagnosticLineLength = 2_000;
 

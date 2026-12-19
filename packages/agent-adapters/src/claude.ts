@@ -42,7 +42,7 @@ import type {
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { rejectAfter, withinDeadline } from "./timing.js";
-import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, errorText, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
@@ -544,7 +544,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       try {
         return await this.checkSkillShell(hookInput, signal);
       } catch (error) {
-        return skillShellDecision("deny", `MultiCode could not check this command: ${error instanceof Error ? error.message : String(error)}`);
+        return skillShellDecision("deny", `MultiCode could not check this command: ${errorText(error)}`);
       }
     };
     const loadProjectSettings = this.options.loadProjectSettings === true;
@@ -663,7 +663,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       query.close();
       await this.consumeTask.catch(() => undefined);
       if (this.query === query) this.query = undefined;
-      const message = this.redact(error instanceof Error ? error.message : String(error));
+      const message = this.redact(errorText(error));
       if (resumeRefused(message)) throw new Error(message);
       // Most often an older Claude Code refusing the settings or servers sent over stdin.
       throw new Error(`${message} (MultiCode needs Claude Code ${agentVersionContracts.claude.minimum} or newer; if yours is older, run \`claude update\`.)`);
@@ -868,7 +868,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     try {
       response = await this.askPermissionMode(roomMode);
     } catch (error) {
-      failure = this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300);
+      failure = this.redact(errorText(error)).slice(0, 300);
     }
     if (this.stopped || !this.query) return;
     if (unsafe !== undefined) {
@@ -950,7 +950,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
     if (prompt.text.trim() !== compactCommand) this.refuseCommandPrompt(prompt.text);
     // The room sees why a prompt could not start, so the reason is redacted like every other agent error.
-    const redacted = (error: unknown): never => { throw new Error(this.redact(error instanceof Error ? error.message : String(error))); };
+    const redacted = (error: unknown): never => { throw new Error(this.redact(errorText(error))); };
     if (prompt.model && prompt.model !== this.config.model) { await this.query.setModel(prompt.model).catch(redacted); this.config.model = prompt.model; }
     if (prompt.effort && prompt.effort !== this.config.effort) {
       await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) }).catch(redacted);
@@ -1247,7 +1247,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     try {
       await this.switchPermissionMode("ask");
     } catch (error) {
-      failure = this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300);
+      failure = this.redact(errorText(error)).slice(0, 300);
     }
     // Still ours unless an abort, interrupt, turn end, exit or stop settled it while Claude Code answered.
     if (this.pendingPermissions.get(id) !== pending) {
@@ -1376,7 +1376,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.sessionFresh = session.sessionId !== undefined;
       return { rewound: true, threadId: rewoundThreadId, turnIds };
     } catch (error) {
-      const message = this.redact(error instanceof Error ? error.message : String(error));
+      const message = this.redact(errorText(error));
       this.diagnose({ level: "notice", text: `Claude Code could not resume the shortened conversation: ${message}` });
       this.threadId = this.normalizer.threadId = threadId;
       try {
@@ -1457,7 +1457,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     } catch (error) {
       // The SDK appends ". stderr: <tail>" to process-exit errors. The room
       // gets only the head; the whole message goes to the host's log.
-      const message = this.redact(error instanceof Error ? error.message : String(error));
+      const message = this.redact(errorText(error));
       const stderrAt = message.search(/\. stderr: /);
       // launch() reports the failure of a quiet query, which rewindConversation answers for.
       if (!this.quietQueries.has(query)) this.eventQueue.push({ type: "agent.error", message: stderrAt >= 0 ? message.slice(0, stderrAt) : message });
@@ -1519,7 +1519,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (!this.policy) throw new Error("the Claude adapter is not started");
       return await strictestVerdict(this.policy, toolName, input);
     } catch (error) {
-      return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };
+      return { decision: "deny", message: `could not be checked: ${errorText(error)}`, sessionGrantable: false };
     }
   }
 
@@ -1560,7 +1560,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const lifted = await withinDeadline(query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const), deadline - Date.now());
       if (lifted === "late") return off("Claude Code did not answer in time.");
     } catch (error) {
-      off(`Claude Code refused to turn them on (${this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}).`);
+      off(`Claude Code refused to turn them on (${this.redact(errorText(error)).slice(0, 300)}).`);
     }
   }
 

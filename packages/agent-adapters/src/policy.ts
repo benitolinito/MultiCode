@@ -10,6 +10,7 @@ import {
   normalizePolicyPath,
   protectedWorkspaceRule,
 } from "@multicode/protocol";
+import { errorText } from "./diagnostics.js";
 
 export type { AgentPolicySummary, PolicyRule, PolicyVerdict } from "@multicode/protocol";
 export { maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, sandboxDomainWarnings } from "./sandbox-domains.js";
@@ -360,7 +361,7 @@ export class AgentPolicy {
     let real: string;
     try { real = await resolveRealTarget(requested); }
     catch (error) {
-      return verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: `path could not be resolved: ${error instanceof Error ? error.message : String(error)}` });
+      return verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: `path could not be resolved: ${errorText(error)}` });
     }
     const ancestors = await ancestorEntries(real);
     const realRelative = this.workspaceRelative(real);

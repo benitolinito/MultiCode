@@ -2,6 +2,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import { errorText } from "./diagnostics.js";
 
 /**
  * The host's own MCP servers a room may use. Rooms use none by default: the host names each one it shares
@@ -58,7 +59,7 @@ export async function readClaudeMcpServers(names: readonly string[], cwd: string
     config = JSON.parse(await readFile(configPath, "utf8"));
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-    throw new Error(missing ? `There is no Claude Code configuration at ${configPath}, so it has no MCP servers to share. Add one with \`claude mcp add\`.` : `MultiCode couldn't read the MCP servers in ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(missing ? `There is no Claude Code configuration at ${configPath}, so it has no MCP servers to share. Add one with \`claude mcp add\`.` : `MultiCode couldn't read the MCP servers in ${configPath}: ${errorText(error)}`);
   }
   if (!isObject(config)) throw new Error(`MultiCode couldn't read the MCP servers in ${configPath}`);
   const projects = isObject(config.projects) ? config.projects : {};

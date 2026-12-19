@@ -22,7 +22,7 @@ import type {
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { rejectAfter, settlesWithin, withinDeadline } from "./timing.js";
-import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, errorText, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexTurnPolicy, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, refusedThreadPolicy } from "./codex-policy.js";
@@ -370,7 +370,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return await this.openThread(options);
     } catch (error) {
       // Start errors are printed on the host only, so they may carry what Codex said before failing.
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       const tail = this.stderrTail(10);
       throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
     }
@@ -668,7 +668,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const read = await this.exec(["cat", canary], cwd);
       if (read.exitCode === 0 || read.output.includes(secret)) failures.push("a sandboxed command read MultiCode's data directory");
     } catch (error) {
-      failures.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
+      failures.push(`the read check could not run: ${errorText(error)}`);
     } finally {
       await rm(canary, { force: true }).catch(() => undefined);
     }
@@ -680,7 +680,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const written = await stat(probe).then(() => true, () => false);
         if (write.exitCode === 0 || written) failures.push("a sandboxed command wrote to .git");
       } catch (error) {
-        failures.push(`the write check could not run: ${error instanceof Error ? error.message : String(error)}`);
+        failures.push(`the write check could not run: ${errorText(error)}`);
       } finally {
         await rm(probe, { force: true }).catch(() => undefined);
       }
@@ -717,7 +717,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const exists = await lstat(target).then(() => true, () => false);
       return created.exitCode === 0 || exists ? `a sandboxed command created ${name} in a subfolder` : undefined;
     } catch (error) {
-      return `the subfolder check could not run: ${error instanceof Error ? error.message : String(error)}`;
+      return `the subfolder check could not run: ${errorText(error)}`;
     } finally {
       if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -769,7 +769,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     // Fail closed: a room whose thread could still reach the host's MCP servers must not open.
     const configRead = await this.request("config/read", { includeLayers: false, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
-      throw new Error(`Codex did not report its configuration (${error instanceof Error ? error.message : String(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
+      throw new Error(`Codex did not report its configuration (${errorText(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
     });
     const roomConfig = codexRoomThreadConfig(configRead);
 
@@ -805,7 +805,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
       const couldNotContinue = (error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+        this.eventQueue.push({ type: "agent.error", message: this.redact(`Could not continue the previous Codex conversation, so this room starts a new one: ${errorText(error)}`) });
         return undefined;
       };
       result = await resume(resumeThreadId).catch(couldNotContinue);
@@ -863,7 +863,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       await this.probe("thread/memoryMode/set", { threadId, mode: "disabled" } satisfies ThreadMemoryModeSetParams);
     } catch (error) {
-      this.diagnose({ level: "log", text: `Codex did not turn off memories for the resumed conversation: ${error instanceof Error ? error.message : String(error)}` });
+      this.diagnose({ level: "log", text: `Codex did not turn off memories for the resumed conversation: ${errorText(error)}` });
     }
   }
 
@@ -927,7 +927,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       await this.request("thread/revert", { threadId: this.threadId, beforeTurnId: turnId } satisfies ThreadRevertParams);
     } catch (error) {
-      const message = redactSecrets(error instanceof Error ? error.message : String(error), this.options.environment ?? process.env).slice(0, 300);
+      const message = this.redact(errorText(error)).slice(0, 300);
       this.diagnose({ level: "notice", text: `Codex did not rewind its conversation: ${message}` });
       return { rewound: false, reason: /unknown variant|method not found|not supported/i.test(message) ? "this Codex can't rewind its conversation (it needs Codex 0.178 or newer)" : `Codex refused: ${message}` };
     }
@@ -1120,7 +1120,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (this.continuing === continuation) this.continuing = undefined;
       if (continuation.released) return;
       continuation.released = true;
-      this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+      this.eventQueue.push({ type: "agent.error", message: this.redact(`Codex could not continue the turn: ${errorText(error)}`) });
       this.eventQueue.push({ ...held.completion, status: "failed" });
       return;
     }
@@ -1201,11 +1201,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Keeps one line of Codex output for the host: ANSI stripped, redacted, capped, and never sent to the room. */
   private recordOutput(raw: string): void {
-    const line = capDiagnosticLine(redactSecrets(stripAnsi(raw), this.options.environment ?? process.env).trimEnd());
+    const line = capDiagnosticLine(this.redact(stripAnsi(raw)).trimEnd());
     if (!line.trim()) return;
     this.outputTail.push(line);
     if (this.outputTail.length > diagnosticTailLength) this.outputTail.shift();
     this.diagnose({ level: "log", text: line });
+  }
+
+  /** Removes credentials, including the literal values of the credential variables in Codex's environment. */
+  private redact(text: string): string {
+    return redactSecrets(text, this.options.environment ?? process.env);
   }
 
   private diagnose(entry: AgentDiagnostic): void {
@@ -1256,7 +1261,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!pending) return;
       this.pending.delete(message.id);
       // Codex's error text can quote the host's environment, and RoomHost shows a failed start to the room.
-      if (message.error) pending.reject(new Error(redactSecrets(message.error.message ?? "Codex request failed", this.options.environment ?? process.env)));
+      if (message.error) pending.reject(new Error(this.redact(message.error.message ?? "Codex request failed")));
       else pending.resolve(object(message.result) ?? {});
       return;
     }
@@ -1310,7 +1315,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const p = object(message.params);
       const details = string(p?.details);
       const notice = `Codex ${message.method === "configWarning" ? "config warning" : "deprecation notice"}: ${string(p?.summary) ?? ""}${details ? ` (${details})` : ""}`;
-      this.diagnose({ level: "notice", text: redactSecrets(notice, this.options.environment ?? process.env) });
+      this.diagnose({ level: "notice", text: this.redact(notice) });
       return;
     }
     if (message.id !== undefined && message.method && serverRequestRouteFor(message.method) === "input") {
@@ -1357,9 +1362,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (event.type === "turn.completed") void this.checkNestedArrivals(event.turnId);
       if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
-      const environment = this.options.environment ?? process.env;
-      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
-      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
+      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: this.redact(event.text) });
+      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: this.redact(event.message) });
       else this.eventQueue.push(event);
       if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
     }
