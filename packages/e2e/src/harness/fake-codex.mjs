@@ -72,7 +72,8 @@ function complete(status) {
 function scriptFor(text) {
   const mapped = script.prompts && typeof script.prompts === "object" ? script.prompts[text] : undefined;
   if (typeof mapped === "string") return mapped;
-  const first = text.trim().split(/\s+/, 1)[0]?.toLowerCase();
+  // The note MultiCode puts before a prompt after room members changed files is not the prompt.
+  const first = text.replace(/^\(Since your last turn[\s\S]*?\)\n\n/, "").trim().split(/\s+/, 1)[0]?.toLowerCase();
   return first === "hang" || first === "approve" || first === "say" ? first : "say";
 }
 
