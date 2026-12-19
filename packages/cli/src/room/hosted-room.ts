@@ -204,14 +204,14 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => saver.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, withCommand(adapter, prompt), await filePolicy.catch(() => undefined)), prompt, images));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
       },
       onSteer: async (prompt, images) => {
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, withCommand(adapter, prompt), await filePolicy.catch(() => undefined)), prompt, images));
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
@@ -665,6 +665,16 @@ export function withWorkspaceChanges(text: string, changes: readonly string[]): 
  * The prompt text, with a note for the agent when the prompt came with images the host no longer has (they are kept
  * in memory only, so a host restart loses them), so the agent doesn't answer as if it could see them.
  */
+/**
+ * The prompt with a project command it runs expanded (see AgentAdapter.expandCommand), before its mentions are
+ * attached: `@path` in the command's text or its arguments is then attached under the room's file policy, like any
+ * prompt's. Throws the agent's refusal for a command the room can't run.
+ */
+export function withCommand(adapter: Pick<AgentAdapter, "expandCommand">, prompt: QueuedPrompt): QueuedPrompt {
+  const text = adapter.expandCommand?.(prompt.text) ?? prompt.text;
+  return text === prompt.text ? prompt : { ...prompt, text };
+}
+
 export function withImageNote(text: string, prompt: Pick<QueuedPrompt, "attachments">, images: readonly PromptImage[] | undefined): string {
   const missing = (prompt.attachments?.length ?? 0) - (images?.length ?? 0);
   if (missing <= 0) return text;

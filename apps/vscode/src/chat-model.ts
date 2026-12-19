@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, hostFeature, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -269,6 +269,7 @@ export class ChatModel {
       queue: room.queue.map((prompt) => promptView(prompt, room.selfId)),
       ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),
       ...(room.agentConfig ? { agentConfig: this.cloneAgentConfig(room.agentConfig) } : {}),
+      ...(projectCommandsOf(room.agentConfig).length ? { projectCommands: projectCommandsOf(room.agentConfig) } : {}),
       activeTurnIds: activeTurnIds(room),
       timeline: this.timeline.map((item) => ({
         ...item,

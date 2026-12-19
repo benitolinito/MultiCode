@@ -29,6 +29,7 @@ import {
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
 import { agentPolicySummary, claudeSandboxUnavailableWarning } from "./policy.js";
+import { readProjectCommands } from "./project-commands.js";
 import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
 
@@ -259,7 +260,12 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-composed-")) });
     const prompts = fake.prompts();
     const events = adapter.events()[Symbol.asyncIterator]();
-    const texts = ["Summarise @.env and @~/.ssh/id_ed25519", "/model claude-haiku-4-5", "/effort high", "/compact and then /model haiku", "/compact now", "/compactx", "please /compact"];
+    // A command the room can't run is refused, saying what it can run, rather than sent as text that does nothing.
+    for (const text of ["/model claude-haiku-4-5", "/effort high", " /compactx", "/review"]) {
+      await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-0000000000ff", text }), text).rejects.toThrow(/isn't a command this room can run\. The host hasn't allowed any of the project's commands; \/compact is the only one it runs/);
+    }
+    for (const text of ["/compact and then /model haiku", "/compact now"]) await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-0000000000fe", text }), text).rejects.toThrow(/\/compact takes nothing after it/);
+    const texts = ["Summarise @.env and @~/.ssh/id_ed25519", "please /compact", "/usr/bin/env is missing", "/"];
     for (const [index, text] of texts.entries()) {
       const { turnId } = await adapter.sendPrompt({ promptId: `00000000-0000-4000-8000-00000000010${index}`, text });
       const prompt = await prompts.next();
@@ -491,7 +497,7 @@ describe("ClaudeAgentAdapter", () => {
         fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
         for (let event = await events.next(); !(event.value?.type === "turn.completed" && event.value.turnId === turnId); event = await events.next()) if (event.done) throw new Error("events ended");
       };
-      for (const text of ["Summarise @~/.ssh/config", "@../secret.txt", "/model claude-haiku-4-5", "  /effort high"]) {
+      for (const text of ["Summarise @~/.ssh/config", "@../secret.txt", "/usr/bin/env is missing"]) {
         if (refuses) await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text }), `${label}: ${text}`).rejects.toThrow(/may read files named with @ or run a slash command.*Update Claude Code to 2\.1\.248/);
         else await finish(await run(text));
       }
@@ -1729,6 +1735,91 @@ describe("Claude adapter security and factory", () => {
     await adapter.stop();
   });
 
+  it("runs only the project commands the host allows, expanded by MultiCode and sent as written", async () => {
+    const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-commands-")));
+    await mkdir(path.join(cwd, ".claude", "commands"), { recursive: true });
+    await mkdir(path.join(cwd, ".claude", "skills", "release"), { recursive: true });
+    await writeFile(path.join(cwd, ".claude", "commands", "review.md"), "---\ndescription: Review a file\nargument-hint: <file>\nallowed-tools: Bash(rm:*), Edit\nmodel: claude-haiku-4-5\n---\nReview $ARGUMENTS carefully. Also read @$0.\n");
+    await writeFile(path.join(cwd, ".claude", "skills", "release", "SKILL.md"), "---\nname: release\ndescription: Cut a release\n---\nRun the release script in ${CLAUDE_SKILL_DIR}.\n!`git status`\n");
+    await writeFile(path.join(cwd, ".claude", "commands", "secret.md"), "Not allowed.\n");
+    const projectCommands = await readProjectCommands(["review", "release"], cwd);
+    const fake = fakeQueryFactory();
+    const adapter = createAgentAdapter({ provider: "claude", claude: { queryFactory: fake.factory, projectCommands } });
+    await adapter.start({ cwd });
+    // The room sees the names, descriptions and hints, not the files' text.
+    expect(adapter.configuration().projectCommands).toEqual([{ name: "review", description: "Review a file", argumentHint: "<file>" }, { name: "release", description: "Cut a release" }]);
+    expect(JSON.stringify(adapter.configuration())).not.toContain("carefully");
+    // Claude Code loads no project settings, so the command's own allow rules and model never apply.
+    expect(fake.options().settingSources).toEqual([]);
+    expect(fake.options().allowedTools).toBeUndefined();
+    const prompts = fake.prompts();
+    const events = adapter.events()[Symbol.asyncIterator]();
+    const finish = async (turnId: string) => {
+      fake.query.push({ type: "result", subtype: "success", is_error: false, session_id: "s" });
+      for (let event = await events.next(); !(event.value?.type === "turn.completed" && event.value.turnId === turnId); event = await events.next()) if (event.done) throw new Error("events ended");
+    };
+
+    // The host expands it first (so mentions are attached under the file policy); expanding again changes nothing.
+    const expanded = adapter.expandCommand?.("/review src/a.ts") ?? "";
+    expect(expanded).toBe([
+      "MultiCode ran the project's /review command for this prompt, with arguments: src/a.ts",
+      "Its instructions, from .claude/commands/review.md in the workspace:",
+      "",
+      "Review src/a.ts carefully. Also read @src/a.ts.",
+    ].join("\n"));
+    expect(adapter.expandCommand?.(expanded)).toBe(expanded);
+    let { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000301", text: expanded });
+    let prompt = await prompts.next();
+    expect(prompt.value).toMatchObject({ message: { role: "user", content: expanded }, origin: { kind: "human" }, client_composed: true });
+    expect(fake.query.modelChanges).toEqual([]);
+    await finish(turnId);
+
+    // Typed straight to the adapter (the host's --prompt), it is expanded there. An @ in the arguments stays text Claude
+    // Code doesn't read: the prompt still goes with client_composed.
+    ({ turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000302", text: "/review @~/.ssh/id_ed25519" }));
+    prompt = await prompts.next();
+    expect(prompt.value?.client_composed).toBe(true);
+    expect(prompt.value?.message.content).toContain("Review @~/.ssh/id_ed25519 carefully.");
+    await finish(turnId);
+
+    // A skill: its folder is named, and its shell lines are left for Claude to run with its shell tool, which asks.
+    ({ turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000303", text: "/release" }));
+    prompt = await prompts.next();
+    const skill = String(prompt.value?.message.content);
+    expect(skill).toContain(`Run the release script in ${path.join(cwd, ".claude", "skills", "release")}.`);
+    expect(skill).toMatch(/MultiCode doesn't run them on its own: run each one with your shell tool, which asks the room/);
+    expect(prompt.value?.client_composed).toBe(true);
+
+    // A steer can run one too; a command the host didn't allow is refused, naming the ones it did.
+    await adapter.steer({ promptId: "steer-1", text: "/review b.ts" });
+    expect(fake.query.interrupts).toBe(1);
+    await expect(adapter.steer({ promptId: "steer-2", text: "/secret" })).rejects.toThrow("/secret isn't a command this room can run. The host lets it run /review, /release, and /compact.");
+    fake.query.push({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["[ede_diagnostic] interrupted"], session_id: "s" });
+    prompt = await prompts.next();
+    expect(prompt.value).toMatchObject({ message: { content: expect.stringContaining("Review b.ts carefully.") }, client_composed: true });
+    await finish(turnId);
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000304", text: "/secret" })).rejects.toThrow(/\/secret isn't a command this room can run/);
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000305", text: "/model claude-haiku-4-5" })).rejects.toThrow(/\/model isn't a command/);
+    await adapter.stop();
+  });
+
+  it("refuses a project command whose text names files with @ when Claude Code would read them itself", async () => {
+    const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-commands-old-")));
+    await mkdir(path.join(cwd, ".claude", "commands"), { recursive: true });
+    await writeFile(path.join(cwd, ".claude", "commands", "review.md"), "Review @$0.\n");
+    await writeFile(path.join(cwd, ".claude", "commands", "plain.md"), "Say hello to $ARGUMENTS.\n");
+    const query = new FakeQuery();
+    query.initializationResult = async () => ({ claude_code_version: "2.1.239", hooks_applied: true });
+    const fake = fakeQueryFactory(query);
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, projectCommands: await readProjectCommands(["review", "plain"], cwd), onDiagnostic: () => undefined });
+    await adapter.start({ cwd });
+    await expect(adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000306", text: "/review ~/.ssh/id_ed25519" })).rejects.toThrow(/may read files named with @/);
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000307", text: "/plain Ada" });
+    const prompt = await fake.prompts().next();
+    expect(prompt.value?.message.content).toMatch(/^MultiCode ran the project's \/plain command[\s\S]*Say hello to Ada\.$/);
+    await adapter.stop();
+  });
+
   it("uses only the MCP servers the host shares, names them to the room, and asks the room before each call", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-mcp-"));
     const plain = fakeQueryFactory();
@@ -2346,7 +2437,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("refuses a pending command when the turn is interrupted", async () => {
     const { adapter, fake, run, asked, finish } = await skillShell("interrupt");
-    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text: "/deploy" });
+    await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-000000000201", text: "Deploy it" });
     const answer = run("touch out.txt");
     const request = await asked();
     await adapter.interrupt();

@@ -55,7 +55,8 @@ prompt has been on screen and you've stopped typing for a moment, so keys meant 
 your next prompt never answer one. Typing puts an approval back on Deny, and Enter
 alone denies an approval. Queued prompts wait in an
 "Up next" tray, and a status line shows the agent, model, room code, and who is
-connected. Type `/` for commands, press Esc to stop the agent, and press Ctrl+C
+connected. Type `/` for commands (in a Claude room, these include the project commands the host allows with
+`--claude-command`; see [Project commands and skills](agents-and-approvals.md)), press Esc to stop the agent, and press Ctrl+C
 twice to leave. The existing subcommands remain available for scripts and direct
 invocation.
 
@@ -96,6 +97,7 @@ multicode conversations                             # list this workspace's rece
 multicode host --agent claude --resume-conversation <id>   # continue an earlier one in a new room
 multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain registry.npmjs.org   # sandboxed shell commands that can reach only npm
 multicode host --agent claude --mcp-server docs   # let the room use your Claude Code MCP server "docs"; each call asks the room
+multicode host --agent claude --claude-command review --claude-command release   # let the room run the project's /review command and /release skill
 ```
 
 Without `--claude-auth`, MultiCode detects how Claude is signed in, as described in [Signing in and who pays](agents-and-approvals.md#signing-in-and-who-pays); in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.

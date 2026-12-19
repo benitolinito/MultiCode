@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
@@ -36,6 +38,18 @@ export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDoma
 export function mcpServerArguments(servers: unknown): string[] {
   const names = Array.isArray(servers) ? servers.filter((name): name is string => typeof name === "string" && name.trim() !== "") : [];
   return [...new Set(names.map((name) => name.trim()))].flatMap((name) => ["--mcp-server", name]);
+}
+
+/**
+ * `multicode host` flags for multicode.claudeCommands. The setting is the machine's, for every project, so a name is
+ * passed only when this workspace has that command or skill (`missing` lists the rest); one that isn't a plain name
+ * is passed for the CLI to refuse, so the host learns of the typo. The CLI reads and checks each file itself.
+ */
+export function claudeCommandArguments(commands: unknown, workspace: string, exists: (file: string) => boolean = existsSync): { args: string[]; missing: string[] } {
+  const names = [...new Set((Array.isArray(commands) ? commands : []).filter((name): name is string => typeof name === "string" && name.trim() !== "").map((name) => name.trim().replace(/^\//, "")))];
+  const present = (name: string) => !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)
+    || exists(path.join(workspace, ".claude", "skills", name, "SKILL.md")) || exists(path.join(workspace, ".claude", "commands", `${name}.md`));
+  return { args: names.filter(present).flatMap((name) => ["--claude-command", name]), missing: names.filter((name) => !present(name)) };
 }
 
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }

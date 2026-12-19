@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointAckEvery, checkpointChunkBytes, checkpointWindowChunks, maxCheckpointChunks, describeAgentPolicy, describeAgentStatus, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointAckEvery, checkpointChunkBytes, checkpointWindowChunks, maxCheckpointChunks, describeAgentPolicy, describeAgentStatus, describeProjectCommands, maxProjectCommands, projectCommandsOf, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -176,5 +176,26 @@ describe("agent policy statement", () => {
     // Older hosts send no statement.
     const { policy: _policy, ...older } = config;
     expect(checkRoomServerMessage({ type: "agent.config", config: older }).ok).toBe(true);
+  });
+
+  it("carries the project commands the room may run, and clients keep only well-formed ones", () => {
+    const projectCommands = [
+      { name: "review", description: "Review\na change\u001b[2J  now", argumentHint: "<file>" },
+      { name: "review", description: "again" },
+      { name: "stop" },
+      { name: "../x" },
+      { name: "fix", description: 7, argumentHint: "" },
+      "release",
+      { name: "long", description: "x".repeat(300) },
+    ];
+    const config = { provider: "claude", displayName: "Claude", models: [], capabilities: {}, projectCommands };
+    expect(checkRoomServerMessage({ type: "agent.config", config }).ok).toBe(true);
+    const kept = projectCommandsOf(config);
+    expect(kept.slice(0, 2)).toEqual([{ name: "review", description: "Review a change [2J now", argumentHint: "<file>" }, { name: "fix" }]);
+    expect(kept[2]?.description).toHaveLength(200);
+    expect(projectCommandsOf({ projectCommands: Array.from({ length: maxProjectCommands + 5 }, (_, index) => ({ name: `c${index}` })) })).toHaveLength(maxProjectCommands);
+    expect(projectCommandsOf(undefined)).toEqual([]);
+    expect(describeProjectCommands(config, "Claude")).toBe("The room can run the project's commands /review, /fix, /long; Claude's tool calls for them ask the room like any other.");
+    expect(describeProjectCommands({ projectCommands: "review" }, "Claude")).toBeUndefined();
   });
 });

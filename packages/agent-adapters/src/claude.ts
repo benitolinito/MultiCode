@@ -48,6 +48,7 @@ import { mcpToolServer } from "./mcp-servers.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
 import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./windows-spawn.js";
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
+import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
 import { grepWithoutSensitiveFiles, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
 import { type JsonObject, object, string as text } from "./json.js";
@@ -210,6 +211,12 @@ export interface ClaudeAgentAdapterOptions {
    * the room sees their names, and every call to one asks the room.
    */
   mcpServers?: Record<string, McpServerConfig>;
+  /**
+   * The project's commands and skills the room may run with `/name args` (see readProjectCommands); none by default.
+   * MultiCode expands each itself and sends it as an ordinary room prompt (see expandCommand), and the room sees their
+   * names.
+   */
+  projectCommands?: readonly ProjectCommandDefinition[];
 }
 
 /**
@@ -946,13 +953,29 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const unavailable = this.sandbox === "unavailable";
     const policy = this.policy?.summary("claude", this.permissionMode, unavailable ? "partial" : "full", unavailable ? [claudeSandboxUnavailableWarning] : [], this.sandbox === "on" ? { allowedDomains: this.sandboxDomains } : "unsandboxed");
     const mcpServers = this.mcpServersUnapplied ? [] : Object.keys(this.options.mcpServers ?? {});
-    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), ...(mcpServers.length ? { mcpServers } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
+    const projectCommands = projectCommandSummaries(this.options.projectCommands ?? []);
+    return { ...this.config, permissionMode: this.permissionMode, ...(policy ? { policy } : {}), ...(mcpServers.length ? { mcpServers } : {}), ...(projectCommands.length ? { projectCommands } : {}), capabilities: { ...this.config.capabilities }, models: this.config.models.map((model) => ({ ...model, supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })) })) };
   }
 
-  async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
+  /**
+   * The text to send for a room prompt (see AgentAdapter.expandCommand). `/name args` for one of the project commands
+   * the host allowed becomes that command's instructions, expanded here rather than by Claude Code: Claude Code runs a
+   * slash command only from a prompt sent without client_composed, and then it would also read any file named with
+   * `@` in it, outside the room's file policy. Any other `/name` but /compact is refused; other text is unchanged.
+   * The expansion starts with MultiCode's own words, never a `/`, so expanding it again changes nothing.
+   */
+  expandCommand(text: string): string {
+    const invocation = commandInvocation(text, this.options.projectCommands ?? []);
+    if (invocation.kind === "refused") throw new Error(invocation.reason);
+    if (invocation.kind !== "run") return text;
+    return expandProjectCommand(invocation.command, invocation.args, { sessionId: this.threadId ?? "", projectDir: this.cwd });
+  }
+
+  async sendPrompt(given: AgentPrompt): Promise<{ turnId: string }> {
     if (this.relaunching) await this.relaunching;
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
+    const prompt = { ...given, text: this.expandCommand(given.text) };
     if (prompt.text.trim() !== compactCommand) this.refuseCommandPrompt(prompt.text);
     // The room sees why a prompt could not start, so the reason is redacted like every other agent error.
     const redacted = (error: unknown): never => { throw new Error(this.redact(error instanceof Error ? error.message : String(error))); };
@@ -983,8 +1006,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * current run and continues the same turn with the new instruction once the
    * interrupted run reports its result.
    */
-  async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
+  async steer(given: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.query || !this.threadId || !this.activeTurnId) throw new Error("There is no active Claude turn to steer");
+    const prompt = { ...given, text: this.expandCommand(given.text) };
     this.refuseCommandPrompt(prompt.text);
     const turnId = this.activeTurnId;
     const record = this.conversation.find((turn) => turn.turnId === turnId);

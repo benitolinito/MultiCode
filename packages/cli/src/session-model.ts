@@ -8,6 +8,8 @@ import {
   diffHunks,
   hostFeature,
   describeMcpServers,
+  describeProjectCommands,
+  projectCommandsOf,
   reasoningHeadline,
   type AgentConfig,
   type AgentPlanItem,
@@ -93,8 +95,11 @@ export interface ChangedTurn extends TurnPrompt { turnId: string; files: number 
  */
 export interface LatestDiff { text: string; truncated: boolean; files: WorkspaceDiffFile[]; stale: string[] }
 
-/** `command`: the room command it runs, whose role (protocol's roomCommands) says who may use it; none for what stays in this terminal. */
-export interface SlashCommand { name: string; args?: string; description: string; command?: RoomCommandId }
+/**
+ * `command`: the room command it runs, whose role (protocol's roomCommands) says who may use it; none for what stays in
+ * this terminal. `project`: one of the project's commands the host lets the room run, sent to the host as a prompt.
+ */
+export interface SlashCommand { name: string; args?: string; description: string; command?: RoomCommandId; project?: true }
 
 const slashCommands: SlashCommand[] = [
   { name: "/help", description: "Show the commands you can use" },
@@ -183,7 +188,7 @@ export function policyNotice(state: Pick<SessionState, "room">): string | undefi
  */
 function policyItems(previous: AgentConfig | undefined, next: AgentConfig | undefined, warnings = next ? newPolicyWarnings(previous, next) : []): NewItem[] {
   if (!next?.policy) return [];
-  const withServers = (config: AgentConfig, lines: string[]) => [...lines, ...[describeMcpServers(config, config.displayName)].filter((line): line is string => line !== undefined)];
+  const withServers = (config: AgentConfig, lines: string[]) => [...lines, ...[describeMcpServers(config, config.displayName), describeProjectCommands(config, config.displayName)].filter((line): line is string => line !== undefined)];
   const statement = withServers(next, describeAgentPolicy(next.policy, next.displayName));
   const before = previous?.policy ? withServers(previous, describeAgentPolicy(previous.policy, previous.displayName)) : [];
   const changed = statement.join("\n") !== before.join("\n");
@@ -203,7 +208,11 @@ export function hostOffers(room: RoomView, feature: string): boolean {
  * a host that takes them, and /rewind is offered only while nothing runs.
  */
 export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
-  return slashCommands.filter((command) => {
+  // The project's commands the host allows, after the room's own, which they can't shadow (reservedCommandNames).
+  const project = canRun(room, "prompt") ? projectCommandsOf(room.agentConfig).map((command): SlashCommand => ({ name: `/${command.name}`, ...(command.argumentHint ? { args: command.argumentHint } : {}), description: command.description ?? "Project command", command: "prompt", project: true })) : [];
+  const quit = slashCommands.length - 1;
+  return [...slashCommands.slice(0, quit), ...project, ...slashCommands.slice(quit)].filter((command) => {
+    if (command.project) return true;
     if (command.command && !canRun(room, command.command)) return false;
     if (command.name === "/rewind") return hostOffers(room, hostFeature.rewind) && !isWorking(room);
     if (command.name === "/discard") return hostOffers(room, hostFeature.revertHunk);
