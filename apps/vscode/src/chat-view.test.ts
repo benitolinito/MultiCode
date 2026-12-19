@@ -102,6 +102,42 @@ describe("MultiCodeChatView", () => {
     expect(vscodeMock.openExternal).toHaveBeenCalledWith({ value: "https://example.com" });
   });
 
+  it("ignores webview fields of the wrong type instead of failing on them", async () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const view = new MultiCodeChatView({} as never, {
+      ...actions, join: record("join"), undoTurn: record("undoTurn"), rewindTurn: record("rewindTurn"), rewindToPrompt: record("rewindToPrompt"),
+      revertFile: record("revertFile"), acceptFile: record("acceptFile"), openChangedFile: record("openChangedFile"), answer: record("answer"),
+      submit: record("submit"), updateAgentSettings: record("updateAgentSettings"), updateQueuedPrompt: record("updateQueuedPrompt"),
+      removeQueuedPrompt: record("removeQueuedPrompt"), steerQueuedPrompt: record("steerQueuedPrompt"),
+    });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    vscodeMock.showErrorMessage.mockClear();
+    for (const message of [
+      { type: "join", token: 42 }, { type: "undoTurn", turnId: 7 }, { type: "rewindTurn", turnId: { id: "t" } }, { type: "rewindToPrompt", promptId: ["p"] },
+      { type: "revertFile", file: 1 }, { type: "acceptFile", file: true }, { type: "openChangedFile", file: {} }, { type: "openLink", href: 5 },
+      { type: "input", requestId: 3, answers: null }, { type: "submit", text: 9 }, { type: "agentSettings", model: 1, effort: "high" },
+      { type: "queueUpdate", promptId: 2, text: "x" }, { type: "queueRemove", promptId: 2 }, { type: "queueSteer", promptId: false },
+    ]) await receive(message);
+    expect(vscodeMock.showErrorMessage).not.toHaveBeenCalled();
+    expect(calls).toEqual([["join", undefined]]);
+  });
+
+  it("still passes well-formed webview fields on, trimmed where they were before", async () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const view = new MultiCodeChatView({} as never, { ...actions, join: record("join"), undoTurn: record("undoTurn"), rewindToPrompt: record("rewindToPrompt"), submit: record("submit"), updateQueuedPrompt: record("updateQueuedPrompt") });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    await receive({ type: "join", token: "  abc.def  " });
+    await receive({ type: "join", token: "   " });
+    await receive({ type: "undoTurn", turnId: "turn-1" });
+    await receive({ type: "undoTurn", turnId: "" });
+    await receive({ type: "rewindToPrompt", promptId: "p1" });
+    await receive({ type: "submit", text: " fix it ", model: " gpt ", effort: "" });
+    await receive({ type: "queueUpdate", promptId: " q1 ", text: "later", effort: "high" });
+    expect(calls).toEqual([["join", "abc.def"], ["join", undefined], ["undoTurn", "turn-1"], ["rewindToPrompt", "p1"], ["submit", "fix it", { model: "gpt" }], ["updateQueuedPrompt", "q1", "later", { effort: "high" }]]);
+  });
+
   it("forwards the acknowledgement for a request the user couldn't see all of, only on an accept", async () => {
     const approve = vi.fn();
     const view = new MultiCodeChatView({} as never, { ...actions, approve });

@@ -144,7 +144,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 
   private async receive(message: WebviewMessage): Promise<void> {
     const reportSend = (sent: boolean) => {
-      if ((message.type === "submit" || message.type === "queueUpdate") && message.requestId !== undefined) {
+      if ((message.type === "submit" || message.type === "queueUpdate") && typeof message.requestId === "number") {
         this.post({ type: "sendResult", action: message.type, requestId: message.requestId, sent });
       }
     };
@@ -170,18 +170,18 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         break;
       case "back": await this.actions.back(); this.model.reset(); this.publish(); break;
       case "host": await this.actions.host(); break;
-      case "join": await this.actions.join(message.token?.trim() || undefined); break;
+      case "join": await this.actions.join(trimmed(message.token)); break;
       case "stop": await this.actions.stop(); break;
       case "interrupt": await this.actions.interrupt(); break;
-      case "undoTurn": if (message.turnId) await this.actions.undoTurn(message.turnId); break;
-      case "rewindTurn": if (message.turnId) await this.actions.rewindTurn(message.turnId); break;
-      case "rewindToPrompt": if (message.promptId) await this.actions.rewindToPrompt(message.promptId); break;
-      case "revertFile": if (message.file?.trim()) await this.actions.revertFile(message.file.trim()); break;
-      case "revertHunk": if (message.file?.trim() && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file.trim(), message.hunk); break;
-      case "acceptFile": if (message.file?.trim()) await this.actions.acceptFile(message.file.trim()); break;
+      case "undoTurn": if (nonEmpty(message.turnId)) await this.actions.undoTurn(message.turnId); break;
+      case "rewindTurn": if (nonEmpty(message.turnId)) await this.actions.rewindTurn(message.turnId); break;
+      case "rewindToPrompt": if (nonEmpty(message.promptId)) await this.actions.rewindToPrompt(message.promptId); break;
+      case "revertFile": { const file = trimmed(message.file); if (file) await this.actions.revertFile(file); break; }
+      case "revertHunk": { const file = trimmed(message.file); if (file && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(file, message.hunk); break; }
+      case "acceptFile": { const file = trimmed(message.file); if (file) await this.actions.acceptFile(file); break; }
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);
-        this.post({ type: "fileResults", ...(message.requestId !== undefined ? { requestId: message.requestId } : {}), files });
+        this.post({ type: "fileResults", ...(typeof message.requestId === "number" ? { requestId: message.requestId } : {}), files });
         break;
       }
       case "copyInvite": await this.actions.copyInvite(); break;
@@ -191,9 +191,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "revokeGrants": await this.actions.revokeGrants(); break;
       case "openPullRequest": await this.actions.openPullRequest(); break;
       case "setPromptLimit": await this.actions.setPromptLimit(); break;
-      case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
+      case "openChangedFile": { const file = trimmed(message.file); if (file) await this.actions.openChangedFile(file); break; }
       case "openLink": {
-        const href = message.href?.trim();
+        const href = trimmed(message.href);
         if (!href) break;
         try {
           // Workspace paths have no scheme, which strict `Uri.parse` rejects, so read it directly.
@@ -216,37 +216,32 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         break;
       }
       case "input": {
-        if (!message.requestId) break;
+        if (!nonEmpty(message.requestId)) break;
         this.model.inputSubmitting(message.requestId); this.publish();
         try { await this.actions.answer(message.requestId, message.answers ?? null); }
         catch (error) { this.model.inputFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;
       }
       case "submit": {
-        const text = message.text?.trim();
-        const settings = { ...(message.model?.trim() ? { model: message.model.trim() } : {}), ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}) };
+        const text = trimmed(message.text);
+        const settings = agentSettings(message);
         const images = webviewImages(message.images);
         if (text) await (images ? this.actions.submit(text, settings, images) : this.actions.submit(text, settings));
         break;
       }
-      case "agentSettings":
-        if (message.model?.trim() && message.effort?.trim()) await this.actions.updateAgentSettings(message.model.trim(), message.effort.trim());
-        break;
-      case "queueUpdate": {
-        const promptId = message.promptId?.trim();
-        const text = message.text?.trim();
-        if (promptId && text) await this.actions.updateQueuedPrompt(promptId, text, {
-          ...(message.model?.trim() ? { model: message.model.trim() } : {}),
-          ...(message.effort?.trim() ? { effort: message.effort.trim() } : {}),
-        });
+      case "agentSettings": {
+        const { model, effort } = agentSettings(message);
+        if (model && effort) await this.actions.updateAgentSettings(model, effort);
         break;
       }
-      case "queueRemove":
-        if (message.promptId?.trim()) await this.actions.removeQueuedPrompt(message.promptId.trim());
+      case "queueUpdate": {
+        const promptId = trimmed(message.promptId);
+        const text = trimmed(message.text);
+        if (promptId && text) await this.actions.updateQueuedPrompt(promptId, text, agentSettings(message));
         break;
-      case "queueSteer":
-        if (message.promptId?.trim()) await this.actions.steerQueuedPrompt(message.promptId.trim());
-        break;
+      }
+      case "queueRemove": { const promptId = trimmed(message.promptId); if (promptId) await this.actions.removeQueuedPrompt(promptId); break; }
+      case "queueSteer": { const promptId = trimmed(message.promptId); if (promptId) await this.actions.steerQueuedPrompt(promptId); break; }
       case "agentMode":
         if (agentPermissionModes.includes(message.mode as AgentPermissionMode)) await this.actions.setAgentMode(message.mode as AgentPermissionMode);
         break;
@@ -389,6 +384,19 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 </body>
 </html>`;
   }
+}
+
+/*
+ * The webview's messages are checked field by field: a field the type says is a string may hold anything, and a
+ * number's missing trim() would throw instead of the message being ignored.
+ */
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+/** A string field without its surrounding space, or undefined when it is not a string or only space. */
+const trimmed = (value: unknown): string | undefined => typeof value === "string" ? value.trim() || undefined : undefined;
+/** The model and effort a message names, each only when it is a non-blank string. */
+function agentSettings(message: { model?: unknown; effort?: unknown }): { model?: string; effort?: string } {
+  const model = trimmed(message.model), effort = trimmed(message.effort);
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 /** The images a webview message carries, if they are what a prompt may take; anything else is dropped. */
