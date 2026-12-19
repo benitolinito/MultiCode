@@ -27,9 +27,9 @@ describe("release tools", () => {
   const manifest = JSON.parse(read(`${toolsDir}/package.json`));
   const lock = JSON.parse(read(`${toolsDir}/package-lock.json`));
 
-  it("pins vsce and ovsx to exact versions that the lockfile installs", () => {
+  it("pins vsce, ovsx and npm to exact versions that the lockfile installs", () => {
     const pinned = { ...manifest.dependencies, ...manifest.devDependencies };
-    expect(Object.keys(pinned).sort()).toEqual(["@vscode/vsce", "ovsx"]);
+    expect(Object.keys(pinned).sort()).toEqual(["@vscode/vsce", "npm", "ovsx"]);
     for (const [name, version] of Object.entries(pinned)) {
       expect({ name, version }).toEqual({ name, version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
       expect({ name, locked: lock.packages[`node_modules/${name}`]?.version }).toEqual({ name, locked: version });
@@ -40,7 +40,9 @@ describe("release tools", () => {
   });
 
   it("locks every package to a registry tarball with an integrity hash", () => {
-    const entries = Object.entries(lock.packages).filter(([path]) => path !== "");
+    // npm ships its dependencies inside its own tarball, which its integrity hash covers.
+    const entries = Object.entries(lock.packages).filter(([path, entry]) => path !== "" && !entry.inBundle);
+    expect(Object.entries(lock.packages).filter(([, entry]) => entry.inBundle).every(([path]) => path.startsWith("node_modules/npm/node_modules/"))).toBe(true);
     expect(entries.length).toBeGreaterThan(2);
     for (const [path, entry] of entries) {
       expect({ path, resolved: entry.resolved, integrity: entry.integrity }).toEqual({
@@ -64,8 +66,13 @@ describe("release tools", () => {
     for (const [run, prefix] of runs) {
       expect({ run, locked: prefix.endsWith(binDir) }).toEqual({ run, locked: true });
     }
+    // npm publishes with the OIDC token too: only the locked one may, and nothing runs an npm through npx.
+    const npmPublishes = [...code(release).matchAll(/(\S*)\bnpm(?:@\S+)? publish\b/g)];
+    expect(npmPublishes.length).toBe(1);
+    for (const [run, prefix] of npmPublishes) expect({ run, locked: prefix.endsWith(binDir) }).toEqual({ run, locked: true });
+    expect(code(release)).not.toMatch(/\bnpx\b|npm exec|pnpm dlx/);
     const install = release.indexOf("npm ci --ignore-scripts");
-    for (const tool of ["vsce", "ovsx"]) {
+    for (const tool of ["vsce", "ovsx", "npm"]) {
       const publish = release.indexOf(`${toolsDir}/node_modules/.bin/${tool} publish`);
       expect({ tool, publish: publish > install }).toEqual({ tool, publish: true });
     }

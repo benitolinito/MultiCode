@@ -663,7 +663,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      # vsce and ovsx run with this job's OIDC token and OVSX_PAT, so their
+      # vsce, ovsx and npm run with this job's OIDC token and OVSX_PAT, so their
       # whole dependency tree comes from a committed lockfile (with Dependabot's
       # 7-day cooldown), not from whatever npx would resolve on the day.
       # --ignore-scripts skips install scripts. The tree's only one, vsce-sign's,
@@ -719,7 +719,6 @@ jobs:
         env:
           EXTENSION_VERSION: ${{ needs.build.outputs.extension-version }}
           NPM_PACKAGE: "@benitolinito/multicode"
-          NPM_VERSION: 11.21.3
         run: |
           # The leading ./ matters: npm reads "release-npm/x.tgz" as the GitHub
           # repository release-npm/x.tgz and tries to clone it over SSH.
@@ -743,7 +742,10 @@ jobs:
             echo "::error::Could not look up $NPM_PACKAGE on npm." >&2
             exit 1
           fi
-          npx --yes "npm@$NPM_VERSION" publish "${tarballs[0]}" --access public --provenance
+          # The npm that publishes holds this job's OIDC token, so it is the locked
+          # one from .github/release-tools (Trusted Publishing needs 11.5.1 or newer),
+          # not the runner's npm or one npx resolves on the day.
+          .github/release-tools/node_modules/.bin/npm publish "${tarballs[0]}" --access public --provenance
 
       - name: Publish GitHub Release
         if: steps.release.outputs.shipped == 'false'
