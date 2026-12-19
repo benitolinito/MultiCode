@@ -59,6 +59,8 @@ export class TransferSender {
   private state: State = { stage: "offered" };
   private binding: TransferBinding | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Set once a chunk of the commit went out, and never cleared: see `committed`. */
+  private credentialsOut = false;
 
   constructor(private readonly options: {
     code: string;
@@ -71,7 +73,7 @@ export class TransferSender {
     commit: () => Promise<Buffer>;
     /** Sends to the target only; false when it is no longer connected. */
     send: (message: RoomServerMessage) => boolean;
-    /** Once the commit has been sent: the target holds the room's credentials, so it can no longer be cancelled. */
+    /** Once the first chunk of the commit is out: the target may hold the room's credentials, so it can no longer be cancelled. */
     onCommitted?: () => void;
     timeouts?: Partial<TransferTimeouts>;
     now?: () => number;
@@ -80,10 +82,12 @@ export class TransferSender {
     this.timeouts = { ...defaultTransferTimeouts, ...options.timeouts };
   }
 
-  /** Whether the commit is out: from then on only the new host's takeover, or its failure, ends the handoff. */
-  get committed(): boolean { return this.state.stage === "awaiting-takeover"; }
-  /** Whether the commit has started going out, so the target may hold the room's credentials (its last acknowledgement may still be on the way). */
-  get credentialsSent(): boolean { return this.committed || (this.state.stage === "sending" && this.state.phase === "commit"); }
+  /**
+   * Whether any of the commit went out, so the target may hold the room's credentials (its acknowledgement may never
+   * arrive). It stays true after the handoff ends: until resume tokens can be rotated, this host must then never carry
+   * the room on alone, only pause it.
+   */
+  get committed(): boolean { return this.credentialsOut; }
   get finished(): boolean { return this.state.stage === "done"; }
 
   /** Send the offer. */
@@ -140,7 +144,11 @@ export class TransferSender {
     return true;
   }
 
-  /** The target left the room. Before the commit that ends the handoff; after it, leaving is how the new host takes over. */
+  /**
+   * The target left the room. Before the commit that ends the handoff. After any of the commit went out it ends
+   * nothing: leaving is how the new host takes over, and a reconnect may have lost the last acknowledgement; the
+   * takeover's time limit decides.
+   */
   targetLeft(): void {
     if (this.state.stage === "done" || this.committed) return;
     this.finish({ outcome: "failed", reason: "they left the room" }, false);
@@ -176,7 +184,6 @@ export class TransferSender {
         this.wait(this.timeouts.applyMs, "they took too long to put the room's files in place");
       } else {
         this.state = { stage: "awaiting-takeover" };
-        this.options.onCommitted?.();
         this.wait(this.timeouts.takeoverMs, "the new host didn't take the room over");
       }
       return;
@@ -188,6 +195,7 @@ export class TransferSender {
         return;
       }
       state.sent += 1;
+      if (state.phase === "commit" && !this.credentialsOut) { this.credentialsOut = true; this.options.onCommitted?.(); }
     }
     this.wait(this.timeouts.stallMs, "the transfer stalled");
   }
@@ -198,13 +206,16 @@ export class TransferSender {
     this.timer.unref?.();
   }
 
-  /** End the handoff; `tell` sends the target a cancellation, so it stops waiting and discards what it has. */
+  /**
+   * End the handoff; `tell` sends the target a cancellation, so it stops waiting and discards what it has. Not once
+   * the commit is out: the target may already be taking the room, and this host pauses rather than carry on.
+   */
   private finish(outcome: TransferOutcome, tell = true): void {
     if (this.state.stage === "done") return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.state = { stage: "done" };
-    if (tell && outcome.outcome !== "taken-over") this.options.send({ type: "room.transfer.cancelled", transferId: this.transferId, reason: outcome.reason.slice(0, 300) });
+    if (tell && !this.credentialsOut && outcome.outcome !== "taken-over") this.options.send({ type: "room.transfer.cancelled", transferId: this.transferId, reason: outcome.reason.slice(0, 300) });
     this.settle(outcome);
   }
 }

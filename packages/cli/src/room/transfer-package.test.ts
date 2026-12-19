@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,7 +8,8 @@ import { captureWorkspaceTree, createHandoffBundle, egressConsent } from "@multi
 import { afterEach, describe, expect, it } from "vitest";
 import type { RoomHostSnapshot } from "./room-host.js";
 import { RoomStateStore } from "./room-state.js";
-import { HandoffTarget, conversationSummary, encodeCommit, encodePackage, handoffNote, takeHandoffNote, type CommitHeader } from "./transfer-package.js";
+import type { ClaudeTranscriptInstall } from "@multicode/agent-adapters";
+import { HandoffTarget, agentMismatch, conversationSummary, encodeCommit, encodePackage, handoffNote, takeHandoffNote, type CommitHeader } from "./transfer-package.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", ["-C", cwd, ...args])).stdout.trim();
@@ -38,6 +39,8 @@ describe("conversationSummary", () => {
     expect(handoffNote({ ...note, conversation: "summary" })).toContain("only this summary of it");
     expect(handoffNote({ ...note, conversation: "summary" })).toContain("Ada: hi");
     expect(handoffNote({ ...note, conversation: "transcript" })).not.toContain("Ada: hi");
+    // An earlier copy kept here may be missing the latest turns, so the summary comes too.
+    expect(handoffNote({ ...note, conversation: "transcript", transcript: "existing" })).toContain("Ada: hi");
   });
 });
 
@@ -48,6 +51,8 @@ async function handoff() {
   await git(old, "config", "user.email", "multicode@example.invalid");
   await git(old, "config", "user.name", "MultiCode");
   await writeFile(path.join(old, "app.ts"), "export const answer = 1;\n");
+  await mkdir(path.join(old, "src"));
+  await writeFile(path.join(old, "src", "lib.ts"), "export {};\n");
   await git(old, "add", "-A");
   await git(old, "commit", "-qm", "base");
   const base = await git(old, "rev-parse", "HEAD");
@@ -70,7 +75,7 @@ async function handoff() {
   return { old, fresh, base, bundle, offer, header, transcript };
 }
 
-async function target(fresh: string, install: () => Promise<boolean>) {
+async function target(fresh: string, install: () => Promise<ClaudeTranscriptInstall>) {
   const data = await temp("multicode-transfer-data-");
   const store = new RoomStateStore(data);
   return { store, data, handoffTarget: new HandoffTarget({ code: "abcdefghjk", cwd: fresh, name: "Grace", store, dataDirectory: data, install }) };
@@ -80,7 +85,7 @@ describe("HandoffTarget", () => {
   it("adopts the files, installs the transcript and saves the room to resume here", async () => {
     const { fresh, base, bundle, offer, header, transcript } = await handoff();
     const installed: string[] = [];
-    const { store, handoffTarget } = await target(fresh, async () => { installed.push("yes"); return true; });
+    const { store, handoffTarget } = await target(fresh, async () => { installed.push("yes"); return "installed" as const; });
     expect(await handoffTarget.refusal(offer)).toBeUndefined();
     const plaintext = await encodePackage({ baseCommit: base, handoff: bundle, summary: "Ada: Fix it" });
     // encodePackage only adds a transcript it exported; put one in by hand, as a Claude host would.
@@ -93,7 +98,7 @@ describe("HandoffTarget", () => {
     await handoffTarget.applyCommit(offer, encodeCommit(header));
 
     expect(installed).toEqual(["yes"]);
-    expect(handoffTarget.adopted).toMatchObject({ code: "ABCDE-FGHJK", root: fresh, branch: "multicode/handoff-abcdefghjk", conversation: "transcript" });
+    expect(handoffTarget.adopted).toMatchObject({ code: "ABCDE-FGHJK", root: fresh, branch: "multicode/handoff-abcdefghjk", conversation: "transcript", transcript: "installed" });
     expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 42;\n");
     const loaded = await store.load(fresh);
     if (loaded.status !== "ok") throw new Error(`expected a saved room, got ${loaded.status}`);
@@ -107,7 +112,7 @@ describe("HandoffTarget", () => {
 
   it("falls back to the summary when the transcript can't be resumed here", async () => {
     const { fresh, base, bundle, offer, header, transcript } = await handoff();
-    const { store, data, handoffTarget } = await target(fresh, async () => false);
+    const { store, data, handoffTarget } = await target(fresh, async () => "unreadable" as const);
     const { decodeTransferPackage, encodeTransferPackage } = await import("@multicode/protocol");
     const decoded = decodeTransferPackage((await encodePackage({ baseCommit: base, handoff: bundle, summary: "Ada: Fix it" })).plaintext);
     await handoffTarget.applyPackage(offer, encodeTransferPackage({ ...(decoded.header as object), transcript: { sessionId: transcript.sessionId, root: transcript.root } }, [decoded.parts[0]!, Buffer.from(JSON.stringify(transcript.files))]));
@@ -124,7 +129,7 @@ describe("HandoffTarget", () => {
 
   it("takes the changes made after the package from the commit", async () => {
     const { old, fresh, base, bundle, offer, header } = await handoff();
-    const { handoffTarget } = await target(fresh, async () => true);
+    const { handoffTarget } = await target(fresh, async () => "installed" as const);
     await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
     await writeFile(path.join(old, "app.ts"), "export const answer = 43;\n");
     const latest = await createHandoffBundle({ root: old, roomId: "ABCDEFGHJK", baseCommit: base, tree: await captureWorkspaceTree(old), consent: await egressConsent(old, base), previous: bundle.commit });
@@ -135,13 +140,52 @@ describe("HandoffTarget", () => {
   it("refuses a checkout that isn't the repository's top folder, or isn't clean, and a commit for another room", async () => {
     const { fresh, base, bundle, offer, header } = await handoff();
     await writeFile(path.join(fresh, "stray.txt"), "mine\n");
-    const { handoffTarget } = await target(fresh, async () => true);
+    const { handoffTarget } = await target(fresh, async () => "installed" as const);
     expect(await handoffTarget.refusal(offer)).toMatch(/uncommitted changes/);
     await rm(path.join(fresh, "stray.txt"));
-    const nested = await target(path.join(fresh, ".git"), async () => true);
-    expect(await nested.handoffTarget.refusal(offer)).toBeDefined();
+    const nested = await target(path.join(fresh, "src"), async () => "installed" as const);
+    expect(await nested.handoffTarget.refusal(offer)).toMatch(/top folder/);
     await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
     await expect(handoffTarget.applyCommit(offer, encodeCommit({ ...header, room: { ...header.room, code: "WXYZ2-3456K" } }))).rejects.toThrow(/another room/);
     expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 1;\n");
+  });
+
+  it("refuses an agent that doesn't run the way the offer said, before anything changes", async () => {
+    const { fresh, base, bundle, offer, header } = await handoff();
+    expect(agentMismatch({ provider: "claude", permissionMode: "plan" }, { provider: "claude", permissionMode: "plan" })).toBeUndefined();
+    expect(agentMismatch({ provider: "claude" }, { provider: "codex" })).toMatch(/codex arrived/);
+    expect(agentMismatch({ provider: "claude", permissionMode: "ask" }, { provider: "claude", permissionMode: "auto-edit" })).toMatch(/auto-edit arrived/);
+    expect(agentMismatch({ provider: "claude", sandboxed: true }, { provider: "claude" })).toMatch(/without the sandbox/);
+    const { store, handoffTarget } = await target(fresh, async () => "installed" as const);
+    await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
+    await expect(handoffTarget.applyCommit(offer, encodeCommit({ ...header, agent: { ...header.agent, permissionMode: "auto-edit" } }))).rejects.toThrow(/doesn't match the offer/);
+    expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 1;\n");
+    expect((await store.load(fresh)).status).not.toBe("ok");
+  });
+
+  it("leaves no saved room or note behind when saving the room fails", async () => {
+    const { fresh, base, bundle, offer, header } = await handoff();
+    const { store, data, handoffTarget } = await target(fresh, async () => "installed" as const);
+    const save = store.save.bind(store);
+    store.save = async (room) => { await save(room); throw new Error("disk full"); };
+    await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
+    await expect(handoffTarget.applyCommit(offer, encodeCommit(header))).rejects.toThrow(/disk full/);
+    expect((await store.load(fresh)).status).not.toBe("ok");
+    await expect(access(path.join(data, "abcdefghjk", "handoff.json"))).rejects.toThrow();
+    expect(handoffTarget.adopted).toBeUndefined();
+  });
+
+  it("resumes an earlier copy of the conversation kept here, and says so", async () => {
+    const { fresh, base, bundle, offer, header, transcript } = await handoff();
+    const { store, data, handoffTarget } = await target(fresh, async () => "existing" as const);
+    const { decodeTransferPackage, encodeTransferPackage } = await import("@multicode/protocol");
+    const decoded = decodeTransferPackage((await encodePackage({ baseCommit: base, handoff: bundle, summary: "Ada: Fix it" })).plaintext);
+    await handoffTarget.applyPackage(offer, encodeTransferPackage({ ...(decoded.header as object), transcript: { sessionId: transcript.sessionId, root: transcript.root } }, [decoded.parts[0]!, Buffer.from(JSON.stringify(transcript.files))]));
+    await handoffTarget.applyCommit(offer, encodeCommit(header));
+    expect(handoffTarget.adopted).toMatchObject({ conversation: "transcript", transcript: "existing" });
+    const loaded = await store.load(fresh);
+    if (loaded.status !== "ok") throw new Error(`expected a saved room, got ${loaded.status}`);
+    expect(loaded.room.agent.threadId).toBe(transcript.sessionId);
+    expect(await takeHandoffNote(path.join(data, "abcdefghjk"))).toMatchObject({ conversation: "transcript", transcript: "existing" });
   });
 });

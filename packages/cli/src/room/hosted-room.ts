@@ -24,7 +24,7 @@ import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
-import { conversationSummary, encodeCommit, encodePackage, handoffNote, takeHandoffNote, type CommitHeader, type HandoffNote } from "./transfer-package.js";
+import { conversationLine, conversationSummary, encodeCommit, encodePackage, handoffNote, takeHandoffNote, type CommitHeader, type HandoffNote } from "./transfer-package.js";
 import { TransferSender, type TransferOutcome } from "./transfer-sender.js";
 
 /** Start the agent in `cwd`, remember its session and show its thread; returns the thread. */
@@ -135,8 +135,6 @@ export class HostedRoom implements HostEngine {
   private snapshotter!: WorkspaceSnapshotter;
   /** The handoff under way, and whom it goes to. */
   private handoff: { sender: TransferSender; participantId: string; name: string } | undefined;
-  /** Set once a handoff's commit is out, which closed the saver; a handoff that fails after it saves again. */
-  private savingStopped = false;
   /** A room handed to this machine: what its agent is told with the first prompt (see transfer-package.ts). */
   private arrival: HandoffNote | undefined;
 
@@ -195,7 +193,7 @@ export class HostedRoom implements HostEngine {
     const turns = this.turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     this.threadId = saved?.agent.threadId;
-    const saver = this.saver = new RoomSaver(store, () => this.snapshot(), reporter.warn);
+    this.saver = new RoomSaver(store, () => this.snapshot(), reporter.warn);
     const pathSecret = process.env[hostUiEnv] === "loopback" && process.env[sessionStatusFdEnv] ? randomBytes(32).toString("base64url") : undefined;
     if (pathSecret) {
       this.loopback = new DirectTransport(canonicalRoomCode(code) as string, { pathSecret, loopbackOnly: true });
@@ -213,7 +211,8 @@ export class HostedRoom implements HostEngine {
       hostVersion: productVersion,
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
-      onChange: (message) => saver.saveSoon(message),
+      // Through the field, not this closure's saver: whatever saver the room has when it changes saves it.
+      onChange: (message) => this.saver?.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
         const text = this.withArrivalNote(this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images)));
@@ -258,7 +257,7 @@ export class HostedRoom implements HostEngine {
     const warnMirror = (error: unknown) => { if (!safety.pausedBy(error)) reporter.warn(`Could not share the workspace with mirrors: ${error instanceof Error ? error.message : String(error)}`); };
     const mirror = this.mirror = new MirrorPublisher({ root: workspacePath, roomId, baseCommit, checkpointKey: roomContentKeys(secret, code).checkpoint, room, hasMirrorDemand: () => room.hasMirrorParticipants(), warn: (message, error) => { if (error === undefined || !safety.pausedBy(error)) reporter.warn(message); } });
     this.checkpoints = new CheckpointPublisher({ authority, safety, snapshotter, roomId, baseCommit, mirror, warn: warnMirror, ...(saved ? { start: saved.checkpoint } : {}) });
-    if (saved) saver.enable();
+    if (saved) this.saver.enable();
 
     // The host passes its upper-case room code: pipe names are case-insensitive, so clients' lower-case ids reach it.
     const control = endpointAt(roomId, hosted.sessionDirectory);
@@ -283,7 +282,7 @@ export class HostedRoom implements HostEngine {
       await ipc.close();
       await adapter.stop();
       await authority.close();
-      await saver.close();
+      await this.saver?.close();
     };
 
     this.pump().catch((error: unknown) => this.fail(error));
@@ -294,7 +293,7 @@ export class HostedRoom implements HostEngine {
     });
     this.relay?.onConnectionChange((state) => { reporter.status({ kind: "relay", state }); reporter.connection(state); });
     this.relay?.onLost((error) => {
-      if (error instanceof RoomSuperseded && this.handoff?.sender.credentialsSent) {
+      if (error instanceof RoomSuperseded && this.handoff?.sender.committed) {
         this.handoff.sender.takenOver();
         reporter.info(out.success(`${this.handoff.name} is now hosting room ${code}. This checkout keeps the room's changes; the room carries on from their machine.`));
         reporter.status({ kind: "resume-failed", reason: `the room was handed to ${this.handoff.name}` });
@@ -463,26 +462,39 @@ export class HostedRoom implements HostEngine {
 
   /**
    * End the room now: forget its saved state (see `stopPlan`), release everything and close it on the transport.
-   * Once a handoff's commit is out, the room is the new host's: this stops here without ending it.
+   * Once any of a handoff's commit is out, the room is never ended from here: it is paused (see `pauseAfterHandoff`).
    */
-  stop(): Promise<void> { return this.shutdown(this.leavingHandoff() ? "handed-off" : "ended"); }
+  stop(): Promise<void> { return this.handoffOut() ? this.pauseAfterHandoff() : this.shutdown("ended"); }
 
   /** Save the room and leave it open on the transport for a restarted host, or end it if it can't be kept yet. */
-  pause(): Promise<void> { return this.shutdown(this.leavingHandoff() ? "handed-off" : "paused"); }
+  pause(): Promise<void> { return this.handoffOut() ? this.pauseAfterHandoff() : this.shutdown("paused"); }
 
-  /** Whether stopping now leaves the room to a new host; a handoff not yet that far is cancelled. */
-  private leavingHandoff(): boolean {
+  /** Whether a handoff's commit (the room's credentials) went out; a handoff not yet that far is cancelled. */
+  private handoffOut(): boolean {
     const sender = this.handoff?.sender;
-    if (!sender || sender.finished) return false;
+    if (!sender) return false;
     if (sender.committed) return true;
-    sender.cancel("The host stopped the room");
+    if (!sender.finished) sender.cancel("The host stopped the room");
     return false;
   }
 
   /**
+   * Once the room's credentials went out, the new host may hold the room, so this one must never carry it on alone or
+   * end it: it pauses, keeping its saved state and leaving the room open on the relay, and the host decides.
+   * (Until resume tokens can be rotated, two machines could otherwise both resume the room.)
+   */
+  private pauseAfterHandoff(reason?: string): Promise<void> {
+    const name = this.handoff?.name ?? "The new host";
+    if (this.state === "running") this.announce(`The handoff to ${name} didn't finish${reason ? ` (${reason})` : ""}, so ${this.options.name} paused the room here.`, "handoff");
+    this.deps.reporter.warn(`${reason ? `The handoff didn't finish (${reason}). ` : ""}${name} may have taken the room over; if they didn't, run multicode host --resume to take it back.`);
+    return this.shutdown("paused");
+  }
+
+  /**
    * Offer the room to a participant (`/handoff`, `multicode handoff`). Answers once the offer is out; how it ends is
-   * told in the room. Until it ends no prompt starts and no one changes the files or settings, and from the moment
-   * the commit (the room's credentials) is out, stopping this host leaves the room to the new one.
+   * told in the room. Until it ends no prompt starts and no one changes the files or settings. Once any of the commit
+   * (the room's credentials) is out, this host never carries the room on alone: it waits for the new host to take it
+   * over, and pauses the room if that doesn't happen or this host is stopped.
    */
   async transfer(query: string, conversation: "transcript" | "summary"): Promise<HostCommandResults["transfer"]> {
     const { room, relay, options } = this;
@@ -518,9 +530,8 @@ export class HostedRoom implements HostEngine {
         },
         package: packed.plaintext,
         commit: () => this.handoffCommit(bundle.commit),
+        // Only on the participant's own channel: their client takes a handoff from nowhere else (see ParticipantSession).
         send: (message) => room.sendToParticipant(peer.participantId, message),
-        // From here a restart of this host must not take the room back: the new host holds its credentials.
-        onCommitted: () => { this.savingStopped = true; void this.saver?.close(false); void this.forget(); },
       });
       this.handoff = { sender, participantId: peer.participantId, name: peer.name };
       void sender.done.then((outcome) => this.handoffEnded(outcome, peer.name, sender));
@@ -566,16 +577,14 @@ export class HostedRoom implements HostEngine {
     return encodeCommit(header, latest.bundle);
   }
 
-  /** A handoff that ended without the new host taking over: the room carries on here, saved again if it had stopped saving. */
+  /**
+   * A handoff that ended without the new host taking over. Before its commit went out the room carries on here; after,
+   * it pauses (see `pauseAfterHandoff`).
+   */
   private handoffEnded(outcome: TransferOutcome, name: string, sender: TransferSender): void {
     if (outcome.outcome === "taken-over" || this.handoff?.sender !== sender || this.state !== "running") return;
+    if (sender.committed) { void this.pauseAfterHandoff("reason" in outcome ? outcome.reason : undefined).catch((error: unknown) => this.deps.reporter.error(error instanceof Error ? error.message : String(error))); return; }
     this.handoff = undefined;
-    if (this.savingStopped) {
-      this.savingStopped = false;
-      const saver = this.saver = new RoomSaver(this.deps.store, () => this.snapshot(), this.deps.reporter.warn);
-      saver.enable();
-      void saver.saveNow();
-    }
     this.room.holdForHandoff(undefined);
     const what = outcome.outcome === "declined" ? `${name} declined` : outcome.outcome === "cancelled" ? "it was cancelled" : `it ${outcome.outcome === "timed-out" ? "timed out" : "failed"}: ${outcome.reason}`;
     this.announce(`The room wasn't handed to ${name} (${outcome.outcome === "declined" ? `${what}: ${outcome.reason}` : what}). It carries on here.`, "handoff");
@@ -584,7 +593,7 @@ export class HostedRoom implements HostEngine {
   /** Tell the room it has a new host, and what did and didn't come along. */
   private announceArrival(note: HandoffNote): void {
     const parts = [`${note.from} handed the room to ${this.options.name}, who is hosting it now.`];
-    parts.push(note.conversation === "transcript" ? "The agent carries on the same conversation." : "The agent starts a new conversation with a summary of the old one.");
+    parts.push(conversationLine(note.conversation, note.transcript));
     if (note.held.length) parts.push(`Kept as they were here (agent and editor settings, hooks and CI aren't taken from another machine): ${note.held.slice(0, 5).join(", ")}${note.held.length > 5 ? ", …" : ""}.`);
     if (note.withheld.length) parts.push(`Sensitive files that stayed on ${note.from}'s machine: ${note.withheld.slice(0, 5).join(", ")}${note.withheld.length > 5 ? ", …" : ""}.`);
     parts.push(`The room's changes are uncommitted on branch ${note.branch}.`);
@@ -604,21 +613,23 @@ export class HostedRoom implements HostEngine {
     this.stopping ??= (async () => {
       // Handed off: the new host owns the room, as when superseded, and this checkout's saved state must not resume it.
       const superseded = mode === "superseded" || mode === "handed-off";
-      if (mode === "handed-off") await this.forget();
       const { keep, forget } = superseded ? { keep: true, forget: false } : stopPlan(mode === "paused", this.restored, this.state === "running", Boolean(this.relay?.connected));
       // Ended (`multicode end`, say) while a resumed room's reopen was still trying: the room is paused on the relay, so end it there too.
       const endPaused = mode === "ended" && !keep && !forget && this.reopening;
       this.state = "stopping";
       this.viewerInvite("stop");
       const saving = this.saver?.close(keep && !superseded);
+      // Handed off: forgotten after any save still running, so a late one can't write the state back.
+      if (mode === "handed-off") { await saving; await this.forget(); }
       // Before `release` closes the IPC server, so an IPC `end` can answer whether the relay ended the room.
       this.pausedRoomEnd = endPaused ? (async () => {
         await Promise.all([saving, this.reopenSave?.catch(() => undefined)]);
         await this.transport.close();
         return this.endPausedRoom();
       })() : undefined;
+      // Forgotten only after any save still running, so a late one can't write the state back.
       if (keep) await saving;
-      else if (forget) await this.forget();
+      else if (forget) { await saving; await this.forget(); }
       await this.pausedRoomEnd;
       await this.release(keep);
       if (!superseded && !endPaused) await (keep ? this.transport.pause() : this.transport.close());

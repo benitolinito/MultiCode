@@ -492,6 +492,11 @@ export function verifiedRejoinKey(hello: SessionHello): string | undefined {
  * the challenge, then returns the room messages addressed to this participant.
  * Create a new one for every connection.
  */
+/** Whether a frame's message is part of a room handoff (`room.transfer.*`), which only a direct channel may carry. */
+function isTransferMessage(message: unknown): boolean {
+  return Boolean(message) && typeof message === "object" && typeof (message as { type?: unknown }).type === "string" && ((message as { type: string }).type).startsWith("room.transfer.");
+}
+
 export class ParticipantSession {
   private readonly sid = randomId(16);
   private readonly guard = new ReplayGuard();
@@ -575,7 +580,12 @@ export class ParticipantSession {
       return { messages: [frame.m as RoomServerMessage] };
     }
     // Broadcasts sealed before this participant was admitted are not its to read.
-    if (frame.ch === this.broadcastChannel && this.guard.accept(frame.ch, frame.n)) return { messages: [frame.m as RoomServerMessage] };
+    if (frame.ch === this.broadcastChannel && this.guard.accept(frame.ch, frame.n)) {
+      // A room handoff is only ever sent to its one participant, on that participant's own channel. On the broadcast
+      // channel, sealed with the room key alone, it could come from any invitee who also carries the traffic.
+      if (isTransferMessage(frame.m)) return { messages: [] };
+      return { messages: [frame.m as RoomServerMessage] };
+    }
     return { messages: [] };
   }
 

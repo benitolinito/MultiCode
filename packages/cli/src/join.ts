@@ -12,7 +12,7 @@ import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js"
 import { readGitAuthor } from "./pull-request.js";
 import { hostRoom } from "./host.js";
 import { RoomStateStore } from "./room/room-state.js";
-import { HandoffTarget } from "./room/transfer-package.js";
+import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
 import { TransferReceiver, handoffOfferText, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { updateHint } from "./distribution.js";
 import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js";
@@ -250,7 +250,7 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       if (outcome.outcome === "hosting") {
         handedOver = { provider: offer.agent.provider };
         const adopted = target.adopted;
-        say(`The room is yours. Its changes are uncommitted on branch ${adopted?.branch ?? ""}; starting to host it…`, true);
+        say(`The room is yours. Its changes are uncommitted on branch ${adopted?.branch ?? ""}. ${adopted ? conversationLine(adopted.conversation, adopted.transcript) : ""} Starting to host it…`, true);
         emitUiEvent({ kind: "transfer", state: "hosting" });
         room.close("Taking the room over");
         finish();

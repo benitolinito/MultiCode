@@ -73,21 +73,46 @@ describe("Claude transcript handoff", () => {
     // Remove the original, as if it were on another machine.
     await rm(await transcript.claudeProjectDirectory(from), { recursive: true, force: true });
 
-    expect(await transcript.installClaudeTranscript(exported, to)).toBe(true);
+    expect(await transcript.installClaudeTranscript(exported, to)).toBe("installed");
     const directory = await transcript.claudeProjectDirectory(to);
     const main = (await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { cwd: string });
     expect(main.map((entry) => entry.cwd)).toEqual([to, path.join(to, "src")]);
     expect(JSON.parse(await readFile(path.join(directory, sessionId, "subagents", "agent-a1.meta.json"), "utf8"))).toEqual({ agentType: "Explore" });
-    // Never over a conversation this machine already has.
-    await expect(transcript.installClaudeTranscript(exported, to)).rejects.toThrow(/already has/);
+    // The same conversation again, with nothing new: the copy here is kept as it was.
+    expect(await transcript.installClaudeTranscript(exported, to)).toBe("existing");
+  });
+
+  it("brings a conversation handed back to this machine up to date, and keeps one that arrived diverged", async () => {
+    const cwd = await workspace();
+    const sessionId = await seed(cwd);
+    const directory = await transcript.claudeProjectDirectory(cwd);
+    const exported = await transcript.exportClaudeTranscript(sessionId, cwd);
+    const main = exported.files.find((file) => file.subpath === undefined)!;
+    const last = main.entries.at(-1) as { uuid: string };
+    const later = { type: "user", uuid: randomUUID(), parentUuid: last.uuid, sessionId, cwd, timestamp: new Date().toISOString(), isSidechain: false, userType: "external", message: { role: "user", content: "and then?" } };
+    const continued = { ...exported, files: exported.files.map((file) => file === main ? { ...file, entries: [...file.entries, later] } : file) };
+
+    expect(await transcript.installClaudeTranscript(continued, cwd)).toBe("updated");
+    const lines = (await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(3);
+
+    // One missing a message this machine has is not a continuation of it: the copy here stays.
+    const diverged = { ...exported, files: exported.files.map((file) => file === main ? { ...file, entries: [file.entries[0]!, { ...later, uuid: randomUUID() }] } : file) };
+    expect(await transcript.installClaudeTranscript(diverged, cwd)).toBe("existing");
+    expect((await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n")).toEqual(lines);
   });
 
   it("takes the files back out when the SDK can't read them, so the caller falls back to a summary", async () => {
     const to = await workspace();
     const sessionId = randomUUID();
+    const directory = await transcript.claudeProjectDirectory(to);
+    // A folder of the same name that was already here is not this call's to remove.
+    await mkdir(path.join(directory, sessionId, "subagents"), { recursive: true });
+    await writeFile(path.join(directory, sessionId, "subagents", "mine.jsonl"), "{}\n");
     const broken = { sessionId, root: "/elsewhere", files: [{ entries: [{ type: "summary", note: "no messages" }] }] };
-    expect(await transcript.installClaudeTranscript(broken, to)).toBe(false);
-    await expect(readdir(await transcript.claudeProjectDirectory(to))).resolves.toEqual([]);
+    expect(await transcript.installClaudeTranscript(broken, to)).toBe("unreadable");
+    await expect(readdir(directory)).resolves.toEqual([sessionId]);
+    await expect(readFile(path.join(directory, sessionId, "subagents", "mine.jsonl"), "utf8")).resolves.toBe("{}\n");
   });
 
   it("refuses names that would leave the project directory", () => {

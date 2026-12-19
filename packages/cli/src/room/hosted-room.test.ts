@@ -5,7 +5,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { clientFeature, closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
@@ -16,6 +16,7 @@ import type { HostReporter } from "./host-reporter.js";
 import { HostedRoom, stopPlan, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
+import { TransferReceiver, isTransferServerMessage } from "./transfer-receiver.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
 
 const run = promisify(execFile);
@@ -517,6 +518,40 @@ describe("HostedRoom", () => {
     expect(await room.done).toBe("superseded");
     return { room, agent, leasePath, takeover, before, after: await Promise.all(statePaths.map((file) => readFile(file))) };
   }
+
+  it("(handoff) pauses, never ends or carries on, when a handoff fails after the room's credentials went out", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    const invite = parseInvite(readies[0]?.token as string, relayUrl);
+    const identity = newRejoinIdentity();
+    const welcomed: RoomServerMessage[] = [];
+    // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
+    const receiver: TransferReceiver = new TransferReceiver({
+      code: invite.code,
+      identity,
+      send: (message) => bob.send(message),
+      onOffer: () => { receiver.accept(); },
+      applyPackage: async () => undefined,
+      applyCommit: async () => { throw new Error("disk full"); },
+      onEnd: () => undefined,
+    });
+    const bob: RoomClient = new RoomClient({
+      invite,
+      hello: { name: "Bob", rejoin: identity, history: {}, client: { features: [clientFeature.hostTransfer] } },
+      reconnectDelayMs: 100,
+      onMessage: (message) => { if (isTransferServerMessage(message)) receiver.receive(message); else welcomed.push(message); },
+    });
+    clients.push(bob);
+    bob.start();
+    await vi.waitFor(() => expect(welcomed.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    await expect(room.transfer("Bob", "summary")).resolves.toMatchObject({ offered: true });
+    expect(await room.done).toBe("paused");
+    // The saved state stays, so the host can take the room back, and the relay holds the room paused, not ended.
+    const saved = await savedRoom();
+    if (saved.transport.kind !== "relay") throw new Error("expected a relay room");
+    await expect(new RelayTransport(relayUrl).endPausedRoom(saved.code, saved.transport.resumeToken)).resolves.toBeUndefined();
+  });
 
   it("(g) stops when another host takes the room over, leaving its saved state and the other run's lease alone", async () => {
     const { room, leasePath, takeover, before, after } = await supersede((lease) => ({ ...lease, nonce: "another-run-holds-this-checkout-now", pid: process.pid + 1 }));

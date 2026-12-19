@@ -30,7 +30,7 @@ export function handoffOfferText(offer: TransferOffer): string[] {
   return [
     `${offer.from.name} offers to hand you this room. You'd host it from this checkout, and its ${agent} agent would run on your account and bill to you.`,
     `${offer.workspace.changedFiles === 1 ? "1 changed file arrives" : `${offer.workspace.changedFiles} changed files arrive`} as uncommitted changes on a new branch from ${offer.workspace.baseCommit.slice(0, 12)} (${size}).`,
-    `The agent gets ${offer.conversation === "transcript" ? "the full conversation" : "a summary of the conversation"}${offer.agent.model ? `, on ${offer.agent.model}` : ""}.`,
+    `The agent gets ${offer.conversation === "transcript" ? "the full conversation" : "a summary of the conversation"}${offer.agent.model ? `, on ${offer.agent.model}` : ""}, in ${offer.agent.permissionMode ?? "its default"} mode${offer.agent.provider === "claude" ? `, ${offer.agent.sandboxed ? "inside" : "without"} Claude's sandbox` : ""}.`,
     ...(offer.workspace.held.length ? [`Kept as they are here (settings, hooks and CI never come from another machine): ${list(offer.workspace.held)}`] : []),
     ...(offer.workspace.withheld.length ? [`Staying on ${offer.from.name}'s machine: ${list(offer.workspace.withheld)}`] : []),
     "/accept-handoff to take it, /decline-handoff to say no.",
@@ -45,7 +45,7 @@ type State =
   | { stage: "idle" }
   | { stage: "offered"; offer: TransferOffer }
   | { stage: "receiving"; offer: TransferOffer; phase: TransferPhase; assembly: TransferAssembly; binding: TransferBinding; privateKey: ReturnType<typeof newTransferExchange>["privateKey"] }
-  | { stage: "applying"; offer: TransferOffer };
+  | { stage: "applying"; offer: TransferOffer; phase: TransferPhase };
 
 /**
  * The target's side of a handoff. Shows an offer (`onOffer`), answers it with a fresh X25519 key signed by this
@@ -81,7 +81,8 @@ export class TransferReceiver {
       const offer = message.offer;
       // One handoff at a time; a new offer while one runs is a mistake on the host's side.
       if (this.state.stage !== "idle") { this.options.send({ type: "room.transfer.answer", transferId: offer.transferId, accept: false, reason: "Another handoff is already under way" }); return; }
-      if (offer.expiresAt <= (this.options.now ?? Date.now)()) return;
+      // Said rather than dropped: the host's clock may just be ahead of this one.
+      if (offer.expiresAt <= (this.options.now ?? Date.now)()) { this.options.send({ type: "room.transfer.answer", transferId: offer.transferId, accept: false, reason: "The offer had already expired by this machine's clock. Check both clocks, then offer again." }); return; }
       this.state = { stage: "offered", offer };
       this.wait(Math.max(0, offer.expiresAt - (this.options.now ?? Date.now)()), () => this.end({ outcome: "cancelled", reason: "The offer expired" }));
       this.options.onOffer(offer);
@@ -89,7 +90,12 @@ export class TransferReceiver {
     }
     const offer = "offer" in this.state ? this.state.offer : undefined;
     if (!offer || message.transferId !== offer.transferId) return;
-    if (message.type === "room.transfer.cancelled") { this.end({ outcome: "cancelled", reason: message.reason }); return; }
+    if (message.type === "room.transfer.cancelled") {
+      // Once the commit is coming the room may already be this machine's: finish putting it in place, and report that.
+      if ("phase" in this.state && this.state.phase === "commit") return;
+      this.end({ outcome: "cancelled", reason: message.reason });
+      return;
+    }
     const state = this.state;
     if (state.stage !== "receiving") return;
     if (message.phase !== state.phase) { this.fail("A part of the handoff arrived out of order"); return; }
@@ -113,7 +119,7 @@ export class TransferReceiver {
       return;
     }
     const phase = state.phase;
-    this.state = { stage: "applying", offer };
+    this.state = { stage: "applying", offer, phase };
     if (this.timer) clearTimeout(this.timer);
     void (phase === "package" ? this.options.applyPackage(offer, plaintext) : this.options.applyCommit(offer, plaintext)).then(() => {
       if (this.state.stage !== "applying" || this.state.offer !== offer) return;
@@ -122,7 +128,7 @@ export class TransferReceiver {
       this.options.send({ type: "room.transfer.ready", transferId: offer.transferId });
       this.wait(this.options.stallMs ?? defaultStallMs, () => this.fail("The room's state didn't arrive"));
     }, (error: unknown) => {
-      if (this.state.stage === "applying" && this.state.offer === offer) this.fail(error instanceof Error ? error.message : String(error));
+      if (this.state.stage === "applying" && this.state.offer === offer) this.abort(error instanceof Error ? error.message : String(error));
     });
   }
 
@@ -148,6 +154,12 @@ export class TransferReceiver {
 
   /** Give up on a handoff under way, telling the host. */
   fail(reason: string): void {
+    // Putting the room in place finishes either way, and says itself whether it worked.
+    if (this.state.stage === "applying" && this.state.phase === "commit") return;
+    this.abort(reason);
+  }
+
+  private abort(reason: string): void {
     if (!("offer" in this.state)) return;
     this.options.send({ type: "room.transfer.failed", transferId: this.state.offer.transferId, reason: reason.slice(0, 300) });
     this.end({ outcome: "failed", reason });

@@ -22,6 +22,9 @@ function pair(options: {
   timeouts?: Partial<TransferTimeouts>;
   stallMs?: number;
   applyPackage?: () => Promise<void>;
+  applyCommit?: () => Promise<void>;
+  /** The target's clock. */
+  targetNow?: () => number;
   drop?: Set<string>;
 } = {}) {
   const admitted = newRejoinIdentity();
@@ -65,9 +68,10 @@ function pair(options: {
     },
     onOffer: (value) => { offered = value; },
     applyPackage: async (_offer, plaintext) => { await options.applyPackage?.(); received.package = plaintext; },
-    applyCommit: async (_offer, plaintext) => { received.commit = plaintext; },
+    applyCommit: async (_offer, plaintext) => { await options.applyCommit?.(); received.commit = plaintext; },
     onEnd: (outcome) => { targetEnd = outcome; },
     stallMs: options.stallMs ?? 1_000,
+    ...(options.targetNow ? { now: options.targetNow } : {}),
   });
   return {
     sender, receiver, received, toHost, toTarget, log, packagePlaintext, commitPlaintext,
@@ -90,7 +94,8 @@ describe("room handoff, sender and receiver", () => {
     await settled(() => Boolean(run.offered));
     expect(run.offered).toMatchObject({ transferId: run.sender.transferId, from: { name: "Ada" }, bytes: run.packagePlaintext.byteLength + 28 });
     expect(run.receiver.accept()).toBe(true);
-    await settled(() => run.committed);
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.committed).toBe(true);
     expect(run.received.package?.equals(run.packagePlaintext)).toBe(true);
     expect(run.received.commit?.equals(run.commitPlaintext)).toBe(true);
     expect(run.targetEnd).toEqual({ outcome: "hosting" });
@@ -187,5 +192,38 @@ describe("room handoff, sender and receiver", () => {
     run.receiver.accept();
     await expect(run.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "the new host didn't take the room over" });
     expect(run.committed).toBe(true);
+  });
+
+  it("can't be cancelled or failed by the target leaving once any of the commit is out, and the target finishes what it started", async () => {
+    let release: () => void = () => undefined;
+    const run = pair({ commitBytes: transferChunkBytes * 3, applyCommit: () => new Promise<void>((resolve) => { release = resolve; }), timeouts: { takeoverMs: 400 } });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await settled(() => run.toTarget.some((message) => message.type === "room.transfer.chunk" && message.phase === "commit"));
+    // From the first chunk of the commit, not its last acknowledgement: the target may already hold the credentials.
+    expect(run.sender.committed).toBe(true);
+    expect(run.committed).toBe(true);
+    expect(run.sender.cancel()).toBe(false);
+    await settled(() => run.toHost.some((message) => message.type === "room.transfer.progress" && message.phase === "commit"));
+    // A cancellation arriving while the target puts the room in place doesn't make it report "cancelled" over a room it has.
+    run.receiver.receive({ type: "room.transfer.cancelled", transferId: run.sender.transferId, reason: "Too late" });
+    run.receiver.fail("too late as well");
+    release();
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toEqual({ outcome: "hosting" });
+    // Leaving is how the new host takes over, so it ends nothing; only the takeover's time limit does.
+    run.leave();
+    expect(run.sender.finished).toBe(false);
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "timed-out" });
+    expect(run.sender.committed).toBe(true);
+    expect(run.toTarget.some((message) => message.type === "room.transfer.cancelled")).toBe(false);
+  });
+
+  it("answers an offer that already expired by the target's clock, saying why", async () => {
+    const run = pair({ targetNow: () => Date.now() + 10 * 60_000 });
+    run.sender.start();
+    await expect(run.sender.done).resolves.toMatchObject({ outcome: "declined", reason: expect.stringMatching(/already expired by this machine's clock/) });
+    expect(run.offered).toBeUndefined();
   });
 });
