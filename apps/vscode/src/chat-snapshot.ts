@@ -62,6 +62,8 @@ export interface ChatSnapshot {
   /** The whole room's usage, such as "12 prompts · 1.4M tokens · ≈$3.10". */
   usageSummary?: string;
   promptLimit?: number;
+  /** The room's spending cap and what it has spent, such as "≈$1.20 of $5.00". Absent without a cap. */
+  spendLimit?: string;
   /** Host only: who pays for the room's prompts, a plan or per-token usage (`metered`), as sign-in found it. */
   billing?: { label: string; metered: boolean };
   /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */

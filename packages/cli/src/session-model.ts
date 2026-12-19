@@ -48,7 +48,7 @@ export type TranscriptItem = Distribute<
   | { kind: "event"; tone: "muted" | "warning" | "error"; text: string }
   | { kind: "participants"; participants: RoomParticipant[]; selfId?: string }
   | { kind: "help"; commands: SlashCommand[] }
-  | { kind: "usage"; usage: ParticipantUsage[]; promptLimit: number | null }
+  | { kind: "usage"; usage: ParticipantUsage[]; promptLimit: number | null; spendLimitUsd?: number | null }
   /** What /find found: who or what said it, and the line around each match. `total` counts matches past the ones shown. */
   | { kind: "found"; query: string; hits: FoundHit[]; total: number }
 >;
@@ -114,6 +114,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/compact", description: "Summarize the conversation so far to free context", command: "compact" },
   { name: "/usage", description: "Show the prompts, tokens, and cost each person has used", command: "usage" },
   { name: "/limit", args: "<count|off>", description: "Limit prompts per participant (you and reviewers are exempt)", command: "limit" },
+  { name: "/spend", args: "<dollars|off>", description: "Pause the queue once the room's cost reaches an amount", command: "spend" },
   { name: "/pr", args: "[--preview] [--no-credit] [title]", description: "Open a draft pull request or preview it first", command: "pr" },
   { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", command: "grant" },
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },

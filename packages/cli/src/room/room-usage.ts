@@ -1,4 +1,4 @@
-import type { ParticipantUsage } from "@multicode/protocol";
+import type { ParticipantUsage, UsageReport } from "@multicode/protocol";
 
 export interface GitAuthor { name: string; email: string }
 
@@ -14,21 +14,25 @@ export interface RoomUsageSnapshot {
   usage: ParticipantUsage[];
   promptRecords: PromptRecord[];
   promptLimit: number | null;
+  /** Absent from rooms saved before spending caps. */
+  spendLimitUsd?: number | null;
 }
 
 /**
  * Who has used the room's agent, and how much: prompts and tokens per person (by name, ignoring case), the prompts
- * that ran, and the per-person prompt limit. Part of RoomHost; it says nothing to the room itself.
+ * that ran, the per-person prompt limit and the room's spending cap. Part of RoomHost; it says nothing to the room itself.
  */
 export class RoomUsage {
   private readonly usage = new Map<string, ParticipantUsage>();
   private readonly turnOwners = new Map<string, string>();
   private lastPromptOwner: string | undefined;
   private limit: number | null;
+  private spendLimit: number | null;
   private readonly records: PromptRecord[] = [];
 
-  constructor(promptLimit: number | null | undefined, restore?: RoomUsageSnapshot) {
+  constructor(promptLimit: number | null | undefined, restore?: RoomUsageSnapshot, spendLimitUsd?: number | null) {
     this.limit = normalizeLimit(restore ? restore.promptLimit : promptLimit);
+    this.spendLimit = normalizeSpendLimit(restore?.spendLimitUsd !== undefined ? restore.spendLimitUsd : spendLimitUsd);
     if (!restore) return;
     for (const entry of restore.usage) this.usage.set(entry.name.toLocaleLowerCase(), { ...entry });
     this.records.push(...restore.promptRecords.slice(-maxPromptRecords));
@@ -38,9 +42,29 @@ export class RoomUsage {
 
   setPromptLimit(limit: number | null): void { this.limit = normalizeLimit(limit); }
 
-  /** Usage per person, most active first. */
-  report(): { usage: ParticipantUsage[]; promptLimit: number | null } {
-    return { usage: [...this.usage.values()].map((entry) => ({ ...entry })).sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens), promptLimit: this.limit };
+  get spendLimitUsd(): number | null { return this.spendLimit; }
+
+  setSpendLimit(limitUsd: number | null): void { this.spendLimit = normalizeSpendLimit(limitUsd); }
+
+  /** What the agent estimates the room has cost so far, everyone's turns together. */
+  spentUsd(): number {
+    let total = 0;
+    for (const entry of this.usage.values()) total += entry.costUsd ?? 0;
+    return total;
+  }
+
+  /** Whether the room has spent its cap; never without one. */
+  overSpendLimit(): boolean {
+    return this.spendLimit !== null && this.spentUsd() >= this.spendLimit;
+  }
+
+  /** Usage per person, most active first. `spendLimitUsd` only when there is a cap, so rooms without one send what they always did. */
+  report(): UsageReport {
+    return {
+      usage: [...this.usage.values()].map((entry) => ({ ...entry })).sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens),
+      promptLimit: this.limit,
+      ...(this.spendLimit !== null ? { spendLimitUsd: this.spendLimit } : {}),
+    };
   }
 
   /** Every prompt that has run here, oldest first. */
@@ -49,7 +73,7 @@ export class RoomUsage {
   }
 
   snapshot(): RoomUsageSnapshot {
-    return { usage: [...this.usage.values()].map((entry) => ({ ...entry })), promptRecords: this.history(), promptLimit: this.limit };
+    return { usage: [...this.usage.values()].map((entry) => ({ ...entry })), promptRecords: this.history(), promptLimit: this.limit, spendLimitUsd: this.spendLimit };
   }
 
   /** Prompts `name` has run, which count against the prompt limit. */
@@ -86,6 +110,12 @@ export class RoomUsage {
     if (!entry) { entry = { name, prompts: 0, tokens: 0 }; this.usage.set(key, entry); }
     return entry;
   }
+}
+
+/** A cap of at least a cent, in whole cents; anything else is no cap. */
+function normalizeSpendLimit(limitUsd: number | null | undefined): number | null {
+  if (limitUsd === null || limitUsd === undefined || !Number.isFinite(limitUsd) || limitUsd < 0.01) return null;
+  return Math.round(limitUsd * 100) / 100;
 }
 
 function normalizeLimit(limit: number | null | undefined): number | null {

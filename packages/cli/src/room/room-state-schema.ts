@@ -190,6 +190,8 @@ function savedRoomSchema(warnings: string[]) {
     usage: tolerantArray(usage, "usage entries"),
     promptRecords: tolerantArray(promptRecord, "prompt records"),
     promptLimit: recoverable(z.number().int().positive().nullable(), null, "prompt limit"),
+    // Older saves have none; a damaged one is dropped, and the room takes --spend-limit's instead.
+    spendLimitUsd: optional(z.number().positive().nullable(), "spending cap"),
     // Credit only: damage drops the whole list, and older saves have none.
     promptAuthors: optional(z.array(z.tuple([z.string(), z.object({ name: z.string(), email: z.string() })])), "queued prompt authors"),
   });

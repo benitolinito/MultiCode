@@ -5,7 +5,7 @@
  */
 import { userInfo } from "node:os";
 import { type Command, InvalidArgumentError } from "commander";
-import { type AgentPermissionMode, parseAgentPermissionMode } from "@multicode/protocol";
+import { type AgentPermissionMode, parseAgentPermissionMode, parseSpendLimit } from "@multicode/protocol";
 import { parseMcpServerName, parseProjectCommandName, parseSandboxDomain } from "@multicode/agent-adapters";
 
 export const defaultName = (() => {
@@ -29,6 +29,16 @@ export const agentModeArgument = (value: string): AgentPermissionMode => {
 export const sandboxDomainArgument = (value: string, previous: string[] = []): string[] => {
   try {
     return [...previous, parseSandboxDomain(value)];
+  } catch (error) {
+    throw new InvalidArgumentError((error as Error).message);
+  }
+};
+
+/** Checks --spend-limit while the command line is parsed; the room reads it again with parseSpendLimit. */
+export const spendLimitArgument = (value: string): string => {
+  try {
+    parseSpendLimit(value);
+    return value;
   } catch (error) {
     throw new InvalidArgumentError((error as Error).message);
   }
@@ -81,4 +91,5 @@ export const hostOptions = (command: Command) => command
   .option("--effort <effort>", "override the configured reasoning effort")
   .option("--name <name>", "host display name", defaultName)
   .option("--prompt-limit <count>", "prompts each participant may run; the host and reviewers are exempt")
+  .option("--spend-limit <usd>", "pause the queue once the agent's cost estimate for the room reaches this many US dollars, such as 5; on a plan it is the API-equivalent price", spendLimitArgument)
   .option("--legacy-reviewer-invite", "make the older kind of reviewer invite, for reviewers whose MultiCode is 0.4.18 or older");

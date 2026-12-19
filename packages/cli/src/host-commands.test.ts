@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, type HostEngine } from "./host-commands.js";
+import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, usageLines, type HostEngine } from "./host-commands.js";
 
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
@@ -20,6 +20,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
       submitHostPrompt: record("submitHostPrompt", "prompt-1"),
       setParticipantCapabilities: record("setParticipantCapabilities", {}),
       participants: record("participants", people),
+      setSpendLimit: record("setSpendLimit", undefined),
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
       resumeQueue: record("resumeQueue", { resumed: true }),
@@ -73,6 +74,9 @@ describe("parseSlashCommand", () => {
     ["/limit 3", { command: { type: "limit", limit: "3" } }],
     ["/limit off", { command: { type: "limit", limit: "off" } }],
     ["/limit", { command: { type: "usage" }, view: "limit" }],
+    ["/spend 5", { command: { type: "spend-limit", limit: "5" } }],
+    ["/spend off", { command: { type: "spend-limit", limit: "off" } }],
+    ["/spend", { command: { type: "usage" }, view: "spend" }],
     ["/pr --preview", { command: { type: "pr-preview" } }],
     ["/pr --preview Fix it", { command: { type: "pr-preview", title: "Fix it" } }],
     ["/pr --no-credit", { command: { type: "pr", creditMultiCode: false } }],
@@ -101,7 +105,7 @@ describe("parseSlashCommand", () => {
   });
 
   it("parses only commands the IPC schema accepts", () => {
-    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
+    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/spend 2.50", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
       const parsed = parseSlashCommand(text);
       if (!("command" in parsed)) throw new Error(text);
       expect(parseHostCommand(parsed.command)).toEqual({ ok: true, command: parsed.command });
@@ -185,6 +189,11 @@ describe("renderForTerminal", () => {
     const people = [participant("p1", "Grace", ["viewer", "prompter"])];
     expect(renderForTerminal({ type: "status" }, { participants: people }, "participants")).toEqual(["p1  Grace  [viewer, prompter]"]);
     expect(renderForTerminal({ type: "usage" }, usage, "limit")).toEqual(["No prompt limit. Set one with /limit <number>."]);
+    expect(renderForTerminal({ type: "usage" }, usage, "spend")).toEqual(["No spending cap. Set one with /spend <dollars>."]);
+    const capped = { usage: [{ name: "Ada", prompts: 1, tokens: 5, costUsd: 1.2 }], promptLimit: null, spendLimitUsd: 5 };
+    expect(renderForTerminal({ type: "spend-limit", limit: "5" }, capped)).toEqual(["Spending cap: ≈$1.20 of $5.00; the queue pauses when the room reaches it"]);
+    expect(renderForTerminal({ type: "spend-limit", limit: "off" }, usage)).toEqual(["No spending cap."]);
+    expect(usageLines(capped).at(-1)).toBe("Spending cap: ≈$1.20 of $5.00; the queue pauses when the room reaches it");
     expect(renderForTerminal({ type: "usage" }, { usage: [], promptLimit: 3 }, "limit")).toEqual(["Limit: 3 prompts per participant"]);
     expect(renderForTerminal({ type: "usage" }, usage)).toEqual(["No prompts have run yet."]);
     const invite = { token: "t", command: "npx @benitolinito/multicode join", invite: "K7MNP-4XQ2R.secret.reviewer" };

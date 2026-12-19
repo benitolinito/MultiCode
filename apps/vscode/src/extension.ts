@@ -7,7 +7,7 @@ import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
@@ -88,6 +88,7 @@ export class MultiCodeController implements vscode.Disposable {
       stop: () => this.stop(),
       openPullRequest: () => openPullRequest(this),
       setPromptLimit: () => setPromptLimit(this),
+      setSpendLimit: () => setSpendLimit(this),
       submit: (text, settings, images) => this.chatAction(this.actions.prompt(text, settings, images), true),
       updateAgentSettings: (model, effort) => this.chatAction(this.actions.settings(model, effort)),
       updateQueuedPrompt: (promptId, text, settings) => this.chatAction(this.actions.updateQueued(promptId, text, settings), true),
@@ -232,6 +233,9 @@ export class MultiCodeController implements vscode.Disposable {
     if (relay) args.push("--relay", relay);
     const promptLimit = config.get<number>("promptLimit", 0);
     if (Number.isInteger(promptLimit) && promptLimit > 0) args.push("--prompt-limit", String(promptLimit));
+    const spendLimit = config.get<number>("spendLimitUsd", 0);
+    // In whole cents, as the host reads it.
+    if (Number.isFinite(spendLimit) && spendLimit >= 0.01 && spendLimit <= 100_000) args.push("--spend-limit", spendLimit.toFixed(2));
     return args;
   }
 

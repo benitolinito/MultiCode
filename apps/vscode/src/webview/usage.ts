@@ -69,12 +69,15 @@ function renderUsagePanel() {
   for (const person of people) rows.append(usageRow('usage-row', person.name + (person.self ? ' (you)' : ''), person.usage));
   if (state.contextSummary) rows.append(usageRow('usage-row total', 'Context', state.contextSummary));
   if (state.usageSummary && people.length > 1) rows.append(usageRow('usage-row total', 'Room', state.usageSummary));
+  if (state.spendLimit) rows.append(usageRow('usage-row total', 'Spending cap', state.spendLimit));
   const foot = node('div', 'usage-foot');
   foot.append(node('span', '', 'Cost is an estimate; on a plan it’s the API price.'));
   if (state.mode === 'host') {
     const limit = node('button', 'ghost', state.promptLimit ? 'Change limit' : 'Set a limit');
     limit.addEventListener('click', () => { closeUsage(); post('setPromptLimit'); });
-    foot.append(limit);
+    const cap = node('button', 'ghost', state.spendLimit ? 'Change cap' : 'Set a spending cap');
+    cap.addEventListener('click', () => { closeUsage(); post('setSpendLimit'); });
+    foot.append(limit, cap);
   }
   elements.usagePanel.replaceChildren(head, rows, foot);
 }
