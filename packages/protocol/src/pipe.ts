@@ -299,6 +299,19 @@ export function keepAlive(socket: PingableSocket, intervalMs = 25_000): void {
   socket.on("close", () => clearInterval(timer));
 }
 
+/**
+ * A WebSocket message's bytes, in any of the forms the `ws` library hands one over (a Buffer, an ArrayBuffer, or
+ * a fragmented message's Buffers), as a plain view without copying where it can.
+ */
+export function messageBytes(data: Uint8Array | ArrayBuffer | readonly Uint8Array[]): Uint8Array {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (data instanceof Uint8Array) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  const joined = new Uint8Array(data.reduce((total, part) => total + part.byteLength, 0));
+  let offset = 0;
+  for (const part of data) { joined.set(part, offset); offset += part.byteLength; }
+  return joined;
+}
+
 /** The room code in a `/v3/rooms/<code>` path, if the path is one. */
 export function roomCodeFromPath(pathname: string): string | undefined {
   const match = /^(?:.*)\/v3\/rooms\/([A-Za-z0-9-]{10,11})$/.exec(pathname);

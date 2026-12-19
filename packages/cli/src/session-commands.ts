@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { sessionEndpoint } from "@multicode/session-core";
-// The CLI's only runtime use of @multicode/relay: `multicode relay serve`.
+// `multicode relay serve`. The room transports also use @multicode/relay's socket helpers.
 import { RelayServer, loadViewerAssets, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
 import type { AgentProvider } from "@multicode/protocol";

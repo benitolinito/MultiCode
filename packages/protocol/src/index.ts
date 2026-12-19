@@ -669,6 +669,7 @@ export * from "./features.js";
 export * from "./fit.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
+export * from "./relay-rules.js";
 export * from "./reasoning.js";
 export * from "./room-commands.js";
 export * from "./server-messages.js";

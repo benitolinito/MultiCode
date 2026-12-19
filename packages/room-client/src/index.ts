@@ -18,7 +18,7 @@ import {
   type RoomClientMessage,
   type RoomServerMessage,
 } from "@multicode/protocol";
-import { closeCode, closeDisposition, controlDisposition, type Disposition } from "@multicode/protocol/pipe";
+import { closeCode, closeDisposition, controlDisposition, type Disposition, messageBytes } from "@multicode/protocol/pipe";
 import WebSocket from "ws";
 
 /**
@@ -178,12 +178,12 @@ export class RoomClient {
       this.diagnostic("connection.opened", { room: this.code, role: this.options.hello.requestedRole });
     });
     socket.on("message", (data, isBinary) => {
-      const bytes = rawBytes(data);
+      const bytes = messageBytes(data);
       this.enqueue(async () => {
         // Frames that arrived just before the socket closed (often the reason it closed) still count.
         if (this.generation !== generation) return;
         if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
-        else await this.receiveControl(bytes.toString("utf8"));
+        else await this.receiveControl(new TextDecoder().decode(bytes));
       });
     });
     socket.on("close", (code, reasonBytes) => {
@@ -237,7 +237,7 @@ export class RoomClient {
   }
 
   /** A sealed frame from the host, by way of the relay. */
-  private async receiveFrame(socket: WebSocket, session: ParticipantSession, generation: number, bytes: Buffer): Promise<void> {
+  private async receiveFrame(socket: WebSocket, session: ParticipantSession, generation: number, bytes: Uint8Array): Promise<void> {
     const wasAccepted = session.accepted;
     let result: ReturnType<ParticipantSession["receive"]>;
     try {
@@ -376,10 +376,4 @@ function parseControl(raw: string): ParticipantControl | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function rawBytes(data: WebSocket.RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
 }

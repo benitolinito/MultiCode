@@ -6,29 +6,26 @@ import {
   decodePipeData,
   encodePipeData,
   isRoomGoneClose,
+  admitParticipantFrame,
   keepAlive,
+  messageBytes,
+  relayText,
   kickControl,
   maxPipeFrameBytes,
-  maxSealedPayloadBytes,
   pipeOp,
   relayHostUrl,
   roomCodeFromPath,
   type HostControl,
   type WatchFrame,
   type KickKind,
-  type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol";
 import { TokenBucket, relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { deliver, drop, refuse } from "@multicode/relay";
 import WebSocket, { WebSocketServer } from "ws";
 import type { RoomTransport, RoomTransportEvents } from "./room-host.js";
 
-function toBytes(data: WebSocket.RawData): Uint8Array {
-  if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data));
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
-  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-}
-
+/** How far behind the direct listener lets a participant fall: twice a relay's bound, since nothing else sits between. */
 const maxBufferedBytes = 8 * 1024 * 1024;
 const mib = 1024 * 1024;
 
@@ -93,11 +90,6 @@ const busyStatus = (refusal: string) => `${refusal}; still trying to resume the 
 /** Close `socket`, waiting at most a second for the close. */
 const closeAndWait = (socket: WebSocket, code: number, reason: string) => new Promise<void>((resolve) => { socket.once("close", () => resolve()); socket.close(code, reason); setTimeout(resolve, 1_000).unref(); });
 
-/** Refuse a participant as relays do: a fatal control with the code, then the close with it. */
-function refuse(socket: WebSocket, message: string, code: number): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", message, fatal: true, code } satisfies ParticipantControl));
-  socket.close(code, closeReason(message));
-}
 
 type RelayConnectionState = "connected" | "reconnecting" | "lost";
 
@@ -277,7 +269,7 @@ export class RelayTransport implements RoomTransport {
       if (this.socket !== socket) return;
       if (isBinary) {
         let decoded: ReturnType<typeof decodePipeData>;
-        try { decoded = decodePipeData(toBytes(data)); } catch { return; }
+        try { decoded = decodePipeData(messageBytes(data)); } catch { return; }
         this.events?.data(decoded.conn, decoded.payload);
         return;
       }
@@ -535,7 +527,7 @@ export class DirectTransport implements RoomTransport {
     else refuse(socket, reason, control.code ?? closeCode.kicked);
   }
 
-  async close(): Promise<void> { await this.shutDown((socket) => refuse(socket, "The host ended the room", closeCode.ended)); }
+  async close(): Promise<void> { await this.shutDown((socket) => refuse(socket, relayText.hostEnded, closeCode.ended)); }
 
   /** Stop listening without ending the room: participants keep retrying until a restarted host listens again. */
   async pause(): Promise<void> { await this.shutDown((socket) => socket.close(1012, "The host is restarting")); }
@@ -553,20 +545,18 @@ export class DirectTransport implements RoomTransport {
 
   private accept(socket: WebSocket): void {
     if (this.sockets.size >= this.maxConnections) {
-      refuse(socket, `Room participant limit of ${this.maxConnections} reached`, closeCode.full);
+      refuse(socket, relayText.participantLimit(this.maxConnections), closeCode.full);
       return;
     }
     const conn = this.nextConnection++;
     // The same per-participant limits a relay applies, with the same codes and reasons: here the host is the relay.
-    const frames = new TokenBucket(relayLimits.participantFrames);
-    const bytes = new TokenBucket(relayLimits.participantBytes);
+    const buckets = { frames: new TokenBucket(relayLimits.participantFrames), bytes: new TokenBucket(relayLimits.participantBytes) };
     this.sockets.set(conn, socket);
     socket.on("message", (data, isBinary) => {
-      if (!isBinary) { refuse(socket, "Room messages must be binary", closeCode.binaryOnly); return; }
-      const payload = toBytes(data);
-      if (payload.byteLength > maxSealedPayloadBytes) { socket.close(closeCode.tooLarge, "Message is too large"); return; }
-      if (!frames.take().allowed || !bytes.take(Math.max(1, payload.byteLength)).allowed) { socket.close(closeCode.rateLimited, "Rate limit exceeded"); return; }
-      this.events?.data(conn, payload);
+      const payload = messageBytes(data);
+      const verdict = admitParticipantFrame(isBinary, payload.byteLength, buckets);
+      if (verdict.ok) this.events?.data(conn, payload);
+      else drop(socket, verdict);
     });
     const gone = () => {
       if (this.sockets.get(conn) !== socket) return;
@@ -579,9 +569,7 @@ export class DirectTransport implements RoomTransport {
   }
 
   private deliver(socket: WebSocket, frame: Uint8Array): void {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    if (socket.bufferedAmount > maxBufferedBytes) { socket.close(closeCode.tooSlow, "Connection is too slow to keep up with the room"); return; }
-    socket.send(frame);
+    deliver(socket, frame, maxBufferedBytes);
   }
 }
 
