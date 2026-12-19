@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { wireRelayRecords } from "./testing/wire-fixtures.js";
+import { wireCaptures, wireRelayRecords } from "./testing/wire-fixtures.js";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
 import { DisplayNameError, HostChannel } from "./session.js";
 import {
@@ -234,7 +234,7 @@ describe("legacy decisions (relays and hosts without codes)", () => {
 
   it("gives every recorded relay close and control the outcome the old client had", () => {
     let checked = 0;
-    for (const scenario of ["0.4.18", "0.4.18-client-head-host", "head"]) {
+    for (const { label: scenario } of wireCaptures()) {
       for (const record of wireRelayRecords(scenario)) {
         const event = record as typeof record & { control?: { t: string; message: string; fatal?: boolean } };
         if (event.side !== "client") continue;
