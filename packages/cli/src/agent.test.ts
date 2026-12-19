@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentAdapter, AgentConfig, SessionStatusEvent } from "@multicode/protocol";
+import type { AgentAdapter, AgentConfig, RoomParticipant, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
 import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { type LastAgentSession, readLastAgentConversation } from "./agent-session.js";
@@ -517,13 +517,14 @@ describe.skipIf(process.platform === "win32")("resolveExecutable", () => {
 describe("denyUnsupportedStructuredInput", () => {
   const question = { type: "input.requested" as const, requestId: "codex:7", toolUseId: "item_1", questions: [] };
 
-  async function cancelled(agentName?: string): Promise<{ resolved: Array<[string, unknown]>; warnings: string[] }> {
+  async function cancelled(agentName?: string, participants: () => RoomParticipant[] = () => [], during?: () => void): Promise<{ resolved: Array<[string, unknown]>; warnings: string[] }> {
     vi.useFakeTimers();
     vi.stubEnv("MULTICODE_TUI_CHILD", "");
     const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const resolved: Array<[string, unknown]> = [];
     try {
-      denyUnsupportedStructuredInput(question, new Map(), async (requestId, answers) => { resolved.push([requestId, answers]); }, ...(agentName ? [agentName] : []));
+      denyUnsupportedStructuredInput(question, participants, async (requestId, answers) => { resolved.push([requestId, answers]); }, ...(agentName ? [agentName] : []));
+      during?.();
       await vi.advanceTimersByTimeAsync(1_500);
       return { resolved, warnings: warn.mock.calls.map((call) => String(call[0])) };
     } finally {
@@ -532,6 +533,14 @@ describe("denyUnsupportedStructuredInput", () => {
       vi.useRealTimers();
     }
   }
+
+  it("keeps the question for a reviewer who joins before the timer runs out", async () => {
+    const room: RoomParticipant[] = [];
+    const reviewer: RoomParticipant = { id: "p1", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter", "reviewer"], protocolCapabilities: ["structured-input-v1"] };
+    const { resolved, warnings } = await cancelled("Codex", () => room, () => room.push(reviewer));
+    expect(resolved).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
 
   it("names the agent whose question it cancelled", async () => {
     const { resolved, warnings } = await cancelled("Codex");

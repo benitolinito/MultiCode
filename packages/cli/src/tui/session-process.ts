@@ -103,6 +103,8 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
     hosting.current = args[0] === "host";
     const running = env ? spawnSession(args, env) : spawnSession(args);
     child.current = running;
+    // A write racing the process's exit fails with EPIPE; unheard, that error would end the TUI. The exit says why.
+    running.stdin.on("error", () => undefined);
     const logs = (lines: string[]): void => setSession((current) => lines.reduce((state, line) => applyLogLine(state, sanitizeTerminalOutput(line)), current));
     running.stdout.on("data", lineReader(logs));
     running.stderr.on("data", lineReader(logs));
@@ -115,9 +117,13 @@ export function useRoomSession({ spawnSession, onAlert, onExit, exit }: {
       }
       return applyUiEvent(state, event);
     }, current))));
+    let finished = false;
     const finish = (code: number, text: string): void => {
+      // A process can report both an error and its exit; the session ends once.
+      if (finished) return;
+      finished = true;
       setSession((current) => ({ ...append(current, { kind: "log", level: code === 0 ? "info" : "error", text }), connection: "ended", room: { ...current.room, activePrompt: null, activeTurns: [], streams: [], tools: [], approvals: [], questions: [] }, outputs: {} }));
-      child.current = undefined;
+      if (child.current === running) child.current = undefined;
       // After a render, so `ended` sees the lines the process printed last (why a join failed, say).
       setTimeout(() => {
         if (ended?.(code)) return;

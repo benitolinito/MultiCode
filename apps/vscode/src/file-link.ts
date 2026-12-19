@@ -107,6 +107,23 @@ export function resolveWorkspaceFile(root: string, file: string, realpath: (targ
 }
 
 /**
+ * A changed file the room names, as a path to open, or undefined when it lies outside the room workspace:
+ * as written and, when something is there, once symlinks are resolved. A deleted file has nothing to resolve.
+ * `exists` must not follow links, so a dangling link reaches `realpath` and throws.
+ */
+export function resolveChangedFile(root: string, file: string, realpath: (target: string) => string, exists: (target: string) => boolean, paths: typeof path = path): string | undefined {
+  const target = paths.resolve(root, file);
+  if (!isStrictlyInside(root, target, paths)) return undefined;
+  if (!exists(target)) return target;
+  return resolveWorkspaceFile(root, file, realpath, paths) ? target : undefined;
+}
+
+/** `target` relative to the room workspace with forward slashes, as the agent names files, or undefined outside it. */
+export function workspaceRelativePath(root: string, target: string, paths: typeof path = path): string | undefined {
+  return isStrictlyInside(root, target, paths) ? paths.relative(root, target).split(paths.sep).join("/") : undefined;
+}
+
+/**
  * The `L10-20` fragment for an editor selection (1-based lines), or undefined
  * when nothing is selected. A selection that ends at the start of a line, as
  * a whole-line selection does, does not include that line.

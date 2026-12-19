@@ -565,9 +565,11 @@ describe("ClaudeAgentAdapter", () => {
     const stderr = fake.options().stderr;
     stderr?.("first line with sk-ant-stderr-secret\nsecond ");
     stderr?.("half\n\n");
+    stderr?.("\u001b[33mwarning\u001b[0m in colour\n\u001b[0m\n");
     expect(diagnostics).toEqual([
       { level: "log", text: "first line with [REDACTED]" },
       { level: "log", text: "second half" },
+      { level: "log", text: "warning in colour" },
     ]);
     await adapter.stop();
   });

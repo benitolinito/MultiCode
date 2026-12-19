@@ -499,7 +499,10 @@ describe("RoomHost over the relay", () => {
     const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" });
     room.setPromptLimit(1);
     grace.send({ type: "prompt.submit", promptId: "g1", text: "Refused" });
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "g1");
     expect((await grace.next("room.error")).message).toMatch(/Could not start prompt: adapter is not started/);
+    // Clients were told it started, so they are told it is gone: nothing else would clear "working".
+    await grace.next("prompt.removed", (message) => message.promptId === "g1");
     expect(room.usageReport().usage).toEqual([]);
     expect(room.promptHistory()).toEqual([]);
     refuse = false;
@@ -535,6 +538,9 @@ describe("RoomHost over the relay", () => {
     await grace.next("prompt.started", (message) => message.prompt.promptId === "g1");
     room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
     expect((await grace.next("room.error")).message).toBe("Could not start prompt: Selected model is not available in this room");
+    // Refused before it was announced: removed from the queue, never shown as started.
+    await grace.next("prompt.removed", (message) => message.promptId === "g2");
+    expect(grace.messages.some((message) => message.type === "prompt.started" && message.prompt.promptId === "g2")).toBe(false);
     expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
   });
 
