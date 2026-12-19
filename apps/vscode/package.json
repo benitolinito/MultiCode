@@ -72,6 +72,7 @@
     "dist/extension.js",
     "dist/multicode-cli.mjs",
     "dist/webview/chat.js",
+    "dist/webview/chat.css",
     "media/**",
     "LICENSE",
     "SUPPORT.md",

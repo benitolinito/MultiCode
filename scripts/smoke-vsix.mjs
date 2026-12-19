@@ -9,7 +9,7 @@
 //   (plus package.json and README.md, which vsce always adds) are checked.
 //
 // Steps, each with a 20 s timeout; the first failure exits 1:
-//   a. required files exist and no denied file (sourcemap, TypeScript, .env, ...) ships
+//   a. required files exist (the webview's script, stylesheet and logo among them) and no denied file (sourcemap, TypeScript, .env, ...) ships
 //   b. dist/extension.js loads with a stubbed `vscode` module and exports activate/deactivate
 //   c. `multicode-cli.mjs --version` prints the package.json version
 //   d. `--help` and `doctor --help` succeed
@@ -31,6 +31,7 @@ const stepTimeoutMs = 20_000;
 const relayStopTimeoutMs = 5_000;
 const cliPath = "dist/multicode-cli.mjs";
 const webviewPath = "dist/webview/chat.js";
+const webviewStylePath = "dist/webview/chat.css";
 const webviewIconPath = "media/multicode-square.svg";
 /** vsce adds these whatever `files` says. */
 const alwaysPacked = ["package.json", "README.md"];
@@ -102,7 +103,7 @@ export function shippedFiles(root, manifest, extracted) {
 export function checkShippedFiles(manifest, files) {
   const problems = [];
   const shipped = new Set(files);
-  const required = [manifest.main, manifest.icon, cliPath, webviewPath, webviewIconPath]
+  const required = [manifest.main, manifest.icon, cliPath, webviewPath, webviewStylePath, webviewIconPath]
     .filter((path) => typeof path === "string")
     .map((path) => path.replace(/^\.\//, ""));
   if (typeof manifest.main !== "string") problems.push('package.json has no "main"');

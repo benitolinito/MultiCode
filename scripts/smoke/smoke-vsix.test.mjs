@@ -10,11 +10,11 @@ const script = fileURLToPath(new URL("../smoke-vsix.mjs", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "smoke-vsix-test-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const allowlist = ["dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js", "media/**", "LICENSE", "SUPPORT.md", "CHANGELOG.md"];
+const allowlist = ["dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js", "dist/webview/chat.css", "media/**", "LICENSE", "SUPPORT.md", "CHANGELOG.md"];
 const manifest = { name: "multicode", version: "1.2.3", main: "./dist/extension.js", icon: "media/multicode-square.png", files: allowlist };
 const packed = [
   "CHANGELOG.md", "LICENSE", "README.md", "SUPPORT.md", "package.json",
-  "dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js",
+  "dist/extension.js", "dist/multicode-cli.mjs", "dist/webview/chat.js", "dist/webview/chat.css",
   "media/multicode-square.png", "media/multicode-square.svg", "media/multicode.svg",
 ];
 
@@ -92,8 +92,8 @@ describe("checkShippedFiles", () => {
   });
 
   it("reports missing required files", () => {
-    const problems = checkShippedFiles(manifest, packed.filter((path) => path !== "dist/webview/chat.js" && path !== "media/multicode-square.svg"));
-    expect(problems).toEqual(["missing dist/webview/chat.js", "missing media/multicode-square.svg"]);
+    const problems = checkShippedFiles(manifest, packed.filter((path) => path !== "dist/webview/chat.js" && path !== "dist/webview/chat.css" && path !== "media/multicode-square.svg"));
+    expect(problems).toEqual(["missing dist/webview/chat.js", "missing dist/webview/chat.css", "missing media/multicode-square.svg"]);
   });
 
   it("reports files that must never ship", () => {

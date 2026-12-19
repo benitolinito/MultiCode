@@ -3,12 +3,12 @@ import * as vscode from "vscode";
 import { agentPermissionModes, isApprovalDecision, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
-import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
 import { plainNotice } from "./notice.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
 import type { TimelineItem } from "./chat-snapshot.js";
 import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "./webview-protocol.js";
+import { iconMarkup } from "./webview/icons.js";
 
 /**
  * An approval's patch files as one unified diff for renderWorkspaceDiff. A patch with no hunk (Codex sends a new or
@@ -24,27 +24,6 @@ export function approvalPatchSource(files: ApprovalFileView[] | undefined): stri
     const [hunk, mark] = file.operation === "add" ? [`@@ -0,0 +1,${count} @@`, "+"] : file.operation === "delete" ? [`@@ -1,${count} +0,0 @@`, "-"] : [`@@ -1,${count} +1,${count} @@`, " "];
     return [`${header}\n${hunk}\n${lines.map((line) => mark + line).join("\n")}`];
   }).join("\n");
-}
-
-const icons = {
-  back: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
-  eye: '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="2"/>',
-  invite: '<circle cx="6" cy="5" r="2.65"/><path d="M1.5 13.5c0-5.1 9-5.1 9 0M12.5 4v5m-2.5-2.5h5"/>',
-  more: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5"/>',
-  down: '<path d="m4 6 4 4 4-4"/>',
-  up: '<path d="m4 10 4-4 4 4"/>',
-  x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
-  search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/>',
-  logs: '<path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8"/>',
-  stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
-  send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
-  slash: '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.75"/><path d="M9.6 5.2 6.4 10.8"/>',
-  gauge: '<path d="M2.6 11.5a5.6 5.6 0 1 1 10.8 0"/><path d="m8 9.5 2.4-3"/>',
-  mention: '<circle cx="8" cy="8" r="2.6"/><path d="M10.6 8v1a1.9 1.9 0 0 0 3.8 0V8a6.4 6.4 0 1 0-2.5 5.1"/>',
-} as const;
-
-function icon(name: keyof typeof icons): string {
-  return `<svg class="i" viewBox="0 0 16 16" aria-hidden="true">${icons[name]}</svg>`;
 }
 
 /** An accept's extras: the user allowed a request they couldn't see all of, or allowed it for the session. */
@@ -108,7 +87,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.webview.options = { enableScripts: true, localResourceRoots: [this.extensionUri] };
+    // Only the folders the page loads from: the webview bundle and its stylesheet, and the logo.
+    view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist", "webview"), vscode.Uri.joinPath(this.extensionUri, "media")] };
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((message: WebviewMessage) => void this.receive(message));
     view.onDidDispose(() => { if (this.view === view) this.view = undefined; });
@@ -324,9 +304,11 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     const nonce = randomBytes(18).toString("base64");
     const squareLogoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "multicode-square.svg"));
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "webview", "chat.js"));
+    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "webview", "chat.css"));
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      // No inline styles: the page's own come from its stylesheet, and the script sets styles through the CSSOM.
+      `style-src ${webview.cspSource}`,
       `script-src 'nonce-${nonce}'`,
       `font-src ${webview.cspSource}`,
       // data: for the thumbnails of images attached to a prompt; they never leave the webview but as base64.
@@ -339,9 +321,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <title>MultiCode</title>
-  <style>
-${chatViewStyles}
-  </style>
+  <link rel="stylesheet" href="${styleUri.toString()}">
 </head>
 <body data-logo="${squareLogoUri.toString()}">
   <div id="app">
@@ -357,23 +337,23 @@ ${chatViewStyles}
       <button id="people" class="people-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="peoplePanel"></button>
       <div id="peoplePanel" class="people-panel" role="dialog" aria-label="People in this room" hidden></div>
       <div class="tools">
-        <button id="back" class="icon" title="Back to start" aria-label="Back to start">${icon("back")}</button>
-        <button id="copy" class="icon" title="Invite a teammate" aria-label="Invite a teammate">${icon("invite")}<span>Invite</span></button>
-        <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${icon("more")}</button>
+        <button id="back" class="icon" title="Back to start" aria-label="Back to start">${iconMarkup("back")}</button>
+        <button id="copy" class="icon" title="Invite a teammate" aria-label="Invite a teammate">${iconMarkup("invite")}<span>Invite</span></button>
+        <button id="more" class="icon" aria-label="Room actions" title="Room actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomActions">${iconMarkup("more")}</button>
         <div id="roomActions" role="dialog" aria-label="Room actions" hidden>
-          <button id="find" class="ghost">${icon("search")}Find in conversation</button>
-          <button id="output" class="ghost">${icon("logs")}Open logs</button>
-          <button id="stop" class="ghost">${icon("stop")}<span id="stopLabel">Stop room</span></button>
+          <button id="find" class="ghost">${iconMarkup("search")}Find in conversation</button>
+          <button id="output" class="ghost">${iconMarkup("logs")}Open logs</button>
+          <button id="stop" class="ghost">${iconMarkup("stop")}<span id="stopLabel">Stop room</span></button>
         </div>
       </div>
     </header>
     <div id="findbar" class="findbar" role="search" hidden>
-      <span class="findbar-icon" aria-hidden="true">${icon("search")}</span>
+      <span class="findbar-icon" aria-hidden="true">${iconMarkup("search")}</span>
       <input id="findInput" type="text" placeholder="Find in conversation" aria-label="Find in conversation" spellcheck="false" autocomplete="off">
       <span id="findCount" class="find-count num" role="status" aria-live="polite"></span>
-      <button id="findPrevious" class="icon" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">${icon("up")}</button>
-      <button id="findNext" class="icon" type="button" title="Next match (Enter)" aria-label="Next match">${icon("down")}</button>
-      <button id="findClose" class="icon" type="button" title="Close (Escape)" aria-label="Close find">${icon("x")}</button>
+      <button id="findPrevious" class="icon" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">${iconMarkup("up")}</button>
+      <button id="findNext" class="icon" type="button" title="Next match (Enter)" aria-label="Next match">${iconMarkup("down")}</button>
+      <button id="findClose" class="icon" type="button" title="Close (Escape)" aria-label="Close find">${iconMarkup("x")}</button>
     </div>
     <div id="reconnecting" role="status" hidden>Reconnecting… Your draft stays here.</div>
     <main id="conversation" aria-label="Conversation"></main>
@@ -390,17 +370,17 @@ ${chatViewStyles}
         <div id="attachments" class="attachments" aria-label="Attached images" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Ask the agent or describe a change…" aria-label="Prompt" aria-autocomplete="list" aria-controls="mentions commands"></textarea>
         <div class="composerbar">
-          <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${icon("mention")}</button>
-          <button id="commandsButton" class="icon mention-button" type="button" title="Room commands (/)" aria-label="Room commands" aria-haspopup="listbox">${icon("slash")}</button>
+          <button id="mention" class="icon mention-button" type="button" title="Mention a file (@)" aria-label="Mention a file">${iconMarkup("mention")}</button>
+          <button id="commandsButton" class="icon mention-button" type="button" title="Room commands (/)" aria-label="Room commands" aria-haspopup="listbox">${iconMarkup("slash")}</button>
           <span class="model-group" id="modelGroup">
-            <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select>${icon("down")}</label>
-            <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select>${icon("down")}</label>
+            <label class="picker" id="modelPicker"><select id="model" aria-label="Model"></select>${iconMarkup("down")}</label>
+            <label class="picker effort" id="effortPicker"><select id="effort" aria-label="Reasoning level"></select>${iconMarkup("down")}</label>
           </span>
-          <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${icon("gauge")}<span id="usageText"></span></button>
+          <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${iconMarkup("gauge")}<span id="usageText"></span></button>
           <span id="contextChip" class="context-chip num" role="img" hidden></span>
           <span class="spacer"></span>
           <label class="picker mode" id="modePicker"><span id="modeIcon" class="picker-icon"></span><select id="agentMode" aria-label="Approval mode"></select></label>
-          <button id="send" class="send" title="Send (Enter)" aria-label="Send prompt">${icon("send")}</button>
+          <button id="send" class="send" title="Send (Enter)" aria-label="Send prompt">${iconMarkup("send")}</button>
         </div>
       </div>
     </footer>

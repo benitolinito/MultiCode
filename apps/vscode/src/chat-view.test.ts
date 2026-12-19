@@ -70,6 +70,26 @@ describe("MultiCodeChatView", () => {
     expect(html).toContain('data-logo="vscode-webview:/media/multicode-square.svg"');
   });
 
+  it("styles the page from its stylesheet alone, with no inline styles allowed", () => {
+    const fakeView = { webview: { cspSource: "vscode-webview:", html: "", options: {} as unknown, asWebviewUri: (uri: unknown) => `vscode-webview:/${String(uri)}`, onDidReceiveMessage: () => ({ dispose: () => undefined }), postMessage: () => Promise.resolve(true) }, onDidDispose: () => ({ dispose: () => undefined }) };
+    new MultiCodeChatView({} as never, actions).resolveWebviewView(fakeView as never);
+    const html = fakeView.webview.html;
+    const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1] ?? "";
+    expect(csp.split("; ").find((directive) => directive.startsWith("style-src"))).toBe("style-src vscode-webview:");
+    expect(html).toContain('<link rel="stylesheet" href="vscode-webview:/dist/webview/chat.css">');
+    expect(html).not.toMatch(/<style|\sstyle=/);
+    // The webview reads only the bundle's folder and the logo's.
+    expect(fakeView.webview.options).toEqual({ enableScripts: true, localResourceRoots: ["dist/webview", "media"] });
+  });
+
+  it("writes the header's icons with the webview's own markup", async () => {
+    const { iconMarkup } = await import("./webview/icons.js");
+    const view = new MultiCodeChatView({} as never, actions);
+    const html = (view as unknown as { html(webview: { cspSource: string; asWebviewUri(uri: unknown): string }): string }).html({ cspSource: "vscode-webview:", asWebviewUri: String });
+    for (const name of ["back", "invite", "more", "search", "logs", "stop", "up", "down", "x", "mention", "slash", "gauge", "send"]) expect(html, name).toContain(iconMarkup(name));
+    expect(iconMarkup("stop")).toContain('<rect x="4.5" y="4.5" width="7" height="7" rx="1.25"/>');
+  });
+
   it("opens scheme-less workspace links in the editor and web links externally", async () => {
     const opened: string[] = [];
     const view = new MultiCodeChatView({} as never, { ...actions, openWorkspaceFile: (reference) => { opened.push(reference); } });
