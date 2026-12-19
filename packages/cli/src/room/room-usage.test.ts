@@ -38,6 +38,30 @@ describe("room usage", () => {
     const usage = new RoomUsage(3);
     usage.recordPrompt({ participantName: "Ada", text: "one" }, undefined);
     const restored = new RoomUsage(10, usage.snapshot());
-    expect(restored.snapshot()).toEqual({ usage: [{ name: "Ada", prompts: 1, tokens: 0 }], promptRecords: [{ name: "Ada", text: "one" }], promptLimit: 3 });
+    expect(restored.snapshot()).toEqual({ usage: [{ name: "Ada", prompts: 1, tokens: 0 }], promptRecords: [{ name: "Ada", text: "one" }], promptLimit: 3, spendLimitUsd: null });
+  });
+
+  it("adds up everyone's cost against the spending cap, and reports the cap only when there is one", () => {
+    const usage = new RoomUsage(null, undefined, 1.006);
+    expect(usage.spendLimitUsd).toBe(1.01);
+    usage.recordPrompt({ participantName: "Ada", text: "one" }, undefined);
+    usage.chargeTurn({ turnId: "a", tokens: 10, costUsd: 0.6 }, "Ada", "Host");
+    expect(usage.overSpendLimit()).toBe(false);
+    usage.chargeTurn({ turnId: "b", tokens: 10, costUsd: 0.41 }, "Grace", "Host");
+    expect(usage.spentUsd()).toBeCloseTo(1.01);
+    expect(usage.overSpendLimit()).toBe(true);
+    expect(usage.report().spendLimitUsd).toBe(1.01);
+    usage.setSpendLimit(null);
+    expect(usage.overSpendLimit()).toBe(false);
+    expect(usage.report()).not.toHaveProperty("spendLimitUsd");
+    for (const limit of [0, 0.004, -2, Number.NaN, Infinity]) expect(new RoomUsage(null, undefined, limit).spendLimitUsd).toBeNull();
+  });
+
+  it("restores a saved cap, and takes the option's when the save predates caps", () => {
+    const saved = new RoomUsage(null, undefined, 3).snapshot();
+    expect(new RoomUsage(null, saved, 9).spendLimitUsd).toBe(3);
+    expect(new RoomUsage(null, { ...saved, spendLimitUsd: null }, 9).spendLimitUsd).toBeNull();
+    const { spendLimitUsd: _, ...older } = saved;
+    expect(new RoomUsage(null, older, 9).spendLimitUsd).toBe(9);
   });
 });

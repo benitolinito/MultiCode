@@ -305,7 +305,7 @@ export function InteractiveCli({
         local({ kind: "found", query, ...found });
         return;
       }
-      case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit }); return;
+      case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit, spendLimitUsd: session.room.spendLimitUsd }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite, expanded: true }); return;
       case "/quit": quit(); return;
       case "/compact":

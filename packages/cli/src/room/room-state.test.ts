@@ -66,6 +66,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
       usage: [{ name: "Grace", prompts: 2, tokens: 1234, costUsd: 0.5 }],
       promptRecords: [{ name: "Grace", text: "hi", author: { name: "Grace", email: "grace@example.com" } }],
       promptLimit: 5,
+      spendLimitUsd: 2.5,
       promptAuthors: [["p-1", { name: "Ada", email: "ada@example.com" }]],
     },
     turns: {

@@ -13,6 +13,7 @@ export function createRoomView(init: { localRole?: LocalRole } = {}): RoomView {
     participants: [],
     usage: [],
     promptLimit: null,
+    spendLimitUsd: null,
     queue: [],
     activePrompt: null,
     activeTurns: [],
@@ -72,7 +73,7 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     case "room.usage": {
       const promptLimit = message.promptLimit ?? null;
       if (promptLimit !== view.promptLimit) emit({ kind: "promptLimit", limit: promptLimit, initial: false });
-      return { ...view, usage: message.usage ?? [], promptLimit };
+      return { ...view, usage: message.usage ?? [], promptLimit, spendLimitUsd: message.spendLimitUsd ?? null };
     }
     case "participant.joined": {
       const { participant } = message;
@@ -144,7 +145,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
     localRole: view.localRole ?? "participant",
     selfId: message.selfId, roomId: message.roomId, roomCode, ...(message.epoch ? { epoch: message.epoch } : {}),
     ...(features.length ? { hostFeatures: features } : {}),
-    participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null,
+    participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null, spendLimitUsd: message.spendLimitUsd ?? null,
     queue: message.queue ?? [], activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
     replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },
   };

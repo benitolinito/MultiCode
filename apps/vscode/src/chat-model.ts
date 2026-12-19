@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, sessionGrantText, describeUsage, formatCost, formatTokens, hostFeature, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -238,7 +238,7 @@ export class ChatModel {
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
   usageReport(): UsageReport {
-    return { usage: this.room.usage, promptLimit: this.room.promptLimit };
+    return { usage: this.room.usage, promptLimit: this.room.promptLimit, ...(this.room.spendLimitUsd ? { spendLimitUsd: this.room.spendLimitUsd } : {}) };
   }
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */
@@ -265,6 +265,7 @@ export class ChatModel {
       participants: participantGroups(room).map(({ usage, ...group }) => ({ ...group, ...(usage ? { usage: describeUsage(usage, group.host ? null : room.promptLimit) } : {}) })),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
       ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
+      ...(room.spendLimitUsd ? { spendLimit: describeSpend(totals.costUsd ?? 0, room.spendLimitUsd) } : {}),
       ...(usageBadge ? { usageBadge } : {}),
       queue: room.queue.map((prompt) => promptView(prompt, room.selfId)),
       ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),

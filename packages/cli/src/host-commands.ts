@@ -1,4 +1,4 @@
-import { describeUsage, parseApprovalRequestId, parsePromptLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeSpend, describeUsage, parseApprovalRequestId, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import { joinInstructionText } from "./room-common.js";
@@ -10,7 +10,7 @@ import type { RoomHost } from "./room/room-host.js";
  * session subcommands, VS Code) and the slash commands typed on its stdin.
  */
 export interface HostEngine {
-  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setParticipantCapabilities" | "resumeQueue">;
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue">;
   status(): HostStatus;
   /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
   interrupt(): Promise<void>;
@@ -53,6 +53,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     }
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
+    case "spend-limit": engine.room.setSpendLimit(parseSpendLimit(command.limit)); return engine.room.usageReport();
     case "viewer-invite": return engine.viewerInvite(command.action);
     case "reviewer-invite": return engine.reviewerInvite(Boolean(command.rotate));
     case "pr-preview": {
@@ -75,7 +76,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
 }
 
 /** How the terminal shows a slash command's result, when it is not the command's plain result. */
-type SlashView = "participants" | "limit";
+type SlashView = "participants" | "limit" | "spend";
 type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: string } | { error: string };
 
 /** `/discard <hunk-id> <path>`: the ID first, since a path may hold spaces. */
@@ -123,6 +124,7 @@ export function parseSlashCommand(text: string): SlashCommand {
     try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }
   if ((match = /^\/limit(?:\s+(\S+))?$/.exec(text))) return match[1] ? { command: { type: "limit", limit: match[1] } } : { command: { type: "usage" }, view: "limit" };
+  if ((match = /^\/spend(?:\s+(\S+))?$/.exec(text))) return match[1] ? { command: { type: "spend-limit", limit: match[1] } } : { command: { type: "usage" }, view: "spend" };
   // Flags come before the title; a title that still has one is a typo or a flag out of place.
   if ((match = /^\/pr((?:\s+--(?:preview|no-credit)(?=\s|$))*)(?:\s+([\s\S]+))?$/.exec(text))) {
     const flags = match[1] ?? "", title = match[2];
@@ -143,7 +145,15 @@ export function usageLines(report: UsageReport): string[] {
   const lines = report.usage.map((entry, index) => `${names[index]!.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
   lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
   if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
+  if (report.spendLimitUsd) lines.push(spendLine(report));
   return lines;
+}
+
+/** "Spending cap: ≈$1.20 of $5.00", or how to set one. */
+export function spendLine(report: UsageReport): string {
+  return report.spendLimitUsd
+    ? `Spending cap: ${describeSpend(usageTotals(report.usage).costUsd ?? 0, report.spendLimitUsd)}; the queue pauses when the room reaches it`
+    : "No spending cap. Set one with /spend <dollars>.";
 }
 
 /** The preview the host checks before pushing. Its title and description hold other people's prompts, so control characters are removed. */
@@ -177,6 +187,9 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
+  if (view === "spend") return [spendLine(result as UsageReport)];
+  // The room announces a new cap, which prints here too; removing one is said here as well, in case it was already off.
+  if (command.type === "spend-limit") return [(result as UsageReport).spendLimitUsd ? spendLine(result as UsageReport) : "No spending cap."];
   if (command.type === "usage") return usageLines(result as UsageReport);
   if (command.type === "pr-preview") return [pullRequestPreviewText(result as HostCommandResult<"pr-preview">)];
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }

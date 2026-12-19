@@ -58,5 +58,6 @@ export type WebviewMessage =
   | { type: "revokeGrants" }
   | { type: "openPullRequest" }
   | { type: "setPromptLimit" }
+  | { type: "setSpendLimit" }
   | { type: "openChangedFile"; file?: string | undefined }
   | { type: "openLink"; href?: string | undefined };

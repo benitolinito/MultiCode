@@ -24,6 +24,7 @@ function roomCommands(): RoomCommand[] {
     { id: 'usage', label: 'Usage', detail: 'Prompts, tokens, and cost per person', icon: 'gauge', run: () => openUsage() },
     { id: 'people', label: host ? 'People and roles' : 'People', detail: host ? 'Choose who can prompt and review' : 'Who is here and what they can do', icon: 'people', run: () => openPeople() },
     allowed('limit', 'host') && { id: 'limit', label: 'Limit prompts', detail: state.promptLimit ? 'Now ' + state.promptLimit + ' per participant' : 'Cap prompts per participant', icon: 'limit', run: () => post('setPromptLimit') },
+    allowed('spend', 'host') && { id: 'spend', label: 'Spending cap', detail: state.spendLimit ? 'Now ' + state.spendLimit : 'Pause the queue at a cost', icon: 'limit', run: () => post('setSpendLimit') },
     allowed('pr', 'host') && { id: 'pr', label: 'Open pull request', detail: 'A draft with the room’s changes', icon: 'pullRequest', run: () => post('openPullRequest') },
     { id: 'review', label: 'Review changes', detail: 'Open Source Control', icon: 'files', run: () => post('reviewChanges') },
     allowed('undo', 'reviewer') && state.undoableTurnId && { id: 'undo', label: 'Undo turn', detail: 'Put back the files the latest turn changed; undo again to go further back', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },

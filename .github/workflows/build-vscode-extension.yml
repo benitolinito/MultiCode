@@ -474,6 +474,54 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: npx vitest run --shard="$env:SHARD/3"
 
+  # The terminal UI's Ctrl+V image paste against a real clipboard on each
+  # platform: xclip under Xvfb on Linux, the Windows Forms clipboard on Windows,
+  # osascript on macOS. The unit suites skip this test (it needs a desktop
+  # session). Non-gating: continue-on-error and not in release.needs.
+  clipboard:
+    name: Clipboard image paste (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install xclip and Xvfb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q xclip xvfb
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Paste an image from the clipboard (Linux)
+        if: runner.os == 'Linux'
+        env:
+          MULTICODE_CLIPBOARD_TEST: "1"
+        run: xvfb-run --auto-servernum npx vitest run packages/cli/src/tui/images.clipboard.test.ts
+
+      - name: Paste an image from the clipboard
+        if: runner.os != 'Linux'
+        env:
+          MULTICODE_CLIPBOARD_TEST: "1"
+        run: npx vitest run packages/cli/src/tui/images.clipboard.test.ts
+
   # This tree's host against the previous release's RoomClient, and the
   # previous release's host against this tree's RoomClient, over the Node relay
   # and the Worker (wrangler dev). Git-cloned hosts lag the auto-updated VSIX,

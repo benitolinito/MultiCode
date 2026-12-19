@@ -199,6 +199,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     reviewChanges: () => undefined,
     openPullRequest: () => undefined,
     setPromptLimit: () => undefined,
+    setSpendLimit: () => undefined,
     openChangedFile: () => undefined,
     openWorkspaceFile: () => undefined,
   };
@@ -1196,7 +1197,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Invite", "Revoke session approvals", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Invite", "Revoke session approvals", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");

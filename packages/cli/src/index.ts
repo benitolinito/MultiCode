@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { Command } from "commander";
-import { type AgentPermissionMode, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
+import { type AgentPermissionMode, formatSpendLimit, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
 import { emitSessionStatus } from "./ui-events.js";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
@@ -124,6 +124,10 @@ program.command("usage").description("Show what each person's prompts have used 
 program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
   const report = await control(options).request({ type: "limit", limit: count });
   console.log(out.success(report.promptLimit ? `${out.label("Prompt limit")} ${out.value(String(report.promptLimit))} ${out.muted("per participant")}` : out.label("Prompt limit removed")));
+});
+program.command("spend").description("Pause the queue once the agent's cost estimate for the room reaches an amount in US dollars").argument("<usd>", "an amount such as 5 or 2.50, or off").option("--session <room-id>").action(async (usd: string, options: { session?: string }) => {
+  const report = await control(options).request({ type: "spend-limit", limit: usd });
+  console.log(out.success(report.spendLimitUsd ? `${out.label("Spending cap")} ${out.value(formatSpendLimit(report.spendLimitUsd))} ${out.muted("for the room")}` : out.label("Spending cap removed")));
 });
 program.command("pr").description("Push the room’s changes and open a pull request with prompts and contributor credits")
   .option("--title <title>", "pull request title (defaults to the first prompt)")

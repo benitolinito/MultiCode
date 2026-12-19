@@ -3,6 +3,9 @@ import {
   HostChannel,
   HostSession,
   agentStatus,
+  describeSpend,
+  formatCost,
+  formatSpendLimit,
   approvalView,
   decisionDigest,
   decisionKey,
@@ -37,6 +40,7 @@ import {
   type RoomClientMessage,
   type RoomParticipant,
   type RoomServerMessage,
+  type UsageReport,
   type WorkspaceAction,
   type WorkspaceCheckpoint,
   type WorkspaceCheckpointDescriptor,
@@ -100,6 +104,8 @@ export interface RoomHostOptions {
   handshakeTimeoutMs?: number;
   /** Prompts each person may run; the host and reviewers are exempt. */
   promptLimit?: number | null;
+  /** The room's spending cap in US dollars: the queue pauses once the agent's cost estimate reaches it. A restored room keeps its own. */
+  spendLimitUsd?: number | null;
   /** How many prompts may wait in the queue; see `defaultQueueLimits`. */
   queueLimits?: Partial<QueueLimits>;
   /** How much conversation to keep for late joiners, in bytes. */
@@ -147,6 +153,8 @@ export interface RoomHostSnapshot {
   usage: ParticipantUsage[];
   promptRecords: PromptRecord[];
   promptLimit: number | null;
+  /** Absent from rooms saved before spending caps. */
+  spendLimitUsd?: number | null;
   /** Git identities of queued prompts' authors, by prompt ID, so credit survives the author leaving. Absent from rooms saved before it. */
   promptAuthors?: Array<[string, GitAuthor]>;
 }
@@ -154,9 +162,10 @@ export interface RoomHostSnapshot {
 /**
  * Why the queue is holding its prompts: the agent's usage limit was reached
  * (until it resets, when known), or the agent exited. Sending the next prompt
- * would only fail, and each failure would cost its author a prompt.
+ * would only fail, and each failure would cost its author a prompt. Or the
+ * room has spent the host's spending cap, which only the host can lift.
  */
-export type QueueHold = { reason: "rate-limited"; until?: number } | { reason: "agent-exited" };
+export type QueueHold = { reason: "rate-limited"; until?: number } | { reason: "agent-exited" } | { reason: "spend-limit" };
 
 /** Longest a timer can wait (about 24.8 days); a later reset is rechecked then. */
 const maxTimerMs = 2 ** 31 - 1;
@@ -275,7 +284,7 @@ export class RoomHost {
     this.epoch = restore?.epoch ?? randomBytes(12).toString("base64url");
     this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
-    this.usage = new RoomUsage(options.promptLimit, restore);
+    this.usage = new RoomUsage(options.promptLimit, restore, options.spendLimitUsd);
     this.returning = new ReturningParticipants(restore?.returning);
     this.queueLimits = { ...defaultQueueLimits, ...options.queueLimits };
     if (restore) {
@@ -339,6 +348,7 @@ export class RoomHost {
   resumeQueue(byName = this.host.name): { resumed: boolean; reason?: string } {
     if (!this.queueHold) return { resumed: false, reason: "The queue isn't paused." };
     if (this.queueHold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. Restart the room to carry on: reload the VS Code window, or stop the host and run multicode host --resume." };
+    if (this.queueHold.reason === "spend-limit") return { resumed: false, reason: `The room has spent its cap of ${formatSpendLimit(this.usage.spendLimitUsd ?? 0)}, so the queue stays paused. Raise or remove the spending cap to carry on.` };
     this.releaseQueue(`${byName} resumed the queue.`);
     return { resumed: true };
   }
@@ -364,7 +374,7 @@ export class RoomHost {
   }
 
   /** Usage per person, most active first. */
-  usageReport(): { usage: ParticipantUsage[]; promptLimit: number | null } {
+  usageReport(): UsageReport {
     return this.usage.report();
   }
 
@@ -383,10 +393,29 @@ export class RoomHost {
     this.broadcastUsage();
   }
 
+  /**
+   * Sets the room's spending cap (null removes it) and tells the room. A queue paused at the old cap runs again once
+   * the room is under the new one; a cap the room has already spent pauses it now.
+   */
+  setSpendLimit(limitUsd: number | null): void {
+    const before = this.usage.spendLimitUsd;
+    this.usage.setSpendLimit(limitUsd);
+    const after = this.usage.spendLimitUsd;
+    this.broadcastUsage();
+    if (after !== before) {
+      this.notice("spend-limit", after === null
+        ? "The host removed the room's spending cap."
+        : `The host set the room's spending cap to ${formatSpendLimit(after)} (${formatCost(this.usage.spentUsd())} spent so far). The queue pauses once the agent's cost estimate reaches it.`, "muted");
+    }
+    if (this.queueHold?.reason === "spend-limit" && !this.usage.overSpendLimit()) this.releaseQueue("The room is under its spending cap again, so the queue is running again.");
+    else this.checkSpendLimit();
+  }
+
   publishAgentEvent(event: AgentEvent): void {
     if (event.type === "turn.usage") {
       this.usage.chargeTurn(event, this.activePrompt?.participantName, this.host.name);
       this.broadcastUsage();
+      this.checkSpendLimit();
       return;
     }
     if ("threadId" in event && typeof event.threadId === "string" && event.threadId) this.threadId = event.threadId;
@@ -421,12 +450,23 @@ export class RoomHost {
     }
   }
 
-  /** Stop starting prompts until the hold is released; see `QueueHold`. An exited agent outranks a usage limit. */
+  /** Pauses the queue once the room has spent its cap; the turn running then finishes. */
+  private checkSpendLimit(): boolean {
+    if (!this.usage.overSpendLimit()) return false;
+    if (this.queueHold?.reason !== "spend-limit") this.holdQueue({ reason: "spend-limit" });
+    return true;
+  }
+
+  /**
+   * Stop starting prompts until the hold is released; see `QueueHold`. An exited agent outranks the rest, and a spent
+   * cap outranks a usage limit: only the host lifts it, so a limit resetting must not start the queue.
+   */
   private holdQueue(hold: QueueHold): void {
     const current = this.queueHold;
     if (current?.reason === "agent-exited") return;
+    if (current?.reason === "spend-limit" && hold.reason === "rate-limited") return;
     const until = hold.reason === "rate-limited" ? hold.until : undefined;
-    if (current && current.reason === hold.reason && current.until === until) return;
+    if (current && current.reason === hold.reason && (current.reason === "rate-limited" ? current.until : undefined) === until) return;
     if (current?.timer) clearTimeout(current.timer);
     let timer: ReturnType<typeof setTimeout> | undefined;
     // A limit that resets later lifts then. One with no reset time, or one already past (a clock that disagrees),
@@ -446,6 +486,8 @@ export class RoomHost {
     const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
     const text = hold.reason === "agent-exited"
       ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reload the VS Code window, or stop the host and run multicode host --resume).`
+      : hold.reason === "spend-limit"
+      ? `The room has spent its cap (${describeSpend(this.usage.spentUsd(), this.usage.spendLimitUsd ?? 0)}), so the queue is paused. ${waiting}. The host can raise or remove the spending cap to carry on.`
       : `The host's usage limit was reached, so the queue is paused. ${waiting}. ${resets ? `The queue starts again ${resetPhrase((until as number) - Date.now())}` : `MultiCode tries the queue again ${resetPhrase(retryMs)} in case the limit has lifted`}, or sooner if the host resumes it.`;
     this.notice("queue-paused", text, "warning");
   }
@@ -1002,6 +1044,8 @@ export class RoomHost {
 
   private dispatchNext(): void {
     if (!this.ready || this.closed || this.queueHold || this.activePrompt || this.queue.length === 0) return;
+    // A restored room, or a usage limit lifting, can find the cap already spent.
+    if (this.checkSpendLimit()) return;
     if (this.steeringPromptIds.has(this.queue[0]?.promptId ?? "")) return;
     const prompt = this.queue.shift();
     if (!prompt) return;

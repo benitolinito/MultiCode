@@ -30,9 +30,16 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "share.export"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "share.export"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
+  });
+
+  it("parses spend-limit with an amount, a number or nothing, which removes the cap", () => {
+    for (const command of [{ type: "spend-limit", limit: "2.50" }, { type: "spend-limit", limit: 5 }, { type: "spend-limit", limit: null }, { type: "spend-limit" }] as const) {
+      expect(parseHostCommand(command)).toEqual({ ok: true, command });
+    }
+    expect(parseHostCommand({ type: "spend-limit", limit: true }).ok).toBe(false);
   });
 
   it("parses resume-queue, which takes nothing", () => {

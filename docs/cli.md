@@ -136,7 +136,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 ## Room commands
 
-Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
 
@@ -183,6 +183,7 @@ multicode approve <request> accept-session --session <room-id>   # allow this ex
 multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
 multicode usage --session <room-id>            # prompts, tokens, and cost per person
 multicode limit 10 --session <room-id>         # prompts per participant; "off" removes it
+multicode spend 5 --session <room-id>          # pause the queue once the room's cost estimate reaches $5; "off" removes it
 multicode pr --preview --session <room-id>   # preview the text locally without pushing
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
 multicode share --session <room-id>           # save the conversation as a read-only HTML file

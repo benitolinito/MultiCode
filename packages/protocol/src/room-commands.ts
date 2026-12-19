@@ -36,6 +36,7 @@ export const roomCommands = {
   accept: { role: "reviewer", message: "workspace.action" },
   mode: { role: "host" },
   limit: { role: "host" },
+  spend: { role: "host" },
   pr: { role: "host" },
   grant: { role: "host" },
   revoke: { role: "host" },

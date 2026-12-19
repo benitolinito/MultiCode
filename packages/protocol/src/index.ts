@@ -623,6 +623,8 @@ export type RoomServerMessage = { seq?: number } & (
       usage?: ParticipantUsage[];
       /** Prompts each person may run; the host and reviewers are exempt. */
       promptLimit?: number | null;
+      /** The room's spending cap in US dollars (see UsageReport). Hosts before it omit it. */
+      spendLimitUsd?: number | null;
       /** Identifies this run of the room; `seq` numbers are only comparable within it. */
       epoch?: string;
       /** True when `room.history` follows, carrying the conversation so far (or what this participant missed). */
