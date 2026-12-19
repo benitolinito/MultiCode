@@ -21,6 +21,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
+import { rejectAfter, settlesWithin, withinDeadline } from "./timing.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
@@ -277,15 +278,6 @@ const stderrDrainMs = 200;
 /** How long stop() waits for Codex to exit after SIGTERM, and again after SIGKILL. */
 const stopGraceMs = 2_000;
 
-/** Whether `promise` settles within `ms`. */
-async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([promise.then(() => true, () => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); })]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 /**
  * How long a stdin error waits for Codex to exit. EPIPE usually means Codex
  * is exiting, and its exit (with what it printed) explains the failure better.
@@ -390,17 +382,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
    */
   static async checkSandbox(options: CodexAppServerAdapterOptions & { policy: AgentPolicyOptions }, cwd: string, timeoutMs = 60_000): Promise<CodexSandboxStatus> {
     const adapter = new CodexAppServerAdapter(options);
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const connected = (async () => { await adapter.connect(cwd, await adapter.prepareProfile(cwd)); })();
       // A Codex that never answers initialize must not hang `multicode doctor`.
-      await Promise.race([
-        connected,
-        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`Codex did not answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
-      ]);
+      await rejectAfter(connected, timeoutMs, () => new Error(`Codex did not answer within ${Math.round(timeoutMs / 1000)} s`));
       return adapter.sandboxStatus();
     } finally {
-      clearTimeout(timer);
       await adapter.stop();
     }
   }
@@ -751,15 +738,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** A request for the profile probe or self-test, given up on after sandboxProbeTimeoutMs so a stuck Codex cannot hang start. */
   private async probe(method: string, params: JsonObject): Promise<JsonObject> {
     const timeoutMs = this.options.sandboxProbeTimeoutMs ?? defaultSandboxProbeTimeoutMs;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        this.request(method, params),
-        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new CodexProbeTimeout(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return await rejectAfter(this.request(method, params), timeoutMs, () => new CodexProbeTimeout(`Codex did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`));
   }
 
   /** Marks enforcement partial and tells the host. The thread falls back to Codex's older sandbox unless `keepProfile`. */
@@ -1004,11 +983,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Codex compacts in a turn of its own, which then runs through the room like any other. */
   private async compact(threadId: string): Promise<{ turnId: string }> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const started = new Promise<string>((resolve, reject) => {
-      this.turnStartWaiter = resolve;
-      timer = setTimeout(() => reject(new Error("Codex did not start compacting")), 30_000);
-    });
+    // `abandon` settles the race when the request fails first, so its timer is cleared with it.
+    let abandon!: (error: Error) => void;
+    const started = rejectAfter(new Promise<string>((resolve, reject) => { this.turnStartWaiter = resolve; abandon = reject; }), 30_000, () => new Error("Codex did not start compacting"));
     // Rejects only through the await below; never let it go unhandled if the request fails first.
     started.catch(() => undefined);
     try {
@@ -1018,7 +995,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.noteRoomTurn(turnId);
       return { turnId };
     } finally {
-      clearTimeout(timer);
+      abandon(new Error("Codex compaction ended"));
       this.turnStartWaiter = undefined;
     }
   }
@@ -1198,9 +1175,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async handleExit(child: CodexProcess, exitCode: number | null, signal: NodeJS.Signals | null, stderrClosed: Promise<void>): Promise<void> {
     if (this.superseded.has(child)) return;
     // 'exit' can fire before stdio drains. Wait briefly so the last lines Codex wrote are in the tail.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
-    clearTimeout(timer);
+    await withinDeadline(stderrClosed, stderrDrainMs);
     // stop()'s last look (checkNestedArrivals) comes after this exit; its warning goes out before the stream ends.
     if (this.stopping) await this.stopped;
     if (this.superseded.has(child)) return;

@@ -41,6 +41,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
+import { rejectAfter, withinDeadline } from "./timing.js";
 import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
@@ -654,13 +655,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // first user turn.
     const modelsPromise = query.supportedModels();
     const timeoutMs = base.timeoutMs;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     let discoveredModels: ModelInfo[];
     try {
-      discoveredModels = await Promise.race([
-        modelsPromise,
-        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("Claude Agent SDK initialization timed out during model discovery")), timeoutMs); }),
-      ]);
+      discoveredModels = await rejectAfter(modelsPromise, timeoutMs, () => new Error("Claude Agent SDK initialization timed out during model discovery"));
     } catch (error) {
       this.inputQueue.close();
       query.close();
@@ -670,8 +667,6 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (resumeRefused(message)) throw new Error(message);
       // Most often an older Claude Code refusing the settings or servers sent over stdin.
       throw new Error(`${message} (MultiCode needs Claude Code ${agentVersionContracts.claude.minimum} or newer; if yours is older, run \`claude update\`.)`);
-    } finally {
-      if (timeout) clearTimeout(timeout);
     }
     // Claude can answer model discovery and then exit before startup resumes;
     // consume() has already reported the exit and closed the event stream.
@@ -703,7 +698,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Settled before any prompt can run, so the room's first config shows the mode Claude Code is in; after
     // agent.started, so a warning has a thread to go to. The init frame at each turn's start checks it again.
     const reported = initialization === "late" ? undefined : text(initialization?.current_permission_mode);
-    const settled = await this.withinDeadline(this.checkStartMode(reported), deadline);
+    const settled = await withinDeadline(this.checkStartMode(reported), deadline - Date.now());
     if (this.query !== query) throw new Error("Claude exited during startup");
     const restore = this.modeRestore;
     if (settled === "late" && restore) {
@@ -932,7 +927,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** Waits for MultiCode's request for the room's mode (modeRestore), within the initialization timeout. */
   private async modeSettled(): Promise<void> {
     const restore = this.modeRestore;
-    if (restore) await this.withinDeadline(restore.done, Date.now() + (this.options.initializationTimeoutMs ?? 15_000));
+    if (restore) await withinDeadline(restore.done, this.options.initializationTimeoutMs ?? 15_000);
   }
 
   /** Tells the host and the room that Claude's mode is not the one asked for. */
@@ -1529,27 +1524,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Resolves with what `pending` resolves with, or "late" once `deadline` (a
-   * Date.now() time) passes first. A rejection still rejects.
-   */
-  private async withinDeadline<T>(pending: Promise<T>, deadline: number): Promise<T | "late"> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), Math.max(0, deadline - Date.now())); });
-    try {
-      return await Promise.race([pending, late]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  /**
    * Claude Code's answer to the SDK's initialize request: undefined when the
    * SDK cannot give it or it failed (it then names nothing), "late" when it
    * did not come by `deadline`.
    */
   private async initializationResult(query: ClaudeQuery, deadline: number): Promise<InitializeAnswer | undefined | "late"> {
     if (typeof query.initializationResult !== "function") return undefined;
-    return await this.withinDeadline(query.initializationResult().catch(() => undefined), deadline);
+    return await withinDeadline(query.initializationResult().catch(() => undefined), deadline - Date.now());
   }
 
   /**
@@ -1576,7 +1557,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         const project = await projectSkillShellSetting(this.cwd);
         if (project !== "unset") return off(project === "off" ? "the project's .claude/settings.json turns them off." : "MultiCode could not read the project's .claude/settings.json.");
       }
-      const lifted = await this.withinDeadline(query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const), deadline);
+      const lifted = await withinDeadline(query.applyFlagSettings({ disableSkillShellExecution: false }).then(() => "done" as const), deadline - Date.now());
       if (lifted === "late") return off("Claude Code did not answer in time.");
     } catch (error) {
       off(`Claude Code refused to turn them on (${this.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}).`);
