@@ -72,7 +72,8 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
   // Direct rooms (version 4) record workspacePath; older worktree rooms recorded sharedPath.
   const cwd = [marker.workspacePath, marker.sharedPath, marker.repositoryRoot].find((value): value is string => typeof value === "string" && value.length > 0);
   if (!cwd || typeof marker.repositoryRoot !== "string" || typeof marker.baseCommit !== "string") throw new Error(`Session marker for room ${session.roomId} does not name its workspace`);
-  const checkpoint = await createWorkspaceCheckpoint({ cwd, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true });
+  // Its own ref: moving the room's checkpoint ref would orphan the chain a paused room resumes from.
+  const checkpoint = await createWorkspaceCheckpoint({ cwd, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true, refFolder: "exports" });
   if (!checkpoint) throw new Error("Could not capture room workspace");
   if (options.format === "commit") { console.log(checkpoint.commit); return; }
   if (options.format === "branch") {

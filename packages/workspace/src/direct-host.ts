@@ -289,9 +289,13 @@ export async function acquireDirectCheckoutLease(options: {
   try {
     await handle.writeFile(JSON.stringify(lease, null, 2));
     await handle.sync();
-  } finally {
-    await handle.close();
+  } catch (error) {
+    // This lease is ours and unreadable: left behind, it would lock the checkout until someone deleted it by hand.
+    await handle.close().catch(() => undefined);
+    await rm(leasePath, { force: true });
+    throw error;
   }
+  await handle.close();
   return lease;
 }
 

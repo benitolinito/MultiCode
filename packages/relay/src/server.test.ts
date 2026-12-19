@@ -52,6 +52,18 @@ describe("Node relay", () => {
     host.terminate();
   });
 
+  it("creates no room from a hello that arrives after the setup timeout", async () => {
+    const { base, port } = await start({ authenticationTimeoutMs: 50 });
+    const host = new WebSocket(`${base}/v3/host`);
+    await new Promise((resolve) => host.once("open", resolve));
+    // The refusal arrives first. Answering inside the listener, before ws reads the close frame behind it,
+    // gets the hello to the relay after it started closing, as a hello sent just before the timeout does.
+    const closed = new Promise((resolve) => host.once("close", resolve));
+    host.once("message", () => host.send(JSON.stringify({ t: "create" })));
+    await closed;
+    expect(await (await fetch(`http://127.0.0.1:${port}/health`)).json()).toMatchObject({ rooms: 0 });
+  });
+
   it("refuses an upgrade whose request-target is not a URL and keeps serving", async () => {
     const { base, port } = await start();
     for (const target of ["//[", "http://["]) expect(await rawUpgrade(port, target)).toBe("HTTP/1.1 404 Not Found");

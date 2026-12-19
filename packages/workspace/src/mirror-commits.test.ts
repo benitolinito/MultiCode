@@ -42,6 +42,20 @@ describe("host-chain checkpoints without bundles", () => {
     expect(await gitOutput(host, ["rev-parse", "refs/multicode/checkpoints/chain-large"])).toBe(parentCommit);
   }, 120_000);
 
+  it("records an export on its own ref and leaves the room's checkpoint chain where it is", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-chain-export-");
+    await writeFile(path.join(host, "one.txt"), "one\n");
+    const first = await createWorkspaceCheckpoint({ cwd: host, roomId: "chain-export", sequence: 1, baseCommit });
+    await writeFile(path.join(host, "two.txt"), "two\n");
+    const second = await createWorkspaceCheckpoint({ cwd: host, roomId: "chain-export", sequence: 2, baseCommit, parentCommit: first!.commit });
+    // What `multicode export` does: a commit straight on the base.
+    const exported = await createWorkspaceCheckpoint({ cwd: host, roomId: "chain-export", sequence: 3, baseCommit, parentCommit: baseCommit, force: true, refFolder: "exports" });
+    expect(exported).toMatchObject({ ref: "refs/multicode/exports/chain-export" });
+    expect(await gitOutput(host, ["rev-parse", "refs/multicode/checkpoints/chain-export"])).toBe(second!.commit);
+    expect(await gitOutput(host, ["rev-parse", "refs/multicode/exports/chain-export"])).toBe(exported!.commit);
+    expect(await gitOutput(host, ["rev-parse", `${exported!.commit}^`])).toBe(baseCommit);
+  });
+
   it("records the initial direct-room checkpoint of a tree holding 30 MiB of untracked changes", async () => {
     // prepareDirectHostedWorkspace refuses dirty checkouts, so this drives the same call it makes.
     const { host, baseCommit } = await initHostRepository("multicode-chain-dirty-");

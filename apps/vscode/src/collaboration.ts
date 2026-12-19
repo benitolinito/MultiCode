@@ -321,7 +321,14 @@ export class CollaborationBridge implements vscode.Disposable {
       this.roomId = this.inviteRoomId;
       if (message.roomId.toLowerCase() !== this.inviteRoomId.toLowerCase()) this.diagnostic("room.welcome_room_mismatch", { roomId: message.roomId, invited: this.inviteRoomId });
       this.diagnostic("room.welcomed", { roomId: message.roomId, selfId: message.selfId, participants: message.participants.length, queuedPrompts: message.queue.length, hasActivePrompt: Boolean(message.activePrompt), checkpointSequence: message.latestCheckpoint?.sequence });
-      for (const event of message.collabHistory) await this.applyReadOnlyEvent(event, false);
+      for (const event of message.collabHistory) {
+        // One unreadable old preview must not stop the rest, or the mirror below from syncing.
+        try {
+          await this.applyReadOnlyEvent(event, false);
+        } catch (error) {
+          this.diagnostic("room.history_event_skipped", { kind: event.kind, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       if (message.latestCheckpoint && this.mirrorWorkspace) await this.mirror?.announced(message.latestCheckpoint);
       return;
     }

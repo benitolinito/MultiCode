@@ -209,6 +209,17 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("ends the session once when the room process reports an error and then exits, and survives a failed write", async () => {
+    const exits: number[] = [];
+    const { child } = await startHost({ onExit: (code) => exits.push(code) });
+    child.stdin.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    child.emit("error", new Error("spawn failed"));
+    child.emit("exit", 1, null);
+    await waitFor(() => expect(exits).toEqual([1]));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(exits).toEqual([1]);
+  });
+
   it("stops showing the working line once the agent exits mid-turn", async () => {
     const { child, instance } = await startHost();
     child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p1", participantId: "host", participantName: "Ben", text: "Fix", submittedAt: "" } } });

@@ -98,8 +98,12 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
       return [view.activePrompt, ...view.queue].some((prompt) => prompt?.promptId === message.prompt.promptId) ? view : { ...view, queue: [...view.queue, message.prompt] };
     case "prompt.updated":
       return { ...view, queue: view.queue.map((prompt) => prompt.promptId === message.prompt.promptId ? message.prompt : prompt) };
-    case "prompt.removed":
-      return { ...view, queue: withoutPrompt(view.queue, message.promptId) };
+    case "prompt.removed": {
+      if (view.activePrompt?.promptId !== message.promptId) return { ...view, queue: withoutPrompt(view.queue, message.promptId) };
+      // The host also removes a started prompt the agent refused: no turn will ever complete it.
+      const { activePromptStartedAt: _ended, ...rest } = view;
+      return { ...rest, activePrompt: null };
+    }
     case "prompt.steered":
       emit({ kind: "promptSteered", prompt: message.prompt, self: message.prompt.participantId === view.selfId });
       return { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };

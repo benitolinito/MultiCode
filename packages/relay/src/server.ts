@@ -407,6 +407,8 @@ export class RelayServer {
     socket.once("close", () => clearTimeout(timer));
     socket.once("message", (data, isBinary) => {
       clearTimeout(timer);
+      // ws still delivers messages while the socket closes: a hello after the timeout must not create a room.
+      if (socket.readyState !== WebSocket.OPEN) return;
       try { this.hostHello(socket, ownerIp, resumeOnly, data, isBinary); } catch (error) {
         this.log("error", "relay.handler_error", { error: error instanceof Error ? error.message : String(error) });
         try { socket.terminate(); } catch { /* already gone */ }

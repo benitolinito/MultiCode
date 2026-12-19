@@ -40,8 +40,10 @@ const checkpointIdentity = {
 
 /**
  * Record `tree` as the next host-chain checkpoint commit on
- * refs/multicode/checkpoints/<room>. Returns null when the tree equals the
- * parent's and `force` is not set. Builds no bundle and has no size limit.
+ * refs/multicode/checkpoints/<room>, or on refs/multicode/exports/<room> for
+ * an export, which must leave the room's chain where it is. Returns null when
+ * the tree equals the parent's and `force` is not set. Builds no bundle and
+ * has no size limit.
  */
 export async function commitWorkspaceTree(options: {
   root: string;
@@ -51,9 +53,10 @@ export async function commitWorkspaceTree(options: {
   tree: string;
   parent: string;
   force?: boolean;
+  refFolder?: "checkpoints" | "exports";
 }): Promise<WorkspaceCheckpointCommit | null> {
   const roomId = sanitizeSessionId(options.roomId);
-  const checkpointRef = `refs/multicode/checkpoints/${roomId}`;
+  const checkpointRef = `refs/multicode/${options.refFolder ?? "checkpoints"}/${roomId}`;
   const parentTree = await git(options.root, ["rev-parse", `${options.parent}^{tree}`]);
   if (!options.force && options.tree === parentTree) return null;
   const commit = await gitWithEnv(
@@ -131,6 +134,7 @@ export async function createWorkspaceCheckpoint(options: {
   parentCommit?: string;
   force?: boolean;
   filterTree?: MirrorTreeFilter;
+  refFolder?: "checkpoints" | "exports";
 }): Promise<WorkspaceCheckpointCommit | null> {
   const repository = await inspectRepository(options.cwd);
   const filterTree = options.filterTree
@@ -144,6 +148,7 @@ export async function createWorkspaceCheckpoint(options: {
     tree,
     parent: options.parentCommit ?? options.baseCommit,
     ...(options.force ? { force: true } : {}),
+    ...(options.refFolder ? { refFolder: options.refFolder } : {}),
   });
 }
 

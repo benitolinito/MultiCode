@@ -531,7 +531,7 @@ export class HostedRoom implements HostEngine {
       // Stopping the room stops the agent, and stop() waits for it to exit. That exit is no news to a room that is
       // ending, and a paused room's next host starts the agent again, so the room is not told the agent died.
       if (event.type === "agent.exited" && this.state === "stopping") continue;
-      if (event.type === "input.requested") denyUnsupportedStructuredInput(event, new Map(room.participants().map((participant) => [participant.id, participant] as const)), (requestId, answers) => adapter.resolveInput(requestId, answers));
+      if (event.type === "input.requested") denyUnsupportedStructuredInput(event, () => room.participants(), (requestId, answers) => adapter.resolveInput(requestId, answers), adapter.configuration().displayName);
       if (event.type === "turn.started") { turns.turnStarted(event.turnId); previewWatcher.beginTurn(event.turnId); }
       // An approved plan can change the mode; a refusal fallback, the model.
       if ((event.type === "approval.resolved" || event.type === "agent.status") && agentConfigChanged(adapter)) this.publishConfig();

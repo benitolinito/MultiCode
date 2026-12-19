@@ -123,6 +123,40 @@ describe("workspace watchers", () => {
     host.close();
   });
 
+  it("runs one preview reconcile at a time, so a change made during one goes out under the next revision", async () => {
+    vi.useFakeTimers();
+    const watch = new WorkspaceWatch("/workspace", fakeWatch().factory);
+    let text = "first";
+    let hold = false;
+    const gates: Array<() => void> = [];
+    const published: Array<[number, string]> = [];
+    const preview = new AgentPreviewWatcher("/workspace", (_turnId, revision, diff) => { published.push([revision, diff.text]); }, {
+      watch,
+      read: async (_cwd, revision) => {
+        // What the read saw; a held read answers later, as a git diff of a large tree does.
+        const seen = text;
+        if (hold) await new Promise<void>((resolve) => { gates.push(resolve); });
+        return { revision, text: seen, truncated: false, createdAt: "", additions: 0, deletions: 0, files: [] };
+      },
+    });
+    preview.beginTurn("turn");
+    await vi.advanceTimersByTimeAsync(200);
+    hold = true;
+    await vi.advanceTimersByTimeAsync(50);
+    // The first reconcile's second read saw "first" and is still running when the workspace changes.
+    text = "second";
+    preview.reconcileNow();
+    await vi.advanceTimersByTimeAsync(10);
+    hold = false;
+    while (gates.length) { gates.shift()?.(); await vi.advanceTimersByTimeAsync(0); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    while (gates.length) { gates.shift()?.(); await vi.advanceTimersByTimeAsync(0); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Clients keep only a higher revision, so the newer preview must not reuse revision 1.
+    expect(published).toEqual([[1, "first"], [2, "second"]]);
+    preview.close();
+  });
+
   it("publishes for build output that may be tracked, but not for .git or sensitive files", async () => {
     const { fake, host, publishes } = setup();
     host.start();

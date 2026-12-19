@@ -826,7 +826,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
       const couldNotContinue = (error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: `Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}` });
+        this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
         return undefined;
       };
       result = await resume(resumeThreadId).catch(couldNotContinue);
@@ -1143,7 +1143,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (this.continuing === continuation) this.continuing = undefined;
       if (continuation.released) return;
       continuation.released = true;
-      this.eventQueue.push({ type: "agent.error", message: `Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}` });
+      this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
       this.eventQueue.push({ ...held.completion, status: "failed" });
       return;
     }
@@ -1242,7 +1242,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const result = new Promise<JsonObject>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
-    this.write({ id, method, params });
+    try {
+      this.write({ id, method, params });
+    } catch (error) {
+      // Nobody awaits `result` now, so a later rejection on exit would be unhandled and end the host.
+      this.pending.delete(id);
+      throw error;
+    }
     return result;
   }
 
@@ -1258,7 +1264,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private handleLine(line: string): void {
     let message: JsonRpcMessage;
     try {
-      message = JSON.parse(line) as JsonRpcMessage;
+      // `null`, a number or an array parses but is not a message.
+      const parsed = object(JSON.parse(line));
+      if (!parsed) throw new Error("not an object");
+      message = parsed as JsonRpcMessage;
     } catch {
       // Not protocol: Codex or something it ran printed to stdout. The host log gets it, the room does not.
       if (!line.trim()) return;
@@ -1271,7 +1280,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      if (message.error) pending.reject(new Error(message.error.message ?? "Codex request failed"));
+      // Codex's error text can quote the host's environment, and RoomHost shows a failed start to the room.
+      if (message.error) pending.reject(new Error(redactSecrets(message.error.message ?? "Codex request failed", this.options.environment ?? process.env)));
       else pending.resolve(object(message.result) ?? {});
       return;
     }
