@@ -37,6 +37,10 @@
     "./windows-command": {
       "types": "./dist/windows-command.d.ts",
       "import": "./dist/windows-command.js"
+    },
+    "./relay-rules": {
+      "types": "./dist/relay-rules.d.ts",
+      "import": "./dist/relay-rules.js"
     }
   },
   "dependencies": {

@@ -21,7 +21,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
-import { type AgentDiagnostic, type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexTurnPolicy, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, refusedThreadPolicy } from "./codex-policy.js";
@@ -1226,7 +1226,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Keeps one line of Codex output for the host: ANSI stripped, redacted, capped, and never sent to the room. */
   private recordOutput(raw: string): void {
-    const line = capDiagnosticLine(redactSecrets(stripAnsi(raw), this.options.environment ?? process.env).trimEnd());
+    const line = diagnosticOutputLine(raw, this.options.environment ?? process.env);
     if (!line.trim()) return;
     this.outputTail.push(line);
     if (this.outputTail.length > diagnosticTailLength) this.outputTail.shift();

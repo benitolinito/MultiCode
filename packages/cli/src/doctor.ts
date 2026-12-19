@@ -6,8 +6,8 @@ import { type AgentVersionCheck, CodexAppServerAdapter, agentVersionContracts } 
 import { type AgentProvider, productVersion } from "@multicode/protocol";
 import { git, hostingBlockers, inspectHosting, sensitiveFilesSummary } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
-import { claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
-import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, claudeAuthDetail, versionOf } from "./agent.js";
+import { claudeAuthDetail, claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
+import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, versionOf } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
 import { type Distribution, distribution, npmPackageName } from "./distribution.js";
 import { out } from "./output.js";

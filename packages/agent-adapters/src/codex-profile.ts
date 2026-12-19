@@ -9,14 +9,19 @@ export const codexRoomProfileId = "multicode-room";
 export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/"));
 
 /**
+ * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
+ * subfolders would break offline installs and archive extraction.
+ */
+const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]);
+
+/**
  * The nested names a sandboxed command also cannot create directly (nestedProtectedGlob): the ones a copy in a subfolder
  * changes something for the host through. A nested `.git` is a repository the host's git and VS Code open, with its
  * own config and hooks; git applies a nested `.gitattributes` to the files below it; direnv loads a nested `.envrc`;
  * VS Code, Claude Code and Codex read `.vscode`, `.claude`, `.codex` and `.agents` when started in that subfolder.
- * The others are read only at a project's root (`.lfsconfig`, `.husky`, `.idea`, `.devcontainer`, `.mcp.json`,
- * `.multicode`), and packages often ship them, so a glob would refuse offline installs and archive extraction.
+ * A name protocol adds later is globbed unless it is listed in readAtRootOnly.
  */
-const nestedGlobbedNames: readonly string[] = [".git", ".codex", ".agents", ".claude", ".vscode", ".envrc", ".gitattributes"];
+const nestedGlobbedNames: readonly string[] = nestedProtectedNames.filter((name) => !readAtRootOnly.has(name));
 
 /**
  * The `:project_roots` glob that keeps a sandboxed command from creating a

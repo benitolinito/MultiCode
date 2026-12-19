@@ -356,7 +356,7 @@ export function relayConformance(start: StartRelay): void {
     // A connection opened to resume one room cannot create a room under that code.
     const squatter = await resume("K7MNP-4XQ2R");
     squatter.send({ t: "create" });
-    expect(await squatter.control("error")).toMatchObject({ fatal: true, code: closeCode.busy });
+    expect(await squatter.control("error")).toMatchObject({ message: "Could not create the room; try again", fatal: true, code: closeCode.busy });
     expect((await squatter.closed).code).toBe(closeCode.busy);
 
     const resumed = await resume(created.code);
@@ -531,7 +531,7 @@ export function relayConformance(start: StartRelay): void {
     }, { timeout: 3_000 }).toBe(closeCode.notFound);
     late.send({ t: "resume", code: created.code, resumeToken: created.resumeToken });
     expect(await late.control("error")).toMatchObject({ code: closeCode.notFound });
-    expect((await silent.closed).code).toBe(closeCode.setupTimeout);
+    expect(await silent.closed).toEqual({ code: closeCode.setupTimeout, reason: "Room setup timed out" });
     // Neither connection brought the room back.
     const participant = await open(`/v3/rooms/${created.code}`);
     expect(await participant.control("error")).toMatchObject({ code: closeCode.notFound });
@@ -572,7 +572,7 @@ export function relayConformance(start: StartRelay): void {
     expect(bobAway.waitMs).toBeGreaterThan(0);
     expect(bobAway.waitMs).toBeLessThanOrEqual(window);
     bob.socket.send(bytes(8));
-    expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/reconnecting/) });
+    expect(await bob.control("error")).toEqual({ t: "error", message: "The host is reconnecting; that message was not delivered." });
 
     const { host: resumed, resumed: hello } = await resumeHost(created);
     expect(hello.conns).toHaveLength(2);
@@ -692,6 +692,13 @@ export function relayConformance(start: StartRelay): void {
       if (!fatal) expect(errors(target)).toEqual([]);
       expect(await host.control("close")).toEqual({ t: "close", conn });
     }
+    // A kick without a reason gets the relay's own.
+    const unexplained = await open(`/v3/rooms/${created.code}`);
+    const unexplainedConn = await openConn(host);
+    host.send({ t: "kick", conn: unexplainedConn, reason: "" });
+    expect(await unexplained.closed).toEqual({ code: closeCode.kicked, reason: "Removed by the host" });
+    expect(errors(unexplained)).toEqual([{ t: "error", message: "Removed by the host", fatal: true, code: closeCode.kicked }]);
+    expect(await host.control("close")).toEqual({ t: "close", conn: unexplainedConn });
     // The relay is still up, and so is this room's host.
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
     const { created: other } = await createHost();

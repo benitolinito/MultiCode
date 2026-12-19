@@ -1,6 +1,7 @@
-import { execAgentFile } from "./agent-exec.js";
+import type { ClaudeAuthMode } from "@multicode/protocol";
+import { claudeStatusFailure, probeClaudeStatus } from "./agent-login.js";
 
-export type ClaudeAuthMode = "subscription" | "api-key" | "auto";
+export type { ClaudeAuthMode };
 
 type ClaudeAuthSource = "subscription" | "api-key" | "oauth" | "signed-out" | "unknown";
 
@@ -79,22 +80,23 @@ export function parseClaudeAuthStatus(value: unknown): ClaudeAuthStatus {
   return { loggedIn: true, source: "unknown", ...(authMethod ? { authMethod } : {}) };
 }
 
-export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 5_000): Promise<ClaudeAuthStatus> {
-  const stdout = await new Promise<string>((resolve, reject) => {
-    execAgentFile(executable, ["auth", "status", "--json"], { encoding: "utf8", env: environment, timeout: timeoutMs }, (error, output) => {
-      if (output.trim()) {
-        try { JSON.parse(output); resolve(output); return; }
-        catch { /* Use the process error below when the output is not valid status JSON. */ }
-      }
-      if (error) { reject(error); return; }
-      resolve(output);
-    });
-  });
-  try {
-    return parseClaudeAuthStatus(JSON.parse(stdout));
-  } catch {
-    return { loggedIn: false, source: "unknown" };
-  }
+/**
+ * How Claude is signed in, read the same way as detection (probeClaudeStatus). Throws when Claude cannot be run, or
+ * when it failed without printing a status.
+ */
+export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv): Promise<ClaudeAuthStatus> {
+  const probe = await probeClaudeStatus(executable, environment);
+  if (probe.status === undefined && probe.exitCode !== 0) throw new Error(claudeStatusFailure(probe));
+  return parseClaudeAuthStatus(probe.status);
+}
+
+/** A ClaudeAuthStatus for people: where the credential comes from, with `detail` (a plan or how an API key was found). */
+export function claudeAuthDetail(source: ClaudeAuthSource, detail?: string): string {
+  if (source === "subscription") return detail ? `Claude subscription (${detail})` : "Claude subscription";
+  if (source === "api-key") return detail === "claude_cli_api_key" ? "Anthropic API key from the Claude CLI login" : "Anthropic API key";
+  if (source === "oauth") return "OAuth credential (billing source unverified)";
+  if (source === "signed-out") return "not signed in";
+  return "credential source could not be verified";
 }
 
 export async function preflightClaudeAuthentication(executable: string, mode: ClaudeAuthMode, source: NodeJS.ProcessEnv = process.env): Promise<ClaudeAuthStatus | undefined> {

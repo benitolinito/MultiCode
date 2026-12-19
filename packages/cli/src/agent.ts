@@ -5,6 +5,7 @@ import {
   type AgentConversationTurn,
   type AgentInputAnswers,
   type AgentPermissionMode,
+  type AgentLogin,
   type AgentProvider,
   type RoomParticipant,
   type SessionStatusEvent,
@@ -20,8 +21,9 @@ import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
-import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
+  claudeAuthDetail,
   claudeAuthMode,
   claudeEnvironment,
   claudeSubscriptionNotice,
@@ -375,14 +377,6 @@ export async function changeAgentMode(adapter: AgentAdapter, value: unknown, pub
   publish();
   console.error(err.info("◆", `Agent mode: ${applied}`));
   return { mode: applied };
-}
-
-export function claudeAuthDetail(source: string, detail?: string): string {
-  if (source === "subscription") return detail ? `Claude subscription (${detail})` : "Claude subscription";
-  if (source === "api-key") return detail === "claude_cli_api_key" ? "Anthropic API key from the Claude CLI login" : "Anthropic API key";
-  if (source === "oauth") return "OAuth credential (billing source unverified)";
-  if (source === "signed-out") return "not signed in";
-  return "credential source could not be verified";
 }
 
 /** Asks a yes/no question on the terminal; undefined when there is no one to ask. */

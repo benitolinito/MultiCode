@@ -41,7 +41,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
-import { type AgentDiagnosticSink, capDiagnosticLine, deliverDiagnostic, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
@@ -396,7 +396,7 @@ interface PendingInput {
 
 export class ClaudeAgentAdapter implements AgentAdapter {
   readonly provider = "claude" as const;
-  private readonly eventQueue = new AsyncQueue<AgentEvent>("Claude input stream is closed");
+  private readonly eventQueue = new AsyncQueue<AgentEvent>();
   /** Replaced on each launch: a query closes the queue it was given. */
   private inputQueue = new AsyncQueue<SDKUserMessage>("Claude input stream is closed");
   private readonly normalizer = createClaudeNormalizationState();
@@ -825,7 +825,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.unsafeFromReport = false;
       const ended = `Claude Code now reports ${roomMode} mode, the room's mode, at the start of a turn; MultiCode no longer refuses Claude's tool calls.`;
       this.diagnose({ level: "notice", text: ended });
-      this.emit(agentStatus(this.threadId ?? "", "mode", ended, { turnId: this.activeTurnId }));
+      this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", ended, { turnId: this.activeTurnId }));
       return;
     }
     if (reported === sdkPermissionModes[roomMode]) return;
@@ -938,7 +938,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** Tells the host and the room that Claude's mode is not the one asked for. */
   private modeWarning(message: string): void {
     this.diagnose({ level: "notice", text: message });
-    this.emit(agentStatus(this.threadId ?? "", "mode", message, { turnId: this.activeTurnId, tone: "warning" }));
+    this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", message, { turnId: this.activeTurnId, tone: "warning" }));
   }
 
   configuration(): AgentConfig {
@@ -1209,7 +1209,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
     for (const [uuid, state] of this.injected) if (state === "folded") this.injected.delete(uuid);
     this.cancelPending("Turn completed before the request was answered");
-    this.emit(event);
+    this.eventQueue.push(event);
     void this.reportContextUsage(event.threadId);
   }
 
@@ -1255,13 +1255,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Still ours unless an abort, interrupt, turn end, exit or stop settled it while Claude Code answered.
     if (this.pendingPermissions.get(id) !== pending) {
       // Claude's call is already refused. A mode change that went through stands, and the room's config must follow it.
-      if (this.permissionMode !== before) this.emit(agentStatus(this.threadId ?? "", "mode", `Claude withdrew its plan while leaving plan mode; Claude is now in ${this.permissionMode} mode.`, { turnId: this.activeTurnId }));
+      if (this.permissionMode !== before) this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Claude withdrew its plan while leaving plan mode; Claude is now in ${this.permissionMode} mode.`, { turnId: this.activeTurnId }));
       throw new Error(`Claude withdrew the plan before it could go ahead${failure === undefined ? "" : `, and MultiCode could not leave plan mode: ${failure}`}`);
     }
     this.pendingPermissions.delete(id); pending.cleanup();
     if (failure === undefined) {
       pending.resolve({ behavior: "allow", updatedInput: pending.input });
-      this.emit({ type: "approval.resolved", requestId: id, decision: "accept", ...actor(options) });
+      this.eventQueue.push({ type: "approval.resolved", requestId: id, decision: "accept", ...actor(options) });
       return;
     }
     const reason = `MultiCode could not leave plan mode for the approved plan: ${failure}`;
@@ -1272,7 +1272,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       ? `The plan was approved, but Claude Code could not leave plan mode (${failure}), so you are still in plan mode: do not start on the plan. Tell the user, and call ExitPlanMode again if they ask you to.`
       : `The plan was approved, but Claude Code could not leave plan mode for it (${failure}). The user has since put you in ${mode} mode, but the plan was not approved to go ahead: do not start on it. Tell the user, and start on it only if they ask you to.` });
     // No decision went through, so the request is withdrawn rather than answered by the approver.
-    this.emit({ type: "approval.resolved", requestId: id, decision: "cancel", withdrawn: true, reason });
+    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision: "cancel", withdrawn: true, reason });
     this.modeWarning(stillPlan
       ? `${reason}. Claude is still in plan mode and has not started on the plan; approve it again when Claude presents it again.`
       : `${reason}. Claude has not started on the plan; it is in ${mode} mode, which the host set meanwhile.`);
@@ -1630,12 +1630,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * it, with `abortReason` when that names one; turn ends, steers, interrupts and exits settle it through cancelPending.
    */
   private roomApproval(requestId: string, pending: Pick<PendingPermission, "toolName" | "input" | "suggestions">, signal: AbortSignal, event: Extract<AgentEvent, { type: "approval.requested" }>, abortReason: () => string | undefined = () => undefined): Promise<PermissionResult> {
+    // Nobody is left to answer once the stream ended.
+    if (this.eventQueue.isClosed) return Promise.resolve({ behavior: "deny", message: "The room has closed" });
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     const abort = () => {
       if (!this.pendingPermissions.delete(requestId)) return;
       settle({ behavior: "deny", message: "Permission request aborted" });
-      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: abortReason() ?? this.withdrawReason ?? "Claude withdrew the request" });
+      this.eventQueue.push({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: abortReason() ?? this.withdrawReason ?? "Claude withdrew the request" });
     };
     signal.addEventListener("abort", abort, { once: true });
     this.pendingPermissions.set(requestId, { ...pending, resolve: settle, promise, cleanup: () => signal.removeEventListener("abort", abort) });
@@ -1702,13 +1704,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (!questions.length) return Promise.resolve({ behavior: "deny", message: "Claude produced an invalid structured question" });
     const existing = this.pendingInputs.get(requestId);
     if (existing) return existing.promise;
+    if (this.eventQueue.isClosed) return Promise.resolve({ behavior: "deny", message: "The room has closed" });
     let settle!: (result: PermissionResult) => void;
     const promise = new Promise<PermissionResult>((resolve) => { settle = resolve; });
     {
       const abort = () => {
         if (!this.pendingInputs.delete(requestId)) return;
         settle({ behavior: "deny", message: "Input request aborted" });
-        this.emit({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
+        this.eventQueue.push({ type: "input.cancelled", requestId, reason: this.withdrawReason ?? "Claude withdrew the question", withdrawn: true });
       };
       options.signal.addEventListener("abort", abort, { once: true });
       const resolve = settle;
@@ -1722,20 +1725,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private cancelPending(message: string): void {
     for (const [requestId, pending] of this.pendingPermissions) {
       pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingPermissions.delete(requestId);
-      this.emit({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: message });
+      this.eventQueue.push({ type: "approval.resolved", requestId, decision: "cancel", withdrawn: true, reason: message });
     }
     for (const [requestId, pending] of this.pendingInputs) {
       pending.cleanup(); pending.resolve({ behavior: "deny", message }); this.pendingInputs.delete(requestId);
-      this.emit({ type: "input.cancelled", requestId, reason: message, withdrawn: true });
+      this.eventQueue.push({ type: "input.cancelled", requestId, reason: message, withdrawn: true });
     }
-  }
-
-  /**
-   * Pushes an event unless the stream already ended. Abort listeners and
-   * shutdown paths call this: a throw there would be an uncaught exception.
-   */
-  private emit(event: AgentEvent): void {
-    if (!this.eventQueue.isClosed) this.eventQueue.push(event);
   }
 
   /** Claude Code said it didn't take the shared servers; the room is then not told it has them. */
@@ -1763,7 +1758,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     if (this.stderrBuffer.length > 8_192) { lines.push(this.stderrBuffer); this.stderrBuffer = ""; }
     for (const line of lines) {
       if (!line.trim()) continue;
-      const logged = capDiagnosticLine(this.redact(line.trimEnd()));
+      const logged = diagnosticOutputLine(line, this.options.environment ?? process.env);
+      if (!logged.trim()) continue;
       this.diagnose({ level: "log", text: logged });
       if (sandboxUnavailableOutput.test(line)) this.sandboxUnavailable(`Claude Code reported: ${logged.slice(0, 300)}`);
     }

@@ -1,10 +1,15 @@
-/** FIFO for an adapter's input or event stream. Closing drains buffered values first. */
+/**
+ * FIFO for an adapter's input or event stream. Closing drains buffered values first.
+ * A value pushed after close throws `closedError` when one is given (an input
+ * stream, where the caller must learn its write was lost), and is dropped
+ * otherwise (an event stream: abort listeners and exit paths can fire after
+ * the stream ended, and nothing may follow agent.exited).
+ */
 export class AsyncQueue<T> implements AsyncIterable<T> {
   private readonly values: IteratorResult<T>[] = [];
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
 
-  // Claude rejects late writes. Codex can still enqueue a final event after close.
   constructor(private readonly closedError?: string) {}
 
   get isClosed(): boolean {
@@ -12,7 +17,10 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
   }
 
   push(value: T): void {
-    if (this.closed && this.closedError !== undefined) throw new Error(this.closedError);
+    if (this.closed) {
+      if (this.closedError !== undefined) throw new Error(this.closedError);
+      return;
+    }
     const result = { value, done: false } as const;
     const waiter = this.waiters.shift();
     if (waiter) waiter(result);

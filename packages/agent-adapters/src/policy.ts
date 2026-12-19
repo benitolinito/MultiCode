@@ -9,6 +9,7 @@ import {
   isSensitiveReadPath,
   normalizePolicyPath,
   protectedWorkspaceRule,
+  protectedWorkspaceRules,
 } from "@multicode/protocol";
 
 export type { AgentPolicySummary, PolicyRule, PolicyVerdict } from "@multicode/protocol";
@@ -569,7 +570,7 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
   };
 }
 
-/** The protected paths: the same set for Claude's hook (protectedWorkspaceRules) and the Codex profile. */
+/** The protected paths, which Claude's hook and the Codex profile share. */
 const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
@@ -604,8 +605,7 @@ export function agentPolicyMarkdown(): string {
 /**
  * Workspace paths the Codex profile makes read-only, by absolute path: a
  * project-relative entry loses to the write grant `:workspace` gives /tmp.
+ * The same names Claude's hook asks about (protectedWorkspaceRules).
  */
-export const codexProtectedPaths: readonly string[] = [
-  ".git", ".codex", ".agents", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".multicode", ".envrc", ".mcp.json", ".gitattributes", ".lfsconfig", ".github/workflows",
-];
+export const codexProtectedPaths: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
 

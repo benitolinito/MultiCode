@@ -9,6 +9,7 @@ import type { UsageReport } from "./usage.js";
 import { maxCheckpointChunks } from "./server-messages.js";
 
 export * from "./agent-config.js";
+export * from "./agent-login.js";
 export * from "./policy.js";
 
 /**
@@ -669,6 +670,7 @@ export * from "./features.js";
 export * from "./fit.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
+export * from "./relay-rules.js";
 export * from "./reasoning.js";
 export * from "./room-commands.js";
 export * from "./server-messages.js";

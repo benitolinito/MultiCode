@@ -1,9 +1,9 @@
 import React from "react";
 import { Box, Text, useWindowSize } from "ink";
-import type { AgentProvider } from "@multicode/protocol";
+import type { AgentLogin, AgentProvider } from "@multicode/protocol";
 import { agentExecutable } from "../agent.js";
 import { RoomStateStore } from "../room/room-state.js";
-import { type AgentLogin, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "../agent-login.js";
+import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "../agent-login.js";
 import { conversationAge, listAgentConversations, type RecentAgentConversation } from "../agent-session.js";
 import { sanitizeTerminalText } from "../terminal-text.js";
 import { Spinner } from "./live.js";

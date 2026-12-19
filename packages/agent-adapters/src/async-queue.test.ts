@@ -26,17 +26,20 @@ describe("AsyncQueue", () => {
     ]);
   });
 
-  it("keeps the adapters' different handling of late writes", async () => {
-    const claude = new AsyncQueue<string>("Claude input stream is closed");
-    claude.close();
-    expect(claude.isClosed).toBe(true);
-    expect(() => claude.push("prompt")).toThrow("Claude input stream is closed");
+  it("rejects a late write to an input stream", () => {
+    const input = new AsyncQueue<string>("Claude input stream is closed");
+    input.close();
+    expect(input.isClosed).toBe(true);
+    expect(() => input.push("prompt")).toThrow("Claude input stream is closed");
+  });
 
-    const codex = new AsyncQueue<string>();
-    codex.close();
-    codex.push("agent.exited");
-    const iterator = codex[Symbol.asyncIterator]();
-    expect(await iterator.next()).toEqual({ value: "agent.exited", done: false });
-    expect((await iterator.next()).done).toBe(true);
+  it("drops a late event, so nothing follows the end of the stream", async () => {
+    const events = new AsyncQueue<string>();
+    events.push("agent.exited");
+    events.close();
+    events.push("approval.resolved");
+    const seen: string[] = [];
+    for await (const event of events) seen.push(event);
+    expect(seen).toEqual(["agent.exited"]);
   });
 });

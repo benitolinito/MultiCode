@@ -5,20 +5,13 @@
  * reconnects, and the snapshot is checked against the scenario
  * (packages/e2e/src/compat/scenario.ts), as far as the capture's features allow.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { RoomServerMessage } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
+import { wireCaptures, wireFrames } from "../../../packages/protocol/src/testing/wire-fixtures.js";
 import { ChatModel, type ChatSnapshot } from "./chat-model.js";
 
 // This package builds to CommonJS, where vitest provides __dirname.
-const fixtures = path.resolve(__dirname, "../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string; features?: string[] }
-interface Frame { dir: "h2c" | "c2h"; who?: string; deliver?: boolean; plaintext: RoomServerMessage }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Entry[] };
-const captures = manifest.captures.filter((entry) => !entry.sameAs);
+const captures = wireCaptures();
 
 /** The scenario's texts; the fake Codex (and the in-process scenario) answer `say …` with `fake reply: say …`. */
 const say = "say hello from Bob";
@@ -26,7 +19,7 @@ const reply = `fake reply: ${say}`;
 const afterResume = "fake reply: say after the resume";
 
 function render(label: string, who: string): ChatSnapshot {
-  const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
+  const frames = wireFrames<RoomServerMessage>(label);
   const model = new ChatModel();
   model.start("join");
   for (const frame of frames) {

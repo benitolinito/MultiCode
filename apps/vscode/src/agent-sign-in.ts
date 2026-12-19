@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import * as vscode from "vscode";
-import type { AgentProvider } from "@multicode/protocol";
+import { type AgentLoginReport, type AgentProvider, type ClaudeAuthMode, type ClaudeStatusFacts, claudeStatusFacts, parseAgentLoginReport } from "@multicode/protocol";
 import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 
 /**
@@ -11,7 +11,7 @@ import type { AgentCredentials, MultiCodeCli } from "./cli.js";
  */
 
 type ClaudeAuthentication = "auto" | "subscription" | "apiKey";
-type ClaudeAuthArgument = "api-key" | "subscription" | "auto";
+type ClaudeAuthArgument = ClaudeAuthMode;
 
 /**
  * Who pays for the room's prompts, as the sidebar and status bar show it: a plan, or usage billed per token
@@ -37,23 +37,8 @@ export function loginBilling(login: Pick<AgentLoginReport, "kind" | "label">): H
 
 const apiKeyBilling: HostBilling = { label: "Anthropic API key", metered: true };
 
-/** `multicode agent-login` output: how the agent CLI is signed in. */
-interface AgentLoginReport {
-  kind: "api-key" | "cloud" | "gateway" | "plan" | "signed-out" | "unknown";
-  label: string;
-  claudeAuth?: ClaudeAuthArgument;
-  consented: boolean;
-  consent?: { title: string; detail: string };
-  /** Claude only, from CLIs after 0.4.18: what `claude auth status` itself said, or why it could not be read. */
-  claudeStatus?: unknown;
-  claudeStatusError?: unknown;
-}
-
 /** What `claude auth status --json` said: whether Claude is signed in, and how. */
-interface ClaudeAuthStatus {
-  loggedIn?: boolean;
-  authMethod?: string;
-}
+type ClaudeAuthStatus = ClaudeStatusFacts;
 
 const claudeApiKeySecret = "multicode.claude-api-key";
 const claudeSubscriptionWarning = "Teammates' prompts will run on your Claude account and count against its usage limits. Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval, so check this is allowed for your account. An Anthropic API key avoids both.";
@@ -64,15 +49,9 @@ const claudeSubscriptionWarning = "Teammates' prompts will run on your Claude ac
  * the CLI could not read it, or when the CLI predates the field (a
  * `multicode.executable` older than this extension).
  */
-export function claudeAuthStatus(report: Pick<AgentLoginReport, "claudeStatus" | "claudeStatusError">): ClaudeAuthStatus {
-  const status = report.claudeStatus;
-  if (status && typeof status === "object" && !Array.isArray(status)) {
-    const record = status as Record<string, unknown>;
-    return {
-      ...(typeof record.loggedIn === "boolean" ? { loggedIn: record.loggedIn } : {}),
-      ...(typeof record.authMethod === "string" ? { authMethod: record.authMethod } : {}),
-    };
-  }
+export function claudeAuthStatus(report: { claudeStatus?: unknown; claudeStatusError?: unknown }): ClaudeAuthStatus {
+  const status = claudeStatusFacts(report.claudeStatus);
+  if (status) return status;
   if (typeof report.claudeStatusError === "string" && report.claudeStatusError.trim()) throw new Error(report.claudeStatusError.trim());
   throw new Error("the MultiCode CLI set in multicode.executable is too old to report it. Update that CLI, or clear the setting to use the one built into the extension.");
 }
@@ -242,10 +221,8 @@ export class AgentSignIn {
       child.once("error", (error) => finish(() => reject(error)));
       child.once("close", (code) => finish(() => {
         const line = stdout.trim().split("\n").at(-1) ?? "";
-        try {
-          const report = JSON.parse(line) as AgentLoginReport;
-          if (code === 0 && typeof report.kind === "string" && typeof report.label === "string") { resolve(report); return; }
-        } catch { /* Report the CLI's error below. */ }
+        const report = code === 0 ? parseAgentLoginReport(line, provider) : undefined;
+        if (report) { resolve(report); return; }
         reject(new Error(agentLoginFailure(provider, stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || `MultiCode exited with code ${code ?? "unknown"}`));
       }));
     });
