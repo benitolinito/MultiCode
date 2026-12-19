@@ -11,16 +11,15 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RoomClientMessage, RoomServerMessage } from "@multicode/protocol";
+import type { CloseOutcome, WireFeature } from "@multicode/protocol/testing/compat-fixtures";
 import { EventLog } from "../harness/harness.js";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 
-/** What a version can do on the wire; the scenario runs a step only when every feature it needs is present. */
-export type WireFeature = "reviewer-invite" | "digest" | "pause-resume";
+// The fixture format's names for what a version can do on the wire and how a client reacted to a connection ending.
+export type { CloseOutcome, WireFeature };
+/** Every wire feature; the scenario runs a step only when every feature it needs is present. */
 export const allWireFeatures: readonly WireFeature[] = ["reviewer-invite", "digest", "pause-resume"];
-
-/** How a client reacted when one of its connections ended. */
-export type CloseOutcome = "fatal" | "routine" | "reconnected" | "left";
 
 interface ProtocolModule {
   parseInvite(invite: string, defaultRelayUrl: string): unknown;

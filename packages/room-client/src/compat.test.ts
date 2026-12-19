@@ -9,27 +9,20 @@
  * reconnect that showed the reason may since have become routine.
  */
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import { parseInvite } from "@multicode/protocol";
+import { readWireRelay, wireCaptures, type CloseOutcome } from "@multicode/protocol/testing/compat-fixtures";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { RoomClient, type RoomClientNotice } from "./index.js";
 import { testRoomCode } from "./test-host.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string }
-interface RelayRecord { i: number; side: "host" | "client"; conn: number; who?: string; dir?: string; control?: unknown; close?: { code: number; reason: string }; by?: string; outcome?: "fatal" | "routine" | "reconnected" | "left" }
-interface Case { label: string; who: string; controls: string[]; code: number; reason: string; outcome: "fatal" | "routine" | "reconnected" }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Entry[] };
+interface Case { label: string; who: string; controls: string[]; code: number; reason: string; outcome: Exclude<CloseOutcome, "left"> }
 
 function cases(): Case[] {
   const unique = new Map<string, Case>();
-  for (const entry of manifest.captures.filter((candidate) => !candidate.sameAs)) {
-    const records = readFileSync(path.join(fixtures, entry.label, "relay.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as RelayRecord);
+  for (const entry of wireCaptures()) {
+    const records = readWireRelay(entry.label);
     for (const end of records.filter((record) => record.side === "client" && record.close && record.outcome && record.outcome !== "left")) {
       const controls = records
         .filter((record) => record.side === "client" && record.conn === end.conn && record.dir === "h2c" && record.control !== undefined && record.i < end.i)

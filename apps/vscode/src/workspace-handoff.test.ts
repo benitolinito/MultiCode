@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
+import { readVscodeHandoffFixtures } from "@multicode/protocol/testing/compat-fixtures";
 import { describe, expect, it } from "vitest";
 import {
   buildWorkspaceHandoff,
@@ -13,16 +12,7 @@ import {
   type WorkspaceHandoff,
 } from "./workspace-handoff.js";
 
-interface HandoffFixture {
-  appVersion: string;
-  storageKey: string;
-  value: Record<string, Record<string, unknown>>;
-}
-
-const fixtureDir = path.resolve(__dirname, "../../../compat-fixtures/vscode-handoff/v1");
-const fixtures = readdirSync(fixtureDir)
-  .filter((file) => file.endsWith(".json"))
-  .map((file) => ({ file, fixture: JSON.parse(readFileSync(path.join(fixtureDir, file), "utf8")) as HandoffFixture }));
+const fixtures = readVscodeHandoffFixtures(1);
 const fixtureRecords = fixtures.flatMap(({ fixture }) => Object.values(fixture.value));
 
 const host: WorkspaceHandoff = {

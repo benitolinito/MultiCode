@@ -22,10 +22,11 @@
  * above the old version, or its capture is `refused-outdated`, (A) asserts the
  * old client's outdated refusal instead.
  */
+import { compareVersions, readWireManifest, wireCaptures, type WireCaptureEntry, type WireFrame, type WireManifest } from "@multicode/protocol/testing/compat-fixtures";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanup, makeMachine, makeRepo, startRelay, spawnHost, vscodeHostArgs } from "../harness/harness.js";
 import { startWorker, wranglerAvailable, type TestWorker } from "../harness/worker.js";
-import { buildCapture, isSameAs, readManifest, type CaptureEntry, type FrameRecord, type WireManifest } from "./capture-wire.js";
+import { buildCapture } from "./capture-wire.js";
 import { allWireFeatures, loadClientRoot, type ClientRoot, type WireFeature } from "./old-client.js";
 import { startRecordingProxy, type ProxyEvent } from "./recording-proxy.js";
 import { fakeReply, runProcessScenario, scenarioText } from "./scenario.js";
@@ -40,23 +41,13 @@ function sharedFeatures(host: ClientRoot, client: ClientRoot): WireFeature[] {
   return allWireFeatures.filter((feature) => host.hostFeatures.includes(feature) && (feature === "pause-resume" || client.clientFeatures.includes(feature)));
 }
 
-function compareVersions(left: string, right: string): number {
-  const parts = (version: string) => version.split(/[.-]/).map((part) => Number.parseInt(part, 10) || 0);
-  const [a, b] = [parts(left), parts(right)];
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
-}
-
 /** The old version's own capture: same host and client, real binaries. */
-function ownCapture(manifest: WireManifest, version: string): CaptureEntry | undefined {
-  return manifest.captures.find((entry): entry is CaptureEntry => !isSameAs(entry) && entry.mode === "process" && entry.appVersion === version && entry.hostVersion === undefined);
+function ownCapture(manifest: WireManifest, version: string): WireCaptureEntry | undefined {
+  return wireCaptures(manifest).find((entry) => entry.mode === "process" && entry.appVersion === version && entry.hostVersion === undefined);
 }
 
 /** Plaintexts the client handed to `who`'s RoomClient. */
-function delivered(frames: FrameRecord[], who: string): unknown[] {
+function delivered(frames: Array<WireFrame<unknown>>, who: string): unknown[] {
   return frames.filter((frame) => frame.dir === "h2c" && frame.who === who && frame.deliver !== false).map((frame) => frame.plaintext);
 }
 
@@ -89,7 +80,7 @@ describe.skipIf(!oldRoot)("cross-version (N-1)", { timeout: 180_000 }, () => {
   beforeAll(async () => {
     head = await loadClientRoot(newRoot || undefined);
     old = await loadClientRoot(oldRoot);
-    manifest = await readManifest();
+    manifest = readWireManifest();
     // The feature detection must agree with what the old version's capture recorded.
     const recorded = ownCapture(manifest, old.appVersion);
     if (recorded) expect(sharedFeatures(old, old), `features detected in ${old.root} differ from the ${recorded.label} capture`).toEqual(recorded.features);

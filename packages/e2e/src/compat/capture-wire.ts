@@ -18,103 +18,35 @@
  * `npm run build`).
  */
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { openFrame, reviewerChannelKey, sessionKey, type SessionFrame } from "@multicode/protocol";
+import { isSameAs, readWireFrames, readWireManifest, wireFixturesRoot, type CloseOutcome, type WireCaptureEntry, type WireDigest, type WireFeature, type WireFrame, type WireManifest, type WireRelayRecord, type WireSameAsEntry } from "@multicode/protocol/testing/compat-fixtures";
 import { cleanup, makeMachine, makeRepo, startRelay } from "../harness/harness.js";
-import { allWireFeatures, loadClientRoot, type CloseOutcome, type WireFeature } from "./old-client.js";
+import { allWireFeatures, loadClientRoot } from "./old-client.js";
 import { startRecordingProxy } from "./recording-proxy.js";
 import { inProcessFeatures, runInProcessScenario, runProcessScenario, type CaptureRoom, type ScenarioResult } from "./scenario.js";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
-export const wireFixturesRoot = path.join(repositoryRoot, "compat-fixtures/wire");
 const manifestPath = path.join(wireFixturesRoot, "manifest.json");
 
 /** Each capture directory stays under this. */
 export const captureSizeBudgetBytes = 512 * 1024;
 
 // ---------------------------------------------------------------------------
-// The fixture format
+// The fixture format (its types are the shared reader's)
 
-export interface CaptureEntry {
-  label: string;
-  /** apps/vscode/package.json's version of the client (and, for a same-version capture, the host). */
-  appVersion: string;
-  gitSha: string;
-  mode: "process" | "in-process";
-  /** The features both sides had; the scenario ran only the steps these allow. */
-  features: WireFeature[];
-  /** Whether this tree's host must admit it. Raising the floor turns old captures to refused-outdated. */
-  expect: "accepted" | "refused-outdated";
-  /** The host's version, when it differs from the client's. */
-  hostVersion?: string;
-  hostGitSha?: string;
-}
-
-/** A capture that adds nothing over an earlier one: no files, only a pointer. */
-export interface SameAsEntry {
-  label: string;
-  appVersion: string;
-  gitSha: string;
-  sameAs: string;
-}
-
-export interface WireManifest {
-  /** The oldest version the host still admits; captures below it are deleted when it is raised. */
-  floor: string;
-  captures: Array<CaptureEntry | SameAsEntry>;
-}
-
-export interface FrameRecord {
-  /** Position in the capture's timeline, shared with relay.jsonl. */
-  i: number;
-  /** h2c: host to participant (as the participant received it); c2h: participant to host. */
-  dir: "h2c" | "c2h";
-  conn: number;
-  who?: string;
-  /** The sealed payload, base64. */
-  sealed: string;
-  ch: string;
-  n: number;
-  /** Sealed with the reviewer channel's key instead of the room's. */
-  reviewerChannel?: true;
-  /** h2c only: whether the participant's session hands this message to the client (its own channel, or a broadcast after its admission). */
-  deliver?: boolean;
-  plaintext: unknown;
-}
-
-interface RelayRecord {
-  i: number;
-  side: "host" | "client";
-  conn: number;
-  who?: string;
-  open?: string;
-  /** For a text control: client side h2c/c2h, host side r2h (relay to host) or h2r. */
-  dir?: "h2c" | "c2h" | "r2h" | "h2r";
-  control?: unknown;
-  close?: { code: number; reason: string };
-  by?: "relay" | "peer";
-  /** Client side closes: how the client reacted (fatal, routine reconnect, reconnect with the reason shown, or it left). */
-  outcome?: CloseOutcome;
-}
-
-interface DigestRecord {
-  kind: "approval" | "input";
-  requestId: string | number;
-  digest: string;
-  /** The request as the participant saw it. */
-  event: unknown;
-}
+type FrameRecord = WireFrame<unknown>;
 
 interface Capture {
   room: CaptureRoom;
   frames: FrameRecord[];
-  relay: RelayRecord[];
-  digests: DigestRecord[];
+  relay: WireRelayRecord[];
+  digests: Array<WireDigest<unknown>>;
   status: unknown[];
 }
 
@@ -142,7 +74,7 @@ export function buildCapture(result: ScenarioResult): Capture {
   const credential = room.reviewerSecret ? { secret: room.reviewerSecret, code: room.code } : undefined;
   const conns = new Map<string, ConnState>();
   const frames: FrameRecord[] = [];
-  const relay: RelayRecord[] = [];
+  const relay: WireRelayRecord[] = [];
   const outcomeQueues = new Map(Object.entries(result.outcomes).map(([name, list]) => [name, [...list]]));
   const stateOf = (side: string, conn: number) => {
     const id = `${side}:${conn}`;
@@ -225,9 +157,9 @@ export function buildCapture(result: ScenarioResult): Capture {
 }
 
 /** Every answer that carried a digest, with the request it answered as the participant saw it. */
-function digestsOf(frames: FrameRecord[]): DigestRecord[] {
+function digestsOf(frames: FrameRecord[]): Array<WireDigest<unknown>> {
   const seen = new Map<string, unknown>();
-  const digests: DigestRecord[] = [];
+  const digests: Array<WireDigest<unknown>> = [];
   for (const frame of frames) {
     if (frame.dir === "h2c" && frame.deliver) {
       for (const message of roomMessagesIn(frame.plaintext)) {
@@ -310,31 +242,6 @@ function helloShapes(frames: Array<Pick<FrameRecord, "dir" | "plaintext">>): Set
 // Reading and writing
 
 const jsonl = (records: unknown[]) => records.map((record) => JSON.stringify(record)).join("\n") + (records.length ? "\n" : "");
-
-function parseJsonl<T>(text: string): T[] {
-  return text.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as T);
-}
-
-export async function readManifest(): Promise<WireManifest> {
-  return JSON.parse(await readFile(manifestPath, "utf8")) as WireManifest;
-}
-
-export function isSameAs(entry: CaptureEntry | SameAsEntry): entry is SameAsEntry {
-  return "sameAs" in entry;
-}
-
-export async function readCapture(label: string): Promise<Capture> {
-  const directory = path.join(wireFixturesRoot, label);
-  const read = (name: string) => readFile(path.join(directory, name), "utf8").catch(() => "");
-  const digests = await read("digests.json");
-  return {
-    room: JSON.parse(await read("room.json")) as CaptureRoom,
-    frames: parseJsonl<FrameRecord>(await read("frames.jsonl")),
-    relay: parseJsonl<RelayRecord>(await read("relay.jsonl")),
-    digests: digests ? JSON.parse(digests) as DigestRecord[] : [],
-    status: parseJsonl(await read("status.jsonl")),
-  };
-}
 
 /** The total size of a capture directory's files. */
 export async function captureBytes(label: string): Promise<number> {
@@ -437,16 +344,17 @@ async function captureProcess(hostRoot: string | undefined, clientRoot: string |
 }
 
 /** Replace the entry with the same label where it stands, or add it at the end. */
-function upsert(captures: WireManifest["captures"], entry: CaptureEntry | SameAsEntry): WireManifest["captures"] {
+function upsert(captures: WireManifest["captures"], entry: WireCaptureEntry | WireSameAsEntry): WireManifest["captures"] {
   const index = captures.findIndex((candidate) => candidate.label === entry.label);
   return index < 0 ? [...captures, entry] : captures.map((candidate, at) => at === index ? entry : candidate);
 }
 
 async function main(argv: string[]): Promise<void> {
   const options = parseArguments(argv);
-  const manifest = await readManifest().catch((): WireManifest => ({ floor: "0.0.0", captures: [] }));
+  let manifest: WireManifest = { floor: "0.0.0", captures: [] };
+  try { manifest = readWireManifest(); } catch { /* the first capture writes it */ }
   const temporary: string[] = [];
-  let entry: CaptureEntry;
+  let entry: WireCaptureEntry;
   let capture: Capture;
   try {
     if (options.inProcess) {
@@ -490,11 +398,11 @@ async function main(argv: string[]): Promise<void> {
   }
 
   const others = manifest.captures.filter((candidate) => candidate.label !== entry.label);
-  const previous = [...others].reverse().find((candidate): candidate is CaptureEntry => !isSameAs(candidate));
+  const previous = [...others].reverse().find((candidate): candidate is WireCaptureEntry => !isSameAs(candidate));
   if (options.sameAsIfUnchanged && previous) {
-    const before = await readCapture(previous.label);
-    const shapes = shapeSet(before.frames);
-    const hellos = [...helloShapes(before.frames)].sort().join("\n");
+    const before = readWireFrames<unknown>(previous.label);
+    const shapes = shapeSet(before);
+    const hellos = [...helloShapes(before)].sort().join("\n");
     const adds = [...shapeSet(capture.frames)].some((shape) => !shapes.has(shape));
     if (!adds && [...helloShapes(capture.frames)].sort().join("\n") === hellos) {
       manifest.captures = upsert(manifest.captures, { label: entry.label, appVersion: entry.appVersion, gitSha: entry.gitSha, sameAs: previous.label });

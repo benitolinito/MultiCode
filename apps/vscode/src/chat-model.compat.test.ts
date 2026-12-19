@@ -5,20 +5,12 @@
  * reconnects, and the snapshot is checked against the scenario
  * (packages/e2e/src/compat/scenario.ts), as far as the capture's features allow.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { RoomServerMessage } from "@multicode/protocol";
+import { readWireFrames, wireCaptures } from "@multicode/protocol/testing/compat-fixtures";
 import { describe, expect, it } from "vitest";
 import { ChatModel, type ChatSnapshot } from "./chat-model.js";
 
-// This package builds to CommonJS, where vitest provides __dirname.
-const fixtures = path.resolve(__dirname, "../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string; features?: string[] }
-interface Frame { dir: "h2c" | "c2h"; who?: string; deliver?: boolean; plaintext: RoomServerMessage }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { captures: Entry[] };
-const captures = manifest.captures.filter((entry) => !entry.sameAs);
+const captures = wireCaptures();
 
 /** The scenario's texts; the fake Codex (and the in-process scenario) answer `say …` with `fake reply: say …`. */
 const say = "say hello from Bob";
@@ -26,7 +18,7 @@ const reply = `fake reply: ${say}`;
 const afterResume = "fake reply: say after the resume";
 
 function render(label: string, who: string): ChatSnapshot {
-  const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
+  const frames = readWireFrames<RoomServerMessage>(label);
   const model = new ChatModel();
   model.start("join");
   for (const frame of frames) {
@@ -38,7 +30,7 @@ function render(label: string, who: string): ChatSnapshot {
 const texts = (snapshot: ChatSnapshot, kind: string) => snapshot.timeline.flatMap((item) => item.kind === kind ? [item.text] : []);
 
 describe.each(captures.map((entry) => [entry.label, entry] as const))("wire capture %s (L3: ChatModel)", (label, entry) => {
-  const features = entry.features ?? [];
+  const { features } = entry;
 
   it.each(["Bob", "Grace", "Carol"])("%s sees the room as it was", (who) => {
     const snapshot = render(label, who);

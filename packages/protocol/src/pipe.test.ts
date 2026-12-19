@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
 import { DisplayNameError, HostChannel } from "./session.js";
@@ -26,6 +25,7 @@ import {
   roomCodeAlphabet,
   roomCodeFromBytes,
 } from "./pipe.js";
+import { readWireRelay, wireCaptures } from "./testing/compat-fixtures.js";
 
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
@@ -233,21 +233,19 @@ describe("legacy decisions (relays and hosts without codes)", () => {
   });
 
   it("gives every recorded relay close and control the outcome the old client had", () => {
-    const fixtures = new URL("../../../compat-fixtures/wire/", import.meta.url);
     let checked = 0;
-    for (const scenario of ["0.4.18", "0.4.18-client-head-host", "head"]) {
-      const lines = readFileSync(new URL(`${scenario}/relay.jsonl`, fixtures), "utf8").split("\n").filter(Boolean);
-      for (const line of lines) {
-        const event = JSON.parse(line) as { side: string; close?: { code: number; reason: string }; control?: { t: string; message: string; fatal?: boolean }; outcome?: string };
+    for (const { label } of wireCaptures()) {
+      for (const event of readWireRelay(label)) {
         if (event.side !== "client") continue;
         if (event.close) {
           const disposition = closeDisposition(event.close);
-          expect(asFrozenClose(disposition)).toEqual(frozenHead.close(event.close.reason));
-          if (event.outcome === "fatal" || event.outcome === "routine") expect(disposition.kind).toBe(event.outcome);
+          expect(asFrozenClose(disposition), `${label} ${event.i}`).toEqual(frozenHead.close(event.close.reason));
+          if (event.outcome === "fatal" || event.outcome === "routine") expect(disposition.kind, `${label} ${event.i}`).toBe(event.outcome);
           checked += 1;
         }
-        if (event.control?.t === "error") {
-          expect(controlDisposition(event.control)).toMatchObject(frozenHead.control(event.control));
+        const control = event.control as { t?: string; message: string; fatal?: boolean } | undefined;
+        if (control?.t === "error") {
+          expect(controlDisposition(control), `${label} ${event.i}`).toMatchObject(frozenHead.control(control));
           checked += 1;
         }
       }

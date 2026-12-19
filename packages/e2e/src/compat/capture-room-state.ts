@@ -582,7 +582,7 @@ async function capture(name: string): Promise<string> {
   await writeFile(path.join(directory, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
 
   // Rebuild it the way the tests will, and record what this build makes of it.
-  const fixture = (await readRoomStateFixtures()).find((candidate) => candidate.directory === directory);
+  const fixture = readRoomStateFixtures().find((candidate) => candidate.directory === directory);
   if (!fixture) throw new Error(`Could not read back ${directory}`);
   const home = await temporaryDirectory("mc-home-");
   const materialized = await materializeRoomStateFixture(fixture, { home, repo: await temporaryDirectory("mc-repo-") });

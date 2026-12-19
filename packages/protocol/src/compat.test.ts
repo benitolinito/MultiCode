@@ -10,29 +10,21 @@ import { approvalView } from "./approval-view.js";
 import { decisionDigest, roomClientMessageSchema, type AgentEvent } from "./index.js";
 import { checkRoomServerMessage } from "./server-messages.js";
 import { HostSession, openFrame, reviewerChannelKey, sessionKey, verifiedRejoinKey, type ReviewerCredential } from "./session.js";
+import { readWireDigests, readWireFrames, readWireRoom, wireCaptures, type WireFrame } from "./testing/compat-fixtures.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-
-interface Entry { label: string; sameAs?: string; expect?: "accepted" | "refused-outdated"; features?: string[] }
-interface Frame { i: number; dir: "h2c" | "c2h"; conn: number; who?: string; sealed: string; ch: string; n: number; reviewerChannel?: true; deliver?: boolean; plaintext: Record<string, unknown> }
-
-const manifest = JSON.parse(readFileSync(path.join(fixtures, "manifest.json"), "utf8")) as { floor: string; captures: Entry[] };
-const captures = manifest.captures.filter((entry) => !entry.sameAs);
-const lines = <T>(file: string): T[] => readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as T);
+const captures = wireCaptures();
 
 function load(label: string) {
-  const directory = path.join(fixtures, label);
-  const room = JSON.parse(readFileSync(path.join(directory, "room.json"), "utf8")) as { code: string; secret: string; reviewerSecret?: string };
-  const frames = lines<Frame>(path.join(directory, "frames.jsonl"));
-  let digests: Array<{ digest: string; event: Parameters<typeof decisionDigest>[0] }> = [];
-  try { digests = JSON.parse(readFileSync(path.join(directory, "digests.json"), "utf8")) as typeof digests; } catch { /* only with the digest feature */ }
+  const room = readWireRoom(label);
+  const frames = readWireFrames(label);
+  const digests = readWireDigests(label);
   const key = sessionKey(room.secret, room.code);
   const credential: ReviewerCredential | undefined = room.reviewerSecret ? { secret: room.reviewerSecret, code: room.code } : undefined;
   return { room, frames, digests, key, credential };
 }
 
 /** Per connection: the challenge it was sent, and its reviewer channel's key once its hello proves the reviewer invite. */
-function connections(frames: Frame[], credential: ReviewerCredential | undefined) {
+function connections(frames: WireFrame[], credential: ReviewerCredential | undefined) {
   const byConn = new Map<number, { challenge?: string; reviewerKey?: Buffer; acceptedOnReviewer?: boolean }>();
   for (const frame of frames) {
     const state = byConn.get(frame.conn) ?? {};
@@ -50,7 +42,7 @@ function connections(frames: Frame[], credential: ReviewerCredential | undefined
 describe.each(captures.filter((entry) => entry.expect === "accepted").map((entry) => [entry.label, entry] as const))("wire capture %s (L1)", (label, entry) => {
   const { frames, digests, key, credential } = load(label);
   const conns = connections(frames, credential);
-  const keyFor = (frame: Frame) => frame.reviewerChannel ? conns.get(frame.conn)?.reviewerKey as Buffer : key;
+  const keyFor = (frame: WireFrame) => frame.reviewerChannel ? conns.get(frame.conn)?.reviewerKey as Buffer : key;
 
   it("has frames from the host and from participants", () => {
     expect(frames.some((frame) => frame.dir === "h2c")).toBe(true);
@@ -93,7 +85,7 @@ describe.each(captures.filter((entry) => entry.expect === "accepted").map((entry
     }
   });
 
-  it.runIf(entry.features?.includes("digest"))("computes the same decisionDigest as the client did", () => {
+  it.runIf(entry.features.includes("digest"))("computes the same decisionDigest as the client did", () => {
     expect(digests.length).toBeGreaterThan(0);
     for (const { digest, event } of digests) expect(decisionDigest(event)).toBe(digest);
   });

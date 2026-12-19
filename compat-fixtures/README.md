@@ -3,7 +3,11 @@
 Recorded output of earlier MultiCode versions. Tests replay it against this
 tree, so a change that breaks older hosts, clients or saved state fails
 before it ships. Each kind of fixture has its own directory and section
-below.
+below. Tests read every kind through one reader,
+`packages/protocol/src/testing/compat-fixtures.ts` (imported as
+`@multicode/protocol/testing/compat-fixtures`), which resolves `sameAs` and
+types each file; a test that iterates captures takes them from the manifest,
+so a new capture is checked without editing the test.
 
 ## wire: golden wire fixtures
 

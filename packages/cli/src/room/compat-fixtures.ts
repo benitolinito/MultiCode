@@ -1,9 +1,10 @@
 /**
  * Test support for the saved-room fixtures in compat-fixtures/room-state/
- * (see the README there): reads them and materializes one into a temporary
- * HOME and git repository, the way an earlier build left a paused room on
- * disk. Not part of the CLI; room-state.compat.test.ts, the capture script and
- * the e2e resume test use it.
+ * (see the README there): materializes one into a temporary HOME and git
+ * repository, the way an earlier build left a paused room on disk. Reading
+ * them is the shared reader's (@multicode/protocol/testing/compat-fixtures),
+ * which this module re-exports. Not part of the CLI; room-state.compat.test.ts,
+ * the capture script and the e2e resume test use it.
  *
  * A fixture is templated: machine-specific values are placeholders such as
  * `{{WORKSPACE}}`, `{{CODE}}` or `{{TREE_1}}`. A placeholder that is a whole
@@ -15,85 +16,18 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { generateRoomCode, newReviewerSecret, type RejoinIdentity } from "@multicode/protocol";
+import type { RoomStateFixture } from "@multicode/protocol/testing/compat-fixtures";
 import { sanitizeSessionId } from "@multicode/session-core";
 import { prepareDirectHostedWorkspace, type DirectHostedWorkspace } from "@multicode/workspace";
 
 export { sanitizeSessionId };
 
-/** compat-fixtures/room-state, from src/room or dist/room alike. */
-export const roomStateFixturesRoot = path.resolve(import.meta.dirname, "../../../../compat-fixtures/room-state");
-
-export interface RoomStateFixtureMeta {
-  /** apps/vscode/package.json's version when the fixture was captured. */
-  appVersion: string;
-  /** The commit of the build that wrote it; `dirty` when that tree had uncommitted changes. */
-  writerSha: string;
-  dirty?: boolean;
-  scenario: string;
-  /** `process`: the real host binary saved it. `in-process`: this tree's RoomHost, TurnHistory and RoomTranscript did. */
-  mode: "process" | "in-process";
-  /** Participants' fixed rejoin identities (Ed25519 PKCS#8 DER, base64), so a test can come back as them. */
-  rejoinIdentities: Array<{ participant: string; pkcs8: string }>;
-  /** What the writer's build made of it after a restore. */
-  expect: { undoTarget: { turnId: string; author?: string } | null };
-}
-
-/** The git objects and checkout a fixture needs, by placeholder name. File contents are UTF-8 text. */
-export interface RoomStateFixtureFiles {
-  trees: Record<string, Record<string, string>>;
-  /** Parents before children. */
-  commits: Array<{ id: string; tree: string; parents: string[]; message: string }>;
-  /** Ref name (placeholders allowed) to commit placeholder. */
-  refs: Record<string, string>;
-  /** The ref HEAD points at. */
-  head: string;
-  /** The checkout as the room left it, changes included. */
-  worktree: Record<string, string>;
-}
-
-export interface RoomStateFixture {
-  /** `<writerSha>-<scenario>` */
-  name: string;
-  /** The room-state format version, from the `v<n>` directory. */
-  version: number;
-  directory: string;
-  meta: RoomStateFixtureMeta;
-  files: RoomStateFixtureFiles;
-  /** The templated files. `lease` is missing when the writer released the lease on its way out (a clean pause does). */
-  templates: { state: string; pointer: string; marker: string; lease?: string };
-}
+export { readRoomStateFixtures, roomStateFixturesRoot, type RoomStateFixture, type RoomStateFixtureFiles, type RoomStateFixtureMeta } from "@multicode/protocol/testing/compat-fixtures";
 
 const readText = (file: string) => readFile(file, "utf8");
-const readOptional = (file: string) => readText(file).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
-
-/** Every committed fixture, oldest format first. */
-export async function readRoomStateFixtures(root = roomStateFixturesRoot): Promise<RoomStateFixture[]> {
-  const fixtures: RoomStateFixture[] = [];
-  const versions = (await readdir(root).catch(() => [])).filter((name) => /^v\d+$/.test(name)).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-  for (const versionName of versions) {
-    for (const name of (await readdir(path.join(root, versionName))).sort()) {
-      const directory = path.join(root, versionName, name);
-      const lease = await readOptional(path.join(directory, "lease.json"));
-      fixtures.push({
-        name,
-        version: Number(versionName.slice(1)),
-        directory,
-        meta: JSON.parse(await readText(path.join(directory, "meta.json"))) as RoomStateFixtureMeta,
-        files: JSON.parse(await readText(path.join(directory, "files.json"))) as RoomStateFixtureFiles,
-        templates: {
-          state: await readText(path.join(directory, "room-state.json")),
-          pointer: await readText(path.join(directory, "pointer.json")),
-          marker: await readText(path.join(directory, "session-marker.json")),
-          ...(lease !== undefined ? { lease } : {}),
-        },
-      });
-    }
-  }
-  return fixtures;
-}
 
 /** Fill a templated JSON text. Throws on a placeholder without a value, so a fixture never half-materializes. */
 function fillPlaceholders(text: string, values: Readonly<Record<string, string | number>>): string {

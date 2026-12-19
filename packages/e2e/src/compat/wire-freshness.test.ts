@@ -12,29 +12,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { compareVersions, isSameAs, readWireFrames, readWireManifest, wireCaptures, wireFixturesRoot } from "@multicode/protocol/testing/compat-fixtures";
 import { describe, expect, it } from "vitest";
-import { captureBytes, captureInProcess, captureSizeBudgetBytes, isSameAs, readCapture, readManifest, shapeSet, wireFixturesRoot, type CaptureEntry } from "./capture-wire.js";
+import { captureBytes, captureInProcess, captureSizeBudgetBytes, shapeSet } from "./capture-wire.js";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 const appVersion = (JSON.parse(readFileSync(path.join(repositoryRoot, "apps/vscode/package.json"), "utf8")) as { version: string }).version;
 
-function compareVersions(a: string, b: string): number {
-  const parts = (value: string) => value.split(/[.-]/).map((part) => Number(part) || 0);
-  const [left, right] = [parts(a), parts(b)];
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const difference = (left[index] ?? 0) - (right[index] ?? 0);
-    if (difference) return Math.sign(difference);
-  }
-  return 0;
-}
-
-describe("golden wire fixtures", async () => {
-  const manifest = await readManifest();
-  const captures = manifest.captures.filter((entry): entry is CaptureEntry => !isSameAs(entry));
+describe("golden wire fixtures", () => {
+  const manifest = readWireManifest();
+  const captures = wireCaptures(manifest);
 
   it("cover everything this tree puts on the wire", async () => {
     const committed = new Set<string>();
-    for (const entry of captures) for (const shape of shapeSet((await readCapture(entry.label)).frames)) committed.add(shape);
+    for (const entry of captures) for (const shape of shapeSet(readWireFrames<unknown>(entry.label))) committed.add(shape);
     const current = shapeSet((await captureInProcess()).frames);
     const missing = [...current].filter((shape) => !committed.has(shape)).sort();
     expect(missing, `New wire shapes without a capture. Record them with \`npm run compat:capture -- --in-process\` (after a build) and commit compat-fixtures/wire:\n${missing.join("\n")}`).toEqual([]);

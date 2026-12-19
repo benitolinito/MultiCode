@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { cleanup, codexRequests, makeMachine, participant, readCodexLog, spawnHost, startRelay, temporaryDirectory, vscodeHostArgs, type HostProcess } from "./harness/harness.js";
 
-const fixtures = (await readRoomStateFixtures()).filter((fixture) => fixture.meta.mode === "process");
+const fixtures = readRoomStateFixtures().filter((fixture) => fixture.meta.mode === "process");
 const poll = { interval: 50, timeout: 20_000 };
 
 afterEach(cleanup);

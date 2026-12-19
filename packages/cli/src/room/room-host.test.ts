@@ -3,9 +3,9 @@ import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approva
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
+import { readWireFrames, type WireFrame } from "@multicode/protocol/testing/compat-fixtures";
 import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
@@ -13,9 +13,7 @@ import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } fro
 const secret = randomBytes(32).toString("base64url");
 
 /** The fields a real v0.4.18 client's hello carried (compat-fixtures/wire): rejoin and history, but no `client`. */
-const v0418HelloFields = Object.keys((readFileSync(new URL("../../../../compat-fixtures/wire/0.4.18/frames.jsonl", import.meta.url), "utf8").split("\n")
-  .map((line) => line.trim() ? JSON.parse(line) as { plaintext: Record<string, unknown> } : undefined)
-  .find((frame) => frame?.plaintext.type === "session.hello") as { plaintext: Record<string, unknown> }).plaintext);
+const v0418HelloFields = Object.keys((readWireFrames("0.4.18").find((frame) => frame.plaintext.type === "session.hello") as WireFrame).plaintext);
 const asV0418 = (hello: Record<string, unknown>) => { for (const field of Object.keys(hello)) if (!v0418HelloFields.includes(field)) delete hello[field]; };
 
 const agentConfig: AgentConfig = {

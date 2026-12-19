@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
+import { readWireFrames, wireCaptures } from "../testing/compat-fixtures.js";
 import { activeTurnIds, alertContext, createRoomView, participantGroups, promptAllowance, self, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "2026-01-01T00:00:00.000Z", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
@@ -588,11 +589,10 @@ describe("golden conversation", () => {
     expect({ self: self(view)?.id, groups: participantGroups(view), allowance: promptAllowance(view), alert: alertContext(view) }).toMatchSnapshot();
   });
 
-  // The 0.4.18 captures (compat-fixtures/wire): what each participant of real older hosts received, folded the same way.
-  const wire = path.resolve(import.meta.dirname, "../../../../compat-fixtures/wire");
-  const captures = (JSON.parse(readFileSync(path.join(wire, "manifest.json"), "utf8")) as { captures: Array<{ label: string; sameAs?: string }> }).captures.filter((entry) => !entry.sameAs);
+  // Every wire capture (compat-fixtures/wire): what each participant of real hosts received, folded the same way.
+  const captures = wireCaptures();
   it.each(captures.flatMap(({ label }) => ["Bob", "Grace", "Carol"].map((who) => [label, who] as const)))("folds capture %s as %s", (label, who) => {
-    const frames = readFileSync(path.join(wire, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as { dir: string; who?: string; deliver?: boolean; plaintext: RoomServerMessage });
+    const frames = readWireFrames<RoomServerMessage>(label);
     let view = createRoomView();
     const kinds = new Set<string>();
     for (const frame of frames) {

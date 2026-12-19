@@ -37,6 +37,10 @@
     "./windows-command": {
       "types": "./dist/windows-command.d.ts",
       "import": "./dist/windows-command.js"
+    },
+    "./testing/compat-fixtures": {
+      "types": "./dist/testing/compat-fixtures.d.ts",
+      "import": "./dist/testing/compat-fixtures.js"
     }
   },
   "dependencies": {

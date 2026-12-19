@@ -19,9 +19,7 @@
  * checks new relays against them too.
  */
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import {
   decisionDigest,
   decodePipeData,
@@ -42,6 +40,7 @@ import {
   type KickKind,
   type RoomServerMessage,
 } from "@multicode/protocol";
+import { readWireFrames } from "@multicode/protocol/testing/compat-fixtures";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -49,11 +48,9 @@ import { oldClients, type DropSequence } from "../../../relay/src/conformance.js
 import { RoomHost, type RoomHostOptions, type RoomTransport, type RoomTransportEvents } from "./room-host.js";
 import { RelayRefusal, RelayTransport } from "./transports.js";
 
-const fixtures = path.resolve(import.meta.dirname, "../../../../compat-fixtures/wire");
 /** The approval request a real v0.4.18 host relayed, so the answers below have something real to answer. */
 const recordedApproval = (() => {
-  for (const line of readFileSync(path.join(fixtures, "0.4.18", "frames.jsonl"), "utf8").split("\n").filter((entry) => entry.trim())) {
-    const { dir, plaintext } = JSON.parse(line) as { dir: string; plaintext: { type: string; event?: AgentEvent } };
+  for (const { dir, plaintext } of readWireFrames<{ type: string; event?: AgentEvent }>("0.4.18")) {
     if (dir === "h2c" && plaintext.type === "agent.event" && plaintext.event?.type === "approval.requested") return plaintext.event;
   }
   throw new Error("The 0.4.18 capture has no approval request");

@@ -3,15 +3,13 @@
  *
  * A fixture-replay "old host" parses this RoomClient's hello with each FROZEN
  * sessionHelloSchema that deployed hosts use, then answers with the welcome,
- * history and approval frames a real v0.4.18 host sent
+ * history and approval frames real hosts before 0.5 sent each participant
  * (compat-fixtures/wire). The client must be admitted, hand every frame to
  * `onMessage` with no `message.invalid` diagnostic, and answer the recorded
  * approval with the digest the recorded request implies.
  */
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import {
   decisionDigest,
   HostSession,
@@ -23,6 +21,7 @@ import {
   type HostChannel,
   type RoomServerMessage,
 } from "@multicode/protocol";
+import { compareVersions, readWireFrames, wireCaptures } from "@multicode/protocol/testing/compat-fixtures";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -52,13 +51,12 @@ const frozenHelloHead = frozenHelloV0418.extend({
   reviewer: z.object({ proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).optional().catch(undefined),
 });
 const oldHosts = { "4550694": frozenHello4550694, "v0.4.18": frozenHelloV0418, "HEAD before 0.5": frozenHelloHead } as const;
-
-const fixtures = path.resolve(import.meta.dirname, "../../../compat-fixtures/wire");
-interface Frame { dir: "h2c" | "c2h"; who?: string; deliver?: boolean; plaintext: Record<string, unknown> }
+/** What hosts of those schemas sent: every accepted capture whose host predates 0.5, as each participant received it. */
+const oldHostCaptures = wireCaptures().filter((entry) => entry.mode === "process" && entry.expect === "accepted" && compareVersions(entry.hostVersion ?? entry.appVersion, "0.5.0") < 0);
 
 /** What `who` was handed by a real old host, in order: room messages only, up to any fatal room error. */
 function recorded(label: string, who: string): RoomServerMessage[] {
-  const frames = readFileSync(path.join(fixtures, label, "frames.jsonl"), "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Frame);
+  const frames = readWireFrames(label);
   const messages: RoomServerMessage[] = [];
   for (const frame of frames) {
     if (frame.dir !== "h2c" || frame.who !== who || !frame.deliver || String(frame.plaintext.type).startsWith("session.")) continue;
@@ -113,7 +111,7 @@ afterAll(async () => {
 });
 
 describe.each(Object.entries(oldHosts))("old host (%s hello schema) + this RoomClient", (_label, schema) => {
-  it.each([["0.4.18", "Bob"], ["0.4.18", "Carol"], ["0.4.18-client-head-host", "Bob"]] as const)("is admitted and handles every frame %s sent %s", async (label, who) => {
+  it.each(oldHostCaptures.flatMap((entry) => ["Bob", "Grace", "Carol"].map((who) => [entry.label, who] as const)))("is admitted and handles every frame %s sent %s", async (label, who) => {
     const secret = randomBytes(32).toString("base64url");
     const replay = recorded(label, who);
     expect(replay.some((message) => message.type === "room.welcome")).toBe(true);

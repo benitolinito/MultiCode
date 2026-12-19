@@ -22,7 +22,7 @@ import { RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion, parseSavedRoom } from "./room-state-schema.js";
 import { restoredSeqGap } from "./transcript.js";
 
-const fixtures = await readRoomStateFixtures();
+const fixtures = readRoomStateFixtures();
 const directories: string[] = [];
 const temporary = async (prefix: string) => { const directory = await mkdtemp(path.join(tmpdir(), prefix)); directories.push(directory); return directory; };
 const materialized = new Map<string, MaterializedRoom>();
