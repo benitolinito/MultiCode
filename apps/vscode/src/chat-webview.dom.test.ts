@@ -1318,6 +1318,33 @@ describe("mentions", () => {
 });
 
 describe("usage and context", () => {
+  it("shows the host who pays for the room, and makes per-token billing stand out", async () => {
+    const host = async (billing: { label: string; metered: boolean }) => {
+      const m = await mount();
+      m.view.start("host", undefined, billing);
+      await m.room(welcome({ selfId: hostPerson.id, participants: [hostPerson] }));
+      return byId("billingChip");
+    };
+    const plan = await host({ label: "Claude Enterprise plan", metered: false });
+    expect(plan.hidden).toBe(false);
+    expect(text(byId("billingText"))).toBe("Enterprise plan");
+    expect(plan.classList.contains("metered")).toBe(false);
+    expect(plan.title).toBe("This room runs on your Claude Enterprise plan: prompts count against its usage limits, not billed per token.");
+    unmount();
+
+    const key = await host({ label: "Anthropic API key (ANTHROPIC_API_KEY)", metered: true });
+    expect(text(byId("billingText"))).toBe("API key");
+    expect(key.classList.contains("metered")).toBe(true);
+    expect(key.title).toContain("billed per token to your Anthropic API key (ANTHROPIC_API_KEY)");
+    unmount();
+
+    // Someone who joined isn't paying: no chip.
+    const m = await mount();
+    m.view.start("join", undefined, { label: "Anthropic API key", metered: true });
+    await m.room(welcome({ selfId: prompterPerson.id, participants: [hostPerson, prompterPerson] }));
+    expect(byId("billingChip").hidden).toBe(true);
+  });
+
   it("shows the usage chip and opens the usage panel", async () => {
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
     expect(byId("usageChip").hidden).toBe(true);

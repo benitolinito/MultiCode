@@ -252,7 +252,7 @@ export function InteractiveCli({
       if (choice === "join") { setJoinError(problem); setScreen("join"); } else { setPaused(undefined); setLauncherNotice(problem); setScreen("launcher"); findPausedRoom(options.cwd ?? process.cwd()).then((room) => setPaused(room), () => undefined); }
       return true;
     };
-    room.start(args, { ...initialSession({ title, mode: choice === "join" ? "join" : "host", ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label } : {}) }, env, ended);
+    room.start(args, { ...initialSession({ title, mode: choice === "join" ? "join" : "host", ...(options.cwd ? { cwd: options.cwd } : {}) }), ...(login && login.kind !== "signed-out" && login.kind !== "unknown" ? { billing: login.label, ...(login.kind !== "plan" ? { billingMetered: true } : {}) } : {}) }, env, ended);
   };
 
   const hosting = session.room.localRole === "host";

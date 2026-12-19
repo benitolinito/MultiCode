@@ -72,6 +72,8 @@ export interface SessionState {
   invite?: { token: string; command: string; invite: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
+  /** The billing is per token (an API key, a cloud provider or a gateway), not a plan: the host's status line shows it in colour. */
+  billingMetered?: boolean;
   /** Who prompted what started last, for the turns that follow it: how /rewind names a turn. */
   turnPrompt?: TurnPrompt;
   /** Turns that ended, oldest first, with how many files each changed in the room's diff: what /rewind offers. */

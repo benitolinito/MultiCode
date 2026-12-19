@@ -400,6 +400,12 @@ const terminalConsent: ConsentPrompt = async ({ title, detail }) => {
   }
 };
 
+/** What the host is told when a room it starts bills an API key per token: easy to miss when a key sits in the environment. */
+export function apiKeyBillingNotice(provider: AgentProvider, label: string): string {
+  const instead = provider === "claude" ? "To use your Claude.ai plan instead, unset ANTHROPIC_API_KEY or pass --claude-auth subscription." : "To use your ChatGPT plan instead, run `codex login`.";
+  return `This room is billed per token to your ${label}: every prompt, yours and your teammates', costs money. ${instead}`;
+}
+
 /**
  * Works out how the agent is billed before a room starts. Without an explicit
  * --claude-auth, MultiCode asks the agent CLI how it is signed in: API keys,
@@ -452,7 +458,8 @@ export async function preflightAgentAuthentication(
     }
   }
 
-  console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
+  if (login.kind === "api-key") console.error(err.warning(apiKeyBillingNotice(provider, login.label)));
+  else console.log(out.success(`${out.label(`${name} sign-in`)} ${out.muted(login.label)}`));
   return login.claudeAuth;
 }
 

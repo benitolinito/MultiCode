@@ -570,6 +570,11 @@ export const chatViewStyles = `
       .changes button.undo, .changes button.pull-request { width: 26px; padding: 0; }
     }
     .context-chip[hidden] { display: none; }
+    .billing-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 4px; height: 22px; padding: 0 7px 0 6px; color: var(--muted); border-radius: 11px; font-size: 11px; white-space: nowrap; }
+    .billing-chip svg.i { flex: none; width: 13px; height: 13px; }
+    .billing-chip span { overflow: hidden; text-overflow: ellipsis; }
+    .billing-chip.metered { color: color-mix(in srgb, var(--vscode-charts-orange) 70%, var(--fg)); background: color-mix(in srgb, var(--vscode-charts-orange) 14%, transparent); }
+    .billing-chip[hidden] { display: none; }
     .context-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
     .command-option .mention-name { max-width: none; }
     .command-option .mention-dir { margin-left: auto; padding-left: 8px; text-align: right; }
@@ -616,6 +621,9 @@ export const chatViewStyles = `
       .picker.mode .picker-icon { margin: 0; }
       .picker.mode select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
       .context-chip span { display: none; }
+      /* A plan folds to its card icon (its name is in the tooltip); per-token billing keeps its words, as it needs noticing. */
+      .billing-chip:not(.metered) span { display: none; }
+      .billing-chip:not(.metered) { padding: 0 3px; }
       .model-group select { padding-left: 5px; }
     }
     /* In a busy room give usage, permission mode and Queue their own line

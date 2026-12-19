@@ -13,11 +13,29 @@ import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 type ClaudeAuthentication = "auto" | "subscription" | "apiKey";
 type ClaudeAuthArgument = "api-key" | "subscription" | "auto";
 
-/** What the host process needs to start: its `--claude-auth` value (Claude only) and its credentials. */
-interface HostLaunch {
+/**
+ * Who pays for the room's prompts, as the sidebar and status bar show it: a plan, or usage billed per token
+ * (`metered`: an API key, a cloud provider or a gateway).
+ */
+export interface HostBilling {
+  label: string;
+  metered: boolean;
+}
+
+/** What the host process needs to start: its `--claude-auth` value (Claude only), its credentials, and who pays. */
+export interface HostLaunch {
   claudeAuth?: ClaudeAuthArgument;
   credentials: AgentCredentials;
+  billing?: HostBilling;
 }
+
+/** The billing an agent-login report found; none when it couldn't tell. */
+export function loginBilling(login: Pick<AgentLoginReport, "kind" | "label">): HostBilling | undefined {
+  if (login.kind === "signed-out" || login.kind === "unknown") return undefined;
+  return { label: login.label, metered: login.kind !== "plan" };
+}
+
+const apiKeyBilling: HostBilling = { label: "Anthropic API key", metered: true };
 
 /** `multicode agent-login` output: how the agent CLI is signed in. */
 interface AgentLoginReport {
@@ -106,7 +124,7 @@ export class AgentSignIn {
 
   /** Checks the agent's sign-in before hosting. Undefined means the host backed out or must sign in first. */
   async prepareHost(provider: AgentProvider, configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
-    if (provider === "codex") return await this.prepareCodex(configuredExecutable) ? { credentials: {} } : undefined;
+    if (provider === "codex") return this.prepareCodex(configuredExecutable);
     return this.prepareClaude(configuredExecutable);
   }
 
@@ -188,7 +206,7 @@ export class AgentSignIn {
   private async enterApiKey(): Promise<HostLaunch | undefined> {
     if (!await this.configureClaudeApiKey()) return undefined;
     const key = await this.storedClaudeApiKey();
-    return key ? { claudeAuth: "api-key", credentials: { claudeApiKey: key } } : undefined;
+    return key ? { claudeAuth: "api-key", credentials: { claudeApiKey: key }, billing: apiKeyBilling } : undefined;
   }
 
   /**
@@ -235,7 +253,13 @@ export class AgentSignIn {
 
   /** Claude's own sign-in status, read with the environment a fixed API-key or Claude.ai host runs with. */
   private async readClaudeStatus(configuredExecutable: string | undefined): Promise<ClaudeAuthStatus> {
-    return claudeAuthStatus(await this.agentLogin("claude", configuredExecutable, { passThrough: false }));
+    return (await this.readClaudeLogin(configuredExecutable)).status;
+  }
+
+  /** The same, with the plan's name when it is one ("Claude Max plan"). */
+  private async readClaudeLogin(configuredExecutable: string | undefined): Promise<{ status: ClaudeAuthStatus; plan?: string }> {
+    const report = await this.agentLogin("claude", configuredExecutable, { passThrough: false });
+    return { status: claudeAuthStatus(report), ...(report.kind === "plan" ? { plan: report.label } : {}) };
   }
 
   /**
@@ -247,12 +271,15 @@ export class AgentSignIn {
     const authentication = this.configuredAuthentication();
     if (authentication === "apiKey") {
       const key = await this.prepareClaudeApiKey(configuredExecutable);
-      return key ? { claudeAuth: "api-key", credentials: this.withKey(key.key) } : undefined;
+      return key ? { claudeAuth: "api-key", credentials: this.withKey(key.key), billing: apiKeyBilling } : undefined;
     }
-    if (authentication === "subscription") return await this.prepareClaudeSubscription(configuredExecutable) ? { claudeAuth: "subscription", credentials: {} } : undefined;
+    if (authentication === "subscription") {
+      const plan = await this.prepareClaudeSubscription(configuredExecutable);
+      return plan === undefined ? undefined : { claudeAuth: "subscription", credentials: {}, billing: { label: plan || "Claude.ai plan", metered: false } };
+    }
 
     const storedKey = await this.storedClaudeApiKey();
-    if (storedKey) return { claudeAuth: "api-key", credentials: { claudeApiKey: storedKey } };
+    if (storedKey) return { claudeAuth: "api-key", credentials: { claudeApiKey: storedKey }, billing: { label: "Anthropic API key stored in VS Code", metered: true } };
 
     let login: AgentLoginReport;
     try {
@@ -286,21 +313,42 @@ export class AgentSignIn {
       await this.agentLogin("claude", configuredExecutable, { acceptPlan: true }).catch(() => undefined);
     }
 
-    const claudeAuth = login.claudeAuth ?? "auto";
-    if (claudeAuth === "api-key") return { claudeAuth, credentials: this.withKey(await this.existingClaudeApiKey()) };
-    if (claudeAuth === "auto") return { claudeAuth, credentials: { passThrough: true } };
-    return { claudeAuth, credentials: {} };
+    const claudeAuth = login.claudeAuth ?? "auto", billing = loginBilling(login);
+    const launch: HostLaunch = claudeAuth === "api-key" ? { claudeAuth, credentials: this.withKey(await this.existingClaudeApiKey()) }
+      : claudeAuth === "auto" ? { claudeAuth, credentials: { passThrough: true } }
+      : { claudeAuth, credentials: {} };
+    // A cloud provider or a company gateway is a deliberate setup; an API key in the environment often is not.
+    if (billing && login.kind === "api-key") this.offerPlanInstead(billing);
+    return billing ? { ...launch, billing } : launch;
+  }
+
+  /**
+   * Detection found per-token billing (an API key, say, from ANTHROPIC_API_KEY) while a host may well have meant
+   * their plan: say so as the room starts, with a way to use the plan from the next room on. A host who chose the API
+   * key in the setting is not asked.
+   */
+  private offerPlanInstead(billing: HostBilling): void {
+    void vscode.window.showWarningMessage(`This room bills your ${billing.label} per token, not a Claude.ai plan.`, "Use My Claude Plan", "Keep Using It").then(async (choice) => {
+      if (choice === "Keep Using It") await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", "apiKey", vscode.ConfigurationTarget.Global);
+      if (choice !== "Use My Claude Plan") return;
+      const proceed = await vscode.window.showWarningMessage("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: `${claudeSubscriptionWarning}\n\nThis applies from your next room; end this one and host again to switch now.` }, "Use My Plan");
+      if (proceed !== "Use My Plan") return;
+      await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", "subscription", vscode.ConfigurationTarget.Global);
+      void vscode.window.showInformationMessage("MultiCode will host Claude rooms with your Claude.ai plan from the next room on.");
+    });
   }
 
   /** Codex is never blocked: a signed-out CLI may still use a custom model provider. */
-  private async prepareCodex(configuredExecutable: string | undefined): Promise<boolean> {
+  private async prepareCodex(configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
     let login: AgentLoginReport;
     try {
       login = await this.agentLogin("codex", configuredExecutable);
     } catch (error) {
       this.output.appendLine(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`);
-      return true;
+      return { credentials: {} };
     }
+    const billing = loginBilling(login);
+    const launch: HostLaunch = { credentials: {}, ...(billing ? { billing } : {}) };
     this.output.appendLine(`Codex sign-in: ${login.label}`);
     if (login.kind === "signed-out") {
       const choice = await vscode.window.showWarningMessage(
@@ -313,7 +361,7 @@ export class AgentSignIn {
         const terminal = vscode.window.createTerminal({ name: "Codex Sign In", shellPath: configuredExecutable || "codex", shellArgs: ["login"], env: this.cli.environment() });
         terminal.show();
       }
-      return choice === "Host Anyway";
+      return choice === "Host Anyway" ? launch : undefined;
     }
     if (login.kind === "plan" && !login.consented) {
       const choice = await vscode.window.showWarningMessage(
@@ -321,10 +369,10 @@ export class AgentSignIn {
         { modal: true, detail: `${login.consent?.detail ?? "Teammates' prompts will count against your plan's usage limits."}\n\nMultiCode remembers your answer.` },
         "Host with My Plan",
       );
-      if (choice !== "Host with My Plan") return false;
+      if (choice !== "Host with My Plan") return undefined;
       await this.agentLogin("codex", configuredExecutable, { acceptPlan: true }).catch(() => undefined);
     }
-    return true;
+    return launch;
   }
 
   /**
@@ -350,10 +398,11 @@ export class AgentSignIn {
     return key ? { key } : undefined;
   }
 
-  private async prepareClaudeSubscription(configuredExecutable: string | undefined): Promise<boolean> {
-    let status: ClaudeAuthStatus | undefined;
+  /** Undefined: the host backed out. Otherwise the plan's name, or "" when it couldn't be read. */
+  private async prepareClaudeSubscription(configuredExecutable: string | undefined): Promise<string | undefined> {
+    let status: ClaudeAuthStatus | undefined, plan = "";
     try {
-      status = await this.readClaudeStatus(configuredExecutable);
+      ({ status, plan = "" } = await this.readClaudeLogin(configuredExecutable));
     } catch (error) {
       const selection = await vscode.window.showWarningMessage(
         `MultiCode could not verify the local Claude login: ${error instanceof Error ? error.message : String(error)}`,
@@ -362,20 +411,20 @@ export class AgentSignIn {
         "Open Sign-In Terminal",
       );
       if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
-      if (selection !== "Continue") return false;
+      if (selection !== "Continue") return undefined;
     }
 
     const problem = claudeSubscriptionProblem(status);
     if (problem === "signed-out") {
       const selection = await vscode.window.showErrorMessage("Claude is not signed in on this machine. Sign in before hosting with your subscription.", "Open Sign-In Terminal");
       if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
-      return false;
+      return undefined;
     }
     if (problem === "api-key") {
       const selection = await vscode.window.showErrorMessage("Claude resolved an API key instead of a subscription login. Sign in with your Claude account, or select API-key authentication explicitly.", "Open Sign-In Terminal", "Select Authentication");
       if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       if (selection === "Select Authentication") await this.selectClaudeAuthentication();
-      return false;
+      return undefined;
     }
 
     const accepted = await vscode.window.showWarningMessage(
@@ -383,7 +432,7 @@ export class AgentSignIn {
       { modal: true, detail: "Room prompts and shared workspace content are sent to Anthropic under the host account's data settings. Claude tool actions still require the configured approvals." },
       "Host Room",
     );
-    return accepted === "Host Room";
+    return accepted === "Host Room" ? plan : undefined;
   }
 
   /**

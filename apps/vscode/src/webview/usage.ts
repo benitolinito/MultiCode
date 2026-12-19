@@ -4,7 +4,23 @@ import { closePopover, hidePanel, installPanelListeners, registerPopover, showPa
 import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
 // Usage: everyone can see what each person has used; the chip in the composer opens it.
-export const renderUsage = () => { renderUsageChip(); renderContextChip(); if (!elements.usagePanel.hidden) renderUsagePanel(); };
+export const renderUsage = () => { renderUsageChip(); renderContextChip(); renderBillingChip(); if (!elements.usagePanel.hidden) renderUsagePanel(); };
+// Billing: the host always sees who pays for the room's prompts, and per-token billing stands out.
+export function billingChipText(label: string): string {
+  if (/^company gateway/i.test(label)) return 'Gateway';
+  if (/api key/i.test(label)) return 'API key';
+  return label.replace(/^(Claude|ChatGPT)\s+(?=\S+ plan$)/, '');
+}
+function renderBillingChip() {
+  const billing = state.connection === 'connected' || state.connection === 'starting' ? state.billing : undefined;
+  elements.billingChip.hidden = !billing;
+  if (!billing) return;
+  elements.billingText.textContent = billingChipText(billing.label);
+  const description = billing.metered ? 'This room is billed per token to your ' + billing.label + '. Every prompt, yours and your teammates’, costs money.' : 'This room runs on your ' + billing.label + ': prompts count against its usage limits, not billed per token.';
+  elements.billingChip.title = description;
+  elements.billingChip.setAttribute('aria-label', description);
+  elements.billingChip.classList.toggle('metered', billing.metered);
+}
 function renderUsageChip() {
   const badge = state.connection === 'connected' ? state.usageBadge : undefined;
   elements.usageChip.hidden = !badge;

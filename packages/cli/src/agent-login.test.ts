@@ -141,10 +141,16 @@ describe("plan consent", () => {
 describe("hosting preflight", () => {
   const plan = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" });
 
-  it("starts right away with an API key", async () => {
+  it("starts right away with an API key, warning that it bills per token and how to use the plan", async () => {
     const executable = await fakeCli("claude", JSON.stringify({ loggedIn: true, authMethod: "api_key" }));
     const consent = vi.fn();
-    await expect(preflightAgentAuthentication("claude", executable, undefined, consent, directory)).resolves.toBe("api-key");
+    const warned = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(preflightAgentAuthentication("claude", executable, undefined, consent, directory)).resolves.toBe("api-key");
+      expect(warned.mock.calls.map(([line]) => String(line)).join("\n")).toMatch(/billed per token to your Anthropic API key.*unset ANTHROPIC_API_KEY or pass --claude-auth subscription/);
+    } finally {
+      warned.mockRestore();
+    }
     expect(consent).not.toHaveBeenCalled();
   });
 
