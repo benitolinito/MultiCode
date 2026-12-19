@@ -84,6 +84,7 @@ export interface ChatActions {
   revokeGrants(): void | Promise<void>;
   openPullRequest(): void | Promise<void>;
   setPromptLimit(): void | Promise<void>;
+  setSpendLimit(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
   openWorkspaceFile(reference: string): void | Promise<void>;
 }
@@ -215,6 +216,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "revokeGrants": await this.actions.revokeGrants(); break;
       case "openPullRequest": await this.actions.openPullRequest(); break;
       case "setPromptLimit": await this.actions.setPromptLimit(); break;
+      case "setSpendLimit": await this.actions.setSpendLimit(); break;
       case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
       case "openLink": {
         const href = message.href?.trim();

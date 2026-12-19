@@ -223,6 +223,9 @@ async function pauseRich(): Promise<Captured> {
   // A prompt limit, and Rita loses the reviewer role she had from the invite.
   command("/limit 5");
   await alice.messages.waitFor((message) => message.type === "room.usage" && message.promptLimit === 5, { what: "the prompt limit" });
+  // A spending cap far above what the fake agent costs, so the room keeps running.
+  command("/spend 100");
+  await alice.messages.waitFor((message) => message.type === "room.usage" && message.spendLimitUsd === 100, { what: "the spending cap" });
   command("/revoke Rita reviewer");
   await rita.messages.waitFor((message) => message.type === "participant.capabilities" && message.participantId === rita.selfId() && !message.capabilities.includes("reviewer"), { what: "Rita's reviewer role to be revoked" });
 

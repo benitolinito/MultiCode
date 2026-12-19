@@ -20,7 +20,7 @@ const onlyHost = "Only the host can do that, while their room is running.";
  * Where each room action goes, as one table:
  * - prompt, queue, steer and settings go over the bridge; the host falls back to its control socket for a prompt.
  * - approve, answer, interrupt and workspace actions go to the host's control socket in host mode, over the bridge otherwise.
- * - mode, limit, pr, role, usage and the reviewer invite are host only, over its control socket.
+ * - mode, limit, spend-limit, pr, role, usage and the reviewer invite are host only, over its control socket.
  * Failures come back typed; callers turn them into warnings or errors. Imports nothing from vscode.
  */
 export class RoomActions {
@@ -57,6 +57,7 @@ export class RoomActions {
 
   mode(mode: AgentPermissionMode): Promise<ActionResult> { return this.hostOnly({ type: "mode", mode }, "", "Only the host can change the agent's approval mode."); }
   limit(limit: string): Promise<ActionResult<HostCommandResult<"limit">>> { return this.hostOnly({ type: "limit", limit }, "Could not change the prompt limit: "); }
+  spendLimit(limit: string): Promise<ActionResult<HostCommandResult<"spend-limit">>> { return this.hostOnly({ type: "spend-limit", limit }, "Could not change the spending cap: "); }
   /** `credit`: end the description with "Created with MultiCode" (the host's default); the preview and the pull request must agree. */
   previewPr(title: string, credit = true): Promise<ActionResult<HostCommandResult<"pr-preview">>> { return this.hostOnly({ type: "pr-preview", ...(title ? { title } : {}), ...(credit ? {} : { creditMultiCode: false }) }, "Could not preview the pull request: "); }
   pr(title: string, previewId: string, credit = true): Promise<ActionResult<HostCommandResult<"pr">>> { return this.hostOnly({ type: "pr", previewId, ...(title ? { title } : {}), ...(credit ? {} : { creditMultiCode: false }), draft: true }, "Could not open a pull request: "); }

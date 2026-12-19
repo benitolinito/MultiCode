@@ -4,6 +4,8 @@ import type { ParticipantUsage } from "./index.js";
 export interface UsageReport {
   usage: ParticipantUsage[];
   promptLimit: number | null;
+  /** The room's spending cap in US dollars; the queue pauses once the agent's cost estimate reaches it. Hosts before it omit it. */
+  spendLimitUsd?: number | null;
 }
 
 /** "1 prompt", "3 prompts" */
@@ -41,6 +43,28 @@ export function usageTotals(usage: ParticipantUsage[]): { prompts: number; token
     if (entry.costUsd !== undefined) cost = (cost ?? 0) + entry.costUsd;
   }
   return { prompts, tokens, ...(cost !== undefined ? { costUsd: cost } : {}) };
+}
+
+/** "$5.00" */
+export function formatSpendLimit(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/** What the room has spent against its cap: "≈$1.20 of $5.00". */
+export function describeSpend(spentUsd: number, limitUsd: number): string {
+  return `${formatCost(spentUsd)} of ${formatSpendLimit(limitUsd)}`;
+}
+
+/** Reads a spending cap in US dollars: 5, "$5", "2.50", or off/none/0 for no cap. */
+export function parseSpendLimit(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const typed = String(value).trim().toLowerCase();
+  if (!typed) return null;
+  const text = typed.replace(/^\$\s*/, "");
+  if (["off", "none", "no", "0", "unlimited"].includes(text)) return null;
+  const usd = Number(text);
+  if (!/^\d+(\.\d{1,2})?$/.test(text) || usd > 100_000) throw new Error(`Spending cap must be an amount in dollars, such as 5 or 2.50, or "off", not ${String(value)}`);
+  return usd || null;
 }
 
 /** Reads a prompt limit: a positive whole number, or off/none/0 for no limit. */

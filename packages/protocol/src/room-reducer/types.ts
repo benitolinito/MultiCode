@@ -51,6 +51,8 @@ export interface RoomView {
   participants: RoomParticipant[];
   usage: ParticipantUsage[];
   promptLimit: number | null;
+  /** The room's spending cap in US dollars, or null without one (or from a host before caps). */
+  spendLimitUsd: number | null;
   // Prompts.
   queue: QueuedPrompt[];
   activePrompt: QueuedPrompt | null;

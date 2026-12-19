@@ -403,6 +403,57 @@ describe("RoomHost over the relay", () => {
       expect(room.resumeQueue()).toMatchObject({ resumed: false });
     });
 
+    it("pauses the queue once the room spends its cap, and runs it again when the host raises or removes it", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      room.setSpendLimit(1);
+      expect(((await notice(grace, "spend-limit")).event as { text: string }).text).toBe("The host set the room's spending cap to $1.00 (≈$0.00 spent so far). The queue pauses once the agent's cost estimate reaches it.");
+      expect(room.usageReport().spendLimitUsd).toBe(1);
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+      room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+      room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 100, costUsd: 1.25 });
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toBe("The room has spent its cap (≈$1.25 of $1.00), so the queue is paused. The queued prompt waits. The host can raise or remove the spending cap to carry on.");
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
+      expect(room.queueHoldState()).toEqual({ reason: "spend-limit" });
+      // Only the host's cap lifts it: resuming refuses, and a usage limit resetting does not start the queue.
+      expect(room.resumeQueue()).toMatchObject({ resumed: false, reason: expect.stringMatching(/spent its cap of \$1\.00.*Raise or remove the spending cap/) });
+      room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { transient: true, tone: "warning", until: Date.now() + 60_000 }));
+      expect(room.queueHoldState()).toEqual({ reason: "spend-limit" });
+      // A cap the room is still over keeps it paused; one above what it spent runs the queue.
+      room.setSpendLimit(1.2);
+      await notice(grace, "spend-limit");
+      expect(room.queueHoldState()).toEqual({ reason: "spend-limit" });
+      room.setSpendLimit(2);
+      await notice(grace, "spend-limit");
+      expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "The room is under its spending cap again, so the queue is running again." });
+      await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+      expect(room.usageReport().spendLimitUsd).toBe(2);
+      room.setSpendLimit(null);
+      expect(((await notice(grace, "spend-limit")).event as { text: string }).text).toBe("The host removed the room's spending cap.");
+      expect(room.usageReport()).not.toHaveProperty("spendLimitUsd");
+    });
+
+    it("holds a queue the room's cap was already spent for before a prompt starts", async () => {
+      const { room, calls, join } = await setUp();
+      const grace = await join("Grace");
+      grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+      await grace.next("prompt.started");
+      room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+      room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 100, costUsd: 3 });
+      room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "completed" });
+      room.setSpendLimit(2);
+      expect(((await notice(grace, "queue-paused")).event as { text: string }).text).toMatch(/^The room has spent its cap \(≈\$3\.00 of \$2\.00\), so the queue is paused\. New prompts wait in the queue\./);
+      grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+      await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
+    });
+
     it("tries again after a usage limit with no reset time, waiting longer while it holds", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {

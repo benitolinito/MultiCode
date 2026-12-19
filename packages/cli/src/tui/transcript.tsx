@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import stringWidth from "string-width";
-import { describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
+import { describeSpend, describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { pasteInviteLabel } from "../room-common.js";
 import { roleName } from "@multicode/protocol/room-reducer";
@@ -183,6 +183,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
             {item.usage.map((entry) => <Text key={entry.name}><Text color={colorFor(entry.name)}>{entry.name.padEnd(width)}</Text>  <Text dimColor>{describeUsage(entry, item.promptLimit)}</Text></Text>)}
             <Text><Text bold>{"Total".padEnd(width)}</Text>  <Text dimColor>{describeUsage(totals)}</Text></Text>
             {item.promptLimit ? <Text dimColor>Limit: {promptCount(item.promptLimit)} per participant · the host and reviewers are exempt</Text> : null}
+            {item.spendLimitUsd ? <Text dimColor>Spending cap: {describeSpend(totals.costUsd ?? 0, item.spendLimitUsd)} · the queue pauses when the room reaches it</Text> : null}
             {totals.costUsd !== undefined ? <Text dimColor>Cost is the agent's estimate; on a plan it is the API-equivalent price.</Text> : null}
           </Result>
         </Box>

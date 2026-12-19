@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUsage, formatCost, formatTokens, mentions, parsePromptLimit, reasoningHeadline, roomAlert, usageTotals, type AlertContext, type QueuedPrompt } from "./index.js";
+import { describeSpend, describeUsage, formatCost, formatTokens, mentions, parsePromptLimit, parseSpendLimit, reasoningHeadline, roomAlert, usageTotals, type AlertContext, type QueuedPrompt } from "./index.js";
 
 const prompt = (participantId: string, text: string, submittedAt = "2026-12-07T12:00:00.000Z"): QueuedPrompt => ({ promptId: text, participantId, participantName: participantId === "me" ? "Grace" : "Ada", text, submittedAt });
 const now = Date.parse("2026-12-07T12:01:00.000Z");
@@ -87,6 +87,16 @@ describe("usage", () => {
     expect(parsePromptLimit(undefined)).toBeNull();
     expect(() => parsePromptLimit("2.5")).toThrow(/whole number/);
     expect(() => parsePromptLimit("lots")).toThrow(/whole number/);
+  });
+
+  it("parses spending caps in dollars and cents", () => {
+    expect(parseSpendLimit("5")).toBe(5);
+    expect(parseSpendLimit("$2.50")).toBe(2.5);
+    expect(parseSpendLimit(" $ 0.75 ")).toBe(0.75);
+    expect(parseSpendLimit(12)).toBe(12);
+    for (const off of ["off", "none", "0", "0.00", "", undefined, null]) expect(parseSpendLimit(off), String(off)).toBeNull();
+    for (const bad of ["2.505", "-1", "five", "1e3", "100001", "$"]) expect(() => parseSpendLimit(bad), bad).toThrow(/amount in dollars/);
+    expect(describeSpend(1.2, 5)).toBe("≈$1.20 of $5.00");
   });
 });
 
