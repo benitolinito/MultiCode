@@ -14,6 +14,7 @@ export const elements = {
   output: byId<HTMLButtonElement>('output'), mention: byId<HTMLButtonElement>('mention'), mentions: byId('mentions'),
   commands: byId('commands'), commandsButton: byId<HTMLButtonElement>('commandsButton'),
   usagePanel: byId('usagePanel'), usageChip: byId<HTMLButtonElement>('usageChip'), usageText: byId('usageText'),
+  billingChip: byId('billingChip'), billingText: byId('billingText'),
   contextChip: byId('contextChip'), modelGroup: byId('modelGroup'),
   find: byId<HTMLButtonElement>('find'), findbar: byId('findbar'), findInput: byId<HTMLInputElement>('findInput'), findCount: byId('findCount'),
   findPrevious: byId<HTMLButtonElement>('findPrevious'), findNext: byId<HTMLButtonElement>('findNext'), findClose: byId<HTMLButtonElement>('findClose'),

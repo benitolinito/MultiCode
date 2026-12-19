@@ -191,11 +191,16 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
   const people = showNames ? joinFields(...names) : summary;
   const right = joinFields(people, details);
   const remaining = columns - stringWidth(right) - (right ? 2 : 0);
+  // Per-token billing is never dropped for room and shows in colour after the rest; a plan is the first thing to go.
   const base = joinFields(`● ${connection[1]}`, agent);
-  const stacked = remaining < stringWidth(joinFields(base, mode));
-  const budget = stacked ? columns : remaining;
+  const full = state.billingMetered && state.billing ? state.billing : undefined;
+  // "API key" when the whole name would crowd out the mode.
+  const metered = full && /api key/i.test(full) && stringWidth(joinFields(base, mode, full)) > columns ? "API key" : full;
+  const meteredWidth = metered ? stringWidth(` · ${metered}`) : 0;
+  const stacked = remaining < stringWidth(joinFields(base, mode)) + meteredWidth;
+  const budget = (stacked ? columns : remaining) - meteredWidth;
   const info = [
-    joinFields(agent, state.billing, config?.model, effort, mode),
+    joinFields(agent, metered ? undefined : state.billing, config?.model, effort, mode),
     joinFields(agent, config?.model, effort, mode),
     joinFields(agent, config?.model, mode),
   ].find((candidate) => stringWidth(joinFields(`● ${connection[1]}`, candidate)) <= budget) ?? joinFields(agent, mode);
@@ -206,7 +211,7 @@ export function StatusLine({ state, notice, width }: { state: SessionState; noti
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box flexDirection={stacked ? "column" : "row"} justifyContent="space-between">
-        <Text><Text color={connection[0]}>●</Text> <Text dimColor>{joinFields(connection[1], info)}</Text></Text>
+        <Text><Text color={connection[0]}>●</Text> <Text dimColor>{joinFields(connection[1], info)}</Text>{metered ? <Text color="yellow"> · {metered}</Text> : null}</Text>
         {right ? (
           <Box justifyContent="space-between">
             <Text>

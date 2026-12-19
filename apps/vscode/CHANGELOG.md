@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- See who pays for a room you host at a glance: a chip by the message box shows your plan (such as **Enterprise plan**), or **API key** in orange when prompts are billed per token, and the status bar tooltip says the same for the whole room. When MultiCode finds an API key you didn't choose in **MultiCode: Select Claude Authentication**, such as `ANTHROPIC_API_KEY` in the environment, it says so as the room starts and offers **Use My Claude Plan** for your next room. In the terminal UI, per-token billing stays on the status line in yellow, and `multicode host` warns about it.
+
 ## 0.6.0
 
 - Claude Code support is no longer experimental.

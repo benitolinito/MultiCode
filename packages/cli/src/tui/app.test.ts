@@ -98,7 +98,7 @@ describe("InteractiveCli", () => {
     expect(rows[command + 2]?.trim()).toBe("TEST1-ROOM2.secret");
     expect(frame).toContain("/invite for details");
     expect(frame).not.toContain("https://multicode.party/join/");
-    expect(frame).toContain("Claude · Anthropic API key · opus · ask mode");
+    expect(frame).toContain("Claude · opus · ask mode · Anthropic API key");
     expect(frame).toContain("TEST1-ROOM2");
 
     instance.stdin.write("/invite");
@@ -145,7 +145,7 @@ describe("InteractiveCli", () => {
     expect(footer().every((line) => stringWidth(line) <= 52)).toBe(true);
     expect(instance.lastFrame()).toMatch(/Working · 路易 .*esc to stop/);
     resize(instance, 80);
-    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*ask mode {2,}Ben · 路易 · TEST1-ROOM2/));
+    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*ask mode · Anthropic API key {2,}Ben · 路易 · TEST1-ROOM2/));
     expect(instance.lastFrame()).toContain("Claude is working on 路易's prompt");
     instance.cleanup();
   });

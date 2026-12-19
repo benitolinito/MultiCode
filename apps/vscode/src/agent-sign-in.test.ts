@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, OutputChannel } from "vscode";
-import { AgentSignIn, agentLoginFailure, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
+import { AgentSignIn, agentLoginFailure, loginBilling, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
 import type { AgentCredentials, MultiCodeCli } from "./cli.js";
 
 const { settings, showWarningMessage, showErrorMessage, createTerminal } = vi.hoisted(() => ({
@@ -124,7 +124,7 @@ describe("fixed Claude authentication checks", () => {
 
     it("uses a Console login without asking for a key, checked through the CLI with a fixed-mode environment", async () => {
       const signIn = await fakeCli({ report: report({ loggedIn: true, authMethod: "api_key" }) });
-      await expect(signIn.prepareHost("claude", "/opt/claude")).resolves.toEqual({ claudeAuth: "api-key", credentials: {} });
+      await expect(signIn.prepareHost("claude", "/opt/claude")).resolves.toEqual({ claudeAuth: "api-key", credentials: {}, billing: { label: "Anthropic API key", metered: true } });
       expect(showWarningMessage).not.toHaveBeenCalled();
       expect((await calls())[0]?.args).toEqual(["agent-login", "--agent", "claude", "--agent-executable", "/opt/claude"]);
       expect(environment).toHaveBeenCalledWith({ passThrough: false });
@@ -146,10 +146,16 @@ describe("fixed Claude authentication checks", () => {
     it("hosts after the usual confirmation when Claude is signed in with a plan", async () => {
       showWarningMessage.mockResolvedValueOnce("Host Room");
       const signIn = await fakeCli({ report: report({ loggedIn: true, authMethod: "claude.ai" }) });
-      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {} });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {}, billing: { label: "Claude.ai plan", metered: false } });
       expect(showWarningMessage).toHaveBeenCalledTimes(1);
       expect(showErrorMessage).not.toHaveBeenCalled();
       expect(environment).toHaveBeenCalledWith({ passThrough: false });
+    });
+
+    it("names the plan it hosts with", async () => {
+      showWarningMessage.mockResolvedValueOnce("Host Room");
+      const signIn = await fakeCli({ report: { kind: "plan", label: "Claude Max plan", consented: true, claudeStatus: { loggedIn: true, authMethod: "claude.ai" } } });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {}, billing: { label: "Claude Max plan", metered: false } });
     });
 
     it("stops when Claude is signed out, and offers the sign-in terminal", async () => {
@@ -170,7 +176,7 @@ describe("fixed Claude authentication checks", () => {
     it("lets the host continue unverified when the CLI is too old to report Claude's status", async () => {
       showWarningMessage.mockResolvedValueOnce("Continue").mockResolvedValueOnce("Host Room");
       const signIn = await fakeCli({ report: report() });
-      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {} });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {}, billing: { label: "Claude.ai plan", metered: false } });
       expect(showWarningMessage).toHaveBeenNthCalledWith(1, expect.stringMatching(/^MultiCode could not verify the local Claude login: .*too old/), expect.anything(), "Continue", "Open Sign-In Terminal");
     });
 
@@ -191,5 +197,31 @@ describe("fixed Claude authentication checks", () => {
       expect(pid).toBeGreaterThan(0);
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
     });
+  });
+
+  describe("detect mode", () => {
+    beforeEach(() => { settings.delete("claudeAuthentication"); });
+
+    it("says when the room will bill an API key per token, and offers the plan", async () => {
+      const signIn = await fakeCli({ report: { kind: "api-key", label: "Anthropic API key (ANTHROPIC_API_KEY)", claudeAuth: "api-key", consented: false } });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "api-key", credentials: {}, billing: { label: "Anthropic API key (ANTHROPIC_API_KEY)", metered: true } });
+      expect(showWarningMessage).toHaveBeenCalledWith("This room bills your Anthropic API key (ANTHROPIC_API_KEY) per token, not a Claude.ai plan.", "Use My Claude Plan", "Keep Using It");
+    });
+
+    it("hosts on a plan the host agreed to without a word about billing", async () => {
+      const signIn = await fakeCli({ report: { kind: "plan", label: "Claude Enterprise plan", claudeAuth: "subscription", consented: true } });
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toEqual({ claudeAuth: "subscription", credentials: {}, billing: { label: "Claude Enterprise plan", metered: false } });
+      expect(showWarningMessage).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("loginBilling", () => {
+  it("calls a plan a plan, and everything else per token; says nothing when it couldn't tell", () => {
+    expect(loginBilling({ kind: "plan", label: "ChatGPT plan" })).toEqual({ label: "ChatGPT plan", metered: false });
+    expect(loginBilling({ kind: "cloud", label: "Amazon Bedrock" })).toEqual({ label: "Amazon Bedrock", metered: true });
+    expect(loginBilling({ kind: "gateway", label: "company gateway (llm.example.com)" })).toEqual({ label: "company gateway (llm.example.com)", metered: true });
+    expect(loginBilling({ kind: "unknown", label: "unverified sign-in" })).toBeUndefined();
+    expect(loginBilling({ kind: "signed-out", label: "not signed in" })).toBeUndefined();
   });
 });

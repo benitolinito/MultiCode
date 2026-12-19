@@ -7,7 +7,7 @@ import { chatViewStyles } from "./chat-view-styles.js";
 import { renderChatMarkdown } from "./markdown.js";
 import { plainNotice } from "./notice.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
-import type { TimelineItem } from "./chat-snapshot.js";
+import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
 import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "./webview-protocol.js";
 
 /**
@@ -41,6 +41,7 @@ const icons = {
   slash: '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.75"/><path d="M9.6 5.2 6.4 10.8"/>',
   gauge: '<path d="M2.6 11.5a5.6 5.6 0 1 1 10.8 0"/><path d="m8 9.5 2.4-3"/>',
   mention: '<circle cx="8" cy="8" r="2.6"/><path d="M10.6 8v1a1.9 1.9 0 0 0 3.8 0V8a6.4 6.4 0 1 0-2.5 5.1"/>',
+  card: '<rect x="1.75" y="3.75" width="12.5" height="8.5" rx="1.5"/><path d="M1.75 6.75h12.5M4.5 9.75h2.5"/>',
 } as const;
 
 function icon(name: keyof typeof icons): string {
@@ -94,6 +95,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private view: vscode.WebviewView | undefined;
   private disposed = false;
   private pendingMention: string | undefined;
+  /** Who pays for the room this window hosts. */
+  private billing: ChatSnapshot["billing"];
   /** A rewound prompt to put back in the message box once the room says the agent forgot its turn. */
   private pendingRefill: { turnId: string; text: string } | undefined;
   /** HTML rendered for the retained timeline, by item and part, with the source it came from. */
@@ -116,7 +119,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     this.publish();
   }
 
-  start(mode: "host" | "join", roomLabel?: string): void { this.model.start(mode, roomLabel); this.publish(); }
+  /** `billing`: who pays for a hosted room's prompts, shown to the host. */
+  start(mode: "host" | "join", roomLabel?: string, billing?: ChatSnapshot["billing"]): void { this.billing = mode === "host" ? billing : undefined; this.model.start(mode, roomLabel); this.publish(); }
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
   reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
@@ -294,6 +298,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     };
     const renderedState: WebviewState = {
       ...state,
+      ...(this.billing && state.mode === "host" ? { billing: { ...this.billing } } : {}),
       timeline: state.timeline.map((item) => {
         if (item.kind === "user" || item.kind === "assistant" || item.kind === "reasoning") {
           return withHtml(item, "markdownHtml", `markdown:${item.id}`, item.text, renderChatMarkdown);
@@ -398,6 +403,7 @@ ${chatViewStyles}
           </span>
           <button id="usageChip" class="usage-chip" type="button" aria-haspopup="dialog" hidden>${icon("gauge")}<span id="usageText"></span></button>
           <span id="contextChip" class="context-chip num" role="img" hidden></span>
+          <span id="billingChip" class="billing-chip" role="img" hidden>${icon("card")}<span id="billingText"></span></span>
           <span class="spacer"></span>
           <label class="picker mode" id="modePicker"><span id="modeIcon" class="picker-icon"></span><select id="agentMode" aria-label="Approval mode"></select></label>
           <button id="send" class="send" title="Send (Enter)" aria-label="Send prompt">${icon("send")}</button>
