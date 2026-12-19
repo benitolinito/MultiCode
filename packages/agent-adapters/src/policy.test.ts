@@ -313,7 +313,7 @@ describe("agentPolicySummary", () => {
           "alwaysAsks": [
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, .vscode, .idea, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
             "Reading credential-like files",
           ],
           "enforcement": "full",
@@ -329,7 +329,7 @@ describe("agentPolicySummary", () => {
         "claude auto-edit": {
           "alwaysAsks": [
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, .vscode, .idea, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
             "Reading credential-like files",
           ],
           "enforcement": "full",
@@ -348,7 +348,7 @@ describe("agentPolicySummary", () => {
             "Leaving plan mode",
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, .vscode, .idea, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
             "Reading credential-like files",
           ],
           "enforcement": "full",
@@ -364,7 +364,7 @@ describe("agentPolicySummary", () => {
         "codex full": {
           "alwaysAsks": [
             "Commands that need network or files outside the sandbox (approved ones get that access)",
-            "Edits to .git, .codex, .agents, .claude, .vscode, .idea, .husky, .devcontainer, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, .vscode, .idea, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
           ],
           "enforcement": "full",
           "neverAllowed": [
@@ -437,7 +437,9 @@ describe("agentPolicySummary", () => {
   });
 
   it("lists every protected path the policy asks about", () => {
-    const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, "")));
+    const names = protectedWorkspaceRules.flatMap((rule) => rule.names);
+    // Each rule's documented pattern names exactly what it protects.
+    for (const rule of protectedWorkspaceRules) expect(rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, ""))).toEqual(rule.names);
     for (const summary of [agentPolicySummary("claude", "ask"), agentPolicySummary("codex", undefined, "full")]) {
       const listed = summary.alwaysAsks.find((item) => item.startsWith("Edits to "));
       for (const name of names) expect(listed?.slice("Edits to ".length).split(", ")).toContain(name);
@@ -490,13 +492,13 @@ describe("codexRoomProfile", () => {
       ["workspace/creds/service.json.ENV", "none"],
       ["workspace/sub/.ENV", "none"],
       ["workspace/.git", "read"],
+      ["workspace/.claude", "read"],
       ["workspace/.codex", "read"],
       ["workspace/.agents", "read"],
-      ["workspace/.claude", "read"],
       ["workspace/.vscode", "read"],
       ["workspace/.idea", "read"],
-      ["workspace/.husky", "read"],
       ["workspace/.devcontainer", "read"],
+      ["workspace/.husky", "read"],
       ["workspace/.multicode", "read"],
       ["workspace/.envrc", "read"],
       ["workspace/.mcp.json", "read"],
@@ -511,7 +513,7 @@ describe("codexRoomProfile", () => {
     expect(profile.globs).toContain("**/.env");
     expect(profile.globs).not.toContain("**/.env.*");
     // New protected names cannot appear in subfolders; pkg/.vscode already exists, and a plain glob would make it unreadable.
-    expect(profile.globs.filter((glob) => glob.startsWith("*/**/"))).toEqual(["*/**/.git", "*/**/.codex", "*/**/.agents", "*/**/.claude", "*/**/.envrc", "*/**/.gitattributes"]);
+    expect(profile.globs.filter((glob) => glob.startsWith("*/**/"))).toEqual(["*/**/.git", "*/**/.claude", "*/**/.codex", "*/**/.agents", "*/**/.envrc", "*/**/.gitattributes"]);
     // Names read only at a project's root, which packages often ship, get no glob, so offline installs and extraction still work.
     for (const name of [".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
     expect(profile.globs.some((glob) => glob.includes(".github"))).toBe(false);
@@ -710,7 +712,7 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(profile.globs).not.toContain("*/**/.git");
     const mac = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home, platform: "darwin" }), nestedProtected: scan.nestedProtected });
     expect(mac.nestedUnguarded).toEqual([]);
-    expect(mac.nestedGuarded).toEqual([".git", ".codex", ".agents", ".claude", ".vscode", ".envrc", ".gitattributes"]);
+    expect(mac.nestedGuarded).toEqual([".git", ".claude", ".codex", ".agents", ".vscode", ".envrc", ".gitattributes"]);
     expect(mac.globs).toEqual(expect.arrayContaining(["{d,di,dis}/[.]git", "{[!Dd],d[!Ii],di[!Ss],dis[!Tt],dist?,dist/}*/**/.git"]));
     expect(mac.globs).not.toContain("*/**/.git");
   });
