@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
@@ -8,7 +8,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { parseWorkspaceFileReference, resolveChangedFile, resolveWorkspaceFile, selectionLines, workspaceRelativePath } from "./file-link.js";
+import { parseWorkspaceFileReference, resolveWorkspaceFile, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -18,6 +18,7 @@ import { plainNotice } from "./notice.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
+import { changedFileToOpen, editorPosition, fileMention, fileSearchExclude, fileSearchLimit, WorkspaceFileIndex } from "./workspace-files.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -72,7 +73,8 @@ export class MultiCodeController implements vscode.Disposable {
   private bridgeStatus: "connecting" | "connected" | "reconnecting" | "disconnected" = "disconnected";
   /** Keeps the host room's handoff marked alive, so a reload can tell a room it just paused from an old one. */
   private aliveTimer: ReturnType<typeof setInterval> | undefined;
-  private fileIndex: { root: string; files: string[]; at: number } | undefined;
+  private readonly fileIndex = new WorkspaceFileIndex(async (root) =>
+    (await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), fileSearchExclude, fileSearchLimit)).map((uri) => uri.fsPath));
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.cli = new MultiCodeCli(context.extensionPath, this.output, [context.globalStorageUri.fsPath]);
@@ -349,29 +351,7 @@ export class MultiCodeController implements vscode.Disposable {
   private roomRoot(): string { return path.resolve(this.state.workspace ?? this.workspaceDirectory()); }
 
   /** Repository-relative paths for the composer's @ picker, best matches first. */
-  async searchWorkspaceFiles(query: string): Promise<string[]> {
-    const root = this.roomRoot();
-    if (!this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
-      const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), "{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/out/**,**/coverage/**,**/.next/**}", 20_000);
-      const files = uris.map((uri) => path.relative(root, uri.fsPath).split(path.sep).join("/")).filter((file) => file && !file.startsWith("..")).sort();
-      this.fileIndex = { root, files, at: Date.now() };
-    }
-    const needle = query.trim().toLowerCase();
-    const score = (file: string): number => {
-      if (!needle) return file.split("/").length;
-      const lower = file.toLowerCase();
-      const name = lower.slice(lower.lastIndexOf("/") + 1);
-      if (name === needle) return 0;
-      if (name.startsWith(needle)) return 1;
-      if (name.includes(needle)) return 2;
-      if (lower.includes(needle)) return 3;
-      let position = 0;
-      for (const character of needle) { position = lower.indexOf(character, position); if (position < 0) return Infinity; position += 1; }
-      return 4;
-    };
-    const ranked = this.fileIndex.files.map((file) => ({ file, rank: score(file) })).filter((entry) => Number.isFinite(entry.rank));
-    return ranked.sort((a, b) => a.rank - b.rank || a.file.length - b.file.length).slice(0, 12).map((entry) => entry.file);
-  }
+  searchWorkspaceFiles(query: string): Promise<string[]> { return this.fileIndex.search(this.roomRoot(), query); }
 
   /** "Add Selection to Prompt": mention the selected lines as `@file#L10-20`, or the whole file when nothing is selected. */
   async addSelectionToPrompt(): Promise<void> {
@@ -383,13 +363,13 @@ export class MultiCodeController implements vscode.Disposable {
   async addFileToPrompt(uri: vscode.Uri | undefined, lines?: string): Promise<void> {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;
     if (!target) return;
-    const relative = workspaceRelativePath(this.roomRoot(), target.fsPath);
-    if (!relative) {
+    const mention = fileMention(this.roomRoot(), target.fsPath, lines);
+    if (!mention) {
       void vscode.window.showWarningMessage("That file is outside the room workspace, so the agent can't see it.");
       return;
     }
     this.openChat();
-    this.chat.insertMention(lines ? `${relative}#${lines}` : relative);
+    this.chat.insertMention(mention);
   }
 
   async reviewChanges(): Promise<void> {
@@ -398,11 +378,7 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   async openChangedFile(file: string): Promise<void> {
-    // The host names the file, and a symlink in the mirror could point anywhere.
-    let target: string | undefined;
-    try {
-      target = resolveChangedFile(this.roomRoot(), file, realpathSync.native, (candidate) => { try { lstatSync(candidate); return true; } catch { return false; } });
-    } catch { /* A dangling link: refused below. */ }
+    const target = changedFileToOpen(this.roomRoot(), file);
     if (!target) {
       void vscode.window.showWarningMessage("MultiCode refused to open a change outside the room workspace.");
       return;
@@ -427,9 +403,8 @@ export class MultiCodeController implements vscode.Disposable {
         return;
       }
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(realTarget));
-      const line = Math.min(Math.max(0, (parsed.line ?? 1) - 1), Math.max(0, document.lineCount - 1));
-      const column = Math.min(Math.max(0, (parsed.column ?? 1) - 1), document.lineAt(line).text.length);
-      const position = new vscode.Position(line, column);
+      const { line, character } = editorPosition(parsed, document.lineCount, (index) => document.lineAt(index).text.length);
+      const position = new vscode.Position(line, character);
       await vscode.window.showTextDocument(document, { preview: true, selection: new vscode.Range(position, position) });
     } catch {
       void vscode.window.showWarningMessage(`MultiCode could not open ${plainNotice(parsed.file)}.`);
