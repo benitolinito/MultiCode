@@ -11,6 +11,7 @@ import {
   type SessionStatusEvent,
   agentModesOf,
   agentStatus,
+  claudeCommandsOptionalEnv,
   hostControlPathsVariable,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
@@ -291,7 +292,10 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const mcpServers = await readClaudeMcpServers(parseMcpServerNames(launch.mcpServer ?? []), process.cwd());
   const shared = Object.keys(mcpServers);
   if (shared.length) console.log(out.muted(`MCP servers shared with the room: ${shared.join(", ")}. Every call to one asks the room, and it acts with your access to that service.`));
-  const projectCommands = await readProjectCommands(parseProjectCommandNames(launch.claudeCommand ?? []), process.cwd());
+  // From VS Code's machine-wide list, a command this workspace can't offer is left out; typed by hand, it stops the start.
+  const optionalCommands = process.env[claudeCommandsOptionalEnv] === "1";
+  const projectCommands = await readProjectCommands(parseProjectCommandNames(launch.claudeCommand ?? []), process.cwd(),
+    optionalCommands ? { onSkipped: (name, why) => console.error(err.warning(`The room can't run /${name}: ${why}.`)) } : {});
   if (projectCommands.length) console.log(out.muted(`Project commands the room can run: ${projectCommands.map((command) => `/${command.name}`).join(", ")}. Everyone sees their names, and their tool calls ask the room like any prompt's.`));
   const allowedDomains = launch.claudeSandbox ? parseSandboxDomains(launch.claudeSandboxAllowDomain ?? []) : [];
   if (launch.claudeSandbox) console.log(out.muted(`Claude sandbox: approved shell commands run in Claude Code's sandbox, which cannot read MultiCode's room secrets or your credentials and ${allowedDomains.length ? `can reach only ${allowedDomains.join(", ")}` : "has no network"}`));

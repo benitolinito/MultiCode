@@ -55,6 +55,19 @@ describe("readProjectCommands", () => {
     await expect(readProjectCommands(["review"], await workspace({}))).rejects.toThrow(/It has none\./);
   });
 
+  it("leaves out, with the reason, what it can't use when the list is optional", async () => {
+    const cwd = await workspace({ ".claude/commands/review.md": "x", ".claude/skills/internal/SKILL.md": "---\nuser-invocable: false\n---\nx" });
+    const skipped: Array<[string, string]> = [];
+    const commands = await readProjectCommands(["review", "internal", "absent"], cwd, { onSkipped: (name, why) => skipped.push([name, why]) });
+    expect(commands.map((command) => command.name)).toEqual(["review"]);
+    expect(skipped).toEqual([["internal", expect.stringMatching(/user-invocable: false/)], ["absent", "This workspace has no command or skill named /absent"]]);
+  });
+
+  it.runIf(process.platform === "darwin")("says a name differs from the file's only in capital letters, on a case-insensitive disk", async () => {
+    const cwd = await workspace({ ".claude/commands/Review.md": "x" });
+    await expect(readProjectCommands(["review"], cwd)).rejects.toThrow(/spelled with different capital letters on disk \(commands\/Review\.md\); command names are case-sensitive/);
+  });
+
   it("refuses a command that says people can't run it", async () => {
     const cwd = await workspace({ ".claude/skills/internal/SKILL.md": "---\nuser-invocable: no\n---\nx" });
     await expect(readProjectCommands(["internal"], cwd)).rejects.toThrow(/user-invocable: false/);

@@ -337,6 +337,8 @@ export function InteractiveCli({
       }
       default:
         if (command.args && !command.args.startsWith("[") && !rest.length) { setDraft({ text: `${command.name} `, cursor: command.name.length + 1 }); return; }
+        // A project command is a prompt, so it takes the attached images, as any prompt does.
+        if (command.project) { send(text, attachments.map((attachment) => attachment.image)); setAttachments([]); return; }
         send(text);
     }
   };

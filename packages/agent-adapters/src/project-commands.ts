@@ -115,7 +115,11 @@ async function readCommandFile(file: string, source: string): Promise<string | u
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
     throw new Error(`MultiCode couldn't read ${source}: ${(error as Error).message}`);
   }
-  if (real !== file) throw new Error(`${source} is, or is inside, a link; MultiCode runs only a project command's own file`);
+  if (real !== file) {
+    // A case-insensitive file system finds `Review.md` for `review`; the name must be written as it is on disk.
+    if (real.toLowerCase() === file.toLowerCase()) throw new Error(`${source} is spelled with different capital letters on disk (${path.basename(path.dirname(real))}/${path.basename(real)}); command names are case-sensitive, so allow it spelled as on disk`);
+    throw new Error(`${source} is, or is inside, a link; MultiCode runs only a project command's own file`);
+  }
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await handle.stat();
@@ -157,24 +161,33 @@ export async function listProjectCommands(cwd: string): Promise<string[]> {
 /**
  * The named commands from the workspace: `.claude/skills/<name>/SKILL.md`, or else `.claude/commands/<name>.md` (a
  * skill wins over a command of the same name, as in Claude Code). Only the workspace's own `.claude` folder, not the
- * host's user-level commands. Throws, listing what there is, when a name isn't there.
+ * host's user-level commands. Throws, listing what there is, when a name isn't there or can't be used; with `onSkipped`,
+ * leaves each such name out and says why there instead.
  */
-export async function readProjectCommands(names: readonly string[], cwd: string): Promise<ProjectCommandDefinition[]> {
+export async function readProjectCommands(names: readonly string[], cwd: string, options: { onSkipped?: (name: string, why: string) => void } = {}): Promise<ProjectCommandDefinition[]> {
   if (!names.length) return [];
   const root = await realpath(cwd);
   const commands: ProjectCommandDefinition[] = [];
   const missing: string[] = [];
   for (const name of names) {
-    const skillDirectory = path.join(root, ".claude", "skills", name);
-    const skillSource = path.posix.join(".claude", "skills", name, "SKILL.md");
-    const skill = await readCommandFile(path.join(skillDirectory, "SKILL.md"), skillSource);
-    if (skill !== undefined) { commands.push(projectCommandDefinition(name, "skill", skillSource, skill, skillDirectory)); continue; }
-    const commandSource = path.posix.join(".claude", "commands", `${name}.md`);
-    const command = await readCommandFile(path.join(root, ".claude", "commands", `${name}.md`), commandSource);
-    if (command !== undefined) { commands.push(projectCommandDefinition(name, "command", commandSource, command)); continue; }
+    try {
+      const skillDirectory = path.join(root, ".claude", "skills", name);
+      const skillSource = path.posix.join(".claude", "skills", name, "SKILL.md");
+      const skill = await readCommandFile(path.join(skillDirectory, "SKILL.md"), skillSource);
+      if (skill !== undefined) { commands.push(projectCommandDefinition(name, "skill", skillSource, skill, skillDirectory)); continue; }
+      const commandSource = path.posix.join(".claude", "commands", `${name}.md`);
+      const command = await readCommandFile(path.join(root, ".claude", "commands", `${name}.md`), commandSource);
+      if (command !== undefined) { commands.push(projectCommandDefinition(name, "command", commandSource, command)); continue; }
+    } catch (error) {
+      if (!options.onSkipped) throw error;
+      options.onSkipped(name, (error as Error).message);
+      continue;
+    }
     missing.push(name);
   }
-  if (missing.length) {
+  if (missing.length && options.onSkipped) {
+    for (const name of missing) options.onSkipped(name, `This workspace has no command or skill named /${name}`);
+  } else if (missing.length) {
     const listed = await listProjectCommands(root);
     throw new Error(`This workspace has no command or skill named ${missing.map((name) => `/${name}`).join(", ")} (in .claude/commands/<name>.md or .claude/skills/<name>/SKILL.md). ${listed.length ? `It has ${listed.map((name) => `/${name}`).join(", ")}.` : "It has none."}`);
   }

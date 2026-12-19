@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
+import { claudeCommandsOptionalEnv, hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
 import type { AgentCredentials, CliCommand, MultiCodeCli } from "./cli.js";
 
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
@@ -92,7 +92,7 @@ export class RoomProcess {
     // The CLI reports the room's state as JSON lines on fd 3 (see `sessionStatusFdEnv`); stdout and stderr are its text log.
     const child = spawn(command.executable, [...command.prefixArgs, ...args], {
       cwd,
-      env: { ...this.cli.environment(options.credentials), [hostUiEnv]: "loopback", ...options.env, [sessionStatusFdEnv]: "3" },
+      env: { ...this.cli.environment(options.credentials), [hostUiEnv]: "loopback", [claudeCommandsOptionalEnv]: "1", ...options.env, [sessionStatusFdEnv]: "3" },
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     this.child = child;

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
+import { parseHostCommand, pullRequestHiddenCharactersWarning, reservedCommandNames, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, usageLines, type HostEngine } from "./host-commands.js";
@@ -102,6 +102,15 @@ describe("parseSlashCommand", () => {
   it("turns a bad /answer into an error instead of a prompt", () => {
     expect(parseSlashCommand("/answer q1 {bad json")).toEqual({ error: expect.any(String) });
     expect(parseSlashCommand("/answer q1")).toEqual({ error: expect.stringMatching(/^Usage: \/answer/) });
+  });
+
+  it("reserves every name the host terminal runs itself, so a project command can't be shadowed there", () => {
+    // Every `/name` this file's source mentions; one parseSlashCommand doesn't turn into a prompt is the terminal's own.
+    const source = readFileSync(path.join(import.meta.dirname, "host-commands.ts"), "utf8");
+    const names = new Set([...source.matchAll(/\\?\/([a-z][a-z-]*)/g)].map((match) => match[1] as string));
+    const handled = [...names].filter((name) => [`/${name}`, `/${name} x`, `/${name} x y`].some((text) => !("prompt" in parseSlashCommand(text))));
+    expect(handled).toEqual(expect.arrayContaining(["resume-queue", "spend", "limit", "usage", "end"]));
+    for (const name of handled) expect(reservedCommandNames, name).toContain(name);
   });
 
   it("parses only commands the IPC schema accepts", () => {
