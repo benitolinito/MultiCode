@@ -14,6 +14,7 @@ import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } fr
 import { joinRoom } from "./join.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
+import { defaultShareDirectory } from "./room/share-html.js";
 import { cleanupRoomWorkspace, exportRoom, listConversations, serveRelay } from "./session-commands.js";
 import { sanitizeTerminalText } from "./terminal-text.js";
 
@@ -99,6 +100,12 @@ program
 
 /** The running room's control socket, for the subcommands that drive it. */
 const control = (options: { session?: string }) => HostControlClient.forSession(options.session);
+/** `--output`: an absolute path, or a bare file name under ~/.multicode/shares/, so a share never lands in the checkout by accident. */
+function shareOutputPath(output: string): string {
+  if (path.isAbsolute(output)) return output;
+  if (path.basename(output) !== output || output === "." || output === "..") throw new Error("--output takes an absolute path, or a bare file name for ~/.multicode/shares/.");
+  return path.join(defaultShareDirectory(), output);
+}
 const workspaceAction = async (options: { session?: string }, action: Extract<HostCommand, { type: "workspace.action" }>["action"]) => { console.log(out.success(workspaceActionSummary(await control(options).request({ type: "workspace.action", action })))); };
 // `[room-id]` predates `--session`, which every other control command takes; both still work.
 program.command("conversations").description("List the agent conversations hosted from this workspace, to continue one with --resume-conversation").option("--agent <agent>", "only this agent's: claude or codex").option("--json", "print JSON").action(listConversations);
@@ -159,14 +166,14 @@ program.command("viewer-invite").description("Create a one-hour read-only guest 
     console.log(result.url);
   });
 program.command("share").description("Save the room's conversation as a read-only HTML file, with reasoning and command output left out and secrets redacted")
-  .option("--output <file>", "where to write it (a .html file); by default a new file under ~/.multicode/shares/")
+  .option("--output <file>", "where to write it: an absolute path ending in .html, or a bare file name for ~/.multicode/shares/; by default a new file there")
   .option("--patches", "also include the latest workspace diff, which may contain private code")
   .option("--anonymize", "replace people's names with Host, Participant 1, Participant 2…")
   .option("--session <room-id>")
   .action(async (options: { output?: string; patches?: boolean; anonymize?: boolean; session?: string }) => {
     const result = await control(options).request({
       type: "share.export",
-      ...(options.output ? { path: path.resolve(options.output) } : {}),
+      ...(options.output ? { path: shareOutputPath(options.output) } : {}),
       ...(options.patches ? { patches: true } : {}),
       ...(options.anonymize ? { anonymize: true } : {}),
     });

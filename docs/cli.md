@@ -149,18 +149,19 @@ In the interactive terminal UI, MultiCode rings the terminal bell when something
 
 ## Save a read-only transcript
 
-`multicode share` (or `/share`) saves the room's conversation as one HTML file that opens in any browser, for a code review or to show the session to someone. It holds the prompts and replies, with who wrote each and when, the commands the agent ran and whether they succeeded, the tools it used, its plans, approvals and who decided them, and the changed files with their line counts. The page has no scripts and loads nothing, so it works offline and can be sent like any file.
+`multicode share` (or `/share`) saves the room's conversation as one HTML file that opens in any browser, for a code review or to show the session to someone. It holds the prompts and replies, with who wrote each and when, the commands the agent ran and whether they succeeded, the tools it used (by name, never their arguments), its plans, approvals and who decided them, and the changed files with their line counts. The page has no scripts and loads nothing, so it works offline and can be sent like any file.
 
-It leaves out the agent's reasoning, command and tool output, approval details, working directories and images. Text that looks like a secret is replaced with `[REDACTED]`: API keys and tokens by their usual shapes, private keys, passwords in URLs, `NAME=value` lines whose name says it holds a secret, and the values of your environment variables named like secrets. Your home directory is shown as `~` and the checkout as `.`. Redaction is best effort, since a prompt or reply can still quote something private, so read the file before you share it. Anyone with the file can read it, and it can't be revoked.
+It leaves out the agent's reasoning, command and tool output, tool arguments, approval details, working directories and images. Text that looks like a secret is replaced with `[REDACTED]`: API keys and tokens by their usual shapes, private keys, passwords in URLs, `curl -u` and `mysql -p` passwords, `--password` and `--token` flags, `name=value` and `name: value` pairs whose name says it holds a secret, and the values of your environment variables named like secrets. Your home directory is shown as `~` and the checkout as `.`. Redaction is best effort, since a prompt or reply can still quote something private, so read the file before you share it. Anyone with the file can read it, and it can't be revoked.
 
 ```bash
 multicode share --session <room-id>                       # a new file under ~/.multicode/shares/
-multicode share --output review.html --session <room-id>  # or where you choose
+multicode share --output ~/Desktop/review.html --session <room-id>  # an absolute path ending in .html
+multicode share --output review.html --session <room-id>  # a bare name goes in ~/.multicode/shares/
 multicode share --patches --session <room-id>             # also the latest diff, which may contain private code
-multicode share --anonymize --session <room-id>           # people shown as Host, Participant 1, Participant 2…
+multicode share --anonymize --session <room-id>           # Host, Participant 1, Participant 2… in place of names, in the text too
 ```
 
-In the host terminal, `/share`, `/share patches` and `/share anonymous` write a new file under `~/.multicode/shares/`. In VS Code, type `/` in the chat and choose **Save transcript**, or run **MultiCode: Save Read-Only Transcript**. The files are readable by you only.
+In the host terminal, `/share`, `/share patches` and `/share anonymous` write a new file under `~/.multicode/shares/`. In VS Code, type `/` in the chat and choose **Save transcript**, or run **MultiCode: Save Read-Only Transcript**. The file is written with mode 0600, readable by you only (Windows ignores this mode: there, the file has its folder's permissions). MultiCode never writes through a symlink or replaces a file that belongs to someone else.
 
 Save it before the room ends: the host deletes the conversation when the room ends. The host keeps about the last 1.5 MB of conversation, so the file of a long room says that earlier activity is not included.
 

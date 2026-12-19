@@ -190,7 +190,7 @@ describe("HostedRoom", () => {
     const chosen = path.join(repo, "..", `${path.basename(repo)}-share.html`);
     directories.push(chosen);
     await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
-    expect(await readFile(chosen, "utf8")).not.toContain("Ada");
+    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
     await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
   });
 

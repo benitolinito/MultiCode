@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -122,6 +122,48 @@ describe("writeShareFile", () => {
   it("refuses a relative path, another extension, or a folder that does not exist", async () => {
     await expect(writeShareFile("x", { code: "C", requested: "room.html", home })).rejects.toThrow(/absolute/);
     await expect(writeShareFile("x", { code: "C", requested: path.join(home, "room.txt"), home })).rejects.toThrow(/\.html/);
+    await expect(writeShareFile("x", { code: "C", requested: path.join(home, "room.htm"), home })).rejects.toThrow(/\.html/);
     await expect(writeShareFile("x", { code: "C", requested: path.join(home, "missing", "room.html"), home })).rejects.toThrow(/does not exist/);
+  });
+
+  it("creates the shares folder for a bare name there", async () => {
+    const target = path.join(defaultShareDirectory(home), "review.html");
+    await expect(writeShareFile("<p>x</p>", { code: "C", requested: target, home })).resolves.toBe(target);
+    expect(await readFile(target, "utf8")).toBe("<p>x</p>");
+  });
+
+  it.skipIf(process.platform === "win32")("never writes through a symlink at the target, and leaves its target alone", async () => {
+    const victim = path.join(home, "zshrc");
+    await writeFile(victim, "keep me", { mode: 0o644 });
+    const target = path.join(home, "room.html");
+    await symlink(victim, target);
+    await expect(writeShareFile("<p>leak</p>", { code: "C", requested: target, home })).rejects.toThrow(/not a regular file/);
+    expect(await readFile(victim, "utf8")).toBe("keep me");
+    expect((await lstat(target)).isSymbolicLink()).toBe(true);
+    expect((await stat(victim)).mode & 0o777).toBe(0o644);
+    // No temporary file is left behind either.
+    expect((await readdir(home)).sort()).toEqual(["room.html", "zshrc"]);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses to replace a file that belongs to someone else", async () => {
+    const target = path.join(home, "room.html");
+    await writeFile(target, "planted", { mode: 0o666 });
+    const someoneElse = (await stat(target)).uid + 1;
+    await expect(writeShareFile("<p>leak</p>", { code: "C", requested: target, home, owner: someoneElse })).rejects.toThrow(/belongs to another user/);
+    expect(await readFile(target, "utf8")).toBe("planted");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a directory at the target, and a shares folder that is a symlink", async () => {
+    await mkdir(path.join(home, "room.html"));
+    await expect(writeShareFile("x", { code: "C", requested: path.join(home, "room.html"), home })).rejects.toThrow(/not a regular file/);
+    const elsewhere = await mkdtemp(path.join(tmpdir(), "multicode-elsewhere-"));
+    try {
+      await mkdir(path.join(home, ".multicode"));
+      await symlink(elsewhere, defaultShareDirectory(home));
+      await expect(writeShareFile("x", { code: "C", home })).rejects.toThrow(/not a folder/);
+      expect(await readdir(elsewhere)).toEqual([]);
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true });
+    }
   });
 });

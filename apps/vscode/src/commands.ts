@@ -395,7 +395,7 @@ export async function saveTranscript(c: MultiCodeController): Promise<void> {
     void vscode.window.showWarningMessage("Choose a file on this computer: the room's host writes the transcript.");
     return;
   }
-  const file = /\.html?$/i.test(target.fsPath) ? target.fsPath : `${target.fsPath}.html`;
+  const file = /\.html$/i.test(target.fsPath) ? target.fsPath : `${target.fsPath}.html`;
   const result = report(await c.actions.shareExport(file, choice));
   if (!result) return;
   const missing = result.truncated ? " Earlier activity is not included: the room keeps only its most recent conversation." : "";

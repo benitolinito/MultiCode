@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import MarkdownIt from "markdown-it";
@@ -145,33 +145,59 @@ code,pre{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 /** Nothing may load or run; the one stylesheet is allowed by its hash. */
 export const shareContentSecurityPolicy = `default-src 'none'; style-src 'sha256-${createHash("sha256").update(shareStyle).digest("base64")}'; img-src 'none'; base-uri 'none'; form-action 'none'`;
 
-/** Where `multicode share` writes when no path is given: outside every checkout, so the file is never committed by accident. */
+/** Where `multicode share` writes when no path is given, and where a bare file name goes: outside every checkout, so the file is never committed by accident. */
 export function defaultShareDirectory(home = homedir()): string { return path.join(home, ".multicode", "shares"); }
 
+interface WriteShareOptions {
+  /** An absolute path ending in .html; without one, a new file under `defaultShareDirectory`. */
+  requested?: string;
+  code: string;
+  now?: Date;
+  home?: string;
+  /** Whose files may be replaced: this process's user by default (none on Windows, which has no uid). */
+  owner?: number | undefined;
+}
+
 /**
- * Writes a share where it was asked for, readable by its owner only, and returns the path. An explicit path must be
- * absolute and end in .html, in a folder that exists; without one, a new file under `defaultShareDirectory`.
+ * Writes a share readable by its owner only (mode 0600; Windows ignores it) and returns the path.
+ *
+ * An explicit path must be absolute, end in .html, and be in a folder that exists, or be a bare name in
+ * `defaultShareDirectory`. The file is written to a new temporary file beside it, then renamed over it: nothing is
+ * written through a symlink, or into a file someone else made. A target that exists must be a regular file (not a
+ * link) owned by `owner`.
  */
-export async function writeShareFile(html: string, options: { requested?: string; code: string; now?: Date; home?: string }): Promise<string> {
+export async function writeShareFile(html: string, options: WriteShareOptions): Promise<string> {
+  const owner = "owner" in options ? options.owner : process.getuid?.();
+  const shares = defaultShareDirectory(options.home);
   if (options.requested !== undefined) {
     const target = options.requested;
     if (!path.isAbsolute(target)) throw new Error("The transcript's path must be absolute.");
-    if (!/\.html?$/i.test(target)) throw new Error("The transcript's file name must end in .html.");
-    const folder = await stat(path.dirname(target)).catch(() => undefined);
-    if (!folder?.isDirectory()) throw new Error(`The folder ${path.dirname(target)} does not exist.`);
-    await writeFile(target, html, { mode: 0o600 });
-    // An existing file keeps its mode through a write.
-    await chmod(target, 0o600);
+    if (!/\.html$/i.test(target)) throw new Error("The transcript's file name must end in .html.");
+    const folder = path.dirname(target);
+    if (folder === shares) await ownDirectory(shares, owner);
+    const found = await stat(folder).catch(() => undefined);
+    if (!found?.isDirectory()) throw new Error(`The folder ${folder} does not exist.`);
+    const existing = await lstat(target).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+    if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error(`${target} is not a regular file; choose another name.`);
+    if (existing && owner !== undefined && existing.uid !== owner) throw new Error(`${target} belongs to another user; choose another name.`);
+    const temporary = path.join(folder, `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
+    // O_EXCL: a fresh file, never one that is already there (or a link planted in its place).
+    await writeFile(temporary, html, { mode: 0o600, flag: "wx" });
+    try {
+      await rename(temporary, target);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
     return target;
   }
-  const directory = defaultShareDirectory(options.home);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await ownDirectory(shares, owner);
   const now = options.now ?? new Date();
   const pad = (value: number) => String(value).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const base = `${options.code.replace(/[^A-Za-z0-9-]/g, "") || "room"}-${stamp}`;
   for (let attempt = 0; ; attempt++) {
-    const target = path.join(directory, `${base}${attempt ? `-${attempt + 1}` : ""}.html`);
+    const target = path.join(shares, `${base}${attempt ? `-${attempt + 1}` : ""}.html`);
     try {
       await writeFile(target, html, { mode: 0o600, flag: "wx" });
       return target;
@@ -179,4 +205,13 @@ export async function writeShareFile(html: string, options: { requested?: string
       if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 20) throw error;
     }
   }
+}
+
+/** Creates ~/.multicode/shares (0700) if needed, and refuses one that is a link or someone else's. */
+async function ownDirectory(directory: string, owner: number | undefined): Promise<void> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const found = await lstat(directory);
+  if (!found.isDirectory() || found.isSymbolicLink()) throw new Error(`${directory} is not a folder.`);
+  if (owner !== undefined && found.uid !== owner) throw new Error(`${directory} belongs to another user.`);
+  if (process.platform !== "win32") await chmod(directory, 0o700);
 }

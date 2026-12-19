@@ -1,6 +1,6 @@
 import type { AgentEvent, QueuedPrompt, RoomServerMessage, TranscriptEntry } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { buildShareDocument, maxShareRowText, redactShareText, type ShareOptions } from "./share-document.js";
+import { buildShareDocument, clipText, maxShareRowText, redactShareText, type ShareOptions, type ShareRow } from "./share-document.js";
 
 const options: ShareOptions = { host: "Ada", agent: "Codex", workspacePath: "/home/ada/work/app", home: "/home/ada", environment: {}, now: 1_000_000 };
 let seq = 0;
@@ -45,7 +45,7 @@ describe("buildShareDocument", () => {
     expect(document.rows.map((row) => row.kind)).toEqual(["prompt", "command", "tool", "decision", "plan", "reply", "question", "interrupt", "event", "steer"]);
     expect(document.rows[0]).toMatchObject({ kind: "prompt", by: "Ada", host: true, text: "Fix the parser", images: 1 });
     expect(document.rows[1]).toMatchObject({ kind: "command", text: "npm test", ok: false });
-    expect(document.rows[2]).toMatchObject({ kind: "tool", text: "Read: src/parser.ts", ok: true });
+    expect(document.rows[2]).toEqual({ at: expect.any(Number), kind: "tool", text: "Read", ok: true });
     expect(document.rows[3]).toMatchObject({ kind: "decision", text: "Asked to approve a file change: approved.", by: "Grace" });
     expect(document.rows[4]).toMatchObject({ kind: "plan", items: [{ text: "Read the parser", status: "completed" }, { text: "Fix it", status: "in_progress" }] });
     expect(document.rows[5]).toMatchObject({ kind: "reply", text: "Fixed the **parser**." });
@@ -57,11 +57,27 @@ describe("buildShareDocument", () => {
     expect(document).toMatchObject({ version: 1, host: "Ada", agent: "Codex", createdAt: 1_000_000, truncated: false, shortened: false });
   });
 
+  it("gives each row only the fields its kind allows", () => {
+    const allowed: Record<ShareRow["kind"], string[]> = {
+      prompt: ["at", "kind", "by", "host", "text", "images"], steer: ["at", "kind", "by", "host", "text", "images"], reply: ["at", "kind", "text"],
+      command: ["at", "kind", "text", "ok"], tool: ["at", "kind", "text", "ok"], plan: ["at", "kind", "items"], decision: ["at", "kind", "text", "by"],
+      question: ["at", "kind", "text", "answer", "by"], interrupt: ["at", "kind", "by"], event: ["at", "kind", "text"],
+    };
+    const document = buildShareDocument({ entries: richTranscript(), droppedThrough: 0 }, { ...options, patches: true });
+    expect(Object.keys(document).sort()).toEqual(["agent", "createdAt", "diff", "host", "people", "rows", "shortened", "startedAt", "truncated", "version"]);
+    for (const row of document.rows) {
+      for (const key of Object.keys(row)) expect(allowed[row.kind], `${row.kind}.${key}`).toContain(key);
+      if (row.kind === "plan") for (const item of row.items) expect(Object.keys(item).sort()).toEqual(["status", "text"]);
+    }
+    expect(Object.keys(document.diff ?? {}).sort()).toEqual(["additions", "deletions", "files", "patch"]);
+    for (const file of document.diff?.files ?? []) expect(Object.keys(file).sort()).toEqual(["additions", "deletions", "path"]);
+  });
+
   it("leaves out reasoning, outputs, previews, approval details, working directories, usage, statuses and room errors", () => {
     const json = JSON.stringify(buildShareDocument({ entries: richTranscript(), droppedThrough: 0 }, options));
     for (const excluded of ["PRIVATE-REASONING", "SECRET-CWD", "COMMAND-OUTPUT", "EXIT-OUTPUT", "FILE-CONTENTS", "TOOL-OUTPUT", "TOOL-RESULT", "PREVIEW-CONTENTS",
       "APPROVAL-DETAILS", "APPROVAL-CONTENT", "APPROVAL-REASON", "PLAN-EXPLANATION", "STATUS-TEXT", "OPTION-DESCRIPTION", "ROOM-ERROR", "PATCH-LINE",
-      "gpt-x", "costUsd", "1234", "image/png", "\"seq\"", "participantId", "promptId", "threadId"]) {
+      "gpt-x", "costUsd", "tokens", "image/png", "\"seq\"", "participantId", "promptId", "threadId", "src/parser.ts"]) {
       expect(json, excluded).not.toContain(excluded);
     }
   });
@@ -75,7 +91,49 @@ describe("buildShareDocument", () => {
     const document = buildShareDocument({ entries: richTranscript(), droppedThrough: 0 }, { ...options, anonymize: true });
     expect(document.host).toBe("Host");
     expect(document.people).toEqual(["Host", "Participant 1", "Participant 2"]);
-    expect(JSON.stringify(document)).not.toMatch(/Grace|Bob|"Ada"/);
+    expect(JSON.stringify(document)).not.toMatch(/grace|bob|ada/i);
+  });
+
+  it("replaces names inside the text too when anonymized: prompts, replies, commands, mentions and email addresses", () => {
+    const entries = [
+      entry({ type: "prompt.started", prompt: prompt("Ask GRACE hopper and @bob to review; ada wrote the parser", "Ada Lovelace") }),
+      event({ type: "agent.message.delta", ...turn, itemId: "m", text: "Thanks, Ada. I'll ask Grace Hopper (grace@example.com). Adaptive code stays." }),
+      event({ type: "command.started", ...turn, itemId: "c", command: "git commit --author=\"Grace Hopper <grace.hopper@example.com>\" -m 'Fix for Bob'" }),
+      event({ type: "plan.updated", ...turn, items: [{ text: "Show Carol the fix", status: "pending" }] }),
+      entry({ type: "prompt.steered", prompt: prompt("Also thank Carol", "Bob", "p2") }),
+      event({ type: "approval.requested", requestId: 1, approvalKind: "x", details: {} }),
+      event({ type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Grace Hopper" }),
+    ];
+    const document = buildShareDocument({ entries, droppedThrough: 0 }, { ...options, host: "Ada Lovelace", anonymize: true, names: ["Ada Lovelace", "Bob", "Grace Hopper", "Carol"] });
+    const json = JSON.stringify(document);
+    expect(json).not.toMatch(/ada\b|lovelace|grace|hopper|bob|carol|example\.com/i);
+    expect(document.rows[0]).toMatchObject({ kind: "prompt", by: "Host", text: "Ask Participant 2 and @Participant 1 to review; Host wrote the parser" });
+    expect(document.rows[1]).toMatchObject({ kind: "reply", text: "Thanks, Host. I'll ask Participant 2 ([email]). Adaptive code stays." });
+    expect(document.rows[2]).toMatchObject({ kind: "command", text: "git commit --author=\"Participant 2 <[email]>\" -m 'Fix for Participant 1'" });
+    expect(document.rows[3]).toMatchObject({ kind: "plan", items: [{ text: "Show Participant 3 the fix" }] });
+    expect(document.people).toEqual(["Host", "Participant 1", "Participant 2"]);
+  });
+
+  it("runs names, the agent's included, through redaction", () => {
+    const entries = [entry({ type: "prompt.started", prompt: prompt("hi", "ghp_0123456789abcdefghijABCDEFGHIJ", "p2") })];
+    const document = buildShareDocument({ entries, droppedThrough: 0 }, { ...options, agent: "Agent sk-ant-api03-abcdefghijklmnop" });
+    expect(document.rows[0]).toMatchObject({ by: "[REDACTED]" });
+    expect(document.agent).toBe("Agent [REDACTED]");
+  });
+
+  it("names a tool without its arguments: MCP JSON, queries and URLs never appear", () => {
+    const entries = [
+      event({ type: "tool.started", ...turn, itemId: "q", toolName: "query", displayName: "postgres: query", summary: `postgres: query: {"sql":"SELECT ssn FROM users WHERE name = 'Grace'","content":"export const SECRET_FILE_BODY = 1"}`, preview: { sql: "SELECT" } }),
+      event({ type: "tool.started", ...turn, itemId: "w", toolName: "WebFetch", displayName: "Web Fetch", summary: "Web Fetch: https://intranet.example/private?q=salaries" }),
+      event({ type: "tool.started", ...turn, itemId: "g", toolName: "Grep", displayName: "Search files", summary: "Search files: customer_ssn" }),
+      event({ type: "tool.started", ...turn, itemId: "r", toolName: "Read", displayName: "Read file", summary: "Read file: /home/ada/work/app/src/parser.ts" }),
+      event({ type: "tool.started", ...turn, itemId: "o", toolName: "Read", displayName: "Read file", summary: "Read file: /etc/passwd" }),
+      event({ type: "tool.started", ...turn, itemId: "u", toolName: "Edit", displayName: "Edit file", summary: "Edit file: /home/ada/work/app/../other/secret.ts" }),
+      event({ type: "tool.completed", ...turn, itemId: "late", toolName: "query", displayName: "postgres: query", status: "failed" }),
+    ];
+    const rows = buildShareDocument({ entries, droppedThrough: 0 }, options).rows;
+    expect(rows.map((row) => "text" in row ? row.text : "")).toEqual(["postgres: query", "Web Fetch", "Search files", "Read file: src/parser.ts", "Read file", "Edit file", "postgres: query"]);
+    expect(JSON.stringify(rows)).not.toMatch(/SELECT|ssn|SECRET_FILE_BODY|intranet|salaries|passwd|other\/secret/);
   });
 
   it("says when the room dropped earlier activity, and when rows were cut", () => {
@@ -83,6 +141,20 @@ describe("buildShareDocument", () => {
     const long = buildShareDocument({ entries: [entry({ type: "prompt.started", prompt: prompt("x".repeat(maxShareRowText + 10)) })], droppedThrough: 0 }, options);
     expect(long.shortened).toBe(true);
     expect(long.rows[0]).toMatchObject({ text: "x".repeat(maxShareRowText) + "…" });
+  });
+
+  it("lists only the people in the rows it kept", () => {
+    const entries = [entry({ type: "prompt.started", prompt: prompt("x".repeat(19_000), "Early", "p9") }), ...Array.from({ length: 200 }, () => entry({ type: "prompt.started", prompt: prompt("y".repeat(19_000)) }))];
+    const document = buildShareDocument({ entries, droppedThrough: 0 }, options);
+    expect(document.truncated).toBe(true);
+    expect(document.people).toEqual(["Ada"]);
+  });
+
+  it("never cuts a character in half", () => {
+    expect(clipText("ab😀", 3)).toBe("ab");
+    expect(clipText("ab😀", 4)).toBe("ab😀");
+    const long = buildShareDocument({ entries: [entry({ type: "prompt.started", prompt: prompt("a".repeat(maxShareRowText - 1) + "😀😀") })], droppedThrough: 0 }, options);
+    expect(long.rows[0]).toMatchObject({ text: "a".repeat(maxShareRowText - 1) + "…" });
   });
 
   it("drops the oldest rows past its size budget, and says so", () => {
@@ -117,6 +189,17 @@ describe("redactShareText", () => {
     ["npm token", "npm_abcdefghijklmnopqrstuvwxyz0123456789", "[REDACTED]"],
     ["JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "[REDACTED]"],
     ["URL credentials", "git clone https://ada:hunter22@github.com/x/y", "git clone https://[REDACTED]@github.com/x/y"],
+    ["URL password holding an @", "postgres://u:p@ss@h/db", "postgres://[REDACTED]@h/db"],
+    ["lower-case assignment", "export db_password=hunter22x", "export db_password=[REDACTED]"],
+    ["--password= flag", "mysql --password=hunter22x", "mysql --password=[REDACTED]"],
+    ["--password flag with a separate value", "psql --password hunter22x -h db", "psql --password [REDACTED] -h db"],
+    ["--token flag with a quoted value", "tool --token \"two words\"", "tool --token [REDACTED]"],
+    ["mysql -p", "mysql -u root -phunter22x mydb", "mysql -u root -p[REDACTED] mydb"],
+    ["curl -u", "curl -u admin:hunter22x https://x", "curl -u admin:[REDACTED] https://x"],
+    ["curl --user", "curl --user=admin:hunter22x https://x", "curl --user=admin:[REDACTED] https://x"],
+    ["YAML unquoted value", "password: hunter22x", "password: [REDACTED]"],
+    ["quoted value with spaces", "PASSWORD='correct horse battery'", "PASSWORD='[REDACTED]'"],
+    ["mixed-case key", "clientSecret = abcDEF123", "clientSecret = [REDACTED]"],
     ["environment assignment", "export DATABASE_PASSWORD=\"correct-horse\"", "export DATABASE_PASSWORD=\"[REDACTED]\""],
     ["YAML secret", "API_KEY: abcdef123456", "API_KEY: [REDACTED]"],
     ["JSON secret", "{\"apiKey\": \"abcdef123456\"}", "{\"apiKey\": \"[REDACTED]\"}"],
@@ -127,7 +210,7 @@ describe("redactShareText", () => {
   });
 
   it("leaves ordinary text and numeric settings alone", () => {
-    for (const text of ["MAX_TOKENS = 100000", "The token is valid.", "password reset flow", "sk-short", "const apiKey = getKey();"]) {
+    for (const text of ["MAX_TOKENS = 100000", "max_tokens: 4096", "The token is valid.", "password reset flow", "sk-short", "git push -u origin main", "mysql -h db -P 3306", "author: Grace", "ssh://git@github.com/x/y"]) {
       expect(redactShareText(text, { environment: {} })).toBe(text);
     }
   });

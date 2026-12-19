@@ -393,7 +393,7 @@ export class HostedRoom implements HostEngine {
   async exportShare(options: Parameters<HostEngine["exportShare"]>[0]): ReturnType<HostEngine["exportShare"]> {
     if (!this.room || this.state === "closed") throw new Error("The room has ended, and its conversation with it.");
     const document = buildShareDocument(this.room.snapshot().transcript, {
-      host: this.options.name, agent: this.adapter.configuration().displayName,
+      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name),
       ...(this.hosted ? { workspacePath: this.hosted.workspacePath } : {}), home: homedir(),
       ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}),
     });
