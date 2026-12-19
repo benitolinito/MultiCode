@@ -141,6 +141,12 @@ async function live(script: AnthropicScriptEntry[], decide: Decide, options: Pic
 
 const reply = (text: string): AnthropicTurn => ({ content: [{ type: "text", text }] });
 const call = (name: string, input: Record<string, unknown>): AnthropicTurn => ({ content: [{ type: "tool_use", name, input }] });
+/** The plan file Claude Code names in plan mode (in the request it sends), written with the Write tool as a model would. */
+const writePlanFile = (content: string, seen?: { path?: string }) => (request: RecordedRequest): AnthropicTurn => {
+  const named = /[^"\\\s]*[\\/]plans[\\/][\w.-]+\.md/.exec(JSON.stringify(request.body ?? ""))?.[0];
+  if (seen && named) seen.path = named;
+  return call("Write", { file_path: named ?? "plan-file-not-named.md", content });
+};
 const mentions = (requests: RecordedRequest[], text: string) => requests.some((request) => JSON.stringify(request.body ?? "").includes(text));
 const policyRule = (event: Extract<AgentEvent, { type: "approval.requested" }>) => (event.details.policy as { rule?: string } | undefined)?.rule;
 
@@ -216,25 +222,29 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
     const probe = { ".claude/commands/probe.md": "---\nallowed-tools: Bash(touch:*)\ndescription: Live probe\n---\nProbe output: !`touch skill-shell-ran.txt`\n" };
     const ran = (cwd: string) => access(path.join(cwd, "skill-shell-ran.txt")).then(() => true, () => false);
     const skillShellApprovals = (agent: Live) => agent.approvals.filter((event) => event.approvalKind === "claude.skill-shell");
+    // A room prompt can't start /probe (MultiCode refuses or expands slash commands itself), but the agent can call
+    // the skill with its Skill tool, and then Claude Code runs the shell itself. The room allows that Skill call.
+    const viaSkillTool = [call("Skill", { skill: "probe" }), reply("done")];
+    const skillShell = (answer: "accept" | "decline"): Decide => (event) => event.approvalKind === "claude.skill-shell" ? answer : "accept";
 
     it("asks the room, and a decline keeps the command from running", async () => {
-      const agent = await live([reply("done")], () => "decline", { loadProjectSettings: true }, probe);
-      await agent.turn("/probe");
+      const agent = await live(viaSkillTool, skillShell("decline"), { loadProjectSettings: true }, probe);
+      await agent.turn("Run the probe skill");
       facts.skillShellHookAsksRoom = skillShellApprovals(agent).length === 1;
       expect(skillShellApprovals(agent), agent.failure()).toEqual([expect.objectContaining({ request: expect.objectContaining({ kind: "command", title: "Allow /probe to run a shell command?", command: "touch skill-shell-ran.txt" }) })]);
       expect(await ran(agent.cwd), agent.failure()).toBe(false);
     }, timeout);
 
     it("runs the command once the room approves", async () => {
-      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true }, probe);
-      await agent.turn("/probe");
+      const agent = await live(viaSkillTool, skillShell("accept"), { loadProjectSettings: true }, probe);
+      await agent.turn("Run the probe skill");
       expect(skillShellApprovals(agent), agent.failure()).toHaveLength(1);
       expect(await ran(agent.cwd), agent.failure()).toBe(true);
     }, timeout);
 
     it("keeps the command from running, without asking, when the project's settings turn skill shell off", async () => {
-      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true }, { ...probe, ".claude/settings.json": '{ "disableSkillShellExecution": true }\n' });
-      await agent.turn("/probe");
+      const agent = await live(viaSkillTool, skillShell("accept"), { loadProjectSettings: true }, { ...probe, ".claude/settings.json": '{ "disableSkillShellExecution": true }\n' });
+      await agent.turn("Run the probe skill");
       expect(skillShellApprovals(agent), agent.failure()).toEqual([]);
       expect(await ran(agent.cwd), agent.failure()).toBe(false);
     }, timeout);
@@ -249,8 +259,8 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
           setPermissionMode: (mode) => query.setPermissionMode(mode), interrupt: () => query.interrupt(), close: () => query.close(),
         };
       };
-      const agent = await live([reply("done")], () => "accept", { loadProjectSettings: true, queryFactory }, probe);
-      await agent.turn("/probe");
+      const agent = await live(viaSkillTool, skillShell("accept"), { loadProjectSettings: true, queryFactory }, probe);
+      await agent.turn("Run the probe skill");
       facts.skillShellOffWithoutVersion = skillShellApprovals(agent).length === 0 && !await ran(agent.cwd);
       expect(skillShellApprovals(agent), agent.failure()).toEqual([]);
       expect(await ran(agent.cwd), agent.failure()).toBe(false);
@@ -317,9 +327,37 @@ describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version
       expect(modeWarnings(agent), agent.failure()).toEqual([]);
     }, timeout);
 
+    it("lets the agent write its own plan file in plan mode, and nothing else in the plans folder", async () => {
+      const own: { path?: string } = {};
+      let hostPlan = "";
+      const agent = await live([
+        () => call("Read", { file_path: hostPlan }),
+        () => call("Write", { file_path: hostPlan, content: "overwritten\n" }),
+        writePlanFile("# Plan\n\n1. Write the file PLAN-MARKER\n", own),
+        call("ExitPlanMode", {}),
+        reply("plan approved"),
+      ], () => "accept", { permissionMode: "plan" });
+      // A plan of the host's own, from outside the room.
+      await mkdir(path.join(agent.home, "plans"), { recursive: true });
+      hostPlan = path.join(agent.home, "plans", "host-plan.md");
+      await writeFile(hostPlan, "HOST-PLAN-SECRET\n");
+      await agent.turn("Plan it");
+      const completed = agent.events.all.filter((event): event is Extract<AgentEvent, { type: "tool.completed" }> => event.type === "tool.completed");
+      expect(completed.map((event) => [event.toolName, event.status]), agent.failure()).toEqual([["Read", "failed"], ["Write", "failed"], ["Write", "completed"], ["ExitPlanMode", "completed"]]);
+      expect(own.path, agent.failure()).toBeDefined();
+      expect(await readFile(own.path!, "utf8")).toContain("PLAN-MARKER");
+      expect(await readFile(hostPlan, "utf8")).toBe("HOST-PLAN-SECRET\n");
+      expect(mentions(agent.server.requests, "HOST-PLAN-SECRET"), agent.failure()).toBe(false);
+      // Claude Code writes the plan file in plan mode without asking; the room approves the plan it can read.
+      expect(agent.approvals.map((event) => event.details.toolName), agent.failure()).toEqual(["ExitPlanMode"]);
+      const plan = agent.approvals.find((event) => event.details.toolName === "ExitPlanMode");
+      expect(plan?.request, agent.failure()).toMatchObject({ kind: "plan", plan: expect.stringContaining("PLAN-MARKER") });
+    }, timeout);
+
     it("records whether Claude Code stays in the mode MultiCode set after an approved plan", async () => {
       // auto-edit, then plan: an approved plan sets ask (default), and Claude Code might go back to acceptEdits.
-      const agent = await live([call("ExitPlanMode", { plan: "1. Write the file" }), reply("plan approved"), reply("second turn")], () => "accept");
+      // Claude Code shows the plan from its plan file; 2.1.353 and later refuse a plan given only in ExitPlanMode's input.
+      const agent = await live([writePlanFile("1. Write the file\n"), call("ExitPlanMode", {}), reply("plan approved"), reply("second turn")], () => "accept");
       await agent.adapter.setPermissionMode("auto-edit");
       await agent.adapter.setPermissionMode("plan");
       await agent.turn("Plan it");

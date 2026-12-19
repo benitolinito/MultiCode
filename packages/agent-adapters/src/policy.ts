@@ -528,7 +528,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
   return {
     version: 1,
     enforcement,
-    withoutApproval: autoEdit ? [reading, workspaceEdits] : [reading],
+    withoutApproval: autoEdit ? [reading, workspaceEdits] : mode === "plan" ? [reading, "Writing its plan to a new file in Claude Code's plans folder, which the room sees when it is asked to approve the plan"] : [reading],
     alwaysAsks: [
       ...(mode === "plan" ? ["Leaving plan mode"] : []),
       ...(autoEdit ? [] : ["File edits"]),

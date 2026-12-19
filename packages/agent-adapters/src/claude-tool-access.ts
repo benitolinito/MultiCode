@@ -1,6 +1,6 @@
 import path from "node:path";
 import { type JsonObject, string as text } from "./json.js";
-import type { AgentPolicy, PolicyAccess, PolicyVerdict } from "./policy.js";
+import { type AgentPolicy, type PolicyAccess, type PolicyVerdict, resolveRealTarget } from "./policy.js";
 
 /**
  * Claude Code's tools that run a shell command: Bash, PowerShell (its shell on Windows) and Monitor, which runs a
@@ -142,6 +142,27 @@ export async function strictestVerdict(policy: AgentPolicy, toolName: string, in
     verdicts.push({ decision: "ask", rule: "sensitive-read", path: text(input.glob) ?? "", why: grepSensitiveWhy, sessionGrantable: false });
   }
   return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
+}
+
+const planFileTools = new Set(["Read", "Write", "Edit", "MultiEdit"]);
+
+/**
+ * The plan file a Read, Write, Edit or MultiEdit call touches, as a real path: its only path, absolute, naming a
+ * `.md` file directly in Claude Code's plans folder (`plansDirectory`), with links resolved on both sides so none
+ * leads out of it. Undefined for any other call. In plan mode Claude Code shows the room the plan from this file,
+ * not from ExitPlanMode's input, so the agent must be able to write it (see ClaudeAgentAdapter.ownPlanFile).
+ */
+export async function planFileTarget(toolName: string, input: JsonObject, plansDirectory: string): Promise<string | undefined> {
+  if (!planFileTools.has(toolName)) return undefined;
+  const accesses = claudeToolAccesses(toolName, input);
+  const only = accesses.length === 1 ? accesses[0] : undefined;
+  if (!only || only.operation === "command" || !path.isAbsolute(only.path)) return undefined;
+  const resolved = await Promise.all([resolveRealTarget(only.path), resolveRealTarget(plansDirectory)]).catch(() => undefined);
+  if (!resolved) return undefined;
+  const [real, directory] = resolved;
+  const name = path.relative(directory, real);
+  if (!name || path.isAbsolute(name) || name.includes(path.sep) || name.includes("/") || name.startsWith(".")) return undefined;
+  return name.toLowerCase().endsWith(".md") ? real : undefined;
 }
 
 export function refusal(toolName: string, verdict: PolicyVerdict): string {

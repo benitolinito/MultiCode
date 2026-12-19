@@ -359,6 +359,7 @@ describe("agentPolicySummary", () => {
           "version": 1,
           "withoutApproval": [
             "Reading and searching workspace files (not credential-like files or .git/config)",
+            "Writing its plan to a new file in Claude Code's plans folder, which the room sees when it is asked to approve the plan",
           ],
         },
         "codex full": {
