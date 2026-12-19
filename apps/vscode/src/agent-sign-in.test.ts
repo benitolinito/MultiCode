@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, OutputChannel } from "vscode";
 import { AgentSignIn, agentLoginFailure, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
-import type { AgentCredentials, MultiCodeCli } from "./cli.js";
+import { type AgentCredentials, MultiCodeCli } from "./cli.js";
 
 const { settings, showWarningMessage, showErrorMessage, createTerminal } = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
@@ -87,7 +87,8 @@ describe("fixed Claude authentication checks", () => {
   async function fakeCli(behaviour: { report?: unknown; hang?: boolean; fail?: string }) {
     await writeFile(config, JSON.stringify(behaviour));
     environment = vi.fn((_credentials?: AgentCredentials) => ({ ...process.env }));
-    const cli = { command: () => ({ executable: process.execPath, prefixArgs: [path.join(directory, "cli.cjs"), config] }), environment } as unknown as MultiCodeCli;
+    // The real run(), so the timeout and output limits under test are MultiCodeCli's own.
+    const cli = { command: () => ({ executable: process.execPath, prefixArgs: [path.join(directory, "cli.cjs"), config] }), environment, run: MultiCodeCli.prototype.run } as unknown as MultiCodeCli;
     const context = { secrets: { get: () => Promise.resolve(undefined) } } as unknown as ExtensionContext;
     const output = { appendLine: () => undefined } as unknown as OutputChannel;
     return new AgentSignIn(context, cli, output, () => directory, 1_000);

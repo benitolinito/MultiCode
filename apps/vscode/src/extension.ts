@@ -5,7 +5,7 @@ import path from "node:path";
 import * as vscode from "vscode";
 import { AgentSignIn, claudeAuthLabel } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
-import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
+import { agentExecutable, CliTimeoutError, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, resolveWorkspaceFile, selectionLines } from "./file-link.js";
@@ -55,6 +55,8 @@ const idleState = (): RoomSessionState => ({ ready: false });
 const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
 /** Set once the participant has been told that a shared mirror needs no trust. */
 const mirrorTrustNoticeKey = "multicode.mirrorTrustNoticeShown";
+/** How long `multicode conversations` may take before Host gives up on it. */
+const conversationsTimeoutMs = 15_000;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export class MultiCodeController implements vscode.Disposable {
@@ -179,7 +181,17 @@ export class MultiCodeController implements vscode.Disposable {
     const args = this.hostArguments(provider, launch.claudeAuth);
     if (includeSensitive) args.push("--include-sensitive");
     // A CLI without `multicode conversations` (a custom multicode.executable) is only asked whether to continue the last one.
-    const conversations = await this.cli.run(["conversations", "--agent", provider, "--json"], cwd, { echo: false }).then((json) => parseConversations(json, provider), () => undefined);
+    // One that never answers would leave Host doing nothing, so it is stopped and the room is not started.
+    let conversations: ReturnType<typeof parseConversations>;
+    try {
+      conversations = parseConversations(await this.cli.run(["conversations", "--agent", provider, "--json"], cwd, { echo: "stderr", timeoutMs: conversationsTimeoutMs, maxBytes: 1024 * 1024 }), provider);
+    } catch (error) {
+      if (error instanceof CliTimeoutError) {
+        void vscode.window.showErrorMessage(`MultiCode did not list your ${provider === "claude" ? "Claude" : "Codex"} conversations within ${conversationsTimeoutMs / 1000} seconds, so the room was not started. If multicode.executable is set, check that it runs.`);
+        return;
+      }
+      conversations = undefined;
+    }
     if (conversations) {
       if (conversations.length) {
         const picked = await pickConversation(provider, conversations);

@@ -42,7 +42,7 @@ vi.mock("vscode", () => ({
 }));
 
 // Imported after the mock so cli.ts sees the stubbed `vscode` module.
-import { agentExecutable, executableSettings, MultiCodeCli, noticeWorkspaceExecutables } from "./cli.js";
+import { agentExecutable, CliTimeoutError, executableSettings, MultiCodeCli, noticeWorkspaceExecutables } from "./cli.js";
 
 function memento(): Memento {
   const values = new Map<string, unknown>();
@@ -156,6 +156,61 @@ describe("command", () => {
     } finally {
       if (inherited !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = inherited;
     }
+  });
+});
+
+describe("run", () => {
+  // A stand-in CLI, run by this Node.js as multicode.executable: it does what its first argument says.
+  const directory = mkdtempSync(path.join(tmpdir(), "multicode-cli-run-"));
+  const script = path.join(directory, "cli.cjs");
+  writeFileSync(script, [
+    "const [action, value] = process.argv.slice(2);",
+    "if (action === 'print') { process.stdout.write('answer\\n'); process.stderr.write('note\\n'); }",
+    "if (action === 'env') process.stdout.write(process.env.ANTHROPIC_API_KEY ?? '');",
+    "if (action === 'hang') { require('node:fs').writeFileSync(value, String(process.pid)); setInterval(() => undefined, 1000); }",
+    "if (action === 'flood') { process.stdout.write('x'.repeat(1 << 20)); setInterval(() => undefined, 1000); }",
+    "if (action === 'fail') { process.stderr.write('e'.repeat(1 << 16)); process.exitCode = 1; }",
+  ].join("\n"));
+  afterAll(() => rmSync(directory, { recursive: true, force: true }));
+  const cli = (echoed: string[] = []) => {
+    set("executable", { globalValue: process.execPath });
+    return new MultiCodeCli("/nonexistent/extension", { append: (text: string) => { echoed.push(text); } } as never);
+  };
+  const stopped = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+  it("resolves with stdout and echoes what it is told to", async () => {
+    for (const [echo, expected] of [[undefined, ["answer", "note"]], ["stderr", ["note"]], ["none", []]] as const) {
+      const echoed: string[] = [];
+      await expect(cli(echoed).run([script, "print"], directory, echo ? { echo } : {})).resolves.toBe("answer\n");
+      expect(echoed.join("").split("\n").filter(Boolean).sort()).toEqual(expected);
+    }
+  });
+
+  it("runs with the credentials it is given", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "from-vscode");
+    try {
+      await expect(cli().run([script, "env"], directory)).resolves.toBe("");
+      await expect(cli().run([script, "env"], directory, { credentials: { claudeApiKey: "for-this-run" } })).resolves.toBe("for-this-run");
+      await expect(cli().run([script, "env"], directory, { credentials: { passThrough: true } })).resolves.toBe("from-vscode");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("stops a command that does not finish in time", async () => {
+    const pidFile = path.join(directory, "hang.pid");
+    await expect(cli().run([script, "hang", pidFile], directory, { timeoutMs: 500 })).rejects.toThrow(new CliTimeoutError("MultiCode did not answer within 1s"));
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(stopped(pid)).toBe(true), { timeout: 5_000 });
+  });
+
+  it("stops a command that prints more than it may, and keeps only the start of a long error", async () => {
+    await expect(cli().run([script, "flood"], directory, { maxBytes: 1024 })).rejects.toThrow("MultiCode printed more than 1024 bytes");
+    const error = await cli().run([script, "fail"], directory, { maxBytes: 1024 }).catch((failure: unknown) => failure as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/^e+$/);
+    expect((error as Error).message).toHaveLength(1024);
   });
 });
 
